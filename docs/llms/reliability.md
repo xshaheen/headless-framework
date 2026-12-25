@@ -17,6 +17,7 @@ packages: Reliability.Abstractions
 
 - Derive a policy from `FailurePolicy`, give it a public parameterless constructor, and keep `Configure` deterministic. The runtime builds each policy once per handler identity and caches the result.
 - Keep `FailWhen` predicates fast and free of side effects. They run on every failure, possibly concurrently. A predicate that throws counts as a match, so the failure ends without retry.
+- End an expected failure at once: a missing row or a broken business rule fails the same way on every attempt. A thrown `Error` is retryable until a rule matches it. See [Expected failures](#expected-failures).
 - Let Messaging and Jobs execute the definition. Do not wrap a handler in your own retry loop: the attempts multiply.
 - Treat a handler's own cancellation as a failure. Messaging and Jobs retry an `OperationCanceledException` raised while the runtime's token is live, such as an `HttpClient` timeout or a `CancelAfter`, within the policy's budget. Declare `FailOn<OperationCanceledException>()` to end it at once; the rule also matches `TaskCanceledException`.
 - Once the runtime's own token is cancelled (host shutdown, a durable job cancel, lease loss), any `OperationCanceledException` that ends the attempt never reaches the policy, whatever token it carries. It is never retried, never writes `Failed`, and never fires the terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs).
@@ -43,6 +44,18 @@ A fail rule ends the failure at once and skips every remaining retry:
 - `FailWhen(predicate)` matches when the predicate returns `true` or throws.
 
 An exception that no rule matches is retryable. Rules accumulate, and a repeated `FailOn<T>()` is ignored.
+
+#### Expected failures
+
+A handler that throws an `Error`, or calls `GetValueOrThrow()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only a `ServiceUnavailableError` and a `TooManyRequestsError` can succeed later, so end the rest at once:
+
+```csharp
+policy
+    .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
+    .FailWhen(static ex => ex is IHasError { Error: not (ServiceUnavailableError or TooManyRequestsError) });
+```
+
+Keep a kind that another message or job may resolve retryable, such as a `NotFoundError` for a row an earlier event creates. `FailOn<ConflictException>()` ends one kind. `FailOn<ErrorException>()` also ends the two that can succeed later.
 
 ### Overrides
 

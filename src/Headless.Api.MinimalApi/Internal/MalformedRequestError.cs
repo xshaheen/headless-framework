@@ -8,7 +8,7 @@ namespace Headless.Api;
 /// Stands for a request that never reached the handler because the body was missing or did not bind, so the
 /// dispatch helpers answer 400 the way the MVC controller helpers do.
 /// </summary>
-internal sealed record MalformedRequestError : ApiResultError
+internal sealed record MalformedRequestError : CustomError
 {
     public static readonly MalformedRequestError Instance = new();
 

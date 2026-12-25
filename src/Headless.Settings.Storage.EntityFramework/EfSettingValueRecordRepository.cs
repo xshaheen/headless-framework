@@ -4,7 +4,9 @@ using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
+using Headless.EntityFramework.Internal;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -60,11 +62,15 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<SettingValueRecord>()
-            .AsNoTracking()
-            .OrderBy(x => x.Id)
-            .FirstOrDefaultAsync(
-                s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<SettingValueRecord>()
+                        .AsNoTracking()
+                        .OrderBy(x => x.Id)
+                        .FirstOrDefaultAsync(
+                            s => s.Name == name && s.ProviderName == providerName && s.ProviderKey == providerKey,
+                            ct
+                        ),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -92,7 +98,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             query = query.Where(s => s.ProviderKey == providerKey);
         }
 
-        return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
+        return await db.RunStatementAsync(ct => query.ToListAsync(ct), cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -104,10 +110,16 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     )
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await db.Set<SettingValueRecord>()
-            .AsNoTracking()
-            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<SettingValueRecord>()
+                        .AsNoTracking()
+                        .Where(s =>
+                            names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey
+                        )
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -120,30 +132,46 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<SettingValueRecord>()
-            .AsNoTracking()
-            .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct =>
+                    db.Set<SettingValueRecord>()
+                        .AsNoTracking()
+                        .Where(s => s.ProviderName == providerName && s.ProviderKey == providerKey)
+                        .ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task InsertAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        db.Set<SettingValueRecord>().Add(setting);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<SettingValueRecord>().Add(setting);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([setting], []).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
     public async Task UpdateAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        db.Set<SettingValueRecord>().Update(setting);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<SettingValueRecord>().Update(setting);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([setting], []).ConfigureAwait(false);
     }
 
@@ -153,10 +181,16 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        db.Set<SettingValueRecord>().RemoveRange(settings);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<SettingValueRecord>().RemoveRange(settings);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([], settings).ConfigureAwait(false);
     }
 
@@ -173,16 +207,22 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             return;
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    var set = db.Set<SettingValueRecord>();
+                    set.AddRange(inserted);
+                    set.UpdateRange(updated);
+                    set.RemoveRange(deleted);
 
-        var set = db.Set<SettingValueRecord>();
-        set.AddRange(inserted);
-        set.UpdateRange(updated);
-        set.RemoveRange(deleted);
-
-        // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
-        // the whole batch.
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
+                    // the whole batch.
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         await _WriteCacheAsync([.. inserted, .. updated], deleted).ConfigureAwait(false);
     }
 

@@ -85,7 +85,7 @@ public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : Test
             await db.SaveChangesOrConflictAsync(UniqueConflictDbContext.EmailIndex, EmailTaken, AbortToken);
 
         var conflict = (await save.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(EmailTaken);
+        conflict.Error.Should().Be(Error.Conflict(EmailTaken));
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 
@@ -170,7 +170,7 @@ public abstract class UniqueConflictSaveTests<TFixture>(TFixture fixture) : Test
         observed!.Kind.Should().Be(ConstraintViolationKind.Unique);
         observed.ConstraintName.Should().Be(UniqueConflictDbContext.EmailIndex);
         observed.Entries.Should().ContainSingle();
-        conflict.Errors.Should().ContainSingle().Which.Description.Should().Be($"Email '{email}' is taken.");
+        conflict.Error.Message.Should().Be($"Email '{email}' is taken.");
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
 
         // Returning null lets the original DbUpdateException propagate unchanged.

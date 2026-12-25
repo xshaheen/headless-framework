@@ -70,7 +70,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
                     captureAmbient: false
                 );
             }
-            catch (Exception ex) when (ex is ArgumentException or JobValidatorException)
+            catch (Exception ex) when (ex is ArgumentException or JobValidationException)
             {
                 errors.Add($"Recurring job declaration '{declaration.Key}' has invalid options: {ex.Message}");
             }

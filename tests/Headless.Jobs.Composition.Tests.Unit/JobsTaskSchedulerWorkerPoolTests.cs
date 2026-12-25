@@ -437,6 +437,7 @@ public sealed class JobsTaskSchedulerWorkerPoolTests : TestBase
         }
     }
 
+    // create-timer: counts timers on the real clock, because an idle pool must arm none while real time passes
     private sealed class CountingTimeProvider : TimeProvider
     {
         private long _timerCount;

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.EntityFramework.Internal;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Settings;
@@ -18,9 +20,10 @@ internal sealed class EfSettingDefinitionRecordRepository<TContext>(IDbContextFa
     public async Task<List<SettingDefinitionRecord>> GetListAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var list = await db.Set<SettingDefinitionRecord>()
-            .AsNoTracking()
-            .ToListAsync(cancellationToken)
+        var list = await db.RunStatementAsync(
+                ct => db.Set<SettingDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         return list;
@@ -34,12 +37,18 @@ internal sealed class EfSettingDefinitionRecordRepository<TContext>(IDbContextFa
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<SettingDefinitionRecord>().AddRange(addedRecords);
+                    db.Set<SettingDefinitionRecord>().UpdateRange(changedRecords);
+                    db.Set<SettingDefinitionRecord>().RemoveRange(deletedRecords);
 
-        db.Set<SettingDefinitionRecord>().AddRange(addedRecords);
-        db.Set<SettingDefinitionRecord>().UpdateRange(changedRecords);
-        db.Set<SettingDefinitionRecord>().RemoveRange(deletedRecords);
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 }

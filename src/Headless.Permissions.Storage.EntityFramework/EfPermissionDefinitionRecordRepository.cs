@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.EntityFramework.Internal;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Permissions;
@@ -25,9 +27,10 @@ internal sealed class EfPermissionDefinitionRecordRepository<TContext>(IDbContex
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<PermissionGroupDefinitionRecord>()
-            .AsNoTracking()
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct => db.Set<PermissionGroupDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -38,9 +41,10 @@ internal sealed class EfPermissionDefinitionRecordRepository<TContext>(IDbContex
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
-        return await db.Set<PermissionDefinitionRecord>()
-            .AsNoTracking()
-            .ToListAsync(cancellationToken)
+        return await db.RunStatementAsync(
+                ct => db.Set<PermissionDefinitionRecord>().AsNoTracking().ToListAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -59,16 +63,22 @@ internal sealed class EfPermissionDefinitionRecordRepository<TContext>(IDbContex
         CancellationToken cancellationToken = default
     )
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await dbFactory
+            .SaveStoreChangesAsync(
+                (db, ct) =>
+                {
+                    db.Set<PermissionGroupDefinitionRecord>().AddRange(newGroups);
+                    db.Set<PermissionGroupDefinitionRecord>().UpdateRange(updatedGroups);
+                    db.Set<PermissionGroupDefinitionRecord>().RemoveRange(deletedGroups);
 
-        db.Set<PermissionGroupDefinitionRecord>().AddRange(newGroups);
-        db.Set<PermissionGroupDefinitionRecord>().UpdateRange(updatedGroups);
-        db.Set<PermissionGroupDefinitionRecord>().RemoveRange(deletedGroups);
+                    db.Set<PermissionDefinitionRecord>().AddRange(newPermissions);
+                    db.Set<PermissionDefinitionRecord>().UpdateRange(updatedPermissions);
+                    db.Set<PermissionDefinitionRecord>().RemoveRange(deletedPermissions);
 
-        db.Set<PermissionDefinitionRecord>().AddRange(newPermissions);
-        db.Set<PermissionDefinitionRecord>().UpdateRange(updatedPermissions);
-        db.Set<PermissionDefinitionRecord>().RemoveRange(deletedPermissions);
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    return db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 }

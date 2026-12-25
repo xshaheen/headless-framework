@@ -24,7 +24,7 @@ public interface ICronJobManager<TCronJob>
     /// enlisted caller's unit of work rolls back rather than completing without the job row. (Update/Delete keep
     /// returning <see cref="JobResult{TCronJob}" />; only the Add path throws.)
     /// </remarks>
-    /// <exception cref="Headless.Jobs.JobValidatorException">
+    /// <exception cref="Headless.Jobs.JobValidationException">
     /// The job failed validation (unknown function or unparseable cron expression).
     /// </exception>
     /// <exception cref="InvalidOperationException">
@@ -42,8 +42,8 @@ public interface ICronJobManager<TCronJob>
     // Batch operations
 
     /// <inheritdoc cref="AddAsync" />
-    /// <exception cref="Headless.Jobs.JobValidatorException">
-    /// One or more jobs failed validation; <see cref="Headless.Jobs.JobValidatorException.Errors" /> lists each.
+    /// <exception cref="Headless.Jobs.JobValidationException">
+    /// One or more jobs failed validation; <see cref="Headless.Jobs.JobValidationException.Errors" /> lists each.
     /// </exception>
     Task<List<TCronJob>> AddBatchAsync(List<TCronJob> entities, CancellationToken cancellationToken = default);
 

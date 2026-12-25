@@ -36,7 +36,7 @@ public interface IFeatureManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A <see cref="FeatureValue"/> containing the resolved value and the provider that supplied it.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// The feature is not defined, the specified provider is not registered, or the provider is read-only
     /// and <paramref name="fallback"/> is <see langword="false"/>.
     /// </exception>
@@ -70,7 +70,7 @@ public interface IFeatureManager
     /// <param name="cancellationToken">The abort token.</param>
     /// <returns>A read-only list of <see cref="FeatureValue"/> instances — one per registered feature.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The specified provider is not registered.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The specified provider is not registered.</exception>
     Task<IReadOnlyList<FeatureValue>> GetAllAsync(
         string providerName,
         string? providerKey = null,
@@ -105,7 +105,7 @@ public interface IFeatureManager
     /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// The feature is not defined, the specified provider is not registered, or the provider is read-only.
     /// </exception>
     Task SetAsync(
@@ -139,7 +139,7 @@ public interface IFeatureManager
     /// <c>IFeatureValueProvider.SetAllAsync</c> writes one value at a time and gives no such guarantee.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature in <paramref name="values"/> is not defined, the specified provider is not registered, or the
     /// provider is read-only.
     /// </exception>
@@ -179,7 +179,7 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="names"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="names"/> is empty.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">
@@ -216,13 +216,13 @@ public interface IFeatureManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
-    /// <exception cref="Headless.VersionMismatchException">
-    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
     /// with error code <c>g:feature_version_mismatch</c>, also raised when the names differ from the ones read). The
     /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
     /// <c>If-Match</c> tag, and to 409 otherwise.
     /// </exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A feature is not defined or does not allow the provider, or the provider is not registered or is read-only.
     /// </exception>
     /// <exception cref="NotSupportedException">

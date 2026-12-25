@@ -129,7 +129,8 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
+        body.GetRawText().Should().NotContain("already exists", "the text given to ToException is for the logs");
     }
 
     [Theory]
@@ -148,7 +149,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     // EF Core's real exception types, in the shape each provider gives a deadlock: Npgsql's is a lost concurrency check,
@@ -192,7 +193,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     // Only a tag the If-Match check accepted makes the failure a precondition; a header the endpoint never required
@@ -245,7 +246,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     [Theory]
@@ -267,7 +268,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     [Theory]
@@ -577,7 +578,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
             .RequireIfMatch(allowCreateOnly: true);
         app.MapPut("/create-only-existing/{id}", (string id, IIfMatchContext ifMatch) =>
                 ifMatch.IsCreateOnly
-                    ? throw new PreconditionFailedException($"Order {id} already exists.")
+                    ? throw Error.PreconditionFailed().ToException(message: $"Order {id} already exists.")
                     : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
             .RequireIfMatch(allowCreateOnly: true);
@@ -686,7 +687,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
     }
 
     private static string _ThrowVersionMismatch(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     private const string _MvcPrefix = "/" + EntityTagConcurrencyController.RoutePrefix;
 }
@@ -739,11 +740,11 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [HttpPut("stale-version/{code}")]
     [RequireIfMatch]
     public string UpdateStaleVersion(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     [HttpPut("unguarded-stale-version/{code}")]
     public string UpdateUnguardedStaleVersion(string code) =>
-        throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
+        throw new VersionMismatchException(Error.Conflict(code, "The group changed."));
 
     [HttpPut("create-only/42")]
     [RequireIfMatch(AllowCreateOnly = true)]
@@ -754,7 +755,7 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [RequireIfMatch(AllowCreateOnly = true)]
     public string CreateExisting([FromServices] IIfMatchContext ifMatch) =>
         ifMatch.IsCreateOnly
-            ? throw new PreconditionFailedException("Order 42 already exists.")
+            ? throw Error.PreconditionFailed().ToException(message: "Order 42 already exists.")
             : ifMatch.GetRequiredEntityTag().OpaqueValue;
 }
 

@@ -27,8 +27,7 @@ public sealed class CustomerStore
         return customer;
     }
 
-    public CustomerView Get(Guid id) =>
-        _customers.GetValueOrDefault(id) ?? throw new EntityNotFoundException("Customer", id);
+    public CustomerView Get(Guid id) => _customers.GetValueOrDefault(id) ?? throw Error.NotFound("Customer", id);
 
     public CustomerPage List(ListCustomers query)
     {
@@ -56,7 +55,7 @@ public sealed class CustomerStore
 
             if (expected is not null && current.GetEntityTag() != expected)
             {
-                throw new PreconditionFailedException("The customer changed since its entity tag was read.");
+                throw Error.PreconditionFailed();
             }
 
             var updated = change(current) with { Version = current.Version + 1 };

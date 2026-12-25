@@ -155,6 +155,10 @@ public static class ReceiveMiddlewareOutcomeConformance
     )
     {
         ConformanceReceiveConsumer.Reset();
+        using var outcomes = new ScopedCounterTagRecorder(
+            MessagingMetrics.ReceiveOutcomesName,
+            MessagingMetrics.TagReceiveOutcome
+        );
 
         var services = new ServiceCollection();
         services.AddLogging(builder =>
@@ -191,7 +195,16 @@ public static class ReceiveMiddlewareOutcomeConformance
             cancellationToken
         );
 
-        await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+        // The group handles one delivery at a time, so a second skipped message shows that the first is fully handled.
+        await bus.PublishAsync(
+            new ConformanceReceiveMessage(Guid.NewGuid().ToString("N"), "payload"),
+            new PublishOptions { DeliveryMode = DeliveryMode.Direct },
+            cancellationToken
+        );
+        await Eventually.UntilAsync(
+            () => _RecordedTwice(outcomes, MessagingMetrics.ReceiveOutcomeSkipped),
+            cancellationToken: cancellationToken
+        );
 
         ConformanceReceiveConsumer.InvocationCount.Should().Be(0, "Skip outcome must not invoke consumer");
 
@@ -270,6 +283,10 @@ public static class ReceiveMiddlewareOutcomeConformance
     )
     {
         ConformanceReceiveConsumer.Reset();
+        using var outcomes = new ScopedCounterTagRecorder(
+            MessagingMetrics.ReceiveOutcomesName,
+            MessagingMetrics.TagReceiveOutcome
+        );
 
         var services = new ServiceCollection();
         services.AddLogging(builder =>
@@ -306,7 +323,12 @@ public static class ReceiveMiddlewareOutcomeConformance
             cancellationToken
         );
 
-        await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+        // A cancelled receive is rejected, so the transport hands the message over again; the second cancellation shows
+        // that the first delivery is fully handled.
+        await Eventually.UntilAsync(
+            () => _RecordedTwice(outcomes, MessagingMetrics.ReceiveOutcomeCancelled),
+            cancellationToken: cancellationToken
+        );
 
         ConformanceReceiveConsumer.InvocationCount.Should().Be(0, "Cancelled outcome must not invoke consumer");
 
@@ -314,6 +336,11 @@ public static class ReceiveMiddlewareOutcomeConformance
         var stats = await storage.GetMonitoringApi().GetStatisticsAsync(cancellationToken);
         stats.ReceivedSucceeded.Should().Be(0);
         stats.ReceivedFailed.Should().Be(0);
+    }
+
+    private static bool _RecordedTwice(ScopedCounterTagRecorder outcomes, string outcome)
+    {
+        return outcomes.Values.Where(value => string.Equals(value, outcome, StringComparison.Ordinal)).Skip(1).Any();
     }
 }
 

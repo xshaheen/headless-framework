@@ -63,7 +63,6 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
     public async Task should_apply_l2_hard_timeout_when_no_l1_fallback_exists()
     {
         // given
-        var timeProvider = new TimerSignalingTimeProvider(FakeTime);
         var softTimeout = TimeSpan.FromMilliseconds(50);
         var hardTimeout = TimeSpan.FromSeconds(3);
         var (cache, _, l2, _) = CreateGatedCache(
@@ -71,14 +70,13 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
             {
                 DistributedCacheSoftTimeout = softTimeout,
                 DistributedCacheHardTimeout = hardTimeout,
-            },
-            timeProvider: timeProvider
+            }
         );
         l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var key = Faker.Random.AlphaNumeric(10);
         var factoryCalls = 0;
-        var hardTimerArmed = timeProvider.WatchForTimer(hardTimeout);
+        var hardTimerArmed = FakeTime.WatchForTimer(hardTimeout);
         var task = cache
             .GetOrAddAsync<int>(
                 key,

@@ -49,7 +49,7 @@ public sealed class TenantPropagationScheduleMiddleware(
         {
             if (job.TenantId is not null)
             {
-                throw new JobValidatorException(JobTenantValidation.CronSystemScopeMessage);
+                throw new JobValidationException(JobTenantValidation.CronSystemScopeMessage);
             }
 
             return;
@@ -98,7 +98,7 @@ public sealed class TenantPropagationScheduleMiddleware(
             {
                 logger?.AmbientTenantRejected(ambientTenant.Length);
 
-                throw new JobValidatorException(
+                throw new JobValidationException(
                     $"The ambient tenant identifier was rejected: its length ({ambientTenant.Length}) is blank or exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
                 );
             }

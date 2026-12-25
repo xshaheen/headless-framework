@@ -203,7 +203,7 @@ internal sealed class RequestClient(
             // still arrive. The call stays armed and ends with that reply or with its own timeout.
             return _ToReply<TResponse>(await call.Outcome.ConfigureAwait(false));
         }
-        catch (PublisherSentFailedException e)
+        catch (MessageSendFailedException e)
         {
             pending.Discard(call);
             throw new RequestNotSentException(

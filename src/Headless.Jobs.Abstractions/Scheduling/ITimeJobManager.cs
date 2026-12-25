@@ -39,7 +39,7 @@ public interface ITimeJobManager<TTimeJob>
     /// in-band. Any failure throws — so an enlisted caller's unit of work rolls back rather than completing without
     /// the job row. (Update/Delete keep returning <see cref="JobResult{TTimeJob}" />; only the Add path throws.)
     /// </remarks>
-    /// <exception cref="Headless.Jobs.JobValidatorException">The job failed validation (unknown function).</exception>
+    /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
     /// <exception cref="InvalidOperationException">
     /// On the enlisted manager only: the unit carries no live relational resource, its resource is dead or belongs
     /// to another database, or the configured persistence provider cannot write inside it (a mis-wire).
@@ -58,7 +58,7 @@ public interface ITimeJobManager<TTimeJob>
     /// dispatch/restart/notify side effects are armed. The entity's identifier becomes the reserved job ID on
     /// creation.
     /// </remarks>
-    /// <exception cref="Headless.Jobs.JobValidatorException">The job failed validation (unknown function).</exception>
+    /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
     /// <exception cref="ArgumentException">The key is not a valid Jobs name or the TTL is outside 1 second to 30 days.</exception>
     /// <exception cref="InvalidOperationException">
     /// On the enlisted manager only: the unit carries no live relational resource, its resource is dead, belongs to
@@ -87,7 +87,7 @@ public interface ITimeJobManager<TTimeJob>
     /// <paramref name="delay"/> is negative (thrown synchronously), or the store's instant plus the delay overflows
     /// (thrown before any row is written).
     /// </exception>
-    /// <exception cref="Headless.Jobs.JobValidatorException">The job failed validation (unknown function).</exception>
+    /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
     /// <exception cref="ArgumentException">The entity already carries an <c>ExecutionTime</c>.</exception>
     /// <exception cref="InvalidOperationException">
     /// On the enlisted manager only: the unit carries no live relational resource, its resource is dead or belongs
@@ -108,7 +108,7 @@ public interface ITimeJobManager<TTimeJob>
     /// <paramref name="delay"/> is negative (thrown synchronously), or the store's instant plus the delay overflows
     /// (thrown before any row is written).
     /// </exception>
-    /// <exception cref="Headless.Jobs.JobValidatorException">The job failed validation (unknown function).</exception>
+    /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
     /// <exception cref="ArgumentException">
     /// The entity already carries an <c>ExecutionTime</c>, the key is not a valid Jobs name, or the TTL is outside 1
     /// second to 30 days.
@@ -142,8 +142,8 @@ public interface ITimeJobManager<TTimeJob>
     // Batch operations
 
     /// <inheritdoc cref="AddAsync(TTimeJob, CancellationToken)" />
-    /// <exception cref="Headless.Jobs.JobValidatorException">
-    /// One or more jobs failed validation; <see cref="Headless.Jobs.JobValidatorException.Errors" /> lists each.
+    /// <exception cref="Headless.Jobs.JobValidationException">
+    /// One or more jobs failed validation; <see cref="Headless.Jobs.JobValidationException.Errors" /> lists each.
     /// </exception>
     Task<List<TTimeJob>> AddBatchAsync(List<TTimeJob> entities, CancellationToken cancellationToken = default);
 

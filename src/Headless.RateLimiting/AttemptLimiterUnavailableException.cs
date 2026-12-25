@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.RateLimiting;
 
 /// <summary>
-/// Thrown when the attempt limiter cannot confirm the outcome of a counter-store call. Maps to
-/// HTTP 503 with <c>Cache-Control: no-store</c>, like every <see cref="ServiceUnavailableException"/>.
+/// Thrown when the attempt limiter cannot confirm the outcome of a counter-store call. Answers HTTP 503, like every
+/// <see cref="ServiceUnavailableException"/>.
 /// </summary>
 /// <remarks>
 /// The message names only the purpose. The store's exception, whose text can name the counter key or the server, is
@@ -14,7 +16,11 @@ namespace Headless.RateLimiting;
 /// <param name="innerException">The counter store's failure.</param>
 [PublicAPI]
 public sealed class AttemptLimiterUnavailableException(string purpose, Exception innerException)
-    : ServiceUnavailableException($"The attempt limiter for '{purpose}' is unavailable.", error: null, innerException)
+    : ServiceUnavailableException(
+        Error.ServiceUnavailable(),
+        $"The attempt limiter for '{purpose}' is unavailable.",
+        innerException
+    )
 {
     /// <summary>The limiter purpose whose counter could not be read or written.</summary>
     public string Purpose { get; } = purpose;

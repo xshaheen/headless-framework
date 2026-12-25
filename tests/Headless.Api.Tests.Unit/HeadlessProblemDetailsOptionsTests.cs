@@ -34,25 +34,6 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         mapDbUpdate.Should().Throw<InvalidOperationException>().WithMessage("*DbUpdateException*");
     }
 
-    [Fact]
-    public void should_refuse_to_map_an_error_the_framework_already_maps()
-    {
-        // given
-        var options = new HeadlessProblemDetailsOptions();
-
-        // when
-        var mapNotFound = () => options.MapError<NotFoundError>(StatusCodes.Status410Gone);
-        var mapPrecondition = () => options.MapError<PreconditionFailedError>(StatusCodes.Status409Conflict);
-        var mapTooMany = () => options.MapError<TooManyRequestsError>(StatusCodes.Status503ServiceUnavailable);
-        var mapUnavailable = () => options.MapError<ServiceUnavailableError>(StatusCodes.Status500InternalServerError);
-
-        // then
-        mapNotFound.Should().Throw<InvalidOperationException>().WithMessage("*NotFoundError*");
-        mapPrecondition.Should().Throw<InvalidOperationException>().WithMessage("*PreconditionFailedError*");
-        mapTooMany.Should().Throw<InvalidOperationException>().WithMessage("*TooManyRequestsError*");
-        mapUnavailable.Should().Throw<InvalidOperationException>().WithMessage("*ServiceUnavailableError*");
-    }
-
     [Theory]
     [InlineData(200)]
     [InlineData(399)]
@@ -127,34 +108,58 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         var error = new QuotaError();
 
         // when
-        var status = ApiResultErrorProblemDetails.GetStatusCode(error, options);
-        var problem = ApiResultErrorProblemDetails.Create(error, creator, options);
+        var problem = ErrorProblemDetails.Create(error, creator, options);
 
         // then
-        status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Detail.Should().Be("The quota is used up.");
         problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:quota");
     }
 
-    [Fact]
-    public void should_report_no_status_for_an_unknown_error_until_the_mappings_are_known()
+    [Theory]
+    [InlineData(StatusCodes.Status400BadRequest, HeadlessProblemDetailsConstants.Titles.BadRequest)]
+    [InlineData(StatusCodes.Status401Unauthorized, HeadlessProblemDetailsConstants.Titles.Unauthorized)]
+    [InlineData(StatusCodes.Status403Forbidden, HeadlessProblemDetailsConstants.Titles.Forbidden)]
+    [InlineData(StatusCodes.Status404NotFound, HeadlessProblemDetailsConstants.Titles.EntityNotFound)]
+    [InlineData(StatusCodes.Status408RequestTimeout, HeadlessProblemDetailsConstants.Titles.RequestTimeout)]
+    [InlineData(StatusCodes.Status409Conflict, HeadlessProblemDetailsConstants.Titles.Conflict)]
+    [InlineData(StatusCodes.Status412PreconditionFailed, HeadlessProblemDetailsConstants.Titles.PreconditionFailed)]
+    [InlineData(StatusCodes.Status413PayloadTooLarge, HeadlessProblemDetailsConstants.Titles.PayloadTooLarge)]
+    [InlineData(StatusCodes.Status422UnprocessableEntity, HeadlessProblemDetailsConstants.Titles.UnprocessableEntity)]
+    [InlineData(StatusCodes.Status428PreconditionRequired, HeadlessProblemDetailsConstants.Titles.PreconditionRequired)]
+    [InlineData(StatusCodes.Status429TooManyRequests, HeadlessProblemDetailsConstants.Titles.TooManyRequests)]
+    [InlineData(StatusCodes.Status500InternalServerError, HeadlessProblemDetailsConstants.Titles.InternalError)]
+    [InlineData(StatusCodes.Status501NotImplemented, HeadlessProblemDetailsConstants.Titles.NotImplemented)]
+    [InlineData(StatusCodes.Status503ServiceUnavailable, HeadlessProblemDetailsConstants.Titles.ServiceUnavailable)]
+    // The framework has no title for these, so they keep ASP.NET Core's.
+    [InlineData(StatusCodes.Status402PaymentRequired, "Payment Required")]
+    [InlineData(StatusCodes.Status502BadGateway, "Bad Gateway")]
+    public void should_title_a_mapped_error_as_the_framework_titles_its_status(int statusCode, string title)
     {
+        // given
+        var options = new HeadlessProblemDetailsOptions().MapError<QuotaError>(statusCode);
+
         // when
-        var unknown = ApiResultErrorProblemDetails.GetStatusCode(new QuotaError(), mappings: null);
-        var known = ApiResultErrorProblemDetails.GetStatusCode(
-            new ConflictError("app:taken", "Taken."),
-            mappings: null
-        );
-        var unmapped = ApiResultErrorProblemDetails.GetStatusCode(
-            new QuotaError(),
-            new HeadlessProblemDetailsOptions()
-        );
+        var problem = ErrorProblemDetails.Create(new QuotaError(), _CreateCreator(), options);
 
         // then
-        unknown.Should().BeNull();
-        known.Should().Be(StatusCodes.Status409Conflict);
-        unmapped.Should().Be(StatusCodes.Status409Conflict);
+        problem.Status.Should().Be(statusCode);
+        problem.Title.Should().Be(title);
+    }
+
+    [Fact]
+    public void should_report_no_status_for_an_error_the_application_may_map()
+    {
+        // given
+        var error = new QuotaError();
+
+        // when
+        var status = ErrorProblemDetails.GetStatusCode(error);
+        var unmapped = ErrorProblemDetails.Create(error, _CreateCreator(), new HeadlessProblemDetailsOptions());
+
+        // then
+        status.Should().BeNull();
+        unmapped.Status.Should().Be(StatusCodes.Status409Conflict);
     }
 
     private static IProblemDetailsCreator _CreateCreator()
@@ -172,7 +177,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
     private sealed class QuotaException : Exception;
 
-    private record QuotaError : ApiResultError
+    private record QuotaError : CustomError
     {
         public override string Code => "app:quota";
 

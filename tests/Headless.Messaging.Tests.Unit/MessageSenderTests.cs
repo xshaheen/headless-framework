@@ -723,7 +723,7 @@ public sealed class MessageSenderTests : TestBase
         {
             reachableAtEachSend.Add(h.Connectivity.IsReachable);
             return reachableAtEachSend.Count <= 3
-                ? OperateResult.BrokerUnreachable(new PublisherSentFailedException("connection refused"))
+                ? OperateResult.BrokerUnreachable(new MessageSendFailedException("connection refused"))
                 : OperateResult.Success;
         });
 
@@ -738,7 +738,7 @@ public sealed class MessageSenderTests : TestBase
     public async Task should_stay_reachable_when_the_broker_refuses_every_send()
     {
         var h = _Harness(retryStrategy: TestRetryStrategies.ZeroDelay(3), maxPersistedRetries: 0);
-        h.OnSend(OperateResult.Failed(new PublisherSentFailedException("topic not found")));
+        h.OnSend(OperateResult.Failed(new MessageSendFailedException("topic not found")));
 
         var result = await h.SendAsync(_CreateMediumMessage());
 

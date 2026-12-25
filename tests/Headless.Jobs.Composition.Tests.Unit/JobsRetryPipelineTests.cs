@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using Headless.Jobs;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -285,11 +285,12 @@ public sealed class JobsRetryPipelineTests : TestBase
         var (pipeline, timeProvider) = _CreatePipeline(FailurePolicyDefinition.None);
         var job = _CreateJob(retries, retryDelays, retryCount);
         var attempts = new List<int>();
+        var delays = new List<TimeSpan>();
         JobsRetryDeferral? deferral = null;
 
         try
         {
-            deferral = await pipeline.ExecuteAsync(
+            var run = pipeline.ExecuteAsync(
                 job,
                 canDefer: true,
                 (attemptRetryCount, _) =>
@@ -304,16 +305,18 @@ public sealed class JobsRetryPipelineTests : TestBase
                 },
                 AbortToken
             );
+            await _FireWaitsAsync(run, timeProvider, delays);
+            deferral = await run;
         }
         catch (TimeoutException)
         {
             // The run ended in process on its last failure.
         }
 
-        return (deferral, attempts, [.. timeProvider.Delays.Where(d => d > TimeSpan.Zero)]);
+        return (deferral, attempts, delays);
     }
 
-    private static (JobsRetryPipeline Pipeline, DelayRecordingTimeProvider TimeProvider) _CreatePipeline(
+    private static (JobsRetryPipeline Pipeline, TimerSignalingFakeTimeProvider TimeProvider) _CreatePipeline(
         FailurePolicyDefinition policy
     )
     {
@@ -324,7 +327,7 @@ public sealed class JobsRetryPipelineTests : TestBase
                 [_FunctionName] = policy,
             }.ToFrozenDictionary(StringComparer.Ordinal),
         };
-        var timeProvider = new DelayRecordingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         return (new JobsRetryPipeline(registry, timeProvider, NullLogger.Instance), timeProvider);
     }
 
@@ -369,9 +372,11 @@ public sealed class JobsRetryPipelineTests : TestBase
         var job = _CreateJob(retries, retryDelays, retryCount);
         var attempts = new List<int>();
         var retryCounts = new List<int>();
+        var delays = new List<TimeSpan>();
 
-        var action = async () =>
-            await pipeline.ExecuteAsync(
+        var action = () =>
+        {
+            var run = pipeline.ExecuteAsync(
                 job,
                 canDefer: false,
                 (attemptRetryCount, _) =>
@@ -388,25 +393,26 @@ public sealed class JobsRetryPipelineTests : TestBase
                 },
                 executionToken ?? AbortToken
             );
+            return _FireWaitsAsync(run, timeProvider, delays);
+        };
 
         await action.Should().ThrowAsync<TException>();
 
-        return new PipelineRun(attempts, retryCounts, [.. timeProvider.Delays.Where(d => d > TimeSpan.Zero)]);
+        return new PipelineRun(attempts, retryCounts, delays);
     }
 
     private sealed record PipelineRun(List<int> Attempts, List<int> RetryCounts, List<TimeSpan> Delays);
 
-    // Records every delay the pipeline asks for and fires it at once, so the tests read the exact computed schedule
-    // without waiting for it.
-    private sealed class DelayRecordingTimeProvider : TimeProvider
+    /// <summary>Awaits <paramref name="run"/>, moving the clock past each wait the pipeline arms and recording it.</summary>
+    private static async Task _FireWaitsAsync(Task run, TimerSignalingFakeTimeProvider clock, List<TimeSpan> delays)
     {
-        public ConcurrentQueue<TimeSpan> Delays { get; } = new();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        for (var armed = 1; await Task.WhenAny(run, clock.WhenTimersCreated(armed)).Bounded() != run; armed++)
         {
-            Delays.Enqueue(dueTime);
-
-            return System.CreateTimer(callback, state, TimeSpan.Zero, period);
+            var delay = await clock.WaitForTimerAsync(AbortToken);
+            delays.Add(delay);
+            clock.Advance(delay);
         }
+
+        await run;
     }
 }

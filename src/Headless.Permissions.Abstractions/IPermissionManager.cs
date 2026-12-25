@@ -60,7 +60,7 @@ public interface IPermissionManager
     /// (<see langword="false"/>) a permission for a provider target, identified by <paramref name="providerName"/>
     /// (e.g. <c>"User"</c>/<c>"Role"</c>) and <paramref name="providerKey"/> (the user id, role name, etc.).
     /// </summary>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// Thrown when the permission is not defined, is disabled, restricts its providers and does not allow
     /// <paramref name="providerName"/>, or when no grant provider with that name is registered.
     /// </exception>
@@ -77,7 +77,7 @@ public interface IPermissionManager
     /// grant/prohibit state to every name. The change is rejected as a whole (no partial application) if any name
     /// fails validation.
     /// </summary>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// Thrown when any permission is not defined, is disabled, restricts its providers and does not allow
     /// <paramref name="providerName"/>, or when no grant provider with that name is registered.
     /// </exception>
@@ -109,7 +109,7 @@ public interface IPermissionManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="permissionNames"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="permissionNames"/> is empty.</exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A permission is not defined, is disabled, or does not allow <paramref name="providerName"/>, or no grant
     /// provider with that name is registered.
     /// </exception>
@@ -140,13 +140,13 @@ public interface IPermissionManager
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="grants"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="grants"/> is empty, or <paramref name="version"/> is empty or white space.</exception>
-    /// <exception cref="Headless.VersionMismatchException">
-    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.ConflictException"/>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="version"/> was read (subclass of <see cref="Headless.Primitives.ConflictException"/>
     /// with error code <c>g:permission_version_mismatch</c>, also raised when the names differ from the ones read). The
     /// Headless API exception handler maps this to 412 (<c>g:precondition_failed</c>) when the endpoint accepted an
     /// <c>If-Match</c> tag, and to 409 otherwise.
     /// </exception>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// A permission is not defined, is disabled, or does not allow <paramref name="providerName"/>, or no grant provider
     /// with that name is registered.
     /// </exception>
@@ -168,7 +168,7 @@ public interface IPermissionManager
     /// unsetting a name with no grant does nothing. <see cref="SetAsync(string, string, string, bool, CancellationToken)"/>
     /// still refuses an undefined name.
     /// </remarks>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// No grant provider with <paramref name="providerName"/> is registered, or the permission is defined but disabled or
     /// does not allow <paramref name="providerName"/>.
     /// </exception>
@@ -191,7 +191,7 @@ public interface IPermissionManager
     /// Names that are no longer defined are accepted, so an application can remove the grants of permissions it retired;
     /// a name with no grant is skipped.
     /// </remarks>
-    /// <exception cref="Headless.ConflictException">
+    /// <exception cref="Headless.Primitives.ConflictException">
     /// No grant provider with <paramref name="providerName"/> is registered, or a defined permission is disabled or does
     /// not allow <paramref name="providerName"/>.
     /// </exception>

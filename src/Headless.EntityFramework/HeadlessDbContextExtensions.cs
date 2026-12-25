@@ -158,7 +158,7 @@ public static class HeadlessDbContextExtensions
         {
             if (describe(violation) is { } conflict)
             {
-                throw new ConflictException(conflict, exception);
+                throw Error.Conflict(conflict).ToException(exception);
             }
 
             throw;

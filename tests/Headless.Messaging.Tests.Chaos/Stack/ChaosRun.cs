@@ -209,6 +209,7 @@ public sealed class ChaosRun : IAsyncDisposable
     )
     {
         const int ticksPerSecond = 10;
+        // wall-clock: the run publishes to live brokers in real time
         var started = Stopwatch.GetTimestamp();
         var pending = new List<Task>();
         var index = 0;

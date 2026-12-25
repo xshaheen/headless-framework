@@ -41,7 +41,7 @@ internal sealed class EfAuditLog<TContext>(
                     currentUser,
                     currentTenant,
                     correlationIdProvider,
-                    timeProvider,
+                    request.CreatedAt ?? timeProvider.GetUtcNow(),
                     options.Value,
                     clientInfo
                 )

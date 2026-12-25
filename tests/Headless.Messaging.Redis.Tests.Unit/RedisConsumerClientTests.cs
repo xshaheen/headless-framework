@@ -425,7 +425,7 @@ public sealed class RedisConsumerClientTests : TestBase
         var handled = false;
         _StubGroupReads(latest: _ => _DelayedMessages(readEntered, completeRead.Task, _QueueBatch()));
         var logger = new CapturingLogger<RedisConsumerClient>();
-        var timeProvider = new DrainWatchingTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         await using var client = await _SubscribeClientAsync(
             onMessage: (_, _) =>
             {
@@ -442,7 +442,8 @@ public sealed class RedisConsumerClientTests : TestBase
 
         // A shutdown that waits for the read loop arms the drain's timeout timer and then stays pending; one that does
         // not finishes without ever arming it. Exactly one of the two happens, so no wait is needed to tell them apart.
-        var completedBeforeRead = await Task.WhenAny(shutdown, timeProvider.DrainWaiting) == shutdown;
+        var drainWaiting = timeProvider.WaitForTimerAsync(dueTime => dueTime != Timeout.InfiniteTimeSpan, AbortToken);
+        var completedBeforeRead = await Task.WhenAny(shutdown, drainWaiting) == shutdown;
         completeRead.SetResult();
         await shutdown.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         await listening.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
@@ -1126,26 +1127,6 @@ public sealed class RedisConsumerClientTests : TestBase
             Exception? exception,
             Func<TState, Exception?, string> formatter
         ) => Entries.Add(new LogEntry(eventId.Id, formatter(state, exception), exception));
-    }
-
-    // Reports the timer a drain arms for its timeout, which only happens while it waits on a handler or read loop.
-    private sealed class DrainWatchingTimeProvider : FakeTimeProvider
-    {
-        private readonly TaskCompletionSource _drainWaiting = _Signal();
-
-        public Task DrainWaiting => _drainWaiting.Task;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-
-            if (dueTime != Timeout.InfiniteTimeSpan)
-            {
-                _drainWaiting.TrySetResult();
-            }
-
-            return timer;
-        }
     }
 
     private sealed record LogEntry(int EventId, string Message, Exception? Exception);

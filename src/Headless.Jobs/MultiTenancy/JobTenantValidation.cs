@@ -32,7 +32,7 @@ internal static class JobTenantValidation
 
         if (crossTenant && rejectCrossTenant)
         {
-            throw new JobValidatorException(CrossTenantEnqueueMessage);
+            throw new JobValidationException(CrossTenantEnqueueMessage);
         }
 
         return crossTenant;
@@ -43,12 +43,12 @@ internal static class JobTenantValidation
     {
         if (string.IsNullOrWhiteSpace(tenantId))
         {
-            throw new JobValidatorException("A tenant identifier must not be blank.");
+            throw new JobValidationException("A tenant identifier must not be blank.");
         }
 
         if (tenantId.Length > JobsTenancyOptions.TenantIdMaxLength)
         {
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
             );
         }
@@ -59,12 +59,12 @@ internal static class JobTenantValidation
     {
         if (explicitTenantId is not null)
         {
-            throw new JobValidatorException("A system job cannot also specify an explicit tenant identifier.");
+            throw new JobValidationException("A system job cannot also specify an explicit tenant identifier.");
         }
 
         if (ambientPresent)
         {
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 "A system job cannot be scheduled while an ambient tenant is present; tenant code cannot escalate to system scope."
             );
         }

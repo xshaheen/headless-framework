@@ -8,6 +8,7 @@ using Headless.Api.Resources;
 using Headless.Http;
 using Headless.Logging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -67,23 +68,16 @@ internal sealed partial class HeadlessApiExceptionHandler(
         int statusCode;
         int? retryAfterSeconds = null;
         var noStore = false;
-        // A request the server could not read is the client's fault whatever it accepts, so its status survives a
-        // client that takes no JSON instead of becoming the host's 500.
-        var unreadableRequest = false;
 
         try
         {
             switch (exception)
             {
-                // Cancellation handled first. Only treat OCE as client-cancelled when RequestAborted
-                // signaled (matches the contract a per-pipeline RequestCanceled middleware would have
-                // applied). Server-side cancellations and library-thrown OCE fall through to default.
-                case not null when _IsCancellationException(exception):
-                    if (!httpContext.RequestAborted.IsCancellationRequested)
-                    {
-                        return false;
-                    }
-
+                // Cancellation handled first, and only when RequestAborted signaled: the client is gone, so nothing is
+                // written. A cancellation the server caused keeps going: a dependency's timeout that a
+                // ServiceUnavailableException wraps answers 503, and a bare one reaches the default.
+                case not null
+                    when httpContext.RequestAborted.IsCancellationRequested && _IsCancellationException(exception):
                     if (httpContext.Response.HasStarted)
                     {
                         _LogResponseAlreadyStarted(logger, exception.GetType().Name);
@@ -97,71 +91,26 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     _LogRequestCanceled(logger);
                     return true;
 
-                case MissingTenantContextException missingTenant:
-                    _LogMissingTenantContext(
-                        logger,
-                        missingTenant,
-                        missingTenant.GetType().Name,
-                        _LoggablePath(httpContext)
-                    );
-                    if (httpContext.Features.Get<HeadlessTenancyResolutionApplied>() is null)
-                    {
-                        _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
-                    }
-
-                    var tenantRequired = TenancyErrors.TenantRequired();
-                    problemDetails = problemDetailsCreator.Forbidden(
-                        detail: tenantRequired.Description,
-                        error: tenantRequired
-                    );
-                    statusCode = StatusCodes.Status403Forbidden;
-                    break;
-
-                // The failures an endpoint can also return as an ApiResultError build their body through the same
-                // per-kind builder the result conversion uses, so a thrown failure and a returned one look alike.
-                case UnauthorizedException unauthorized:
-                    problemDetails = ApiResultErrorProblemDetails.Unauthorized(
-                        problemDetailsCreator,
-                        unauthorized.Error
-                    );
-                    statusCode = StatusCodes.Status401Unauthorized;
-                    break;
-
-                case ForbiddenException forbidden:
-                    problemDetails = ApiResultErrorProblemDetails.Forbidden(problemDetailsCreator, forbidden.Error);
-                    statusCode = StatusCodes.Status403Forbidden;
-                    break;
-
                 // A stale versioned write on an endpoint whose If-Match check accepted the request's tag failed that
                 // precondition (412, matching DbUpdateConcurrencyException). Without an accepted If-Match tag (for
-                // example when the version arrived in the body) it stays a 409 carrying the module's descriptors.
-                case VersionMismatchException versionMismatch:
-                    if (_SentIfMatchTag(httpContext))
-                    {
-                        problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
-                        statusCode = StatusCodes.Status412PreconditionFailed;
-                        break;
-                    }
+                // example when the version arrived in the body) it is the 409 its error describes.
+                case VersionMismatchException when _SentIfMatchTag(httpContext):
+                    problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
+                    statusCode = StatusCodes.Status412PreconditionFailed;
+                    break;
 
-                    problemDetails = ApiResultErrorProblemDetails.Conflict(
+                // Every failure that carries an Error, whatever its type: the error alone decides the response, so a
+                // thrown failure and a returned one look alike.
+                case IHasError failure:
+                    _LogError(httpContext, exception, failure.Error);
+                    problemDetails = ErrorProblemDetails.Create(
+                        failure.Error,
                         problemDetailsCreator,
-                        versionMismatch.Errors
+                        problemMappings.Value,
+                        out retryAfterSeconds,
+                        out noStore
                     );
-                    statusCode = StatusCodes.Status409Conflict;
-                    break;
-
-                case ConflictException conflict:
-                    problemDetails = ApiResultErrorProblemDetails.Conflict(problemDetailsCreator, conflict.Errors);
-                    statusCode = StatusCodes.Status409Conflict;
-                    break;
-
-                case TooManyRequestsException tooManyRequests:
-                    retryAfterSeconds = RetryAfterSeconds.From(tooManyRequests.RetryAfter);
-                    problemDetails = problemDetailsCreator.TooManyRequests(
-                        retryAfterSeconds.Value,
-                        error: tooManyRequests.Error
-                    );
-                    statusCode = StatusCodes.Status429TooManyRequests;
+                    statusCode = problemDetails.Status!.Value;
                     break;
 
                 // A required version read (IIfMatchContext.GetRequiredEntityTag) on a request that sent no If-Match
@@ -178,41 +127,9 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status400BadRequest;
                     break;
 
-                // A precondition the request carried evaluated to false, such as If-None-Match: * on a create-only
-                // write whose resource already exists. Only the handler knows the resource exists, so it throws.
-                case PreconditionFailedException:
-                    problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
-                    statusCode = StatusCodes.Status412PreconditionFailed;
-                    break;
-
                 case ValidationException validation:
-                    problemDetails = ApiResultErrorProblemDetails.Validation(
-                        problemDetailsCreator,
-                        validation.Errors.ToErrorDescriptors()
-                    );
+                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToErrorDescriptors());
                     statusCode = StatusCodes.Status422UnprocessableEntity;
-                    break;
-
-                case EntityNotFoundException:
-                    problemDetails = ApiResultErrorProblemDetails.NotFound(problemDetailsCreator);
-                    statusCode = StatusCodes.Status404NotFound;
-                    break;
-
-                // An operation named a tenant other than the caller's. 403, like a missing tenant: the caller may not
-                // act here as it is; neither tenant id reaches the response.
-                case TenantMismatchException:
-                    var tenantMismatch = TenancyErrors.TenantMismatch();
-                    problemDetails = problemDetailsCreator.Forbidden(
-                        detail: tenantMismatch.Description,
-                        error: tenantMismatch
-                    );
-                    statusCode = StatusCodes.Status403Forbidden;
-                    break;
-
-                case CrossTenantWriteException:
-                    _LogCrossTenantWriteException(logger, exception);
-                    problemDetails = problemDetailsCreator.Conflict([TenancyErrors.CrossTenantWrite()]);
-                    statusCode = StatusCodes.Status409Conflict;
                     break;
 
                 // EF Core's DbUpdateConcurrencyException matched by full type name (walking the
@@ -252,29 +169,10 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
-                // A lock wait that ran out is contention on the server, not a slow client (408): another operation
-                // still holds the resource, and the same request can succeed once it finishes. No Retry-After: the
-                // exception knows nothing about when the holder will finish, and an invented value would have clients
-                // synchronize their retries on it.
-                case not null when _IsLockAcquisitionTimeout(exception):
-                    _LogLockAcquisitionTimeout(logger, exception);
-                    problemDetails = problemDetailsCreator.ServiceUnavailable(error: GeneralErrors.ResourceBusy());
-                    statusCode = StatusCodes.Status503ServiceUnavailable;
-                    break;
-
-                // A dependency the request needs could not answer. no-store keeps a cache in front of the app from
-                // serving the outage to the next client after the dependency has recovered.
-                case ServiceUnavailableException unavailable:
-                    _LogServiceUnavailable(logger, exception);
-                    problemDetails = problemDetailsCreator.ServiceUnavailable(error: unavailable.Error);
-                    statusCode = StatusCodes.Status503ServiceUnavailable;
-                    noStore = true;
-                    break;
-
                 // A TimeoutException is the server's own wait running out (a cache factory, Redis, a database command),
                 // never a client that was slow to send its request, so it is a server fault: 408 would tell clients,
                 // and browsers on a reused connection without asking anyone, to resend a request whose writes may
-                // already have committed. Like the lock wait above, no Retry-After: nothing says when the dependency
+                // already have committed. No Retry-After: nothing says when the dependency
                 // recovers. The 408 that ASP.NET Core's request-timeout middleware writes is not an exception.
                 case TimeoutException:
                     _LogRequestTimeoutException(logger, exception);
@@ -301,7 +199,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     // the body keeps exception text out. ASP.NET Core records nothing for an exception an
                     // IExceptionHandler handled, so without this the reason is lost.
                     _LogBadHttpRequest(logger, badRequest, statusCode);
-                    unreadableRequest = true;
                     problemDetails =
                         statusCode == StatusCodes.Status400BadRequest
                             ? problemDetailsCreator.BadRequest()
@@ -314,7 +211,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 case not null when FormLimitExceeded.Is(exception):
                     _LogBadHttpRequest(logger, exception, StatusCodes.Status413PayloadTooLarge);
                     statusCode = StatusCodes.Status413PayloadTooLarge;
-                    unreadableRequest = true;
                     problemDetails = _CreateNormalized(statusCode);
                     break;
 
@@ -323,7 +219,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 case InvalidDataException malformedForm when MalformedForm.Is(malformedForm, httpContext.Request):
                     _LogBadHttpRequest(logger, malformedForm, StatusCodes.Status400BadRequest);
                     statusCode = StatusCodes.Status400BadRequest;
-                    unreadableRequest = true;
                     problemDetails = problemDetailsCreator.BadRequest();
                     break;
 
@@ -331,7 +226,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // framework-known case above runs first, and registering one of those types throws, so a mapping
                 // never changes a framework status.
                 case not null when problemMappings.Value.TryGetMapping(exception, out var mapping):
-                    problemDetails = ApiResultErrorProblemDetails.Mapped(
+                    problemDetails = ErrorProblemDetails.Mapped(
                         problemDetailsCreator,
                         mapping.StatusCode,
                         mapping.Describe?.Invoke(exception)
@@ -364,22 +259,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
             return false;
         }
 
-        // Accept-header gate (mirrors the deleted MvcApiExceptionFilter / MinimalApiExceptionFilter
-        // gate): only emit a ProblemDetails JSON response when the client actually accepts JSON.
-        // For non-JSON clients (e.g., a browser request that asks for HTML only), let the platform's
-        // default page render. Empty/missing Accept counts as "accept everything".
-        if (!_AcceptsJsonProblemDetails(httpContext.Request))
-        {
-            // The application's error page, if any, renders with the request's status instead of a 500.
-            // UnreadableRequestDiagnostics keeps the middleware from logging it at Error.
-            if (unreadableRequest && !httpContext.Response.HasStarted)
-            {
-                httpContext.Response.StatusCode = statusCode;
-            }
-
-            return false;
-        }
-
         // Guard before mutating the response: setting StatusCode after the response has started
         // throws on Kestrel. Mirrors the OCE branch's HasStarted check for partial-write safety.
         if (httpContext.Response.HasStarted)
@@ -389,7 +268,17 @@ internal sealed partial class HeadlessApiExceptionHandler(
         }
 
         httpContext.Response.StatusCode = statusCode;
-        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
+        ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
+
+        // A client that does not accept JSON (a browser that asks for HTML only) gets the status without this body, so
+        // the application's error page, if any, renders with it. AnsweredFailureDiagnostics keeps the middleware from
+        // logging the failure at Error. An empty or missing Accept header counts as "accept everything".
+        if (!_AcceptsJsonProblemDetails(httpContext.Request))
+        {
+            httpContext.Features.Set(new AnsweredFailure(exception));
+
+            return false;
+        }
 
         bool written;
         try
@@ -459,9 +348,27 @@ internal sealed partial class HeadlessApiExceptionHandler(
         return problemDetails;
     }
 
-    private static bool _IsLockAcquisitionTimeout(Exception ex)
+    private void _LogError(HttpContext httpContext, Exception exception, Error error)
     {
-        return FrameworkMappedExceptions.IsLockAcquisitionTimeout(ex);
+        switch (exception)
+        {
+            case MissingTenantContextException:
+                _LogMissingTenantContext(logger, exception, exception.GetType().Name, _LoggablePath(httpContext));
+
+                if (httpContext.Features.Get<HeadlessTenancyResolutionApplied>() is null)
+                {
+                    _LogTenantResolutionMiddlewareMissing(logger, _LoggablePath(httpContext));
+                }
+
+                break;
+            case CrossTenantWriteException:
+                _LogCrossTenantWriteException(logger, exception);
+                break;
+            // The body says only that the service is busy or down, so the reason has to reach the log.
+            case not null when error is ServiceUnavailableError:
+                _LogServiceUnavailable(logger, exception);
+                break;
+        }
     }
 
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
@@ -581,15 +488,6 @@ internal sealed partial class HeadlessApiExceptionHandler(
     private static partial void _LogDbConcurrencyException(ILogger logger, Exception exception);
 
     [LoggerMessage(
-        EventId = 5014,
-        EventName = "LockAcquisitionTimeout",
-        Level = LogLevel.Warning,
-        Message = "A distributed lock was still held by another operation when the wait ran out",
-        SkipEnabledCheck = true
-    )]
-    private static partial void _LogLockAcquisitionTimeout(ILogger logger, Exception exception);
-
-    [LoggerMessage(
         EventId = 5015,
         EventName = "BadHttpRequest",
         Level = LogLevel.Debug,
@@ -647,7 +545,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         EventId = 5016,
         EventName = "ServiceUnavailableException",
         Level = LogLevel.Warning,
-        Message = "A dependency the request needs is unavailable"
+        Message = "The request was answered with 503 because something it needs is busy or unavailable"
     )]
     private static partial void _LogServiceUnavailable(ILogger logger, Exception exception);
 

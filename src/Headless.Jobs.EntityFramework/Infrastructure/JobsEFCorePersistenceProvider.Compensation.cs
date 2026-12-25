@@ -2657,13 +2657,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
-        var timeJobEntity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
-        var timeJobStore = StoreObjectIdentifier.Table(timeJobEntity.GetTableName()!, timeJobEntity.GetSchema());
-        var businessKeyCol = dbContext
-            .GetService<ISqlGenerationHelper>()
-            .DelimitIdentifier(
-                timeJobEntity.FindProperty(nameof(TimeJobEntity.BusinessKey))!.GetColumnName(timeJobStore)!
-            );
+        var businessKeyCol = JobsEntityTable.For<TTimeJob>(dbContext).Column(nameof(TimeJobEntity.BusinessKey));
         var fnOp = completionOnly ? "=" : "<>";
         string sql;
         if (isPostgres)

@@ -8,6 +8,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Capabilities;
@@ -4358,7 +4359,10 @@ public abstract partial class DataStorageTestsBase : TestBase
             ExceptionInfo = message.ExceptionInfo,
         };
 
-    /// <summary>Lets <paramref name="elapsed"/> pass on the storage's clock: advances a fake clock, or waits out a real one.</summary>
+    /// <summary>
+    /// Lets <paramref name="elapsed"/> pass on the storage's clock: advances a fake clock, or waits until the store,
+    /// which decides leases and due times on its own clock, reports that the time has passed.
+    /// </summary>
     private async Task _ElapseAsync(TimeSpan elapsed)
     {
         if (TimeProvider is FakeTimeProvider fakeClock)
@@ -4367,7 +4371,13 @@ public abstract partial class DataStorageTestsBase : TestBase
             return;
         }
 
-        await Task.Delay(elapsed, AbortToken);
+        var end = await _StorageNowAsync() + elapsed;
+        await Eventually.UntilAsync(
+            async _ => await _StorageNowAsync() >= end,
+            timeout: elapsed + HeadlessTestTaskExtensions.DefaultTimeout,
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: AbortToken
+        );
     }
 
     private DateTimeOffset _Now() => TimeProvider.GetUtcNow();

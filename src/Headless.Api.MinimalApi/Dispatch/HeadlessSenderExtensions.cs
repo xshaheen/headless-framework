@@ -7,7 +7,7 @@ using Mediator;
 namespace Headless.Api;
 
 /// <summary>
-/// Dispatches a mediator request and converts its <see cref="ApiResult"/> to an OpenAPI-aware Minimal API result in
+/// Dispatches a mediator request and converts its <see cref="Result{T}"/> to an OpenAPI-aware Minimal API result in
 /// one call, so a route handler stays a one-liner with no mapping logic at the edge.
 /// </summary>
 /// <remarks>
@@ -19,35 +19,8 @@ namespace Headless.Api;
 public static class HeadlessSenderExtensions
 {
     /// <summary>
-    /// Sends <paramref name="request"/> and returns 204 No Content on success, or the error's problem-details
-    /// response.
-    /// </summary>
-    /// <param name="sender">The mediator sender.</param>
-    /// <param name="request">The request to send, or <see langword="null"/> when binding produced none.</param>
-    /// <param name="cancellationToken">The request-aborted token.</param>
-    /// <returns>The HTTP result for the handler's outcome.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult> DispatchAsync(
-        this ISender sender,
-        IRequest<ApiResult>? request,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(sender);
-
-        if (request is null)
-        {
-            return new ApiResultHttpResult(MalformedRequestError.Instance);
-        }
-
-        var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
-
-        return new ApiResultHttpResult(result);
-    }
-
-    /// <summary>
-    /// Sends <paramref name="request"/> and returns 200 OK with the handler's value on success, or the error's
-    /// problem-details response.
+    /// Sends <paramref name="request"/> and returns 200 OK with the handler's value on success, 204 No Content for
+    /// <see cref="Success"/>, or the error's problem-details response.
     /// </summary>
     /// <typeparam name="T">The success value type.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -55,22 +28,23 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
-        IRequest<ApiResult<T>>? request,
+        IRequest<Result<T>>? request,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
 
         if (request is null)
         {
-            return new ApiResultHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultHttpResult<T>(result);
+        return result.ToHttpResult();
     }
 
     /// <summary>
@@ -84,29 +58,30 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
+    public static async Task<ApiCreatedHttpResult<T>> DispatchCreatedAsync<T>(
         this ISender sender,
-        IRequest<ApiResult<T>>? request,
+        IRequest<Result<T>>? request,
         Func<T, string> location,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
         if (request is null)
         {
-            return new ApiResultCreatedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiCreatedHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultCreatedHttpResult<T>(result, location);
+        return result.ToCreatedHttpResult(location);
     }
 
     /// <summary>
-    /// Sends <paramref name="request"/> and returns 202 Accepted with the handler's value on success, or the error's
-    /// problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
+    /// Sends <paramref name="request"/> and returns 202 Accepted on success, with the handler's value unless it is
+    /// <see cref="Success"/>, or the error's problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -114,11 +89,12 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
-        IRequest<ApiResult<T>>? request,
+        IRequest<Result<T>>? request,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
 
@@ -126,8 +102,8 @@ public static class HeadlessSenderExtensions
     }
 
     /// <summary>
-    /// Sends <paramref name="request"/> and returns 202 Accepted with the handler's value and a <c>Location</c> field
-    /// on success, or the error's problem-details response.
+    /// Sends <paramref name="request"/> and returns 202 Accepted with a <c>Location</c> field on success, with the
+    /// handler's value unless it is <see cref="Success"/>, or the error's problem-details response.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -136,37 +112,18 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
-        IRequest<ApiResult<T>>? request,
+        IRequest<Result<T>>? request,
         Func<T, string> location,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
         return _DispatchAcceptedAsync(sender, request, location, cancellationToken);
-    }
-
-    /// <summary>
-    /// Sends <paramref name="request"/> and returns 202 Accepted without a body on success, or the error's
-    /// problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
-    /// </summary>
-    /// <param name="sender">The mediator sender.</param>
-    /// <param name="request">The request to send, or <see langword="null"/> when binding produced none.</param>
-    /// <param name="cancellationToken">The request-aborted token.</param>
-    /// <returns>The HTTP result for the handler's outcome.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
-        this ISender sender,
-        IRequest<ApiResult>? request,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(sender);
-
-        return _DispatchAcceptedAsync(sender, request, location: null, cancellationToken);
     }
 
     /// <summary>
@@ -179,9 +136,9 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiAcceptedHttpResult<Success>> DispatchAcceptedAsync(
         this ISender sender,
-        IRequest<ApiResult>? request,
+        IRequest<Result<Success>>? request,
         string location,
         CancellationToken cancellationToken = default
     )
@@ -189,39 +146,12 @@ public static class HeadlessSenderExtensions
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
-        return _DispatchAcceptedAsync(sender, request, location, cancellationToken);
+        return _DispatchAcceptedAsync(sender, request, _ => location, cancellationToken);
     }
 
     /// <summary>
-    /// Sends <paramref name="command"/> and returns 204 No Content on success, or the error's problem-details
-    /// response.
-    /// </summary>
-    /// <param name="sender">The mediator sender.</param>
-    /// <param name="command">The command to send, or <see langword="null"/> when binding produced none.</param>
-    /// <param name="cancellationToken">The request-aborted token.</param>
-    /// <returns>The HTTP result for the handler's outcome.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult> DispatchAsync(
-        this ISender sender,
-        ICommand<ApiResult>? command,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(sender);
-
-        if (command is null)
-        {
-            return new ApiResultHttpResult(MalformedRequestError.Instance);
-        }
-
-        var result = await sender.Send(command, cancellationToken).ConfigureAwait(false);
-
-        return new ApiResultHttpResult(result);
-    }
-
-    /// <summary>
-    /// Sends <paramref name="command"/> and returns 200 OK with the handler's value on success, or the error's
-    /// problem-details response.
+    /// Sends <paramref name="command"/> and returns 200 OK with the handler's value on success, 204 No Content for
+    /// <see cref="Success"/>, or the error's problem-details response.
     /// </summary>
     /// <typeparam name="T">The success value type.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -229,22 +159,23 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
-        ICommand<ApiResult<T>>? command,
+        ICommand<Result<T>>? command,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
 
         if (command is null)
         {
-            return new ApiResultHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(command, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultHttpResult<T>(result);
+        return result.ToHttpResult();
     }
 
     /// <summary>
@@ -258,29 +189,30 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
+    public static async Task<ApiCreatedHttpResult<T>> DispatchCreatedAsync<T>(
         this ISender sender,
-        ICommand<ApiResult<T>>? command,
+        ICommand<Result<T>>? command,
         Func<T, string> location,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
         if (command is null)
         {
-            return new ApiResultCreatedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiCreatedHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(command, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultCreatedHttpResult<T>(result, location);
+        return result.ToCreatedHttpResult(location);
     }
 
     /// <summary>
-    /// Sends <paramref name="command"/> and returns 202 Accepted with the handler's value on success, or the error's
-    /// problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
+    /// Sends <paramref name="command"/> and returns 202 Accepted on success, with the handler's value unless it is
+    /// <see cref="Success"/>, or the error's problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -288,11 +220,12 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
-        ICommand<ApiResult<T>>? command,
+        ICommand<Result<T>>? command,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
 
@@ -300,8 +233,8 @@ public static class HeadlessSenderExtensions
     }
 
     /// <summary>
-    /// Sends <paramref name="command"/> and returns 202 Accepted with the handler's value and a <c>Location</c> field
-    /// on success, or the error's problem-details response.
+    /// Sends <paramref name="command"/> and returns 202 Accepted with a <c>Location</c> field on success, with the
+    /// handler's value unless it is <see cref="Success"/>, or the error's problem-details response.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -310,37 +243,18 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
-        ICommand<ApiResult<T>>? command,
+        ICommand<Result<T>>? command,
         Func<T, string> location,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
         return _DispatchAcceptedAsync(sender, command, location, cancellationToken);
-    }
-
-    /// <summary>
-    /// Sends <paramref name="command"/> and returns 202 Accepted without a body on success, or the error's
-    /// problem-details response. Use it when the handler only starts the work, such as enqueuing a job.
-    /// </summary>
-    /// <param name="sender">The mediator sender.</param>
-    /// <param name="command">The command to send, or <see langword="null"/> when binding produced none.</param>
-    /// <param name="cancellationToken">The request-aborted token.</param>
-    /// <returns>The HTTP result for the handler's outcome.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
-        this ISender sender,
-        ICommand<ApiResult>? command,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(sender);
-
-        return _DispatchAcceptedAsync(sender, command, location: null, cancellationToken);
     }
 
     /// <summary>
@@ -353,9 +267,9 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiAcceptedHttpResult<Success>> DispatchAcceptedAsync(
         this ISender sender,
-        ICommand<ApiResult>? command,
+        ICommand<Result<Success>>? command,
         string location,
         CancellationToken cancellationToken = default
     )
@@ -363,38 +277,12 @@ public static class HeadlessSenderExtensions
         Argument.IsNotNull(sender);
         Argument.IsNotNull(location);
 
-        return _DispatchAcceptedAsync(sender, command, location, cancellationToken);
+        return _DispatchAcceptedAsync(sender, command, _ => location, cancellationToken);
     }
 
     /// <summary>
-    /// Sends <paramref name="query"/> and returns 204 No Content on success, or the error's problem-details response.
-    /// </summary>
-    /// <param name="sender">The mediator sender.</param>
-    /// <param name="query">The query to send, or <see langword="null"/> when binding produced none.</param>
-    /// <param name="cancellationToken">The request-aborted token.</param>
-    /// <returns>The HTTP result for the handler's outcome.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult> DispatchAsync(
-        this ISender sender,
-        IQuery<ApiResult>? query,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(sender);
-
-        if (query is null)
-        {
-            return new ApiResultHttpResult(MalformedRequestError.Instance);
-        }
-
-        var result = await sender.Send(query, cancellationToken).ConfigureAwait(false);
-
-        return new ApiResultHttpResult(result);
-    }
-
-    /// <summary>
-    /// Sends <paramref name="query"/> and returns 200 OK with the handler's value on success, or the error's
-    /// problem-details response.
+    /// Sends <paramref name="query"/> and returns 200 OK with the handler's value on success, 204 No Content for
+    /// <see cref="Success"/>, or the error's problem-details response.
     /// </summary>
     /// <typeparam name="T">The success value type.</typeparam>
     /// <param name="sender">The mediator sender.</param>
@@ -402,89 +290,58 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
-        IQuery<ApiResult<T>>? query,
+        IQuery<Result<T>>? query,
         CancellationToken cancellationToken = default
     )
+        where T : notnull
     {
         Argument.IsNotNull(sender);
 
         if (query is null)
         {
-            return new ApiResultHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(query, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultHttpResult<T>(result);
+        return result.ToHttpResult();
     }
 
-    private static async Task<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
+    private static async Task<ApiAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
         ISender sender,
-        ICommand<ApiResult<T>>? command,
+        ICommand<Result<T>>? command,
         Func<T, string>? location,
         CancellationToken cancellationToken
     )
+        where T : notnull
     {
         if (command is null)
         {
-            return new ApiResultAcceptedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiAcceptedHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(command, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultAcceptedHttpResult<T>(result, location);
+        return location is null ? result.ToAcceptedHttpResult() : result.ToAcceptedHttpResult(location);
     }
 
-    private static async Task<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
+    private static async Task<ApiAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
         ISender sender,
-        ICommand<ApiResult>? command,
-        string? location,
-        CancellationToken cancellationToken
-    )
-    {
-        if (command is null)
-        {
-            return new ApiResultAcceptedHttpResult(MalformedRequestError.Instance);
-        }
-
-        var result = await sender.Send(command, cancellationToken).ConfigureAwait(false);
-
-        return new ApiResultAcceptedHttpResult(result, location);
-    }
-
-    private static async Task<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
-        ISender sender,
-        IRequest<ApiResult<T>>? request,
+        IRequest<Result<T>>? request,
         Func<T, string>? location,
         CancellationToken cancellationToken
     )
+        where T : notnull
     {
         if (request is null)
         {
-            return new ApiResultAcceptedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiAcceptedHttpResult<T>(MalformedRequestError.Instance);
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-        return new ApiResultAcceptedHttpResult<T>(result, location);
-    }
-
-    private static async Task<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
-        ISender sender,
-        IRequest<ApiResult>? request,
-        string? location,
-        CancellationToken cancellationToken
-    )
-    {
-        if (request is null)
-        {
-            return new ApiResultAcceptedHttpResult(MalformedRequestError.Instance);
-        }
-
-        var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
-
-        return new ApiResultAcceptedHttpResult(result, location);
+        return location is null ? result.ToAcceptedHttpResult() : result.ToAcceptedHttpResult(location);
     }
 }

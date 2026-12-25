@@ -22,6 +22,7 @@ namespace Tests.Simulation;
 /// </para>
 /// </remarks>
 [PublicAPI]
+// create-timer: counts pending waits to decide when the simulator moves its clock
 public sealed class SimulationWaitClock : TimeProvider, IAsyncDisposable
 {
     private readonly SimulatedBroker _broker;

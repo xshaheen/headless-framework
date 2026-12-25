@@ -208,7 +208,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), _FutureTimeJob()], AbortToken)
                 : async () => _ = await sut.Time.AddAsync(_FutureTimeJob(), AbortToken);
 
-            await act.Should().ThrowAsync<JobValidatorException>();
+            await act.Should().ThrowAsync<JobValidationException>();
             await _AssertNoTimeJobWritesAsync(sut, checkWriter: !isBatch);
             if (isBatch)
             {
@@ -996,7 +996,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             ? async () => _ = await sut.Time.AddBatchAsync([_FutureTimeJob(), invalidJob], AbortToken)
             : async () => _ = await sut.Time.AddAsync(invalidJob, AbortToken);
 
-        (await act.Should().ThrowAsync<JobValidatorException>()).WithMessage("*Retries must be >= 0*");
+        (await act.Should().ThrowAsync<JobValidationException>()).WithMessage("*Retries must be >= 0*");
         await _AssertNoTimeJobWritesAsync(sut);
         if (isBatch)
         {
@@ -1110,7 +1110,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 throw new ArgumentOutOfRangeException(nameof(scenario));
         }
 
-        var exception = (await act.Should().ThrowAsync<JobValidatorException>()).Which;
+        var exception = (await act.Should().ThrowAsync<JobValidationException>()).Which;
         foreach (var fragment in expectedFragments)
         {
             exception.Message.Should().Contain(fragment);
@@ -1153,7 +1153,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             result.IsSucceeded.Should().BeFalse();
             result
                 .Exception.Should()
-                .BeOfType<JobValidatorException>()
+                .BeOfType<JobValidationException>()
                 .Which.Message.Should()
                 .Contain(expectedFragment);
             await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobsAsync(default, AbortToken);
@@ -1165,7 +1165,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             result.IsSucceeded.Should().BeFalse();
             result
                 .Exception.Should()
-                .BeOfType<JobValidatorException>()
+                .BeOfType<JobValidationException>()
                 .Which.Message.Should()
                 .Contain(expectedFragment);
             await sut.Persistence.DidNotReceiveWithAnyArgs().GetCronJobByIdAsync(default, AbortToken);

@@ -14,7 +14,7 @@ namespace Headless.Messaging;
 /// </remarks>
 [PublicAPI]
 public sealed class MessageDeserializationException(string message, Exception? innerException = null)
-    : Exception(message, innerException)
+    : MessagingException(message, innerException)
 {
     // One text for an empty body whether it is caught on arrival or when a persisted retry is dispatched, so operators
     // and tests match a single message.

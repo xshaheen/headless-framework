@@ -8,6 +8,7 @@ using Headless.Features;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute.ExceptionExtensions;
@@ -91,7 +92,7 @@ public sealed class FeatureManagerTests : TestBase
         if (stale)
         {
             var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-            exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:feature_version_mismatch");
+            exception.Error.Code.Should().Be("g:feature_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
                     Arg.Any<FeatureChangedMessage>(),
@@ -851,7 +852,12 @@ public sealed class FeatureManagerTests : TestBase
             await _sut.SetAsync(values, "Unregistered", "key1", forceToSet: true, cancellationToken: AbortToken);
 
         // then the error is about the provider, not whichever feature happened to come first
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = (await act.Should().ThrowAsync<ConflictException>())
+            .Which.Error.Should()
+            .BeOfType<ConflictError>()
+            .Which.Errors.Should()
+            .ContainSingle()
+            .Which;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");
@@ -1077,10 +1083,7 @@ public sealed class FeatureManagerTests : TestBase
         var act = () => _sut.SetAsync("Billing.Seats", "500", "Tenant", "tenant-1", cancellationToken: AbortToken);
 
         // then
-        var error = (await act.Should().ThrowExactlyAsync<ConflictException>())
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which;
+        var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotAllowed);
         await tenant.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default, AbortToken);
     }

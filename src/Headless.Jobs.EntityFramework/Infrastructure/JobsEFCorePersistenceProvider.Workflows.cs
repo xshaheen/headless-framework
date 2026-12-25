@@ -7,6 +7,7 @@ using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -307,9 +308,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         await dbContext
-            .Set<JobWorkflowInstanceEntity>()
-            .Where(x => x.Id == workflowId)
-            .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
+            .RunStatementAsync(
+                ct =>
+                    dbContext
+                        .Set<JobWorkflowInstanceEntity>()
+                        .Where(x => x.Id == workflowId)
+                        .ExecuteUpdateAsync(setters => setters.SetChangedAt(), ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 
@@ -1554,25 +1560,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .WhereWorkflowCompletionReady(jobs);
 
         var updated = isSqlite
-            ? await readyQuery
-                .ExecuteUpdateAsync(
-                    setters =>
-                        setters
-                            .SetChangedAt()
-                            .SetProperty(x => x.ExecutionTime, _ => sqliteNowUtc)
-                            .EndLease(RowLeaseState.Revoked)
-                            .SetProperty(x => x.UpdatedAt, _ => sqliteNow),
+            ? await dbContext
+                .RunStatementAsync(
+                    ct =>
+                        readyQuery.ExecuteUpdateAsync(
+                            setters =>
+                                setters
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.ExecutionTime, _ => sqliteNowUtc)
+                                    .EndLease(RowLeaseState.Revoked)
+                                    .SetProperty(x => x.UpdatedAt, _ => sqliteNow),
+                            ct
+                        ),
                     cancellationToken
                 )
                 .ConfigureAwait(false)
-            : await readyQuery
-                .ExecuteUpdateAsync(
-                    setters =>
-                        setters
-                            .SetChangedAt()
-                            .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
-                            .EndLease(RowLeaseState.Revoked)
-                            .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+            : await dbContext
+                .RunStatementAsync(
+                    ct =>
+                        readyQuery.ExecuteUpdateAsync(
+                            setters =>
+                                setters
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                                    .EndLease(RowLeaseState.Revoked)
+                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                            ct
+                        ),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -1582,14 +1596,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        return await jobs.AsNoTracking()
-            .Where(x =>
-                x.WorkflowId != null
-                && x.WorkflowId == workflowId
-                && x.Function == JobContract.WorkflowCompletionFunction
+        return await dbContext
+            .RunStatementAsync(
+                ct =>
+                    jobs.AsNoTracking()
+                        .Where(x =>
+                            x.WorkflowId != null
+                            && x.WorkflowId == workflowId
+                            && x.Function == JobContract.WorkflowCompletionFunction
+                        )
+                        .Select(x => x.ExecutionTime)
+                        .FirstOrDefaultAsync(ct),
+                cancellationToken
             )
-            .Select(x => x.ExecutionTime)
-            .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
     }
 

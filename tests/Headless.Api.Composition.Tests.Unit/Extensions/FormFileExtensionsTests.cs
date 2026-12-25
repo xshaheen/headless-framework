@@ -61,7 +61,7 @@ public sealed class FormFileExtensionsTests : TestBase
             var results = await files.SaveAsync(directory, AbortToken);
 
             // then
-            results.Should().OnlyContain(result => result.IsSuccess);
+            results.Should().HaveCount(files.Length).And.OnlyContain(exception => exception == null);
             tracker.MaxActive.Should().BeLessThanOrEqualTo(Environment.ProcessorCount);
         }
         finally

@@ -168,7 +168,7 @@ public static class GlobalSettingManagerExtensions
         /// does, serialize it with <c>JsonSerializer.Serialize(value, StorageJson.For(settingManager))</c>.
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="values"/> is <see langword="null"/>.</exception>
-        /// <exception cref="Headless.ConflictException">
+        /// <exception cref="Headless.Primitives.ConflictException">
         /// A setting in <paramref name="values"/> is not defined, or no writable global provider is registered.
         /// </exception>
         public Task SetAllGlobalAsync(
