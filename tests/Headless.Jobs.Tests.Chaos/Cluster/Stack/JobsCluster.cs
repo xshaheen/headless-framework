@@ -32,6 +32,9 @@ public sealed class JobsCluster : IAsyncDisposable
     private Task? _sampler;
     private int _enqueueFailures;
     private int _sampleFailures;
+    private int _outageEnqueueFailures;
+    private int _outageSampleFailures;
+    private readonly List<DatabaseOutage> _outages = [];
 
     private JobsCluster(
         ClusterStoreFixture store,
@@ -56,7 +59,7 @@ public sealed class JobsCluster : IAsyncDisposable
 
     public ClusterStoreFixture Store { get; }
 
-    /// <summary>The run's database, reached directly.</summary>
+    /// <summary>The run's database over the harness's own route, which no node fault touches.</summary>
     public string ConnectionString { get; }
 
     public ClusterCoordination Coordination { get; }
@@ -74,6 +77,12 @@ public sealed class JobsCluster : IAsyncDisposable
     public int CountEnqueueFailures() => Volatile.Read(ref _enqueueFailures);
 
     public int CountSampleFailures() => Volatile.Read(ref _sampleFailures);
+
+    /// <summary>How many enqueues failed while a crash had the database down; the caller saw each failure.</summary>
+    public int CountOutageEnqueueFailures() => Volatile.Read(ref _outageEnqueueFailures);
+
+    /// <summary>How many store samples failed while a crash had the database down.</summary>
+    public int CountOutageSampleFailures() => Volatile.Read(ref _outageSampleFailures);
 
     private IHost Control => _control ?? throw new InvalidOperationException("The cluster has not started.");
 
@@ -115,6 +124,8 @@ public sealed class JobsCluster : IAsyncDisposable
     /// <summary>Enqueues one job through the control host and records it; null when the store refused it.</summary>
     public async Task<JobSpec?> EnqueueAsync(WorkItem item, CancellationToken cancellationToken, bool doubleRun = false)
     {
+        var startedAt = Ledger.Now;
+
         try
         {
             var id = await Control
@@ -127,8 +138,9 @@ public sealed class JobsCluster : IAsyncDisposable
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // The control host reaches the store directly, so a refusal is unexpected; it is counted and reported.
-            Interlocked.Increment(ref _enqueueFailures);
+            // No node fault touches the control host's route, so only a crashed server explains a refusal; any other is
+            // unexpected, counted, and reported.
+            Interlocked.Increment(ref _MetOutage(startedAt) ? ref _outageEnqueueFailures : ref _enqueueFailures);
             Output($"enqueue #{item.Index} failed: {exception.GetType().Name}: {exception.Message}");
             return null;
         }
@@ -205,7 +217,9 @@ public sealed class JobsCluster : IAsyncDisposable
             await node.StartAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        Output($"{Ledger.Now.TotalSeconds:F1}s inject {fault} on {node.Runner}");
+        Output(
+            $"{Ledger.Now.TotalSeconds:F1}s inject {fault}{(fault.Kind == ClusterFaultKind.DatabaseCrash ? string.Empty : $" on {node.Runner}")}"
+        );
 
         switch (fault.Kind)
         {
@@ -233,8 +247,69 @@ public sealed class JobsCluster : IAsyncDisposable
                 await node.StopAsync().ConfigureAwait(false);
                 await node.StartAsync(cancellationToken).ConfigureAwait(false);
                 break;
+            case ClusterFaultKind.DatabaseCrash:
+                await _CrashDatabaseAsync(cancellationToken).ConfigureAwait(false);
+                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(fault), fault.Kind, "Unknown fault kind.");
+        }
+    }
+
+    private async Task _CrashDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var outage = new DatabaseOutage(Ledger.Now);
+
+        lock (_sampleLock)
+        {
+            _outages.Add(outage);
+        }
+
+        var downtime = await Store.CrashDatabaseAsync().ConfigureAwait(false);
+
+        // Only the harness's own pool: the nodes must find their dead connections themselves.
+        Store.ClearPool(ConnectionString);
+        outage.AnsweredAt = Ledger.Now;
+
+        // real-wait: a node whose last beat failed may cross its self-fence a beat later, on its own real clock
+        await Task.Delay(ClusterTimings.HeartbeatInterval * 2, cancellationToken).ConfigureAwait(false);
+
+        // A long outage fences every node at once, and a crossed self-fence is terminal, so all are replaced together.
+        var fenced = _nodes.Where(node => node.IsFenced).ToList();
+        await Task.WhenAll(fenced.Select(node => node.ReplaceIfFencedAsync(cancellationToken))).ConfigureAwait(false);
+        outage.NodesReadyAt = Ledger.Now;
+        Output(
+            $"{Ledger.Now.TotalSeconds:F1}s database back after {downtime.TotalSeconds:F1}s; {fenced.Count} node(s) had fenced themselves"
+        );
+    }
+
+    /// <summary>Whether a call that started at <paramref name="startedAt"/> and just failed overlapped an outage.</summary>
+    private bool _MetOutage(TimeSpan startedAt)
+    {
+        lock (_sampleLock)
+        {
+            return _outages.Exists(outage => outage.AnsweredAt is not { } answeredAt || startedAt <= answeredAt);
+        }
+    }
+
+    // The time no node could recover a row in does not count against the orphan bound.
+    private OrphanInterval _ExcludeOutages(OrphanInterval interval)
+    {
+        lock (_sampleLock)
+        {
+            var excluded = TimeSpan.Zero;
+
+            foreach (var outage in _outages)
+            {
+                var from = outage.StartedAt > interval.FirstSeen ? outage.StartedAt : interval.FirstSeen;
+                var ready = outage.NodesReadyAt ?? Ledger.Now;
+                var to = ready < interval.LastSeen ? ready : interval.LastSeen;
+                excluded += to > from ? to - from : TimeSpan.Zero;
+            }
+
+            return interval with
+            {
+                Outage = excluded,
+            };
         }
     }
 
@@ -333,7 +408,12 @@ public sealed class JobsCluster : IAsyncDisposable
     {
         var ledger = Ledger.Snapshot();
         var rows = await Reader.ReadRowsAsync(cancellationToken).ConfigureAwait(false);
-        var verdict = ClusterVerdict.Evaluate(ledger, rows, Tracker.Intervals(), ClusterTimings.OrphanBound);
+        var verdict = ClusterVerdict.Evaluate(
+            ledger,
+            rows,
+            [.. Tracker.Intervals().Select(_ExcludeOutages)],
+            ClusterTimings.OrphanBound
+        );
 
         return new ClusterJudgement(verdict, ledger, rows);
     }
@@ -523,6 +603,8 @@ public sealed class JobsCluster : IAsyncDisposable
         {
             do
             {
+                var startedAt = Ledger.Now;
+
                 try
                 {
                     await _SampleAsync(membership, cancellationToken).ConfigureAwait(false);
@@ -530,7 +612,7 @@ public sealed class JobsCluster : IAsyncDisposable
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     // A missed sample widens the orphan bound by one period; it is counted and reported.
-                    Interlocked.Increment(ref _sampleFailures);
+                    Interlocked.Increment(ref _MetOutage(startedAt) ? ref _outageSampleFailures : ref _sampleFailures);
                 }
             } while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
         }
@@ -567,6 +649,18 @@ public sealed class JobsCluster : IAsyncDisposable
             }
         }
     }
+}
+
+/// <summary>One database crash on the ledger clock.</summary>
+internal sealed class DatabaseOutage(TimeSpan startedAt)
+{
+    public TimeSpan StartedAt { get; } = startedAt;
+
+    /// <summary>When the restarted server answered again; null while it is down.</summary>
+    public TimeSpan? AnsweredAt { get; set; }
+
+    /// <summary>When every node the outage fenced was replaced; null until then.</summary>
+    public TimeSpan? NodesReadyAt { get; set; }
 }
 
 /// <summary>The verdict of a run with the ledger and rows it was judged on.</summary>

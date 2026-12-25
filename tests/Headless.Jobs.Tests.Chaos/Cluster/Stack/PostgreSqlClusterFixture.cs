@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -25,6 +26,10 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
     public override string Store => "PostgreSQL";
 
     protected override IAsyncLifetime Database => _postgreSql;
+
+    protected override IContainer DatabaseContainer => _postgreSql.Container;
+
+    protected override PublishedPortCheck DatabasePortCheck => _postgreSql.PortCheck;
 
     protected override int DatabaseHostPort =>
         _postgreSql.Container.GetMappedPublicPort(PostgreSqlBuilder.PostgreSqlPort);
