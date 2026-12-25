@@ -328,6 +328,167 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
     }
 
     [Fact]
+    public async Task should_keep_set_members_added_after_a_queued_remove()
+    {
+        // given - a remove that never reached L2 still waits for replay
+        var (cache, _, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        var key = Faker.Random.AlphaNumeric(10);
+        l2.FailWrites = true;
+        await cache.RemoveAsync(key, AbortToken);
+        l2.FailWrites = false;
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.Remove);
+
+        // when
+        await cache.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+        await _AdvanceAndProcessAsync(cache);
+
+        // then
+        (await cache.GetAllSetMembersAsync<string>(key, AbortToken)).Value.Should().BeEquivalentTo("a", "b");
+        cache.RecoveryQueue.Count.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("set-add", new string?[0], 5)]
+    [InlineData("set-add", new string?[] { null }, 5)]
+    [InlineData("set-add", new[] { "c" }, 0)]
+    [InlineData("set-remove", new[] { "a" }, 5)]
+    public async Task should_replay_queued_remove_when_a_later_set_operation_stores_no_member(
+        string operation,
+        string?[] members,
+        int minutes
+    )
+    {
+        // given - L2 still holds the set that the queued remove is about
+        var (cache, _, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        var key = Faker.Random.AlphaNumeric(10);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+        l2.FailWrites = true;
+        await cache.RemoveAsync(key, AbortToken);
+        l2.FailWrites = false;
+
+        // when
+        _ = operation switch
+        {
+            "set-add" => await cache.SetAddAsync(key, members, TimeSpan.FromMinutes(minutes), AbortToken),
+            "set-remove" => await cache.SetRemoveAsync(key, members, TimeSpan.FromMinutes(minutes), AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+        await _AdvanceAndProcessAsync(cache);
+
+        // then
+        (await l2.ExistsAsync(key, AbortToken)).Should().BeFalse("nothing was stored after the remove");
+    }
+
+    [Fact]
+    public async Task should_queue_failed_publish_of_a_set_add_and_republish_on_recovery()
+    {
+        // given
+        var failPublish = true;
+        var publisher = CreateToggleableBackplane(() => failPublish);
+        var (cache, _, _, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true }, publisher);
+        var key = Faker.Random.AlphaNumeric(10);
+
+        // when
+        await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.PublishInvalidation);
+        failPublish = false;
+        await _AdvanceAndProcessAsync(cache);
+
+        // then
+        cache.RecoveryQueue.Count.Should().Be(0);
+        await publisher
+            .Received(2)
+            .PublishAsync(Arg.Is<CacheInvalidationMessage>(m => m.Key == key), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_keep_queued_remove_when_an_empty_set_add_cannot_publish_during_its_replay()
+    {
+        // given - L2 and the backplane are down, and the replay of a queued remove waits for L2
+        var key = Faker.Random.AlphaNumeric(10);
+        var replayAnswer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveAsync(key, Arg.Any<CancellationToken>())
+            .Returns(
+                _ => ValueTask.FromException<bool>(new InvalidOperationException("L2 is down")),
+                _ => new ValueTask<bool>(replayAnswer.Task)
+            );
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions { EnableAutoRecovery = true },
+            CreateFaultingBackplane()
+        );
+        await cache.RemoveAsync(key, AbortToken);
+        var pass = cache.RecoveryQueue!.ProcessAsync(AbortToken);
+        pass.IsCompleted.Should().BeFalse("the replay waits for L2");
+
+        // when
+        await cache.SetAddAsync<string>(key, [], TimeSpan.FromMinutes(5), AbortToken);
+        replayAnswer.SetException(new InvalidOperationException("L2 is still down"));
+        await pass;
+
+        // then
+        cache
+            .RecoveryQueue.GetKind(key)
+            .Should()
+            .Be(HybridCacheRecoveryKind.Remove, "the remove has not reached L2 yet");
+    }
+
+    [Fact]
+    public async Task should_tell_the_peers_when_the_caller_cancels_a_set_add_that_dropped_a_waiting_publish()
+    {
+        // given - the peers missed an earlier change of the key, and its message waits for replay
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var key = Faker.Random.AlphaNumeric(10);
+        var failPublish = true;
+        var delivered = new List<string?>();
+        var publisher = Substitute.For<IHybridCacheBackplane>();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call => publish(call.Arg<CacheInvalidationMessage>(), call.Arg<CancellationToken>()));
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveAsync(key, Arg.Any<CancellationToken>()).Returns(true);
+        l2.SetAddAsync(key, Arg.Any<IEnumerable<string>>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => applyThenCancel());
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions { EnableAutoRecovery = true },
+            publisher
+        );
+        await cache.RemoveAsync(key, AbortToken);
+        cache.RecoveryQueue!.GetKind(key).Should().Be(HybridCacheRecoveryKind.PublishInvalidation);
+        failPublish = false;
+
+        // when
+        await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token);
+
+        // then
+        delivered.Should().Equal(key);
+
+        // Like the messaging backplane, which sends nothing for a caller that has already canceled.
+        ValueTask publish(CacheInvalidationMessage message, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (failPublish)
+            {
+                throw new InvalidOperationException("The backplane is down");
+            }
+
+            delivered.Add(message.Key);
+            return ValueTask.CompletedTask;
+        }
+
+        long applyThenCancel()
+        {
+            caller.Cancel();
+            return 1;
+        }
+    }
+
+    [Fact]
     public async Task should_not_displace_queued_value_op_when_publish_fails_for_same_key()
     {
         // given — full outage: L2 writes and publishes both fail

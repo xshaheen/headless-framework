@@ -491,7 +491,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
 
     #endregion
 
-    #region GetSetAsync - Cold Reads
+    #region Set Operations
 
     [Fact]
     public async Task should_serve_set_from_l2_without_seeding_l1_when_l1_misses()
@@ -514,21 +514,110 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
-    public async Task should_not_clobber_l1_set_when_paged_read_falls_through_to_l2()
+    public async Task should_return_every_member_when_this_node_adds_to_a_set_another_node_wrote()
     {
-        // given - L1 and L2 both hold the full set (hybrid write path)
-        var (cache, l1, _, _) = CreateCache();
+        // given
+        var (cache, _, l2, _) = CreateCache();
         var key = Faker.Random.AlphaNumeric(10);
-        await cache.SetAddAsync<string>(key, ["a", "b", "c"], TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
 
-        // when - a page past the end misses L1 and falls through to L2
-        var pastEnd = await cache.GetSetAsync<string>(key, pageIndex: 5, pageSize: 2, cancellationToken: AbortToken);
+        // when
+        await cache.SetAddAsync<string>(key, ["c"], TimeSpan.FromMinutes(5), AbortToken);
 
-        // then - the miss must not disturb the full L1 set
-        pastEnd.HasValue.Should().BeFalse();
-        var full = await l1.GetAllSetMembersAsync<string>(key, AbortToken);
-        full.HasValue.Should().BeTrue();
-        full.Value.Should().BeEquivalentTo("a", "b", "c");
+        // then
+        var all = await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+        var page = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        all.Value.Should().BeEquivalentTo("a", "b", "c");
+        page.Value.Should().BeEquivalentTo("a", "b", "c");
+    }
+
+    [Fact]
+    public async Task should_read_the_set_from_l2_when_l1_still_holds_a_plain_value()
+    {
+        // given - another node replaced a plain value with a set, and its invalidation has not arrived yet
+        var (cache, l1, l2, _) = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var all = await cache.GetAllSetMembersAsync<string>(key, AbortToken);
+        var page = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+
+        // then
+        all.Value.Should().BeEquivalentTo("a", "b");
+        page.Value.Should().BeEquivalentTo("a", "b");
+    }
+
+    [Theory]
+    [InlineData("set-add", "c", 1)]
+    [InlineData("set-remove", "a", 1)]
+    [InlineData("set-remove", "missing", 0)]
+    public async Task should_drop_l1_when_a_set_mutation_succeeds(string operation, string member, long expected)
+    {
+        // given - the same late invalidation, so this node's plain value is stale
+        var (cache, l1, l2, _) = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+        await l2.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var changed = operation switch
+        {
+            "set-add" => await cache.SetAddAsync<string>(key, [member], TimeSpan.FromMinutes(5), AbortToken),
+            "set-remove" => await cache.SetRemoveAsync<string>(key, [member], TimeSpan.FromMinutes(5), AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        // then
+        changed.Should().Be(expected);
+        (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("sets live only in L2");
+    }
+
+    [Theory]
+    [InlineData("set-add")]
+    [InlineData("set-remove")]
+    public async Task should_drop_l1_when_the_caller_cancels_after_l2_applied_a_set_mutation(string operation)
+    {
+        // given - Redis finishes a command it has already received, so the cancellation arrives with its answer
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.SetAddAsync(
+                Arg.Any<string>(),
+                Arg.Any<IEnumerable<string>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => applyThenCancel());
+        l2.SetRemoveAsync(
+                Arg.Any<string>(),
+                Arg.Any<IEnumerable<string>>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ => applyThenCancel());
+        var cache = CreateHybridCache(l1, l2);
+        var key = Faker.Random.AlphaNumeric(10);
+        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var changed = operation switch
+        {
+            "set-add" => await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
+            "set-remove" => await cache.SetRemoveAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+        };
+
+        // then
+        changed.Should().Be(1);
+        (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("L2 already holds the change");
+
+        long applyThenCancel()
+        {
+            caller.Cancel();
+            return 1;
+        }
     }
 
     #endregion
@@ -1055,11 +1144,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(7L);
                 (await l1.GetAsync<long>(key, AbortToken)).HasValue.Should().BeTrue();
                 break;
-            case "set-add":
-            case "set-remove":
-                await cache.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
-                (await l1.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue.Should().BeTrue();
-                break;
             default:
                 await cache.UpsertAsync(key, 7, TimeSpan.FromMinutes(5), AbortToken);
                 (await l1.GetAsync<int>(key, AbortToken)).HasValue.Should().BeTrue();
@@ -1087,7 +1171,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         var l1StillHasValue = operation switch
         {
             "increment" => (await l1.GetAsync<long>(key, AbortToken)).HasValue,
-            "set-add" or "set-remove" => (await l1.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue,
             _ => (await l1.GetAsync<int>(key, AbortToken)).HasValue,
         };
         l1StillHasValue.Should().BeFalse("L1 must be wiped before the L2 failure is rethrown");

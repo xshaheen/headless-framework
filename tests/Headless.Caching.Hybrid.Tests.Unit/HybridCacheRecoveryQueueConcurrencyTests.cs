@@ -74,6 +74,52 @@ public sealed class HybridCacheRecoveryQueueConcurrencyTests : TestBase
         queue.Count.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_not_replay_an_item_dropped_while_another_one_is_replayed()
+    {
+        // given - the dictionary behind the queue hands out a dropped entry only when it shares a hash bucket with the
+        // entry before it, so one queue rarely shows the fault and a hundred do
+        var replayedAfterDrop = new List<string>();
+
+        for (var round = 0; round < 100; round++)
+        {
+            using var queue = _CreateQueue();
+            var keys = Enumerable.Range(0, 64).Select(index => $"round-{round}-key-{index}").ToArray();
+            var replays = 0;
+
+            foreach (var key in keys)
+            {
+                queue.Enqueue(
+                    key,
+                    HybridCacheRecoveryKind.Remove,
+                    _timeProvider.GetUtcNow() + TimeSpan.FromMinutes(5),
+                    _ =>
+                    {
+                        if (++replays > 1)
+                        {
+                            replayedAfterDrop.Add(key);
+                        }
+
+                        // when - every other key gets a newer write during the first replay
+                        foreach (var other in keys.Where(other => !string.Equals(other, key, StringComparison.Ordinal)))
+                        {
+                            queue.OnSuccessfulL2Operation(other);
+                        }
+
+                        return new ValueTask<HybridCacheRecoveryReplayOutcome>(
+                            HybridCacheRecoveryReplayOutcome.Replayed
+                        );
+                    }
+                );
+            }
+
+            await queue.ProcessAsync(AbortToken);
+        }
+
+        // then
+        replayedAfterDrop.Should().BeEmpty("a replay that comes after a newer write would undo it");
+    }
+
     private HybridCacheRecoveryQueue _CreateQueue()
     {
         return new(
