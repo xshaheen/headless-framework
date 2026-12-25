@@ -13,7 +13,7 @@ internal sealed class UnitOfWorkTabularFeature(ITabularImportStore store, Tabula
     private const string _ReplayPreventedReason =
         "A tabular import checkpoint write joined a unit of work observed by an outer save pipeline. Open the unit with BeginAsync or RunAsync to keep replayable chunk commits.";
 
-    public ValueTask RecordChunkCheckpointAsync(
+    public async ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork unitOfWork,
         TabularImportCheckpoint checkpoint,
         CancellationToken cancellationToken = default
@@ -36,11 +36,16 @@ internal sealed class UnitOfWorkTabularFeature(ITabularImportStore store, Tabula
             unitOfWork.PreventRetry(_ReplayPreventedReason);
         }
 
-        return store.RecordChunkCheckpointAsync(
-            unitOfWork,
-            checkpoint,
-            resolver.CurrentOptions.ConfirmLeaseDuration,
-            cancellationToken
-        );
+        await store
+            .RecordChunkCheckpointAsync(
+                unitOfWork,
+                checkpoint,
+                resolver.CurrentOptions.ConfirmLeaseDuration,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        // Tells the chunk that owns the checkpoint, so the pipeline does not write it a second time.
+        checkpoint.Recorded?.Invoke();
     }
 }

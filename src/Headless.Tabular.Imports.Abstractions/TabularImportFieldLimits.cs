@@ -17,4 +17,5 @@ public static class TabularImportFieldLimits
     public const int CultureNameMaxLength = 64;
     public const int FailureCodeMaxLength = 128;
     public const int FailureMessageMaxLength = 1024;
+    public const int RowResultCodeMaxLength = 128;
 }

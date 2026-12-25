@@ -29,7 +29,10 @@ public sealed class TabularRow
         _headerIndex = headerIndex;
     }
 
-    /// <summary>Gets the 1-based data row index (1 is the first data row after any header row).</summary>
+    /// <summary>
+    /// Gets the 1-based data row number. CSV counts every record after the header, including blank lines and malformed
+    /// records the reader skips. <c>.xlsx</c> reports the worksheet row number, which counts the header rows too.
+    /// </summary>
     public int RowNumber { get; }
 
     /// <summary>Gets the column headers in ordinal order.</summary>
@@ -81,6 +84,9 @@ public sealed record TabularRowError
     /// <summary>Human-readable localized message describing the failure.</summary>
     public required string Message { get; init; }
 
-    /// <summary>Raw offending cell or record value, when available.</summary>
+    /// <summary>
+    /// Raw offending cell or record value. The readers set it only when
+    /// <see cref="TabularReadOptions.IncludeCellValues" /> is on, because it may hold personal data.
+    /// </summary>
     public string? RawValue { get; init; }
 }

@@ -28,6 +28,12 @@ internal interface ITabularImportStore
         CancellationToken cancellationToken = default
     );
 
+    ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+        TabularImportRunKey key,
+        TabularImportRowResultQuery query,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask<TabularImportStatusCounts> GetCountsAsync(
         string tenantId,
         string? importType,
