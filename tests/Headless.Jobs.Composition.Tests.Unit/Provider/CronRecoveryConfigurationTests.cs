@@ -251,7 +251,7 @@ public sealed class CronRecoveryConfigurationTests : TestBase
             OnMissedRun = source.OnMissedRun,
             MissedRunGraceSeconds = source.MissedRunGraceSeconds,
             Retries = source.Retries,
-            RetryIntervals = source.RetryIntervals,
+            RetryDelays = source.RetryDelays,
             OnNodeDeath = source.OnNodeDeath,
             Request = source.Request,
             CreatedAt = source.CreatedAt,

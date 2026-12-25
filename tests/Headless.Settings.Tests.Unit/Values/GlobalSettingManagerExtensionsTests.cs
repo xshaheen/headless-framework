@@ -229,7 +229,7 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, value, SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, value, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -244,7 +244,7 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, null, SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, null, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -265,7 +265,7 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, expectedJson, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -280,7 +280,7 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
         // then
         await _settingManager
             .Received(1)
-            .SetAsync(settingName, "null", SettingValueProviderNames.Global, null, false, AbortToken);
+            .SetAsync(settingName, "null", SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
     }
 
     #endregion
@@ -302,7 +302,9 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
         await _settingManager.SetAllGlobalAsync(values, AbortToken);
 
         // then - one batch call, never per-name writes
-        await _settingManager.Received(1).SetAsync(values, SettingValueProviderNames.Global, null, false, AbortToken);
+        await _settingManager
+            .Received(1)
+            .SetAsync(values, SettingValueProviderNames.Global, null, cancellationToken: AbortToken);
         await _settingManager
             .DidNotReceive()
             .SetAsync(
@@ -310,8 +312,7 @@ public sealed class GlobalSettingManagerExtensionsTests : TestBase
                 Arg.Any<string?>(),
                 Arg.Any<string>(),
                 Arg.Any<string?>(),
-                Arg.Any<bool>(),
-                Arg.Any<CancellationToken>()
+                cancellationToken: Arg.Any<CancellationToken>()
             );
     }
 

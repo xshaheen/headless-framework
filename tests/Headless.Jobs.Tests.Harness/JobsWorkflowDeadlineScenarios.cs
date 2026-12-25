@@ -171,7 +171,11 @@ public static class JobsWorkflowDeadlineScenarios
                 .CompensateWith(new CompUndoArgs(correlation, "u1"), new JobCompensationOptions { Retries = 0 })
                 .Then(
                     new CompStepArgs(correlation, "s2-retry", "fail-retryable"),
-                    new JobOptions { Retries = 3, RetryIntervals = [15, 30, 60] }
+                    new JobOptions
+                    {
+                        Retries = 3,
+                        RetryDelays = [TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],
+                    }
                 )
                 .Named("s2-retry");
 

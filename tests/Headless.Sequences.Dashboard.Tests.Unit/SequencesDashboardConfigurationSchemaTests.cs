@@ -12,14 +12,12 @@ namespace Tests;
 
 public sealed class SequencesDashboardConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_sequences_dashboard_schema_contents_and_payloads()
     {
         SequencesDashboardOptions.SectionPath.Should().Be("Headless:Sequences:Dashboard");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Sequences.Dashboard", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Sequences.Dashboard/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -99,21 +97,5 @@ public sealed class SequencesDashboardConfigurationSchemaTests
         using var invalidProvider = invalidServices.BuildServiceProvider();
         var act = () => invalidProvider.GetRequiredService<IOptions<SequencesDashboardOptions>>().Value;
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Sequences:Dashboard:ViewPolicy*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

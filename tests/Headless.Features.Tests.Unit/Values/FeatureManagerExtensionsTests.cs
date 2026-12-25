@@ -236,10 +236,10 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         // then
         await _featureManager
             .Received(1)
-            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
-            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", forceToSet: true, AbortToken);
+            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -258,8 +258,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -269,8 +268,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "e1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 
@@ -306,7 +304,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForTenantAsync(names, "t1", fallback: false, AbortToken);
-        await _featureManager.SetAllForTenantAsync(values, "t1", forceToSet: true, AbortToken);
+        await _featureManager.SetAllForTenantAsync(values, "t1", cancellationToken: AbortToken);
         await _featureManager.GrantToTenantAsync(names, "t1", AbortToken);
         await _featureManager.RevokeFromTenantAsync(names, "t1", AbortToken);
 
@@ -314,7 +312,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", forceToSet: true, AbortToken);
+            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
             .SetAsync(
@@ -323,8 +321,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -334,8 +331,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Tenant,
                 "t1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 
@@ -352,7 +348,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForEditionAsync(names, "ed-1", fallback: false, AbortToken);
-        await _featureManager.SetAllForEditionAsync(values, "ed-1", forceToSet: true, AbortToken);
+        await _featureManager.SetAllForEditionAsync(values, "ed-1", cancellationToken: AbortToken);
         await _featureManager.GrantToEditionAsync(names, "ed-1", AbortToken);
         await _featureManager.RevokeFromEditionAsync(names, "ed-1", AbortToken);
 
@@ -360,7 +356,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", forceToSet: true, AbortToken);
+            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
             .SetAsync(
@@ -369,8 +365,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "ed-1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
         await _featureManager
             .Received(1)
@@ -380,8 +375,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 ),
                 FeatureValueProviderNames.Edition,
                 "ed-1",
-                forceToSet: true,
-                AbortToken
+                cancellationToken: AbortToken
             );
     }
 

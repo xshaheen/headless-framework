@@ -67,10 +67,10 @@ function parseRequest(text: string): { value?: unknown; error?: string } {
 }
 
 /**
- * Reads the retry intervals field: seconds before each retry, separated by commas or spaces; empty sends none, so the
+ * Reads the retry delays field: seconds before each retry, separated by commas or spaces; empty sends none, so the
  * function's retry policy paces them.
  */
-function parseIntervals(text: string): { value?: number[]; error?: string } {
+function parseRetryDelays(text: string): { value?: number[]; error?: string } {
   const parts = text.split(/[\s,]+/).filter(Boolean)
 
   if (parts.length === 0) {
@@ -79,9 +79,9 @@ function parseIntervals(text: string): { value?: number[]; error?: string } {
 
   const value = parts.map(Number)
 
-  return value.every((seconds) => Number.isInteger(seconds) && seconds >= 0)
+  return value.every((seconds) => Number.isFinite(seconds) && seconds >= 0)
     ? { value }
-    : { error: 'Retry intervals must be whole seconds, such as 30, 60, 300.' }
+    : { error: 'Retry delays must be numbers of seconds, such as 0.5, 30, 300.' }
 }
 
 function submitError(caught: unknown) {
@@ -120,8 +120,8 @@ export function TimeJobForm({
   const [timeZoneId, setTimeZoneId] = useState('')
   const [description, setDescription] = useState('')
   const [retries, setRetries] = useState('0')
-  const [retryIntervals, setRetryIntervals] = useState('')
-  const [intervalsError, setIntervalsError] = useState<string>()
+  const [retryDelays, setRetryDelays] = useState('')
+  const [retryDelaysError, setRetryDelaysError] = useState<string>()
   const [errors, setErrors] = useState<Readonly<Record<number, string>>>({})
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -169,12 +169,12 @@ export function TimeJobForm({
     }
 
     const tree = body(root, true)
-    const intervals = parseIntervals(retryIntervals)
+    const delays = parseRetryDelays(retryDelays)
     setErrors(found)
-    setIntervalsError(intervals.error)
+    setRetryDelaysError(delays.error)
     setError(undefined)
 
-    if (Object.keys(found).length > 0 || intervals.error) {
+    if (Object.keys(found).length > 0 || delays.error) {
       return
     }
 
@@ -190,7 +190,7 @@ export function TimeJobForm({
           ...(timeZoneId ? { timeZoneId } : {}),
           ...(description ? { description } : {}),
           retries: Number(retries) || 0,
-          ...(intervals.value ? { retryIntervals: intervals.value } : {}),
+          ...(delays.value ? { retryDelaySeconds: delays.value } : {}),
         },
       })
       onCreated(created.id)
@@ -273,12 +273,12 @@ export function TimeJobForm({
         />
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />
         <TextInputField
-          label="Retry intervals (seconds)"
+          label="Retry delays (seconds)"
           width="medium"
           description="The wait before each retry, such as 30, 60, 300; the last repeats. Blank uses the function's retry policy."
-          value={retryIntervals}
-          onChange={setRetryIntervals}
-          error={intervalsError}
+          value={retryDelays}
+          onChange={setRetryDelays}
+          error={retryDelaysError}
         />
         {error ? (
           <Text as="p" tone="error" role="alert">
@@ -345,8 +345,8 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
   const [request, setRequest] = useState('')
   const [description, setDescription] = useState('')
   const [retries, setRetries] = useState('0')
-  const [retryIntervals, setRetryIntervals] = useState('')
-  const [intervalsError, setIntervalsError] = useState<string>()
+  const [retryDelays, setRetryDelays] = useState('')
+  const [retryDelaysError, setRetryDelaysError] = useState<string>()
   const [fieldErrors, setFieldErrors] = useState<{ function?: string; request?: string }>({})
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -362,13 +362,13 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
     }
 
     const parsed = parseRequest(request)
-    const intervals = parseIntervals(retryIntervals)
+    const delays = parseRetryDelays(retryDelays)
     const found = { function: fn ? undefined : chooseFunction, request: parsed.error }
     setFieldErrors(found)
-    setIntervalsError(intervals.error)
+    setRetryDelaysError(delays.error)
     setError(undefined)
 
-    if (found.function || found.request || intervals.error) {
+    if (found.function || found.request || delays.error) {
       return
     }
 
@@ -385,7 +385,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
           ...(parsed.value !== undefined ? { request: parsed.value } : {}),
           ...(description ? { description } : {}),
           retries: Number(retries) || 0,
-          ...(intervals.value ? { retryIntervals: intervals.value } : {}),
+          ...(delays.value ? { retryDelaySeconds: delays.value } : {}),
         },
       })
       onCreated(created.id)
@@ -459,12 +459,12 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
         />
         <TextInputField label="Retries" inputMode="numeric" width="short" value={retries} onChange={setRetries} />
         <TextInputField
-          label="Retry intervals (seconds)"
+          label="Retry delays (seconds)"
           description="The wait before each retry, such as 30, 60, 300; the last repeats. Blank uses the function's retry policy."
           width="medium"
-          value={retryIntervals}
-          onChange={setRetryIntervals}
-          error={intervalsError}
+          value={retryDelays}
+          onChange={setRetryDelays}
+          error={retryDelaysError}
         />
         {error ? (
           <Text as="p" tone="error" role="alert">

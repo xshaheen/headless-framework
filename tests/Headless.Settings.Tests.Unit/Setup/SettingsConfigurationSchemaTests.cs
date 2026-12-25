@@ -14,15 +14,13 @@ namespace Tests.Setup;
 
 public sealed class SettingsConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_settings_core_schema_defaults_and_payloads()
     {
         SettingManagementOptions.SectionPath.Should().Be("Headless:Settings");
         SettingsStorageOptions.SectionPath.Should().Be("Headless:Settings:Storage");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Settings", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Settings/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -101,7 +99,7 @@ public sealed class SettingsConfigurationSchemaTests
     {
         actualSectionPath.Should().Be(expectedSectionPath);
 
-        var schemaPath = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -346,21 +344,5 @@ public sealed class SettingsConfigurationSchemaTests
         configuration.Reload();
 
         monitor.CurrentValue.CommandTimeout.Should().Be(TimeSpan.FromMinutes(2));
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

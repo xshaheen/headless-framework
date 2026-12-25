@@ -222,10 +222,10 @@ public class JobExecutionState
     public DateTimeOffset ExecutedAt { get; set; }
 
     /// <summary>
-    /// Per-attempt retry backoff intervals in seconds; <see langword="null"/> falls back to the scheduler default
+    /// The delay before each retry; <see langword="null"/> falls back to the scheduler default
     /// backoff.
     /// </summary>
-    public int[]? RetryIntervals { get; set; }
+    public TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>Whether the job's distributed lock should be released as part of persisting this state.</summary>
     public bool ReleaseLock { get; set; }

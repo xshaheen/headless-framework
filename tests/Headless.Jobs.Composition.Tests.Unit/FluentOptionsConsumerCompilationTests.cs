@@ -248,7 +248,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
                 JobsOptionsBuilder<TimeJobEntity, CronJobEntity> result = jobs
                     .ConfigureDefaults(p => p.WithRetries(3))
                     .ConfigureJob<Request>(p => p.WithNodeDeathPolicy(Headless.Jobs.NodeDeathPolicy.MarkFailed))
-                    .Tune("orders.ship", job => job.Options(p => p.WithRetryIntervals(2, 5)))
+                    .Tune("orders.ship", job => job.Options(p => p.WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))))
                     .ConfigureDefaults(new JobOptions { Retries = 3 })
                     .ConfigureJob<Request>(new JobOptions { Retries = 5 })
                     .Tune("orders.ship", job => job.Options(new JobOptions { Retries = 0 }));

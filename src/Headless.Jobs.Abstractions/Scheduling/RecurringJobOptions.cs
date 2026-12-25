@@ -36,8 +36,8 @@ public sealed record RecurringJobOptions
     /// <summary>Maximum durable retries per occurrence; null inherits configured defaults.</summary>
     public int? Retries { get; init; }
 
-    /// <summary>Optional per-retry delay intervals in seconds.</summary>
-    public int[]? RetryIntervals { get; init; }
+    /// <summary>Optional delay before each retry; the last one repeats for any further retry.</summary>
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>Policy applied when the node executing an occurrence dies; null inherits configured defaults.</summary>
     public NodeDeathPolicy? OnNodeDeath { get; init; }

@@ -235,44 +235,28 @@ public static class TenantSettingManagerExtensions
         /// <param name="tenantId">The identifier of the tenant for which the setting is stored.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForTenantAsync(
             string tenantId,
             string name,
             string? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.Tenant,
-                tenantId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(name, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
         /// <summary>Persists a string setting value scoped to the ambient current tenant.</summary>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentTenantAsync(
-            string name,
-            string? value,
-            bool forceToSet = false,
-            CancellationToken cancellationToken = default
-        )
+        public Task SetForCurrentTenantAsync(string name, string? value, CancellationToken cancellationToken = default)
         {
             return settingManager.SetAsync(
                 name,
                 value,
                 SettingValueProviderNames.Tenant,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }
@@ -284,18 +268,16 @@ public static class TenantSettingManagerExtensions
         /// <param name="tenantId">The identifier of the tenant, or <see langword="null"/> to write at global scope.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForTenantOrGlobalAsync(
             string? tenantId,
             string name,
             string? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
             return tenantId is not null
-                ? settingManager.SetForTenantAsync(tenantId, name, value, forceToSet, cancellationToken)
+                ? settingManager.SetForTenantAsync(tenantId, name, value, cancellationToken)
                 : settingManager.SetGlobalAsync(name, value, cancellationToken);
         }
 
@@ -304,45 +286,29 @@ public static class TenantSettingManagerExtensions
         /// <param name="tenantId">The identifier of the tenant for which the setting is stored.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForTenantAsync<T>(
             string tenantId,
             string name,
             T? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.Tenant,
-                tenantId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(name, value, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
         /// <summary>Serializes <paramref name="value"/> to JSON and persists it scoped to the ambient current tenant.</summary>
         /// <typeparam name="T">The type of the value to serialize.</typeparam>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentTenantAsync<T>(
-            string name,
-            T? value,
-            bool forceToSet = false,
-            CancellationToken cancellationToken = default
-        )
+        public Task SetForCurrentTenantAsync<T>(string name, T? value, CancellationToken cancellationToken = default)
         {
             return settingManager.SetAsync(
                 name,
                 value,
                 SettingValueProviderNames.Tenant,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }
@@ -355,18 +321,16 @@ public static class TenantSettingManagerExtensions
         /// <param name="tenantId">The identifier of the tenant, or <see langword="null"/> to write at global scope.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForTenantOrGlobalAsync<T>(
             string? tenantId,
             string name,
             T? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
             return tenantId is not null
-                ? settingManager.SetForTenantAsync(tenantId, name, value, forceToSet, cancellationToken)
+                ? settingManager.SetForTenantAsync(tenantId, name, value, cancellationToken)
                 : settingManager.SetGlobalAsync(name, value, cancellationToken);
         }
 
@@ -379,22 +343,14 @@ public static class TenantSettingManagerExtensions
         /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
         /// writes nothing and announces nothing.
         /// </param>
-        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForTenantAsync(
             string tenantId,
             IReadOnlyDictionary<string, string?> values,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                values,
-                SettingValueProviderNames.Tenant,
-                tenantId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
         /// <summary>
@@ -405,11 +361,9 @@ public static class TenantSettingManagerExtensions
         /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
         /// writes nothing and announces nothing.
         /// </param>
-        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForCurrentTenantAsync(
             IReadOnlyDictionary<string, string?> values,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
@@ -417,7 +371,6 @@ public static class TenantSettingManagerExtensions
                 values,
                 SettingValueProviderNames.Tenant,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }
@@ -431,17 +384,15 @@ public static class TenantSettingManagerExtensions
         /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
         /// writes nothing and announces nothing.
         /// </param>
-        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForTenantOrGlobalAsync(
             string? tenantId,
             IReadOnlyDictionary<string, string?> values,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
             return tenantId is not null
-                ? settingManager.SetAllForTenantAsync(tenantId, values, forceToSet, cancellationToken)
+                ? settingManager.SetAllForTenantAsync(tenantId, values, cancellationToken)
                 : settingManager.SetAllGlobalAsync(values, cancellationToken);
         }
     }

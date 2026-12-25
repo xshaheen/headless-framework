@@ -13,10 +13,10 @@ namespace Headless.Features;
 /// </summary>
 /// <remarks>
 /// The claim describes the caller's own tenant. It is not used for a tenant the feature manager switched to on the
-/// caller's behalf (for example <c>SetForTenantAsync</c> or <c>GetForTenantAsync</c> from a host administrator), and
-/// a job or message consumer that restores only the tenant, or a host that registers no
-/// <see cref="ICurrentPrincipalAccessor"/>, has no principal at all. All of them resolve through
-/// <see cref="ITenantEditionResolver"/>; without one registered, they see no edition value.
+/// caller's behalf (for example <c>GetForTenantAsync</c> from a host administrator), and a job or message consumer that
+/// restores only the tenant, or a host that registers no <see cref="ICurrentPrincipalAccessor"/>, has no principal at
+/// all. All of them resolve through <see cref="ITenantEditionResolver"/>; without one registered, they see no edition
+/// value.
 /// </remarks>
 [PublicAPI]
 public sealed class EditionFeatureValueProvider(
@@ -46,16 +46,14 @@ public sealed class EditionFeatureValueProvider(
         CancellationToken cancellationToken = default
     )
     {
-        var edition = await ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
+        var edition = await _ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
 
-        if (edition.EditionId is null)
+        if (edition is null)
         {
             return null;
         }
 
-        return await Store
-            .GetOrDefaultAsync(feature.Name, Name, edition.EditionId, cancellationToken)
-            .ConfigureAwait(false);
+        return await Store.GetOrDefaultAsync(feature.Name, Name, edition, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -74,27 +72,20 @@ public sealed class EditionFeatureValueProvider(
             return providerKey;
         }
 
-        var edition = await ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
-
-        return edition.EditionId;
+        return await _ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Resolves the ambient tenant's edition and says whether the answer is known: an edition the principal or the
-    /// resolver supplied, or a confirmed absence of one, as opposed to no source that could tell.
+    /// Resolves the ambient tenant's edition from the principal or the resolver, or <see langword="null"/> when neither
+    /// supplies one.
     /// </summary>
-    internal async ValueTask<EditionResolution> ResolveCurrentEditionAsync(CancellationToken cancellationToken)
+    private async ValueTask<string?> _ResolveCurrentEditionAsync(CancellationToken cancellationToken)
     {
         var tenantId = currentTenant.Id;
 
-        if (_TryResolveCurrentEdition(tenantId, out var resolution))
-        {
-            return resolution;
-        }
-
-        var resolved = await editionResolver!.GetEditionIdAsync(tenantId!, cancellationToken).ConfigureAwait(false);
-
-        return new(resolved, IsKnown: true);
+        return _TryResolveCurrentEdition(tenantId, out var editionId)
+            ? editionId
+            : await editionResolver!.GetEditionIdAsync(tenantId!, cancellationToken).ConfigureAwait(false);
     }
 
     internal bool TryResolveLocalKey(string? providerKey, out string? resolvedKey)
@@ -105,13 +96,11 @@ public sealed class EditionFeatureValueProvider(
             return true;
         }
 
-        var resolved = _TryResolveCurrentEdition(currentTenant.Id, out var resolution);
-        resolvedKey = resolution.EditionId;
-
-        return resolved;
+        return _TryResolveCurrentEdition(currentTenant.Id, out resolvedKey);
     }
 
-    private bool _TryResolveCurrentEdition(string? tenantId, out EditionResolution resolution)
+    /// <summary>Resolves the edition without asking the resolver; <see langword="false"/> when only the resolver can tell.</summary>
+    private bool _TryResolveCurrentEdition(string? tenantId, out string? editionId)
     {
         var principal = principalAccessor?.Principal;
         var principalDescribesTenant =
@@ -122,25 +111,8 @@ public sealed class EditionFeatureValueProvider(
                 || string.Equals(claimTenant, tenantId, StringComparison.Ordinal)
             );
 
-        var claimEdition = principalDescribesTenant ? principal!.GetEditionId() : null;
+        editionId = principalDescribesTenant ? principal!.GetEditionId() : null;
 
-        if (claimEdition is not null)
-        {
-            resolution = new(claimEdition, IsKnown: true);
-            return true;
-        }
-
-        if (tenantId is not null && editionResolver is not null)
-        {
-            resolution = default;
-            return false;
-        }
-
-        // No tenant: the host has no edition. A principal of this tenant without the claim: the tenant has none.
-        resolution = new(EditionId: null, IsKnown: tenantId is null || principalDescribesTenant);
-        return true;
+        return editionId is not null || tenantId is null || editionResolver is null;
     }
 }
-
-/// <summary>The edition resolved for the ambient tenant, and whether any source could establish it.</summary>
-internal readonly record struct EditionResolution(string? EditionId, bool IsKnown);

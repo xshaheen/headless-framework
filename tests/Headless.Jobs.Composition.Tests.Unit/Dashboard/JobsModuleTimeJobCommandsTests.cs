@@ -201,7 +201,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         var source = JobsModuleNode.FailedJob(_time.GetUtcNow());
         source.Request = [7, 8, 9];
         source.Retries = 3;
-        source.RetryIntervals = [30, 60, 300];
+        source.RetryDelays = [TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300)];
         source.Description = "Monthly charge";
         source.Culture = "fr-FR";
         source.UICulture = "ar-EG";
@@ -229,7 +229,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         copy.Function.Should().Be(source.Function);
         copy.Request.Should().Equal(7, 8, 9);
         copy.Retries.Should().Be(3);
-        copy.RetryIntervals.Should().Equal(30, 60, 300);
+        copy.RetryDelays.Should().Equal(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300));
         copy.Description.Should().Be("Monthly charge");
         copy.Culture.Should().Be("fr-FR");
         copy.UICulture.Should().Be("ar-EG");
@@ -350,7 +350,27 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     }
 
     [Fact]
-    public async Task should_fail_an_edit_whose_retry_intervals_are_not_whole_seconds()
+    public async Task should_store_the_retry_delays_an_edit_gives_in_seconds()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        await node.Store.AddTimeJobsAsync([job], AbortToken);
+
+        // when
+        await node.Module.ExecuteAsync(_Request("jobs.edit", job.Id, "retryDelaySeconds", "[0.25, 30]"), AbortToken);
+
+        // then
+        var stored = await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken);
+        stored!.RetryDelays.Should().Equal(TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(30));
+    }
+
+    [Theory]
+    [InlineData("[30, -5]")]
+    [InlineData("[1e300]")]
+    [InlineData("[\"00:00:30\"]")]
+    [InlineData("30")]
+    public async Task should_fail_an_edit_whose_retry_delays_are_not_seconds(string delays)
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
@@ -359,13 +379,13 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
 
         // when
         var result = await node.Module.ExecuteAsync(
-            _Request("jobs.edit", job.Id, "retryIntervals", "[30, -5]"),
+            _Request("jobs.edit", job.Id, "retryDelaySeconds", delays),
             AbortToken
         );
 
         // then
         result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Failed);
-        result.Refusal.Should().StartWith("Retry intervals must be a JSON array of whole seconds");
+        result.Refusal.Should().StartWith("Retry delays must be a JSON array of seconds");
     }
 
     [Theory]

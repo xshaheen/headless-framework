@@ -222,7 +222,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 FunctionName = "shutdown.write",
                 Type = JobType.TimeJob,
                 ExecutionTime = _ScheduledAt,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
                 Retries = 3,
                 RetryCount = 0,
                 Status = JobStatus.InProgress,

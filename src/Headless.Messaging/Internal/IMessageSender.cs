@@ -588,7 +588,7 @@ internal sealed class MessageSender : IMessageSender
         var originalInlineAttempts = message.InlineAttempts;
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(ex);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(ex);
-        message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
+        message.ExpiresAt = _timeProvider.GetUtcNow().Add(_options.FailedMessageRetention);
         message.NextRetryAt = null;
         const bool keepLease = false;
 
@@ -637,7 +637,7 @@ internal sealed class MessageSender : IMessageSender
     /// Ends a published row whose delivery deadline passed: terminal <see cref="StatusName.Failed"/> with the expiry
     /// reason on the envelope, no transport attempt, and no retry. <see cref="RetryPolicyOptions.OnTerminal"/> fires
     /// with <see cref="MessageTerminalReason.DeliveryDeadlineExpired"/> when this write lands. Retention follows
-    /// <see cref="MessagingOptions.FailedMessageExpiredAfter"/> like any terminal publish failure.
+    /// <see cref="MessagingOptions.FailedMessageRetention"/> like any terminal publish failure.
     /// </summary>
     private async Task<MessagingRetryAttempt> _EndDeliverByExceededAsync(
         MediumMessage message,
@@ -655,7 +655,7 @@ internal sealed class MessageSender : IMessageSender
         message.Origin.AddOrUpdateException(expired);
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(expired);
         message.FailureFingerprint = MessagingFailureFingerprints.Expired;
-        message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
+        message.ExpiresAt = _timeProvider.GetUtcNow().Add(_options.FailedMessageRetention);
         message.NextRetryAt = null;
         const bool keepLease = false;
 
@@ -717,7 +717,7 @@ internal sealed class MessageSender : IMessageSender
         CancellationToken cancellationToken
     )
     {
-        message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.SucceedMessageExpiredAfter);
+        message.ExpiresAt = _timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
         const bool keepLease = false;
         var updated = await _StorageOf(message)
             .ChangePublishRetryStateAsync(
@@ -882,7 +882,7 @@ internal sealed class MessageSender : IMessageSender
         // The fingerprint comes from the live exception: the stored text keeps too little of it to derive one later.
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(ex);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(ex);
-        message.ExpiresAt = _timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
+        message.ExpiresAt = _timeProvider.GetUtcNow().Add(_options.FailedMessageRetention);
 
         // Inline-retry budget still available: persist as Scheduled/NULL so a crash mid-delay
         // leaves the row picked up by the polling query on restart (Failed/NULL is filtered out).

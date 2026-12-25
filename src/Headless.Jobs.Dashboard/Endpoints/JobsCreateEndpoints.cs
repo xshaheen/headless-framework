@@ -164,7 +164,7 @@ internal sealed class JobsCreateEndpoints(
                         RequestJson = _Json(body.Request),
                         Description = body.Description,
                         Retries = body.Retries,
-                        RetryIntervals = body.RetryIntervals,
+                        RetryDelays = JobsRequestRules.ToRetryDelays(body.RetryDelaySeconds),
                     },
                     cancellationToken
                 )
@@ -274,7 +274,7 @@ internal sealed class JobsCreateEndpoints(
             RequestJson = _Json(body.Request),
             Description = body.Description,
             Retries = body.Retries,
-            RetryIntervals = body.RetryIntervals,
+            RetryDelays = JobsRequestRules.ToRetryDelays(body.RetryDelaySeconds),
             RunCondition = body.RunCondition,
             Children = [.. (body.Children ?? []).Select(child => _Draft(child, zone))],
         };

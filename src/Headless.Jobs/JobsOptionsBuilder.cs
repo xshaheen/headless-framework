@@ -159,7 +159,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
     {
@@ -173,7 +173,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(Action<JobOptionsBuilder> configure)
     {
@@ -192,7 +192,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
     {
@@ -210,7 +210,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(Action<JobOptionsBuilder> configure)
     {

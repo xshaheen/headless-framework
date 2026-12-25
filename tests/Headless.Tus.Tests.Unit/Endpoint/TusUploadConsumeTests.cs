@@ -184,9 +184,10 @@ public sealed class TusUploadConsumeTests : TestBase
     [Fact]
     public async Task should_keep_the_claim_through_a_callback_that_runs_three_times_its_duration()
     {
-        // given - an upload whose deadline passes while its consumer works
+        // given - an upload whose deadline passes at the first renewal, while its consumer works
         await using var host = await _StartAsync();
         var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        _clock.Advance(_Retention - (_ClaimDuration / 3));
         var sweeps = new List<int>();
 
         // when - the callback takes three claim durations, and a pass runs at each renewal
@@ -195,7 +196,6 @@ public sealed class TusUploadConsumeTests : TestBase
                 fileId,
                 async (_, _, callbackToken) =>
                 {
-                    _clock.Advance(_Retention);
                     await _clock.WaitForTimerAsync(_ClaimDuration / 3, callbackToken);
 
                     for (var renewal = 0; renewal < 9; renewal++)

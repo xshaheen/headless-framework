@@ -36,7 +36,7 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
 
         // when
         await features.SetAsync("Reports", "10", "Edition", "pro", cancellationToken: AbortToken);
-        await features.SetAsync(batch, "Tenant", "t1", forceToSet: true, AbortToken);
+        await features.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
         await features.SetForTenantAsync("Seats", "5", "t1", cancellationToken: AbortToken);
         await features.GrantToTenantAsync("Api", "t1", AbortToken);
         await features.RevokeFromTenantAsync("Sso", "t1", AbortToken);
@@ -44,20 +44,40 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         await features.DeleteAsync("Tenant", "t1", AbortToken);
 
         // then
-        await _feature.Received(1).SetAsync(_unit, _One("Reports", "10"), "Edition", "pro", false, AbortToken);
-        await _feature.Received(1).SetAsync(_unit, batch, "Tenant", "t1", true, AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("Seats", "5"), FeatureValueProviderNames.Tenant, "t1", false, AbortToken);
+            .SetAsync(_unit, _One("Reports", "10"), "Edition", "pro", cancellationToken: AbortToken);
+        await _feature.Received(1).SetAsync(_unit, batch, "Tenant", "t1", cancellationToken: AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("Api", "true"), FeatureValueProviderNames.Tenant, "t1", true, AbortToken);
+            .SetAsync(_unit, _One("Seats", "5"), FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("Sso", "false"), FeatureValueProviderNames.Tenant, "t1", true, AbortToken);
+            .SetAsync(
+                _unit,
+                _One("Api", "true"),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                cancellationToken: AbortToken
+            );
         await _feature
             .Received(1)
-            .SetAsync(_unit, _One("Seats", "50"), FeatureValueProviderNames.Edition, "pro", false, AbortToken);
+            .SetAsync(
+                _unit,
+                _One("Sso", "false"),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                cancellationToken: AbortToken
+            );
+        await _feature
+            .Received(1)
+            .SetAsync(
+                _unit,
+                _One("Seats", "50"),
+                FeatureValueProviderNames.Edition,
+                "pro",
+                cancellationToken: AbortToken
+            );
         await _feature.Received(1).DeleteAsync(_unit, "Tenant", "t1", AbortToken);
     }
 

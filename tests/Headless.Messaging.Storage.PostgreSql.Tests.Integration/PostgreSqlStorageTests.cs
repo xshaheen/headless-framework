@@ -271,7 +271,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         _EnsureInitialized();
         var messagingOptions = new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize };
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
-        messagingOptions.FailedMessageExpiredAfter = 3600;
+        messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
         return _CreateStorage(TimeProvider.System, messagingOptions: Options.Create(messagingOptions));
     }
@@ -332,7 +332,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         {
             x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
-            x.FailedMessageExpiredAfter = 3600;
+            x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
         });
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
@@ -382,7 +382,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5", "6");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7");
     }
 
     [Fact]
@@ -765,9 +765,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     )]
     // #509 — partial index for the Queued branch of the delayed scheduler's OR predicate.
     [InlineData("idx_messaging_published_version_expires_at_queued", "(version, expires_at)|WHERE|Queued")]
-    // #507 — trigram content indexes created when pg_trgm is available (managed-PG degradation is covered by restricted-role tests).
-    [InlineData("idx_messaging_published_content_trgm", "gin|gin_trgm_ops")]
-    [InlineData("idx_messaging_received_content_trgm", "gin|gin_trgm_ops")]
     public async Task should_create_expected_pg_indexes(string indexName, string expectedTokensPipe)
     {
         var indexDef = await _QueryFirstOrDefaultAsync<string>(
@@ -784,11 +781,10 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 2)]
-    public async Task should_initialize_schema_for_restricted_role_according_to_pg_trgm_availability(
-        bool preinstallTrgm,
-        int expectedTrgmIndexes
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_initialize_schema_without_content_indexes_for_a_role_that_cannot_create_extensions(
+        bool preinstallTrgm
     )
     {
         await RestrictedPostgreSqlDatabase.ExecuteAsync(
@@ -799,22 +795,19 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
                 await using var connection = new NpgsqlConnection(connectionString);
                 await connection.OpenAsync(AbortToken);
-                var trgmPredicate = preinstallTrgm
-                    ? "indexname IN ('idx_messaging_published_content_trgm', 'idx_messaging_received_content_trgm')"
-                    : "indexname LIKE 'idx_%_content_trgm'";
                 var counts = await connection.QuerySingleAsync<(int Tables, int CoreIndexes, int TrgmIndexes)>(
                     new CommandDefinition(
-                        $"""
+                        """
                         SELECT
                             (SELECT COUNT(1)::int FROM information_schema.tables WHERE table_schema = 'headless' AND table_name IN ('messaging_published', 'messaging_received')) AS "Tables",
                             (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_unsucceeded', 'idx_messaging_received_unsucceeded')) AS "CoreIndexes",
-                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND {trgmPredicate}) AS "TrgmIndexes";
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname LIKE 'idx_%_content_trgm') AS "TrgmIndexes";
                         """,
                         cancellationToken: AbortToken
                     )
                 );
 
-                counts.Should().Be((2, 2, expectedTrgmIndexes));
+                counts.Should().Be((2, 2, 0));
             },
             AbortToken
         );
@@ -1628,6 +1621,24 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        // The planner weighs the rows and statistics it finds, and on a nearly empty table several indexes cost almost
+        // the same, so rows other tests left behind could decide the plan. This mix outweighs them: mostly finished
+        // rows, a delayed backlog that is mostly not due, and a few queued ones. The rollback removes it.
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO headless.messaging_published ("id","version","name","content","intent_type","retries","added","expires_at","status_name","message_id")
+                SELECT gen_random_uuid(), 'v1', 'plan-test', '{}', (g % 2)::smallint, 0, now(),
+                       now() + (g * seed.step - seed.lag) * interval '1 second', seed.status, 'plan-' || seed.status || g
+                FROM (VALUES ('Succeeded', 5000, 17, 1000), ('Delayed', 1000, 30, 60), ('Queued', 200, 10, 3600))
+                    AS seed(status, amount, step, lag), generate_series(1, seed.amount) g;
+                ANALYZE headless.messaging_published;
+                """,
+                transaction: transaction,
+                cancellationToken: AbortToken
+            )
+        );
         await connection.ExecuteAsync(
             new CommandDefinition(
                 "SET LOCAL enable_seqscan = off;",

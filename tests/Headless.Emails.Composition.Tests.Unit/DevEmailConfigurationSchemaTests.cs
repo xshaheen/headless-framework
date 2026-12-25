@@ -18,7 +18,7 @@ public sealed class DevEmailConfigurationSchemaTests : TestBase
     {
         DevEmailOptions.SectionPath.Should().Be("Headless:Emails:Dev");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Emails.Dev", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Emails.Dev/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -228,22 +228,5 @@ public sealed class DevEmailConfigurationSchemaTests : TestBase
 
         monitor.CurrentValue.CaptureCapacity.Should().Be(75);
         monitor.Get("audit").CaptureCapacity.Should().Be(90);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

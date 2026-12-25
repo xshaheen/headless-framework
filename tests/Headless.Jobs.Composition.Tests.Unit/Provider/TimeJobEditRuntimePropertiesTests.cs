@@ -69,7 +69,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),
-        nameof(TimeJobEntity.RetryIntervals),
+        nameof(TimeJobEntity.RetryDelays),
         nameof(TimeJobEntity.BusinessKey),
         nameof(TimeJobEntity.IntentFingerprint),
         nameof(TimeJobEntity.FingerprintAlgorithm),

@@ -18,18 +18,18 @@ public sealed class JobOptionsBuilderTests : TestBase
     [Fact]
     public void retry_arrays_are_copied_on_input_and_for_each_snapshot()
     {
-        var intervals = new[] { 2, 5 };
-        var builder = new JobOptionsBuilder().WithRetryIntervals(intervals);
-        intervals[0] = 99;
+        var delays = new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5) };
+        var builder = new JobOptionsBuilder().WithRetryDelays(delays);
+        delays[0] = TimeSpan.FromSeconds(99);
         var first = builder.Build();
         var second = builder.Build();
-        first.RetryIntervals.Should().Equal(2, 5);
-        first.RetryIntervals![0] = 7;
-        second.RetryIntervals.Should().Equal(2, 5);
-        builder.Build().RetryIntervals.Should().Equal(2, 5);
-        builder.WithRetryIntervals(10);
-        second.RetryIntervals.Should().Equal(2, 5);
-        builder.Build().RetryIntervals.Should().Equal(10);
+        first.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+        first.RetryDelays![0] = TimeSpan.FromSeconds(7);
+        second.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+        builder.Build().RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+        builder.WithRetryDelays(TimeSpan.FromSeconds(10));
+        second.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
+        builder.Build().RetryDelays.Should().Equal(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -37,11 +37,11 @@ public sealed class JobOptionsBuilderTests : TestBase
     {
         var options = new JobOptionsBuilder()
             .WithRetries(-1)
-            .WithRetryIntervals(-2)
+            .WithRetryDelays(TimeSpan.FromSeconds(-2))
             .WithNodeDeathPolicy((NodeDeathPolicy)999)
             .Build();
         options.Retries.Should().Be(-1);
-        options.RetryIntervals.Should().Equal(-2);
+        options.RetryDelays.Should().Equal(TimeSpan.FromSeconds(-2));
         options.OnNodeDeath.Should().Be((NodeDeathPolicy)999);
     }
 
@@ -50,7 +50,7 @@ public sealed class JobOptionsBuilderTests : TestBase
     {
         var builder = new JobOptionsBuilder()
             .WithRetries(0)
-            .WithRetryIntervals()
+            .WithRetryDelays()
             .WithNodeDeathPolicy(NodeDeathPolicy.MarkFailed)
             .WithCorrelationId("correlation")
             .WithCausationId("cause")
@@ -60,12 +60,12 @@ public sealed class JobOptionsBuilderTests : TestBase
             .AsSystemJob();
         var explicitOptions = builder.Build();
         explicitOptions.Retries.Should().Be(0);
-        explicitOptions.RetryIntervals.Should().NotBeNull().And.BeEmpty();
+        explicitOptions.RetryDelays.Should().NotBeNull().And.BeEmpty();
         explicitOptions.Culture.Should().Be("fr-FR");
         explicitOptions.UICulture.Should().Be("ar-EG");
         builder
             .WithRetries(null)
-            .WithRetryIntervals(null)
+            .WithRetryDelays(null)
             .WithNodeDeathPolicy(null)
             .WithCorrelationId(null)
             .WithCausationId(null)

@@ -7,7 +7,7 @@ namespace Headless.Jobs;
 /// <summary>Configures the notification a host receives when a job run fails terminally.</summary>
 /// <remarks>
 /// Retry behavior is not configured here. A job's failure policy decides which failures end the run at once and how
-/// long a retry waits when the row stores no interval, and the row's <c>Retries</c> budget decides how many retries
+/// long a retry waits when the row stores no delay, and the row's <c>Retries</c> budget decides how many retries
 /// remain. No host-wide setting caps or overrides either.
 /// </remarks>
 [PublicAPI]

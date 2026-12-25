@@ -58,7 +58,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
         );
 
         // when
-        await sut.SetAsync(featureName, "true", "Edition", "pro", forceToSet: true, cancellationToken: AbortToken);
+        await sut.SetAsync(featureName, "true", "Edition", "pro", cancellationToken: AbortToken);
 
         // then - the announcement goes out tenantless, while an application publish without a tenant is still refused
         var published = await harness.WaitForPublishedAsync<FeatureChangedMessage>(cancellationToken: AbortToken);

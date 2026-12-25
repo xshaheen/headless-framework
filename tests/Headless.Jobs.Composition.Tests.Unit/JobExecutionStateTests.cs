@@ -137,17 +137,17 @@ public sealed class JobExecutionStateTests
     public void set_property_supports_array_and_string_properties()
     {
         var context = new JobExecutionState() { FunctionName = "Test" };
-        var intervals = new[] { 1, 5, 10 };
+        TimeSpan[] delays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
         const string exceptionDetails = "Something went wrong";
 
-        context.SetProperty(c => c.RetryIntervals, intervals).SetProperty(c => c.ExceptionDetails, exceptionDetails);
+        context.SetProperty(c => c.RetryDelays, delays).SetProperty(c => c.ExceptionDetails, exceptionDetails);
 
-        context.RetryIntervals.Should().BeSameAs(intervals);
+        context.RetryDelays.Should().BeSameAs(delays);
         context.ExceptionDetails.Should().Be(exceptionDetails);
 
         var updated = context.PropertiesToUpdate;
         updated
             .Should()
-            .Contain(new[] { nameof(JobExecutionState.RetryIntervals), nameof(JobExecutionState.ExceptionDetails) });
+            .Contain(new[] { nameof(JobExecutionState.RetryDelays), nameof(JobExecutionState.ExceptionDetails) });
     }
 }

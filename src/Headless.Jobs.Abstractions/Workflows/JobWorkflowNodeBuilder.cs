@@ -348,16 +348,16 @@ public sealed class JobWorkflowNodeBuilder
             );
         }
 
-        if (options.RetryIntervals is { } intervals)
+        if (options.RetryDelays is { } delays)
         {
-            for (var i = 0; i < intervals.Length; i++)
+            for (var i = 0; i < delays.Length; i++)
             {
-                if (intervals[i] < 0)
+                if (delays[i] < TimeSpan.Zero)
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(options),
-                        intervals[i],
-                        "JobCompensationOptions.RetryIntervals entries must be non-negative."
+                        delays[i],
+                        "JobCompensationOptions.RetryDelays entries must be non-negative."
                     );
                 }
             }

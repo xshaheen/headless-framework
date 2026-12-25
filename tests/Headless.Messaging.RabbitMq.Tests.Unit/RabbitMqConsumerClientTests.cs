@@ -170,7 +170,7 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         // Competing queue arguments that must not reach a per-process queue.
         var options = _CreateOptions(args =>
         {
-            args.MessageTTL = 864000000;
+            args.MessageLifetime = TimeSpan.FromDays(10);
             args.QueueMode = "lazy";
             args.QueueType = "quorum";
         });
@@ -395,7 +395,9 @@ public sealed class RabbitMqConsumerClientTests : TestBase
     [Fact]
     public async Task should_declare_queue_with_custom_ttl()
     {
-        await using var client = _CreateClient(options: _CreateOptions(args => args.MessageTTL = 3600000));
+        await using var client = _CreateClient(
+            options: _CreateOptions(args => args.MessageLifetime = TimeSpan.FromHours(1))
+        );
 
         await client.ConnectAsync(AbortToken);
 

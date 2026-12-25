@@ -261,10 +261,10 @@ internal sealed class JobsFallbackBackgroundService(
                 // Swallow unexpected exceptions so they don't bubble up and stop the host; wait a bit before retrying.
                 // The wait ends early without throwing when the loop token fires: a cancellation thrown from inside
                 // this catch would skip the arm above and fault ExecuteAsync, stopping the host on a membership loss.
+                // It also ends when the scheduler requests a pass: only this loop claims the rows the request is for,
+                // and a failed sweep is not due again before its own period, so the early pass goes straight to them.
                 logger.LogJobsFallbackTickFailed(exception, _fallbackJobPeriod);
-                await timeProvider
-                    .Delay(_fallbackJobPeriod, loopToken)
-                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await _WaitForNextPassAsync(loopToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
     }
@@ -323,8 +323,8 @@ internal sealed class JobsFallbackBackgroundService(
         }
     }
 
-    // The idle wait between passes: one period, or less when the scheduler's poll lands too late for its own peek and
-    // requests a pass for the rows that aged out of it.
+    // The wait between passes, after a failed one too: one period, or less when the scheduler's poll lands too late for
+    // its own peek and requests a pass for the rows that aged out of it.
     private Task _WaitForNextPassAsync(CancellationToken cancellationToken)
     {
         return wake is null
@@ -657,7 +657,7 @@ internal static partial class JobsFallbackBackgroundServiceLog
     [LoggerMessage(
         EventId = 3200,
         Level = LogLevel.Warning,
-        Message = "Jobs fallback tick failed; the service will retry after {FallbackPeriod}."
+        Message = "Jobs fallback tick failed; the service will retry within {FallbackPeriod}."
     )]
     internal static partial void LogJobsFallbackTickFailed(
         this ILogger logger,

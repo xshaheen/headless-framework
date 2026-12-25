@@ -86,7 +86,6 @@ public sealed class FeatureManagerTests : TestBase
                 "Provider1",
                 "t1",
                 read.Version,
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
         if (stale)
@@ -393,7 +392,7 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
 
         // when
-        await _sut.SetAsync(featureName, "value", "Provider1", "key1", forceToSet: true, cancellationToken: AbortToken);
+        await _sut.SetAsync(featureName, "value", "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await _bus.Received(1)
@@ -473,54 +472,6 @@ public sealed class FeatureManagerTests : TestBase
     }
 
     [Fact]
-    public async Task should_resolve_fallback_values_in_one_batch_read_when_setting_multiple_features()
-    {
-        // given
-        var f1 = new FeatureDefinition("Feature1");
-        var f2 = new FeatureDefinition("Feature2");
-        var f3 = new FeatureDefinition("Feature3");
-        _definitionManager.FindAsync("Feature1", AbortToken).Returns(f1);
-        _definitionManager.FindAsync("Feature2", AbortToken).Returns(f2);
-        _definitionManager.FindAsync("Feature3", AbortToken).Returns(f3);
-
-        var fallbackProvider = Substitute.For<IFeatureValueReadProvider>();
-        fallbackProvider.Name.Returns("Default");
-        _valueProviderManager.ValueProviders.Returns([_provider, fallbackProvider]);
-        fallbackProvider
-            .GetAllAsync(Arg.Any<FeatureDefinition[]>(), null, AbortToken)
-            .Returns([
-                new FeatureValue("Feature1", "true"),
-                new FeatureValue("Feature2", "false"),
-                new FeatureValue("Feature3", null),
-            ]);
-
-        var values = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            ["Feature1"] = "true",
-            ["Feature2"] = "true",
-            ["Feature3"] = "enabled",
-        };
-
-        // when
-        await _sut.SetAsync(values, "Provider1", "key1", forceToSet: false, AbortToken);
-
-        // then
-        await fallbackProvider
-            .Received(1)
-            .GetAllAsync(Arg.Is<FeatureDefinition[]>(a => a.Length == 3), null, AbortToken);
-        await fallbackProvider.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
-        await _provider
-            .Received(1)
-            .SetAllAsync(
-                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(w =>
-                    w.Count == 3 && w[0].Value == null && w[1].Value == "true" && w[2].Value == "enabled"
-                ),
-                "key1",
-                AbortToken
-            );
-    }
-
-    [Fact]
     public async Task should_resolve_inherited_fallback_values_in_one_batch_read_for_versioned_get()
     {
         // given
@@ -590,14 +541,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await busless.SetAsync(
-                featureName,
-                "value",
-                "Provider1",
-                providerKey: null,
-                forceToSet: true,
-                cancellationToken: AbortToken
-            );
+            await busless.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: AbortToken);
 
         // then
         await act.Should().NotThrowAsync();
@@ -624,14 +568,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(
-                featureName,
-                "value",
-                "Provider1",
-                providerKey: null,
-                forceToSet: true,
-                cancellationToken: AbortToken
-            );
+            await _sut.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: AbortToken);
 
         // then
         await act.Should().NotThrowAsync();
@@ -664,14 +601,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(
-                featureName,
-                "value",
-                "Provider1",
-                providerKey: null,
-                forceToSet: true,
-                cancellationToken: cts.Token
-            );
+            await _sut.SetAsync(featureName, "value", "Provider1", providerKey: null, cancellationToken: cts.Token);
 
         // then the write is durable, so the announcement runs on its own token and its failure is only logged
         await act.Should().NotThrowAsync();
@@ -694,7 +624,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "Provider1", "key1", forceToSet: true, cancellationToken: AbortToken);
+        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await _provider
@@ -734,8 +664,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Missing"] = "b" };
 
         // when
-        var act = async () =>
-            await _sut.SetAsync(values, "Provider1", "key1", forceToSet: true, cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -762,8 +691,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a" };
 
         // when
-        var act = async () =>
-            await _sut.SetAsync(values, "Provider1", "key1", forceToSet: true, cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -779,13 +707,12 @@ public sealed class FeatureManagerTests : TestBase
     }
 
     [Fact]
-    public async Task should_clear_a_batch_value_that_equals_its_fallback()
+    public async Task should_store_a_batch_as_given_without_reading_a_lower_provider()
     {
-        // given
-        var feature1 = new FeatureDefinition("Feature1");
-        var feature2 = new FeatureDefinition("Feature2");
-        _definitionManager.FindAsync("Feature1", Arg.Any<CancellationToken>()).Returns(feature1);
-        _definitionManager.FindAsync("Feature2", Arg.Any<CancellationToken>()).Returns(feature2);
+        // given a lower provider that already supplies one of the written values
+        _definitionManager.FindAsync("Feature1", AbortToken).Returns(new FeatureDefinition("Feature1"));
+        _definitionManager.FindAsync("Feature2", AbortToken).Returns(new FeatureDefinition("Feature2"));
+        _definitionManager.FindAsync("Feature3", AbortToken).Returns(new FeatureDefinition("Feature3"));
         var fallbackProvider = Substitute.For<IFeatureValueReadProvider>();
         fallbackProvider.Name.Returns("Default");
         fallbackProvider
@@ -799,21 +726,81 @@ public sealed class FeatureManagerTests : TestBase
         {
             ["Feature1"] = "same",
             ["Feature2"] = "new",
+            ["Feature3"] = null,
         };
 
         // when
         await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
-        // then the value equal to the fallback is cleared so it keeps inheriting; the other is stored
+        // then the equal value is stored like the other, and null still clears
         await _provider
             .Received(1)
             .SetAllAsync(
                 Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(static writes =>
-                    writes.Count == 2 && writes[0].Value == null && writes[1].Value == "new"
+                    writes.Count == 3
+                    && writes[0].Value == "same"
+                    && writes[1].Value == "new"
+                    && writes[2].Value == null
                 ),
                 "key1",
                 AbortToken
             );
+        await fallbackProvider.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
+        await fallbackProvider.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_save_a_versioned_value_equal_to_the_inherited_one()
+    {
+        // given the level below already supplies "true"
+        _definitionManager.FindAsync("Reports", AbortToken).Returns(new FeatureDefinition("Reports", "true"));
+        _provider
+            .HandleContextAsync("Provider1", "t1", Arg.Any<CancellationToken>())
+            .Returns(Substitute.For<IAsyncDisposable>());
+        _valueProviderManager.ValueProviders.Returns([_provider, new DefaultValueFeatureValueProvider()]);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Reports"] = "true" };
+
+        // when
+        await _sut.SetVersionedAsync(values, "Provider1", "t1", "current", cancellationToken: AbortToken);
+
+        // then
+        await _provider
+            .Received(1)
+            .SetAllVersionedAsync(
+                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(static writes =>
+                    writes.Count == 1 && writes[0].Value == "true"
+                ),
+                "t1",
+                "current",
+                AbortToken
+            );
+    }
+
+    [Fact]
+    public async Task should_reject_a_write_through_a_read_only_provider()
+    {
+        // given
+        _definitionManager.FindAsync("Reports", AbortToken).Returns(new FeatureDefinition("Reports", "true"));
+        _valueProviderManager.ValueProviders.Returns([_provider, new DefaultValueFeatureValueProvider()]);
+
+        // when
+        var act = () =>
+            _sut.SetAsync(
+                "Reports",
+                "true",
+                DefaultValueFeatureValueProvider.ProviderName,
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
+
+        // then
+        (await act.Should().ThrowAsync<ConflictException>())
+            .Which.Error.Should()
+            .BeOfType<ConflictError>()
+            .Which.Errors.Should()
+            .ContainSingle()
+            .Which.Code.Should()
+            .Be(FeatureErrors.Codes.FeatureProviderReadonly);
     }
 
     [Fact]
@@ -848,8 +835,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Feature2"] = "b" };
 
         // when
-        var act = async () =>
-            await _sut.SetAsync(values, "Unregistered", "key1", forceToSet: true, cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAsync(values, "Unregistered", "key1", cancellationToken: AbortToken);
 
         // then the error is about the provider, not whichever feature happened to come first
         var error = (await act.Should().ThrowAsync<ConflictException>())
@@ -882,7 +868,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "PerValue", "key1", forceToSet: true, cancellationToken: AbortToken);
+        await _sut.SetAsync(values, "PerValue", "key1", cancellationToken: AbortToken);
 
         // then
         provider.Values.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, string>("Feature1", "a"));

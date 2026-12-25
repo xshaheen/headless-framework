@@ -33,16 +33,14 @@ public sealed class PostgreSqlTrimIndexesTests(PostgreSqlTestFixture fixture) : 
     {
         // given: a database at the steps the last release shipped
         var schema = $"msg_trim_{Guid.NewGuid():N}"[..24];
-        var current = _Contribution(schema, outbox);
-        var step = current.Steps[^1];
-        var shipped = new SchemaContribution(
-            current.Feature,
-            current.Dialect,
-            current.CreateConnection,
-            current.Schema,
-            [.. current.Steps.SkipLast(1)],
-            objects: current.Objects
-        );
+        var latest = _Contribution(schema, outbox);
+        var version = outbox
+            ? PostgreSqlMessagingSchemaContribution.OutboxTrimIndexesStepVersion
+            : PostgreSqlMessagingSchemaContribution.TrimIndexesStepVersion;
+        var step = latest.Steps.Single(x => string.Equals(x.Version, version, StringComparison.Ordinal));
+        SchemaStep[] shippedSteps = [.. latest.Steps.TakeWhile(x => x != step)];
+        var shipped = _WithSteps(latest, shippedSteps);
+        var current = _WithSteps(latest, [.. shippedSteps, step]);
         string[] tables = outbox ? ["messaging_published"] : ["messaging_published", "messaging_received"];
         var replaced = _Names(tables, _Replaced);
         var replacements = _Names(tables, _Replacements);
@@ -78,6 +76,16 @@ public sealed class PostgreSqlTrimIndexesTests(PostgreSqlTestFixture fixture) : 
 
     private static string[] _Names(string[] tables, string[] suffixes) =>
         [.. tables.SelectMany(table => suffixes.Select(suffix => $"idx_{table}_{suffix}"))];
+
+    private static SchemaContribution _WithSteps(SchemaContribution contribution, SchemaStep[] steps) =>
+        new(
+            contribution.Feature,
+            contribution.Dialect,
+            contribution.CreateConnection,
+            contribution.Schema,
+            steps,
+            objects: contribution.Objects
+        );
 
     private SchemaContribution _Contribution(string schema, bool outbox)
     {

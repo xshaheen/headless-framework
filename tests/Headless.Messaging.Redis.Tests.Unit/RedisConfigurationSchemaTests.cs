@@ -18,7 +18,7 @@ public sealed class RedisConfigurationSchemaTests : TestBase
     {
         RedisMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Redis");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Messaging.Redis", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Redis/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -131,21 +131,5 @@ public sealed class RedisConfigurationSchemaTests : TestBase
         var act = () => invalidProvider.GetRequiredService<IOptions<RedisMessagingOptions>>().Value;
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Redis:StreamEntriesCount*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

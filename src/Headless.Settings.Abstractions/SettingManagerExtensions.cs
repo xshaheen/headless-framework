@@ -85,27 +85,18 @@ public static class SettingManagerExtensions
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
         /// <param name="providerName">The name of the provider that will store the value.</param>
         /// <param name="providerKey">Provider-specific discriminator; pass <see langword="null"/> for the provider's default key.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAsync<T>(
             string settingName,
             T? value,
             string providerName,
             string? providerKey,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
             var valueJson = JsonSerializer.Serialize(value, StorageJson.For(settingManager));
 
-            return settingManager.SetAsync(
-                settingName,
-                valueJson,
-                providerName,
-                providerKey,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(settingName, valueJson, providerName, providerKey, cancellationToken);
         }
     }
 }

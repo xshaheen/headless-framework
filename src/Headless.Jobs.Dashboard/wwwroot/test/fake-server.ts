@@ -208,9 +208,9 @@ export const commands: CommandDefinition[] = [
         executionTime: { type: 'string', title: 'Execution time', format: 'date-time' },
         request: { type: 'string', title: 'Request', contentMediaType: 'application/json', maxLength: 65_536 },
         retries: { type: 'integer', title: 'Retries', minimum: 0, maximum: 100 },
-        retryIntervals: {
+        retryDelaySeconds: {
           type: 'string',
-          title: 'Retry intervals (seconds)',
+          title: 'Retry delays (seconds)',
           contentMediaType: 'application/json',
           maxLength: 2000,
         },

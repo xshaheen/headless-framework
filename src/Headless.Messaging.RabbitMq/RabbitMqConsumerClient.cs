@@ -750,7 +750,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
     /// <summary>
     /// How long an every-instance queue keeps a message nobody has taken. A fixed minute, not the competing queues'
-    /// <see cref="RabbitMqMessagingOptions.QueueArgumentsOptions.MessageTTL"/>: a queue that stalls or stays paused
+    /// <see cref="RabbitMqMessagingOptions.QueueArgumentsOptions.MessageLifetime"/>: a queue that stalls or stays paused
     /// would otherwise hand the process days-old per-process state when it resumes.
     /// </summary>
     internal static readonly TimeSpan EveryInstanceMessageTtl = TimeSpan.FromSeconds(60);

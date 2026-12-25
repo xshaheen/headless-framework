@@ -459,7 +459,7 @@ public sealed class JobRunOwnershipTests : TestBase
                 ExecutionTime = _ScheduledAt,
                 Retries = retries,
                 RetryCount = retryCount,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
             };
             // A child that runs while its root runs, claimed with the root's tree.
             var child = withChild
@@ -470,7 +470,7 @@ public sealed class JobRunOwnershipTests : TestBase
                     ParentId = job.Id,
                     RunCondition = RunCondition.InProgress,
                     Retries = 0,
-                    RetryIntervals = [0],
+                    RetryDelays = [TimeSpan.Zero],
                 }
                 : null;
             TimeJobEntity[] rows = child is null ? [job] : [job, child];
@@ -492,7 +492,7 @@ public sealed class JobRunOwnershipTests : TestBase
                 Status = claimed.Status,
                 RetryCount = claimed.RetryCount,
                 Retries = claimed.Retries,
-                RetryIntervals = claimed.RetryIntervals,
+                RetryDelays = claimed.RetryDelays,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
             };
@@ -514,7 +514,7 @@ public sealed class JobRunOwnershipTests : TestBase
                         RunCondition = RunCondition.InProgress,
                         RetryCount = _child.RetryCount,
                         Retries = _child.Retries,
-                        RetryIntervals = _child.RetryIntervals,
+                        RetryDelays = _child.RetryDelays,
                         ClaimOwner = claimed.Lease.Holder,
                         ClaimGeneration = claimedChild.Lease.Generation,
                     }

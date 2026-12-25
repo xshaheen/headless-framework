@@ -7,8 +7,8 @@ namespace Headless.Messaging.Storage.PostgreSql;
 
 /// <summary>
 /// The Messaging feature's schema contribution for PostgreSQL: the published and received message tables, the inbox
-/// operation receipt and audit history tables, their indexes, and the optional trigram content indexes, as idempotent
-/// steps the Headless schema runner applies.
+/// operation receipt and audit history tables, and their indexes, as idempotent steps the Headless schema runner
+/// applies.
 /// </summary>
 internal static class PostgreSqlMessagingSchemaContribution
 {
@@ -20,9 +20,11 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string CorrelationStepVersion = "4";
     public const string SequenceIndexStepVersion = "5";
     public const string TrimIndexesStepVersion = "6";
+    public const string ContentSearchRemovalStepVersion = "7";
 
-    // The additional outbox has no sequence-index step, so its trim step is the fifth.
+    // The additional outbox has no sequence-index step, so its later steps are one number behind.
     public const string OutboxTrimIndexesStepVersion = "5";
+    public const string OutboxContentSearchRemovalStepVersion = "6";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(PostgreSqlOptions options, MessagingStorageOptions storageOptions)
@@ -122,6 +124,14 @@ internal static class PostgreSqlMessagingSchemaContribution
                 inbox ? TrimIndexesStepVersion : OutboxTrimIndexesStepVersion,
                 "Replace the status, added, and expiry indexes with ones a finished message writes less to, and drop the indexes no query needs.",
                 _TrimIndexesSql(schema, inbox)
+            )
+        );
+
+        steps.Add(
+            new SchemaStep(
+                inbox ? ContentSearchRemovalStepVersion : OutboxContentSearchRemovalStepVersion,
+                "Drop the dashboard content trigram indexes.",
+                _ContentSearchRemovalSql(schema, inbox)
             )
         );
 
@@ -590,14 +600,14 @@ internal static class PostgreSqlMessagingSchemaContribution
             ? $"""CREATE INDEX IF NOT EXISTS "idx_messaging_received_content_trgm" ON {received} USING gin ("content" gin_trgm_ops);"""
             : "";
 
+        // The removal step drops these indexes again; this step stays because released databases recorded it.
         // #507 — CREATE EXTENSION needs superuser or an elevated role that managed PostgreSQL (RDS, Azure, Neon,
         // Supabase) withholds, and a self-hosted server may not ship the pg_trgm contrib package at all. The
         // extension only powers the dashboard trigram (ILIKE) content search, never a write or retry-pickup path, so
         // its failure must not fail the step: the exception block runs it in a subtransaction, which rolls back only
         // the CREATE EXTENSION and leaves the step transaction usable. The index block then checks pg_extension,
         // because a DBA may have pre-installed pg_trgm even when this role cannot create it. When it is absent the
-        // trigram indexes are skipped and dashboard content search stays off; this step is recorded either way, so
-        // installing pg_trgm afterwards means creating the two indexes by hand.
+        // trigram indexes are skipped, and this step is recorded either way.
         return $"""
             DO $headless_trgm$
             BEGIN
@@ -618,5 +628,18 @@ internal static class PostgreSqlMessagingSchemaContribution
             END
             $headless_trgm_indexes$;
             """;
+    }
+
+    private static string _ContentSearchRemovalSql(string schema, bool inbox)
+    {
+        var receivedIndex = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_received_content_trgm");
+        var publishedIndex = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_published_content_trgm");
+
+        // Every state change of a message writes a new row version, and each one paid for the trigrams of the whole
+        // content again: more than half of the pages a message touched, for a search an operator runs now and then and
+        // that scans within the dashboard's search timeout. The pg_trgm extension stays, because the application may
+        // use it. The received index goes first: a transactional consumer locks its received row before it publishes,
+        // so dropping in the other order could deadlock with one.
+        return (inbox ? $"DROP INDEX IF EXISTS {receivedIndex};\n" : "") + $"DROP INDEX IF EXISTS {publishedIndex};";
     }
 }

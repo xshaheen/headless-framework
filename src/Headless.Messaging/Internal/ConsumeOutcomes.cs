@@ -131,7 +131,7 @@ internal sealed class ConsumeOutcomes(
         message.FailureFingerprint = decision.IsSilentExpiry
             ? MessagingFailureFingerprints.Expired
             : MessagingFailureFingerprints.Of(exception);
-        message.ExpiresAt = timeProvider.GetUtcNow().AddSeconds(options.FailedMessageExpiredAfter);
+        message.ExpiresAt = timeProvider.GetUtcNow().Add(options.FailedMessageRetention);
 
         // Inline-retry budget still available: persist as Scheduled/NULL so a crash mid-delay leaves the row picked up
         // by the polling query on restart (Failed/NULL is filtered out). Only transition to Failed on terminal

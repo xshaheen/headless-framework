@@ -310,9 +310,9 @@ internal sealed record JobFunctionRegistry(
         return DefaultExecutionTimeout;
     }
 
-    private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = [];
+    private FrozenDictionary<string, (int Retries, TimeSpan[]? RetryDelays)> _flattenedFailurePolicies = [];
 
-    private (int Retries, int[]? RetryIntervals) _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(
+    private (int Retries, TimeSpan[]? RetryDelays) _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(
         FailurePolicyDefinition.None
     );
 
@@ -325,16 +325,16 @@ internal sealed record JobFunctionRegistry(
 
     /// <summary>
     /// Returns <see cref="GetFailurePolicy"/> of <paramref name="functionName"/> flattened by
-    /// <see cref="JobSchedulingPolicies.Flatten"/>. The intervals are a fresh array on every call, because callers
+    /// <see cref="JobSchedulingPolicies.Flatten"/>. The delays are a fresh array on every call, because callers
     /// store them on a job row they may still change.
     /// </summary>
-    public (int Retries, int[]? RetryIntervals) GetFlattenedFailurePolicy(string functionName)
+    public (int Retries, TimeSpan[]? RetryDelays) GetFlattenedFailurePolicy(string functionName)
     {
-        var (retries, retryIntervals) = _flattenedFailurePolicies.TryGetValue(functionName, out var flattened)
+        var (retries, retryDelays) = _flattenedFailurePolicies.TryGetValue(functionName, out var flattened)
             ? flattened
             : _flattenedDefaultFailurePolicy;
 
-        return (retries, retryIntervals?.ToArray());
+        return (retries, retryDelays?.ToArray());
     }
 }
 

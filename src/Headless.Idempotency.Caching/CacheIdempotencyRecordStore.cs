@@ -10,7 +10,8 @@ namespace Headless.Idempotency.Caching;
 
 /// <summary>
 /// The cache-backed record store: one <see cref="ICache" /> entry per record key holding the whole record, changed only
-/// by compare-and-swap against the exact entry a call read, and one cache counter for generations.
+/// by compare-and-swap against the exact entry a call read, one cache set per tag listing the results that carry it,
+/// and one cache counter for generations.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -54,6 +55,11 @@ internal sealed class CacheIdempotencyRecordStore(
     // expiry.
     private static readonly TimeSpan _MaxEntryLifetime = TimeSpan.FromDays(36_500);
     private static readonly TimeSpan _MinEntryLifetime = TimeSpan.FromSeconds(1);
+
+    // How far apart the clocks of two hosts may be, which is also how much longer a tag lists a result than the result
+    // is kept. The completing host computes the listing's lifetime from its own clock, so without the extra time the
+    // listing would expire while a host whose clock is behind still replays the result.
+    private static readonly TimeSpan _MaxClockSkew = TimeSpan.FromMinutes(1);
 
     private readonly ConditionalWeakTable<IUnitOfWork, OwnedUnit> _ownedUnits = [];
     private readonly string _keyPrefix = options.KeyPrefix;
@@ -225,29 +231,22 @@ internal sealed class CacheIdempotencyRecordStore(
             RecoveryContract = null,
         };
 
-        if (completed.Tags is not { Length: > 0 } tags)
+        if (completed.Tags is { Length: > 0 } tags)
         {
-            await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
+            // The index goes first, because nothing repairs it once the record is completed: a process that dies before
+            // the swap leaves a pending record the next attempt completes, not a result its tags never find.
+            string[] members = [_TagMember(completed.RetentionUntil, key.Key)];
+            var lifetime = _Lifetime(completed, now) + _MaxClockSkew;
 
-            return;
+            foreach (var tag in tags)
+            {
+                await cache
+                    .SetAddAsync(_TagKey(key.TenantId, tag), members, lifetime, cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
 
-        // The index goes first, because nothing repairs it once the record is completed: a process that dies before the
-        // swap leaves a pending record the next attempt completes, not a result its tags stop finding when an index
-        // entry written with the admission's shorter lifetime expires. A replacement by tag skips the pending record
-        // without pruning its entry.
-        await _IndexTagsAsync(key, tags, completed, now, cancellationToken).ConfigureAwait(false);
-
-        try
-        {
-            await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
-        }
-        catch (IdempotencyRecordConflictException)
-        {
-            await _RestoreTagIndexAsync(key, cancellationToken).ConfigureAwait(false);
-
-            throw;
-        }
+        await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask SetRecoveryPointAsync(
@@ -501,14 +500,13 @@ internal sealed class CacheIdempotencyRecordStore(
             }
         }
 
-        var updated = added ? record with { Tags = [.. merged] } : record;
-
+        // The tag index is not touched here: it lists results, and the completion lists its own under every tag the
+        // record carries by then.
         if (added)
         {
+            var updated = record with { Tags = [.. merged] };
             await _SwapAsync(unit, key, raw, updated, now, cancellationToken).ConfigureAwait(false);
         }
-
-        await _IndexTagsAsync(key, tags, updated, now, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> ReplaceResultAsync(
@@ -556,8 +554,9 @@ internal sealed class CacheIdempotencyRecordStore(
         Argument.IsNotNull(contract);
         _ = _Owned(unitOfWork);
 
-        var tagKey = _TagKey(tenantId, tag);
-        var members = await cache.GetAllSetMembersAsync<string>(tagKey, cancellationToken).ConfigureAwait(false);
+        var members = await cache
+            .GetAllSetMembersAsync<string>(_TagKey(tenantId, tag), cancellationToken)
+            .ConfigureAwait(false);
 
         if (!members.HasValue || members.Value is null || members.Value.Count == 0)
         {
@@ -566,11 +565,11 @@ internal sealed class CacheIdempotencyRecordStore(
 
         var replacementBytes = result.ToArray();
         var replaced = 0;
-        List<string>? staleKeys = null;
 
-        foreach (var memberKey in members.Value)
+        // Two completions of one operation can each have listed its key, and its result is one result.
+        foreach (var key in members.Value.Select(_TagMemberKey).Distinct(StringComparer.Ordinal))
         {
-            var recordKey = new IdempotencyRecordKey(tenantId, memberKey);
+            var recordKey = new IdempotencyRecordKey(tenantId, key);
 
             for (var attempt = 1; ; attempt++)
             {
@@ -578,15 +577,11 @@ internal sealed class CacheIdempotencyRecordStore(
 
                 var (raw, record) = await _ReadAsync(recordKey, cancellationToken).ConfigureAwait(false);
 
-                if (record is null || !_HasTag(record, tag))
-                {
-                    // The record expired, was evicted, or was reset in place for a new operation; prune the stale index entry.
-                    (staleKeys ??= []).Add(memberKey);
-                    break;
-                }
-
+                // The index only says where to look; the record decides. A key with no such result stays listed until
+                // its member expires, because the completion that listed it may be about to store the result.
                 if (
-                    record.Status != IdempotencyRecordStatus.Completed
+                    record is not { Status: IdempotencyRecordStatus.Completed }
+                    || !_HasTag(record, tag)
                     || (
                         expectedContract is not null
                         && !string.Equals(record.ResultContract, expectedContract, StringComparison.Ordinal)
@@ -614,11 +609,6 @@ internal sealed class CacheIdempotencyRecordStore(
             }
         }
 
-        if (staleKeys is { Count: > 0 })
-        {
-            await cache.SetRemoveAsync(tagKey, staleKeys, expiration: null, cancellationToken).ConfigureAwait(false);
-        }
-
         return replaced;
     }
 
@@ -642,50 +632,26 @@ internal sealed class CacheIdempotencyRecordStore(
         return keyPrefix + "generation";
     }
 
-    /// <summary>The cache set key indexing records tagged with <paramref name="tag" /> in <paramref name="tenantId" />.</summary>
-    internal static string TagKey(string keyPrefix, string tenantId, string tag)
-    {
-        // Length-prefixed, so no tenant and tag can run together into another tag set's key.
-        return string.Create(CultureInfo.InvariantCulture, $"{keyPrefix}tag:{tenantId.Length}:{tenantId}{tag}");
-    }
-
+    /// <summary>The cache set key indexing results tagged with <paramref name="tag" /> in <paramref name="tenantId" />.</summary>
     private string _TagKey(string tenantId, string tag)
     {
-        return TagKey(_keyPrefix, tenantId, tag);
-    }
-
-    private async ValueTask _IndexTagsAsync(
-        IdempotencyRecordKey key,
-        IEnumerable<string> tags,
-        CacheIdempotencyEntry record,
-        DateTimeOffset now,
-        CancellationToken cancellationToken
-    )
-    {
-        var lifetime = _Lifetime(record, now);
-
-        foreach (var tag in tags)
-        {
-            await cache
-                .SetAddAsync(_TagKey(key.TenantId, tag), [key.Key], lifetime, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        // Length-prefixed, so no tenant and tag can run together into another tag set's key.
+        return string.Create(CultureInfo.InvariantCulture, $"{_keyPrefix}tagged:{tenantId.Length}:{tenantId}{tag}");
     }
 
     /// <summary>
-    /// Gives the tag entries of a completed record its own lifetime back after a completion that lost the record wrote
-    /// them: adding a set member replaces its expiry, so the loser may have cut short the entries of a result kept longer.
+    /// The member that lists a result of <paramref name="key" /> kept until <paramref name="retentionUntil" />. A set
+    /// holds one expiry per member and adding a member again replaces it, so the name carries the end of the retention:
+    /// no completion can cut short the member of a result that another one keeps for longer.
     /// </summary>
-    private async ValueTask _RestoreTagIndexAsync(IdempotencyRecordKey key, CancellationToken cancellationToken)
+    private static string _TagMember(DateTimeOffset retentionUntil, string key)
     {
-        var (_, winner) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        return string.Create(CultureInfo.InvariantCulture, $"{retentionUntil.UtcTicks}:{key}");
+    }
 
-        // A pending record is left alone: its completion writes the entries itself, and a write from here could cut
-        // those short.
-        if (winner is { Status: IdempotencyRecordStatus.Completed, Tags: { Length: > 0 } tags })
-        {
-            await _IndexTagsAsync(key, tags, winner, timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
-        }
+    private static string _TagMemberKey(string member)
+    {
+        return member[(member.IndexOf(':', StringComparison.Ordinal) + 1)..];
     }
 
     private static bool _HasTag(CacheIdempotencyEntry record, string tag)

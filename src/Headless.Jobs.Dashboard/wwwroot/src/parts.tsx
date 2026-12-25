@@ -501,11 +501,11 @@ export function RunFields({ run }: { run: Run }) {
           <Timestamp value={run.createdAt} />
         </GridField>
         <Optional
-          label="Retry intervals"
+          label="Retry delays"
           span={2}
           value={
-            run.retryIntervals && run.retryIntervals.length > 0
-              ? run.retryIntervals.map((seconds) => `${format.number(seconds)} s`).join(', ')
+            run.retryDelaySeconds && run.retryDelaySeconds.length > 0
+              ? run.retryDelaySeconds.map((seconds) => `${format.number(seconds)} s`).join(', ')
               : undefined
           }
         />
