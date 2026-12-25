@@ -209,6 +209,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder Contributions()
     {
+        Services.TrackOptionsConfigurationSection<ContributionOverrides>(ContributionOverrides.SectionPath);
         _contributionConfigurators.Add(
             static (overrides, serviceProvider) =>
                 serviceProvider
@@ -244,6 +245,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
+        Services.TrackOptionsConfigurationSection<ContributionOverrides>(configuration);
         _contributionConfigurators.Add((overrides, _) => configuration.Bind(overrides));
 
         return this;
@@ -293,6 +295,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
+        Services.TrackOptionsConfigurationSection<DashboardForwardingOptions>(configuration);
         _forwardingConfigurators.Add((forwarding, _) => configuration.Bind(forwarding));
 
         return this;

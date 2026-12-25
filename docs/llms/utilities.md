@@ -470,6 +470,7 @@ The host's deploy verbs, health checks, startup validation, seeders, resource pr
 | How long the host takes to start and become ready | `AddHostingInstrumentation()`, `HostingDiagnostics.MeterName` | [Startup metrics](#startup-metrics) |
 | Fail at start when a provider package is missing | `RequireRegisteredService<T>` | [Required services](#required-services) |
 | Validated options | `Configure<TOptions, TValidator>` | [Options with validation](#options-with-validation) |
+| Leftover or misspelled configuration keys | runs with the options validation | [Unknown configuration keys](#unknown-configuration-keys) |
 | Conditional, replacing, and decorating registrations | `AddIf`, `AddOrReplace*`, `TryDecorateWith` | [Service registration helpers](#service-registration-helpers) |
 | Sequential GUIDs | `AddHeadlessGuidGenerator()` | Registers keyed `IGuidGenerator` strategies for `SequentialGuidType.Version7` and `SequentialGuidType.SqlServer`, plus an unkeyed default. The contracts are in [extensions.md](extensions.md). |
 | Structured logging scopes | `LogState`, `HeadlessLoggerExtensions` | A scope builder with fluent property and tag methods, and level-gated `Log*` overloads that build the scope inline |
@@ -1200,6 +1201,22 @@ Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfi
 An empty string in configuration is a value: a source added later that sets a key to `""` overrides an earlier source, also through `AddConfiguration`, so the bound property becomes `""` and a `NotEmpty` rule fails the start. Remove the key to keep the earlier value.
 
 In a trimmed or native AOT application, use the `Action<TOptions>` overloads. The overloads that bind an `IConfiguration` (`Configure*`, `GetOptions`, `GetRequired`) or validate with data annotations carry `[RequiresUnreferencedCode]`, and the binding ones also `[RequiresDynamicCode]`, so the compiler warns at the call site.
+
+### Unknown configuration keys
+
+A key that the options bound to its section do not have stops the start, with the options validation. This covers every section the host binds to the options of a Headless package, in all configuration sources:
+
+```text
+Headless:Messaging:Nats has no option "Server" (from appsettings.json).
+```
+
+- **To fix the failure,** rename the key, or remove it from the source the message names. The message never prints the key's value. No switch turns the check off.
+- **When you upgrade Headless,** search every source for `Headless:` keys and `Headless__` environment variables that the new version renamed or removed. A leftover key stops the new version, and also the host verbs, such as `deploy` in a release step.
+- **A misspelled name that holds other keys passes,** such as `Headless:Messaging:RetryPolcy`, because it can be the section of a package this host does not register, or a named instance. Nothing reads its values, so check the name of the section when a setting does not apply.
+- **The keys of a section this host does not bind are not checked,** so hosts can share a configuration file. A host that registers only transaction locks, with `AddHeadlessPostgreSqlTransactionLocks()` or `AddHeadlessSqlServerTransactionLocks()`, does not check its lock section either.
+- **Your own options types are not checked.** To add one to a section of a Headless package, bind it with `services.BindOptions<TOptions>(section)` or `Configure<TOptions, TValidator>(...)`. The check cannot see a plain `services.Configure<TOptions>(section)`, so it reports keys that only such a type reads.
+
+**Verify:** with a Headless health check named `database` registered, set the environment variable `Headless__HealthChecks__database__Enbaled=false` and run `dotnet MyApp.dll check`. It exits non-zero and names `Headless:HealthChecks:database`.
 
 ### Configuration schemas and IDE completion
 
