@@ -23,14 +23,14 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         _httpContextAccessor = Substitute.For<IHttpContextAccessor>();
 
         var authOptions = new AuthenticationOptions();
-        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemas.ApiKey, null);
-        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemas.Basic, null);
-        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemas.Bearer, null);
-        authOptions.DefaultAuthenticateScheme = AuthenticationConstants.Schemas.Bearer;
-        authOptions.DefaultChallengeScheme = AuthenticationConstants.Schemas.Bearer;
-        authOptions.DefaultForbidScheme = AuthenticationConstants.Schemas.Bearer;
-        authOptions.DefaultSignInScheme = AuthenticationConstants.Schemas.Bearer;
-        authOptions.DefaultSignOutScheme = AuthenticationConstants.Schemas.Bearer;
+        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemes.ApiKey, null);
+        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemes.Basic, null);
+        authOptions.AddScheme<TestAuthHandler>(AuthenticationConstants.Schemes.Bearer, null);
+        authOptions.DefaultAuthenticateScheme = AuthenticationConstants.Schemes.Bearer;
+        authOptions.DefaultChallengeScheme = AuthenticationConstants.Schemes.Bearer;
+        authOptions.DefaultForbidScheme = AuthenticationConstants.Schemes.Bearer;
+        authOptions.DefaultSignInScheme = AuthenticationConstants.Schemes.Bearer;
+        authOptions.DefaultSignOutScheme = AuthenticationConstants.Schemes.Bearer;
 
         _authOptions = Options.Create(authOptions);
         _apiKeyOptions = _CreateApiKeyOptionsMonitor(new ApiKeyAuthenticationSchemeOptions());
@@ -39,8 +39,8 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
     [Fact]
     public void should_use_canonical_basic_and_api_key_scheme_names_by_default()
     {
-        BasicAuthenticationOptions.DefaultScheme.Should().Be(AuthenticationConstants.Schemas.Basic);
-        ApiKeyAuthenticationSchemeOptions.DefaultScheme.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        BasicAuthenticationOptions.DefaultScheme.Should().Be(AuthenticationConstants.Schemes.Basic);
+        ApiKeyAuthenticationSchemeOptions.DefaultScheme.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then - falls back to base default scheme (Bearer)
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -72,7 +72,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Fact]
@@ -89,7 +89,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Basic);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Basic);
     }
 
     [Fact]
@@ -140,7 +140,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -157,7 +157,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Theory]
@@ -220,7 +220,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
 
         // then
         result.Should().NotBeNull();
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Fact]
@@ -237,8 +237,8 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         var signOut = await provider.GetDefaultSignOutSchemeAsync();
 
         // then
-        signIn!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
-        signOut!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        signIn!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
+        signOut!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]
@@ -265,10 +265,10 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         var provider = _CreateCustomProvider(
             options =>
             {
-                options.AddScheme(AuthenticationConstants.Schemas.ApiKey, b => b.HandlerType = _ApiKeyHandler);
+                options.AddScheme(AuthenticationConstants.Schemes.ApiKey, b => b.HandlerType = _ApiKeyHandler);
                 options.AddScheme(_PartnerKey, b => b.HandlerType = _ApiKeyHandler);
             },
-            (AuthenticationConstants.Schemas.ApiKey, new ApiKeyAuthenticationSchemeOptions()),
+            (AuthenticationConstants.Schemes.ApiKey, new ApiKeyAuthenticationSchemeOptions()),
             (_PartnerKey, new ApiKeyAuthenticationSchemeOptions { ApiKeyHeaderName = "X-Partner-Key" })
         );
         _httpContextAccessor.HttpContext.Returns(_CreateContext("X-Partner-Key", "partner-key"));
@@ -288,9 +288,9 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
             options =>
             {
                 options.AddScheme(_PartnerKey, b => b.HandlerType = _ApiKeyHandler);
-                options.AddScheme(AuthenticationConstants.Schemas.ApiKey, b => b.HandlerType = _ApiKeyHandler);
+                options.AddScheme(AuthenticationConstants.Schemes.ApiKey, b => b.HandlerType = _ApiKeyHandler);
             },
-            (AuthenticationConstants.Schemas.ApiKey, new ApiKeyAuthenticationSchemeOptions()),
+            (AuthenticationConstants.Schemes.ApiKey, new ApiKeyAuthenticationSchemeOptions()),
             (_PartnerKey, new ApiKeyAuthenticationSchemeOptions())
         );
         _httpContextAccessor.HttpContext.Returns(_CreateContext(HttpHeaderNames.ApiKey, "test-api-key"));
@@ -299,7 +299,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         var result = await provider.GetDefaultAuthenticateSchemeAsync();
 
         // then
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.ApiKey);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.ApiKey);
     }
 
     [Fact]
@@ -365,7 +365,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         var provider = _CreateCustomProvider(options =>
         {
             options.AddScheme("PartnerJwt", b => b.HandlerType = typeof(JwtBearerHandler));
-            options.AddScheme(AuthenticationConstants.Schemas.Bearer, b => b.HandlerType = typeof(JwtBearerHandler));
+            options.AddScheme(AuthenticationConstants.Schemes.Bearer, b => b.HandlerType = typeof(JwtBearerHandler));
         });
         _httpContextAccessor.HttpContext.Returns(_CreateContext(HttpHeaderNames.Authorization, "Bearer token"));
 
@@ -373,7 +373,7 @@ public sealed class DynamicAuthenticationSchemeProviderTests : TestBase
         var result = await provider.GetDefaultAuthenticateSchemeAsync();
 
         // then
-        result!.Name.Should().Be(AuthenticationConstants.Schemas.Bearer);
+        result!.Name.Should().Be(AuthenticationConstants.Schemes.Bearer);
     }
 
     [Fact]

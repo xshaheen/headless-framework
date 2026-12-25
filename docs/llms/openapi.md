@@ -193,7 +193,7 @@ The document publishes these security schemes under `components.securitySchemes`
 - `AddBearerSecurity` (default `true`) publishes an HTTP bearer scheme named `Bearer`.
 - `AddApiKeySecurity` publishes an API-key scheme named `ApiKey` that reads `ApiKeyHeaderName`.
 - `SecuritySchemes` adds any number of named schemes.
-- Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicSchema()` publishes `Basic` (HTTP `basic`).
+- Each registered authentication scheme whose options implement `IHttpCredentialSchemeOptions` publishes one scheme per credential: the first under the authentication scheme's name, each further one under that name plus its location. The `Headless.Api.Identity` handlers implement it. `AddApiKey()` publishes `ApiKey` (the configured `ApiKeyHeaderName` header) and, with `AllowApiKeyInQueryString`, `ApiKeyQuery` (the `ApiKeyParamName` query parameter). `AddBasicScheme()` publishes `Basic` (HTTP `basic`).
 
 Leave `AddApiKeySecurity` off when you use those handlers. A configured scheme wins over a discovered one with the same name. Each entry in an operation's `security` array is an alternative.
 

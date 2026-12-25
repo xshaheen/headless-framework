@@ -17,7 +17,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 - `IdentityBuilder.AddPasswordResetTokenProvider<TUser>()`, `AddPasswordResetCodeProvider<TUser>()`, `AddEmailConfirmationTokenProvider<TUser>()`, and `AddEmailConfirmationCodeProvider<TUser>()`: register the provider and make it Identity's password-reset or email-confirmation provider. The code providers share one RFC 6238 `TotpRfc6238Generator`.
 - `HeadlessIdentityErrorDescriber`, `IdentityResultExtensions`, and `IdentityErrors` (`Headless.Api.Identity`): localized `auth:` and `user:` error descriptors, grouped as `IdentityErrors.Auth` and `IdentityErrors.User`, with their codes on `IdentityErrors.Codes`.
 - `ConfigureApiApplicationCookie()`: answers the Identity cookie's login and access-denied redirects with 401 and 403 instead of a redirect.
-- `AddBasicSchema()` and `AddApiKey()`: register the `Basic` and `ApiKey` schemes. Each handler authenticates only credentials sent for its own scheme. Both also register `DynamicAuthenticationSchemeProvider`, which picks the API-key, Basic, or bearer scheme per request from the credentials it carries, for authenticate, challenge, and forbid, whatever name each scheme was registered under (rules under this section's Runtime behavior). Sign-in and sign-out keep the configured defaults, because none of those schemes can sign in or out.
+- `AddBasicScheme()` and `AddApiKey()`: register the `Basic` and `ApiKey` schemes. Each handler authenticates only credentials sent for its own scheme. Both also register `DynamicAuthenticationSchemeProvider`, which picks the API-key, Basic, or bearer scheme per request from the credentials it carries, for authenticate, challenge, and forbid, whatever name each scheme was registered under (rules under this section's Runtime behavior). Sign-in and sign-out keep the configured defaults, because none of those schemes can sign in or out.
 
 ### Design constraints
 
@@ -46,9 +46,9 @@ builder.Services
     .AddEmailConfirmationCodeProvider<AppUser>(configureOptions: null);
 
 builder.Services
-    .AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+    .AddAuthentication(AuthenticationConstants.Schemes.Bearer)
     .AddApiKey<AppUser, Guid, AppApiKeyStore>()
-    .AddBasicSchema<AppUser, Guid>();
+    .AddBasicScheme<AppUser, Guid>();
 ```
 
 **Verify:** a request with a valid `Authorization: Basic` header reaches an endpoint that requires the `Basic` scheme, and the same endpoint answers 401 to a wrong password. An invalid `CredentialCacheDuration` fails host start.
@@ -57,26 +57,26 @@ To skip the full credential check for repeated requests, [configure a shared ver
 
 ```csharp
 builder.Services
-    .AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+    .AddAuthentication(AuthenticationConstants.Schemes.Bearer)
     .AddApiKey<AppUser, Guid, AppApiKeyStore>(configureOptions: options =>
         options.CredentialCacheDuration = TimeSpan.FromMinutes(1))
-    .AddBasicSchema<AppUser, Guid>(configureOptions: options =>
+    .AddBasicScheme<AppUser, Guid>(configureOptions: options =>
         options.CredentialCacheDuration = TimeSpan.FromMinutes(1));
 ```
 
-API keys are read from the configured header. Query-string keys are routed and accepted only when `ApiKeyAuthenticationSchemeOptions.AllowApiKeyInQueryString` is `true`. Both options classes implement `IHttpCredentialSchemeOptions`, so `Headless.OpenApi` publishes each registered scheme: an `apiKey` header scheme named after the scheme, an `apiKey` query scheme (`{scheme}Query`) while the query fallback is on, and an HTTP `basic` scheme for `AddBasicSchema()`.
+API keys are read from the configured header. Query-string keys are routed and accepted only when `ApiKeyAuthenticationSchemeOptions.AllowApiKeyInQueryString` is `true`. Both options classes implement `IHttpCredentialSchemeOptions`, so `Headless.OpenApi` publishes each registered scheme: an `apiKey` header scheme named after the scheme, an `apiKey` query scheme (`{scheme}Query`) while the query fallback is on, and an HTTP `basic` scheme for `AddBasicScheme()`.
 
 ### Runtime behavior
 
 - `AddHeadless()` registers none of these services.
 - `AddHeadlessLookupNormalizer()` removes any earlier `ILookupNormalizer` registration, so it wins before or after `AddIdentityCore`.
-- `AddApiKey()` and `AddBasicSchema()` set `IdentityOptions.ClaimsIdentity.UserIdClaimType` to `user_id` (`UserClaimTypes.UserId`) and `RoleClaimType` to `role` (`UserClaimTypes.Roles`), so a Basic or API-key principal carries the user ID and roles that `ICurrentUser` reads (idempotency scoping, permission grants, audit actor). They replace only Identity's defaults. A claim type you set explicitly is kept in either order, and then `ICurrentUser` does not see that claim. The setting is global to Identity, so cookie sign-ins through the same `SignInManager` carry the same claim types.
-- `AddApiKey()` and `AddBasicSchema()` validate their scheme's options at start: a negative or over-one-hour `CredentialCacheDuration`, a positive one without `AddCredentialCacheInvalidation`, or a `CredentialCacheMaxEntries` below 1, fails the host. They register `TimeProvider.System` when no `TimeProvider` is registered.
-- `AddApiKey()` and `AddBasicSchema()` replace ASP.NET Core's `AuthenticationSchemeProvider` with `DynamicAuthenticationSchemeProvider` and register `IHttpContextAccessor`. A scheme provider you registered yourself is kept, in either order. A host that uses only a bearer scheme keeps ASP.NET Core's provider and selects the scheme through `AddAuthentication(defaultScheme)`.
+- `AddApiKey()` and `AddBasicScheme()` set `IdentityOptions.ClaimsIdentity.UserIdClaimType` to `user_id` (`UserClaimTypes.UserId`) and `RoleClaimType` to `role` (`UserClaimTypes.Roles`), so a Basic or API-key principal carries the user ID and roles that `ICurrentUser` reads (idempotency scoping, permission grants, audit actor). They replace only Identity's defaults. A claim type you set explicitly is kept in either order, and then `ICurrentUser` does not see that claim. The setting is global to Identity, so cookie sign-ins through the same `SignInManager` carry the same claim types.
+- `AddApiKey()` and `AddBasicScheme()` validate their scheme's options at start: a negative or over-one-hour `CredentialCacheDuration`, a positive one without `AddCredentialCacheInvalidation`, or a `CredentialCacheMaxEntries` below 1, fails the host. They register `TimeProvider.System` when no `TimeProvider` is registered.
+- `AddApiKey()` and `AddBasicScheme()` replace ASP.NET Core's `AuthenticationSchemeProvider` with `DynamicAuthenticationSchemeProvider` and register `IHttpContextAccessor`. A scheme provider you registered yourself is kept, in either order. A host that uses only a bearer scheme keeps ASP.NET Core's provider and selects the scheme through `AddAuthentication(defaultScheme)`.
 - `DynamicAuthenticationSchemeProvider` selects a scheme by the handler it was registered with, so a custom name works like the canonical one:
   - An API key in the header (or, when that scheme allows it, the query parameter) of an `AddApiKey()` scheme selects that scheme. Each scheme matches its own `ApiKeyHeaderName` and `ApiKeyParamName`, so `AddApiKey("PartnerKey", configureOptions: o => o.ApiKeyHeaderName = "X-Partner-Key")` beside the default `ApiKey` scheme routes each header to its own scheme. This check runs first.
-  - `Authorization: Basic …` selects the `AddBasicSchema()` scheme.
+  - `Authorization: Basic …` selects the `AddBasicScheme()` scheme.
   - Any other `Authorization` header selects the scheme named `Bearer`, or else a scheme registered with ASP.NET Core's `JwtBearerHandler` (`AddJwtBearer("PartnerJwt")`). Another bearer handler is selected only under the name `Bearer`, or through `AddAuthentication(defaultScheme)`.
   - A scheme under a canonical name (`ApiKey`, `Basic`, `Bearer`) is selected whatever its handler.
   - When several schemes of one kind match, the canonical name wins. Without it the provider picks none and the configured default scheme applies.
-- The Basic handler's ticket carries the name the scheme was registered under: `AddBasicSchema("partner-basic")` issues `partner-basic` tickets.
+- The Basic handler's ticket carries the name the scheme was registered under: `AddBasicScheme("partner-basic")` issues `partner-basic` tickets.
