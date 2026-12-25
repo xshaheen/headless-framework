@@ -305,15 +305,18 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         _handled.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_give_back_messages_a_receive_returns_while_shutdown_drains()
+    [Theory]
+    [InlineData(_BusyUrl)]
+    [InlineData(_BusyUrl + ".fifo")]
+    public async Task should_give_back_messages_a_receive_returns_while_shutdown_drains(string queueUrl)
     {
         // given: shutdown stopped listening, and its drain waits for the long poll that is still running
-        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
-        using var latePoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        await using var client = _CreateClient(concurrency: 1, queueUrl);
+        using var latePoll = _ReceiveIgnoringCancellation(queueUrl);
         client.OnMessageCallback = _CommitAndRecord(client);
         var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), CancellationToken.None).AsTask();
-        await _WaitForPollAsync(_BusyUrl);
+        await _WaitForPollAsync(queueUrl);
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(30));
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
         await drainArmed.Bounded();
@@ -323,9 +326,10 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         latePoll.Return(_Message("late-1"));
         await shutdown.Bounded();
 
-        // then: shutdown gave it back before it disposed the client
+        // then: shutdown gave it back before it disposed the client, and nothing outlived the drain
         await _WaitForVisibilityResetAsync("late-1");
         _handled.Should().BeEmpty();
+        _LoggedMessages(4208).Should().BeEmpty();
     }
 
     [Fact]
@@ -337,13 +341,13 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         using var stuckPoll = _ReceiveIgnoringCancellation(_BusyUrl);
         var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), CancellationToken.None).AsTask();
         await _WaitForPollAsync(_BusyUrl);
-        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(3));
-        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(3), AbortToken).AsTask();
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromMilliseconds(500));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromMilliseconds(500), AbortToken).AsTask();
         await drainArmed.Bounded();
         await listening.Bounded();
 
         // when: the budget runs out
-        _time.Advance(TimeSpan.FromSeconds(3));
+        _time.Advance(TimeSpan.FromMilliseconds(500));
         await shutdown.Bounded();
 
         // then
@@ -355,7 +359,7 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_spend_the_whole_shutdown_budget_on_a_receive_that_never_ends()
+    public async Task should_stop_within_the_budget_of_a_rebuild_when_a_receive_never_ends()
     {
         // given: listening stopped, and the client waits for the long poll that is still running
         _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
@@ -364,16 +368,16 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         using var cts = new CancellationTokenSource();
         var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
         await _WaitForPollAsync(_BusyUrl);
-        var lateReceiveArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        var lateReceiveArmed = _time.WatchForTimer(TimeSpan.FromSeconds(1));
         await cts.CancelAsync();
         await _IgnoreCancellationAsync(listening);
         await lateReceiveArmed.Bounded();
-        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(30));
-        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(2));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(2), AbortToken).AsTask();
         await drainArmed.Bounded();
 
-        // when: the wait for the receive runs out, long before the budget
-        _time.Advance(TimeSpan.FromSeconds(5));
+        // when: the wait for the receive runs out, before the two seconds the core gives a client it rebuilds
+        _time.Advance(TimeSpan.FromSeconds(1));
 
         // then
         await shutdown.Bounded();
