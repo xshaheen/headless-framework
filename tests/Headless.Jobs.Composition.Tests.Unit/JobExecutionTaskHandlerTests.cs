@@ -573,7 +573,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         });
         job.WorkflowId = Guid.NewGuid();
         job.Retries = 1;
-        job.RetryIntervals = [0];
+        job.RetryDelays = [TimeSpan.Zero];
 
         await h.ExecuteAsync(job);
 
@@ -608,7 +608,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         });
         job.WorkflowId = Guid.NewGuid();
         job.Retries = 1;
-        job.RetryIntervals = [0];
+        job.RetryDelays = [TimeSpan.Zero];
 
         await h.ExecuteAsync(job);
 
@@ -643,7 +643,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         });
         job.WorkflowId = Guid.NewGuid();
         job.Retries = 1;
-        job.RetryIntervals = [0];
+        job.RetryDelays = [TimeSpan.Zero];
 
         await h.ExecuteAsync(job);
 
@@ -743,7 +743,7 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
             FunctionName = functionName,
             Type = JobType.TimeJob,
             ExecutionTime = _BaseTime,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = runCondition,
             CachedDelegate = function,

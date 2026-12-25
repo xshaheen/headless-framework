@@ -72,7 +72,7 @@ public static class JobsKeyedSchedulingScenarios
         presentation.CorrelationId = "different-root";
         presentation.CausationId = "different-parent";
         presentation.Retries = 20;
-        presentation.RetryIntervals = [31, 47];
+        presentation.RetryDelays = [TimeSpan.FromSeconds(31), TimeSpan.FromSeconds(47)];
         presentation.OnNodeDeath = NodeDeathPolicy.Skip;
         (await store.ScheduleKeyedTimeJobAsync(key, presentation, cancellationToken: cancellationToken))
             .Disposition.Should()
@@ -371,7 +371,7 @@ public static class JobsKeyedSchedulingScenarios
     {
         var candidate = Candidate();
         candidate.Retries = retries;
-        candidate.RetryIntervals = [retries, retries + 1];
+        candidate.RetryDelays = [TimeSpan.FromSeconds(retries), TimeSpan.FromSeconds(retries + 1)];
         candidate.OnNodeDeath = retries % 2 == 0 ? NodeDeathPolicy.Skip : NodeDeathPolicy.MarkFailed;
         return candidate;
     }
@@ -379,7 +379,7 @@ public static class JobsKeyedSchedulingScenarios
     private static void _AssertPolicy(TimeJobEntity stored, TimeJobEntity expected)
     {
         stored.Retries.Should().Be(expected.Retries);
-        stored.RetryIntervals.Should().Equal(expected.RetryIntervals!);
+        stored.RetryDelays.Should().Equal(expected.RetryDelays!);
         stored.OnNodeDeath.Should().Be(expected.OnNodeDeath);
     }
 }

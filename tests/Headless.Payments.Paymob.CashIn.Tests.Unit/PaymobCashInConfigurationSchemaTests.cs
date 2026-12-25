@@ -33,7 +33,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
             .GetProperty("CashIn")
             .GetProperty("properties");
 
-        props.GetProperty("ExpirationPeriod").GetProperty("default").GetInt32().Should().Be(3600);
+        props.GetProperty("PaymentKeyLifetime").GetProperty("default").GetString().Should().Be("01:00:00");
         props.GetProperty("TokenRefreshBuffer").GetProperty("default").GetString().Should().Be("00:55:00");
 
         foreach (var property in props.EnumerateObject())
@@ -54,7 +54,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
                           "ApiKey": "api-key",
                           "Hmac": "hmac-secret",
                           "SecretKey": "secret-key",
-                          "ExpirationPeriod": 1800,
+                          "PaymentKeyLifetime": "00:30:00",
                           "TokenRefreshBuffer": "00:50:00"
                         }
                       }
@@ -82,7 +82,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
                     ["Headless:Payments:Paymob:CashIn:ApiKey"] = "api-key",
                     ["Headless:Payments:Paymob:CashIn:Hmac"] = "hmac-secret",
                     ["Headless:Payments:Paymob:CashIn:SecretKey"] = "secret-key",
-                    ["Headless:Payments:Paymob:CashIn:ExpirationPeriod"] = "1800",
+                    ["Headless:Payments:Paymob:CashIn:PaymentKeyLifetime"] = "00:30:00",
                 }
             )
             .Build();
@@ -95,7 +95,7 @@ public sealed class PaymobCashInConfigurationSchemaTests
         {
             var options = provider.GetRequiredService<IOptions<PaymobCashInOptions>>().Value;
             options.ApiKey.Should().Be("api-key");
-            options.ExpirationPeriod.Should().Be(1800);
+            options.PaymentKeyLifetime.Should().Be(TimeSpan.FromMinutes(30));
         }
 
         var invalidServices = new ServiceCollection();

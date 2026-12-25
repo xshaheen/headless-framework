@@ -31,7 +31,30 @@ public sealed class RabbitMqQueueTopologyTests : TestBase
         arguments.Should().Contain("x-dead-letter-routing-key", _Queue);
         arguments.Should().Contain("x-delivery-limit", 5);
         arguments.Should().Contain("x-queue-type", "quorum");
-        arguments.Should().Contain("x-message-ttl", options.QueueArguments.MessageTTL);
+        arguments.Should().Contain("x-message-ttl", 864_000_000);
+    }
+
+    public static readonly TheoryData<TimeSpan, object> MessageLifetimes = new()
+    {
+        { new RabbitMqMessagingOptions.QueueArgumentsOptions().MessageLifetime, 864_000_000 },
+        { TimeSpan.Zero, 0 },
+        { TimeSpan.FromMilliseconds(int.MaxValue), int.MaxValue },
+        { TimeSpan.FromMilliseconds(int.MaxValue + 1L), int.MaxValue + 1L },
+        { TimeSpan.FromDays(3650), 315_360_000_000 },
+    };
+
+    // The boxed type matters as much as the number: the client encodes int and long as different AMQP types, and the
+    // default must keep the declaration an existing queue was created with.
+    [Theory]
+    [MemberData(nameof(MessageLifetimes))]
+    public void should_send_message_lifetime_as_int_milliseconds_when_it_fits(TimeSpan lifetime, object expected)
+    {
+        var options = _CreateOptions();
+        options.QueueArguments.MessageLifetime = lifetime;
+
+        var arguments = RabbitMqQueueTopology.BuildQueueArguments(options, _LaneExchange, _Queue);
+
+        arguments["x-message-ttl"].Should().BeOfType(expected.GetType()).And.Be(expected);
     }
 
     [Fact]

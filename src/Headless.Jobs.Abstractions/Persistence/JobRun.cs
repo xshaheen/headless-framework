@@ -178,10 +178,10 @@ public sealed record JobRunSummary
     public int Retries { get; init; }
 
     /// <summary>
-    /// Gets the delay before each retry in seconds, the last repeating for any further retry, or
+    /// Gets the delay before each retry, the last repeating for any further retry, or
     /// <see langword="null"/> when the function's failure policy paces them. A cron occurrence carries its cron job's.
     /// </summary>
-    public IReadOnlyList<int>? RetryIntervals { get; init; }
+    public IReadOnlyList<TimeSpan>? RetryDelays { get; init; }
 
     /// <summary>Gets the run's correlation id.</summary>
     public string? CorrelationId { get; init; }

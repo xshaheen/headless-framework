@@ -33,7 +33,7 @@ public sealed class PostgreSqlTestClockTests(ClockedJobsFixture fixture) : TestB
             Function = AlwaysFailingJobsModule.FunctionName,
             ExecutionTime = fake.GetUtcNow().UtcDateTime + delay,
             Retries = 1,
-            RetryIntervals = [23],
+            RetryDelays = [TimeSpan.FromSeconds(23)],
         };
 
         // Seed before the scheduler starts so the only restart request comes from the persisted retry.

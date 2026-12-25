@@ -635,9 +635,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             job.Retries = retries;
         }
 
-        if (edit.RetryIntervals is { } intervals)
+        if (edit.RetryDelays is { } retryDelays)
         {
-            job.RetryIntervals = intervals;
+            job.RetryDelays = retryDelays;
         }
 
         var result = await _services
@@ -680,7 +680,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Request = source.Request?.ToArray(),
             Description = source.Description,
             Retries = source.Retries,
-            RetryIntervals = source.RetryIntervals?.ToArray(),
+            RetryDelays = source.RetryDelays?.ToArray(),
             TenantId = source.TenantId,
             Culture = source.Culture,
             UICulture = source.UICulture,
@@ -791,7 +791,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                 JobId = claimed.Id,
                 Type = JobType.CronJobOccurrence,
                 Retries = claimed.CronJob.Retries,
-                RetryIntervals = claimed.CronJob.RetryIntervals,
+                RetryDelays = claimed.CronJob.RetryDelays,
                 ExecutionTime = claimed.ExecutionTime,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
@@ -861,7 +861,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,
-            RetryIntervals = draft.RetryIntervals,
+            RetryDelays = draft.RetryDelays,
         };
 
         var created = await _services
@@ -904,7 +904,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,
-            RetryIntervals = draft.RetryIntervals,
+            RetryDelays = draft.RetryDelays,
             RunCondition = isRoot ? null : draft.RunCondition,
         };
 

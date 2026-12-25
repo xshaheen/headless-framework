@@ -35,7 +35,7 @@ public partial class InitialJobsOperationalStore : Migration
                 on_overlap = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "Allow"),
                 request = table.Column<byte[]>(type: "bytea", nullable: true),
                 retries = table.Column<int>(type: "integer", nullable: false),
-                retry_intervals = table.Column<int[]>(type: "integer[]", nullable: true),
+                retry_delays = table.Column<TimeSpan[]>(type: "interval[]", nullable: true),
                 on_node_death = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                 function = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false, collation: "C"),
                 contract_version = table.Column<string>(type: "character varying(100)", maxLength: 100, nullable: false, collation: "C"),
@@ -109,7 +109,7 @@ public partial class InitialJobsOperationalStore : Migration
                 progress_updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                 retries = table.Column<int>(type: "integer", nullable: false),
                 retry_count = table.Column<int>(type: "integer", nullable: false),
-                retry_intervals = table.Column<int[]>(type: "integer[]", nullable: true),
+                retry_delays = table.Column<TimeSpan[]>(type: "interval[]", nullable: true),
                 parent_id = table.Column<Guid>(type: "uuid", nullable: true),
                 run_condition = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true)
             },

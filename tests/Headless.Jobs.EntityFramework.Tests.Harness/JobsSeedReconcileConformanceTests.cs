@@ -498,7 +498,16 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             {
                 edited.Expression = _RuntimeExpression;
                 edited.Retries = 7;
-                edited.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
+                edited.RetryDelays =
+                [
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                ];
             },
             beforeEdit: async (persistence, id, ct) =>
                 (await persistence.PauseCronJobAsync(id, FixedInstants.LongPast, ct)).Should().NotBeNull()
@@ -507,7 +516,17 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         reseeded.Expression.Should().Be(_SeededExpression, "code wins on the expression");
         reseeded.ScheduleRevision.Should().Be(beforeSeed.ScheduleRevision + 1);
         reseeded.Retries.Should().Be(7, "retries are written only when the definition is created");
-        reseeded.RetryIntervals.Should().Equal(5, 5, 5, 5, 5, 5, 5);
+        reseeded
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(5)
+            );
         reseeded.IsPaused.Should().BeTrue("the seed never writes pause state");
         reseeded.Request.Should().Equal(_UsRequest);
     }

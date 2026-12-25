@@ -413,7 +413,7 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         if (options.TimeToLive is { } timeToLive)
         {
-            queueArguments.MessageTTL = (int)timeToLive.TotalMilliseconds;
+            queueArguments.MessageLifetime = timeToLive;
         }
     }
 

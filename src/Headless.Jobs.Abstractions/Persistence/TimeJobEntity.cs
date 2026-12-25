@@ -28,7 +28,7 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     {
         var clone = (TTicker)MemberwiseClone();
         clone.Request = Request?.ToArray();
-        clone.RetryIntervals = RetryIntervals?.ToArray();
+        clone.RetryDelays = RetryDelays?.ToArray();
         clone.DeclaredDecisionPaths = DeclaredDecisionPaths?.ToArray();
         clone.Children = [.. Children];
         return clone;
@@ -176,10 +176,10 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     public virtual int RetryCount { get; internal set; }
 
     /// <summary>
-    /// Optional per-retry delay intervals in seconds. When shorter than the retry count, the last
-    /// interval is repeated for remaining retries.
+    /// Optional delay before each retry. When there are fewer delays than retries, the last one repeats for the
+    /// remaining retries.
     /// </summary>
-    public virtual int[]? RetryIntervals { get; set; }
+    public virtual TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>
     /// Identifier of the parent job in a chained tree, or <see langword="null"/> for root jobs.

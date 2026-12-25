@@ -47,7 +47,7 @@ public sealed class ChainDrainReleaseTests : TestBase
             ExecutionTime = _ScheduledAt,
             Retries = 3,
             RetryCount = 1,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
         };
         var child = new TimeJobEntity
         {
@@ -56,7 +56,7 @@ public sealed class ChainDrainReleaseTests : TestBase
             ParentId = root.Id,
             RunCondition = RunCondition.InProgress,
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
         };
         (await store.AddTimeJobsAsync([root, child], AbortToken)).Should().Be(2);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([root.Id], AbortToken)).Single();
@@ -179,7 +179,7 @@ public sealed class ChainDrainReleaseTests : TestBase
             RunCondition = runCondition,
             RetryCount = row.RetryCount,
             Retries = row.Retries,
-            RetryIntervals = row.RetryIntervals,
+            RetryDelays = row.RetryDelays,
             ClaimOwner = claimOwner ?? row.Lease.Holder,
             ClaimGeneration = row.Lease.Generation,
         };

@@ -8,14 +8,17 @@ namespace Tests;
 public static class JobsKeyedPolicyScenarios
 {
     /// <summary>
-    /// The row each host's policy stores. The retries and intervals are what <see cref="FailurePolicy"/> flattens to:
+    /// The row each host's policy stores. The retries and delays are what <see cref="FailurePolicy"/> flattens to:
     /// <c>host + 2</c> delayed retries doubling from <c>host + 3</c> seconds, capped at <c>host + 7</c> seconds.
     /// </summary>
     public static JobOptions Policy(int host) =>
         new()
         {
             Retries = host + 2,
-            RetryIntervals = host == 0 ? [3, 6] : [4, 8, 8],
+            RetryDelays =
+                host == 0
+                    ? [TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(6)]
+                    : [TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(8)],
             OnNodeDeath = host == 0 ? NodeDeathPolicy.Skip : NodeDeathPolicy.MarkFailed,
         };
 
@@ -110,7 +113,7 @@ public static class JobsKeyedPolicyScenarios
     public static void AssertPolicy(TimeJobEntity row, JobOptions policy)
     {
         row.Retries.Should().Be(policy.Retries);
-        row.RetryIntervals.Should().Equal(policy.RetryIntervals!);
+        row.RetryDelays.Should().Equal(policy.RetryDelays!);
         row.OnNodeDeath.Should().Be(policy.OnNodeDeath);
     }
 }

@@ -208,17 +208,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         && job.AttemptStartedAt is { } started
         && JobContract.SafeAddOffset(started, TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value)) <= now;
 
-    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount)
-    {
-        if (job.RetryIntervals is not { Length: > 0 } intervals)
-        {
-            return TimeSpan.Zero;
-        }
-
-        var index = Math.Clamp(nextRetryCount - 1, 0, intervals.Length - 1);
-        var seconds = intervals[index];
-        return seconds > 0 ? TimeSpan.FromSeconds(seconds) : TimeSpan.Zero;
-    }
+    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount) =>
+        job.RetryDelays is { Length: > 0 } delays
+            ? JobRetryDelayRules.GetDelay(delays, nextRetryCount - 1)
+            : TimeSpan.Zero;
 
     // A descendant runs under its root's claim: the root's holder and expiry, with the descendant's own next
     // generation so each node fences its own writes. Counts a takeover as Grant would when it replaces an expired
@@ -4593,7 +4586,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 MissedRunGraceSeconds = entry.MissedRunGraceSeconds,
                 OnOverlap = entry.OnOverlap,
                 Retries = entry.Retries,
-                RetryIntervals = entry.RetryIntervals?.ToArray(),
+                RetryDelays = entry.RetryDelays?.ToArray(),
                 OnNodeDeath = entry.OnNodeDeath,
                 Description = entry.Description,
                 EvaluationFingerprint = entry.EvaluationFingerprint,
@@ -4752,7 +4745,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ReconciledThroughUtc = definition.ReconciledThroughUtc,
             NextDueUtc = definition.NextDueUtc,
             Retries = definition.Retries,
-            RetryIntervals = definition.RetryIntervals,
+            RetryDelays = definition.RetryDelays,
             OnNodeDeath = definition.OnNodeDeath,
             MissedRunGraceSeconds = definition.MissedRunGraceSeconds,
             OnMissedRun = definition.OnMissedRun,
@@ -5028,7 +5021,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         ReconciledThroughUtc = x.ReconciledThroughUtc,
                         NextDueUtc = x.NextDueUtc,
                         Retries = x.Retries,
-                        RetryIntervals = x.RetryIntervals,
+                        RetryDelays = x.RetryDelays,
                         OnNodeDeath = x.OnNodeDeath,
                         MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                         OnMissedRun = x.OnMissedRun,
@@ -6918,7 +6911,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             TenantId = job.TenantId,
             Culture = job.Culture,
             UICulture = job.UICulture,
-            RetryIntervals = job.RetryIntervals,
+            RetryDelays = job.RetryDelays,
             CreatedAt = job.CreatedAt,
             UpdatedAt = job.UpdatedAt,
             ChangedAt = job.ChangedAt,
@@ -7003,7 +6996,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 TenantId = ch.TenantId,
                 Culture = ch.Culture,
                 UICulture = ch.UICulture,
-                RetryIntervals = ch.RetryIntervals,
+                RetryDelays = ch.RetryDelays,
                 CreatedAt = ch.CreatedAt,
                 UpdatedAt = ch.UpdatedAt,
                 ChangedAt = ch.ChangedAt,
@@ -7299,7 +7292,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressPercent = job.ProgressPercent,
             ProgressMessage = job.ProgressMessage,
             ProgressUpdatedAt = job.ProgressUpdatedAt,
-            RetryIntervals = job.RetryIntervals?.ToArray(),
+            RetryDelays = job.RetryDelays?.ToArray(),
             RunCondition = job.RunCondition,
             WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,

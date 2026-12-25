@@ -619,7 +619,7 @@ describe('jobs recurring jobs list', () => {
     expect(view.location().search).toBe(`?open=${created.id}`)
   })
 
-  it('sends the retries and retry intervals chosen for a recurring job', async () => {
+  it('sends the retries and retry delays chosen for a recurring job', async () => {
     const actor = user()
     const jobs: CronJob[] = []
     const created = cronJob({ id: 'c0000000-0000-0000-0000-00000000000b' })
@@ -646,7 +646,7 @@ describe('jobs recurring jobs list', () => {
     const retries = within(form).getByRole('textbox', { name: 'Retries' })
     await actor.clear(retries)
     await actor.type(retries, '2')
-    await actor.type(within(form).getByRole('textbox', { name: /Retry intervals/ }), '15, 45')
+    await actor.type(within(form).getByRole('textbox', { name: /Retry delays/ }), '15, 45')
     await actor.click(within(form).getByRole('button', { name: 'Create recurring job' }))
 
     await screen.findByRole('region', { name: `Cron job ${created.id}` })
@@ -654,7 +654,7 @@ describe('jobs recurring jobs list', () => {
       view.requests.find((request) => request.path === 'jobs/cron-jobs' && request.method === 'POST')?.body,
     ).toMatchObject({
       retries: 2,
-      retryIntervals: [15, 45],
+      retryDelaySeconds: [15, 45],
     })
   })
 

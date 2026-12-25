@@ -21,8 +21,8 @@ public sealed record JobCompensationOptions
     /// <summary>Maximum durable retries for the undo job; <see langword="null"/> inherits configured defaults and zero disables retries.</summary>
     public int? Retries { get; init; }
 
-    /// <summary>Optional per-retry delay intervals in seconds.</summary>
-    public int[]? RetryIntervals { get; init; }
+    /// <summary>Optional delay before each retry; the last one repeats for any further retry.</summary>
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>
     /// Explicit formatting culture tag (<c>CultureInfo.CurrentCulture</c>) captured for the undo job. When set with

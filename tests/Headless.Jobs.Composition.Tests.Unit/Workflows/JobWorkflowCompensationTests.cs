@@ -43,7 +43,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var actDup = () => dupBuilder.Root.CompensateWith(new CompUndoArgs("c", "u2"));
         actDup.Should().Throw<InvalidOperationException>();
 
-        // Invalid options (negative Retries, negative RetryIntervals, zero AttemptTimeout, invalid OperationKey).
+        // Invalid options (negative Retries, negative RetryDelays, zero AttemptTimeout, invalid OperationKey).
         var badRetries = () =>
             JobWorkflow
                 .Named("bad-retries")
@@ -55,7 +55,10 @@ public sealed class JobWorkflowCompensationTests : TestBase
             JobWorkflow
                 .Named("bad-interval")
                 .Start(new CompStepArgs("c", "s1", "ok"))
-                .Root.CompensateWith(new CompUndoArgs("c", "u"), new JobCompensationOptions { RetryIntervals = [-5] });
+                .Root.CompensateWith(
+                    new CompUndoArgs("c", "u"),
+                    new JobCompensationOptions { RetryDelays = [TimeSpan.FromSeconds(-5)] }
+                );
         badInterval.Should().Throw<ArgumentOutOfRangeException>();
 
         var badTimeout = () =>
@@ -809,7 +812,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                         OnNodeDeath = NodeDeathPolicy.Retry,
                         Retries = 1,
                         RetryCount = 0,
-                        RetryIntervals = [3600],
+                        RetryDelays = [TimeSpan.FromSeconds(3600)],
                         CompensationForStepId = Guid.NewGuid(),
                         CompensationOrdinal = 1,
                         CompensationRound = 1,

@@ -267,7 +267,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             d.ContractVersion,
                             d.RequestDigest,
                             d.Retries,
-                            d.RetryIntervals,
+                            d.RetryDelays,
                             d.Description,
                             d.Culture,
                             d.UICulture,
@@ -292,7 +292,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 existing.ContractVersion,
                                 existing.RequestDigest,
                                 existing.Retries,
-                                existing.RetryIntervals,
+                                existing.RetryDelays,
                                 existing.Description,
                                 existing.Culture,
                                 existing.UICulture,
@@ -413,7 +413,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 RequestPayloadBytes = request.RequestPayloadBytes,
                                 Description = request.Description,
                                 Retries = request.Retries,
-                                RetryIntervals = request.RetryIntervals?.ToArray(),
+                                RetryDelays = request.RetryDelays?.ToArray(),
                                 Culture = request.Culture,
                                 UICulture = request.UICulture,
                                 AttemptTimeoutTicks = request.AttemptTimeoutTicks,
@@ -442,7 +442,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string contractVersion,
         string requestDigest,
         int retries,
-        int[]? retryIntervals,
+        TimeSpan[]? retryDelays,
         string? description,
         string? culture,
         string? uiCulture,
@@ -463,17 +463,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return false;
         }
 
-        if (retryIntervals is null && request.RetryIntervals is null)
+        if (retryDelays is null && request.RetryDelays is null)
         {
             return true;
         }
 
-        if (retryIntervals is null || request.RetryIntervals is null)
+        if (retryDelays is null || request.RetryDelays is null)
         {
             return false;
         }
 
-        return retryIntervals.AsSpan().SequenceEqual(request.RetryIntervals);
+        return retryDelays.AsSpan().SequenceEqual(request.RetryDelays);
     }
 
     private static async Task<List<JobCompensationDescriptorEntity>> _LoadDescriptorPlanningShellsAsync(
@@ -1100,7 +1100,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     Request = descriptor.Request?.ToArray(),
                     Description = descriptor.Description,
                     Retries = descriptor.Retries,
-                    RetryIntervals = descriptor.RetryIntervals?.ToArray(),
+                    RetryDelays = descriptor.RetryDelays?.ToArray(),
                     OnNodeDeath = NodeDeathPolicy.Retry,
                     TenantId = instance.TenantId,
                     CorrelationId = instance.CorrelationId,

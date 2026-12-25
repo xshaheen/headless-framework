@@ -146,12 +146,15 @@ public sealed class RabbitMqMessagingOptions
         public string? QueueMode { get; set; }
 
         /// <summary>
-        /// Sets the <c>x-message-ttl</c> declaration argument — the time in milliseconds
-        /// before a message is discarded. Defaults to 864,000,000 ms (10 days). Every-instance queues do not use it:
-        /// they hold per-process state and always discard a message after 60 seconds.
+        /// Sets the <c>x-message-ttl</c> declaration argument: how long a queue keeps a message before it discards it.
+        /// Defaults to 10 days. Every-instance queues do not use it: they hold per-process state and always discard a
+        /// message after 60 seconds.
         /// </summary>
-        // ReSharper disable once InconsistentNaming
-        public int MessageTTL { get; set; } = 864000000;
+        /// <remarks>
+        /// Must be from zero to 3,650 days, the range the broker accepts. The broker counts whole milliseconds, so a
+        /// fraction of a millisecond is dropped.
+        /// </remarks>
+        public TimeSpan MessageLifetime { get; set; } = TimeSpan.FromDays(10);
 
         /// <summary>
         /// Sets the <c>x-queue-type</c> declaration argument. Use <c>"quorum"</c> for
@@ -165,7 +168,7 @@ public sealed class RabbitMqMessagingOptions
         /// <c>{lane exchange}.dlx</c>, and the transport declares a <c>headless_dlq.{queue}</c> queue that keeps what it
         /// receives. For long names the suffix is a stable hash of the live queue name.
         /// A malformed envelope the consumer rejects without requeue, a message the messaging core poisons on arrival, a
-        /// message whose <see cref="MessageTTL"/> expires, and a message past <see cref="DeliveryLimit"/> then land there
+        /// message whose <see cref="MessageLifetime"/> expires, and a message past <see cref="DeliveryLimit"/> then land there
         /// instead of being dropped. Defaults to <see langword="false"/>. Nothing in the framework consumes a dead-letter queue.
         /// </summary>
         /// <remarks>
@@ -216,6 +219,9 @@ public sealed class RabbitMqMessagingOptions
 
 internal sealed class RabbitMqMessagingOptionsValidator : AbstractValidator<RabbitMqMessagingOptions>
 {
+    // The broker refuses to declare a queue whose x-message-ttl is above 315,360,000,000 ms ("10 years").
+    private static readonly TimeSpan _MaxMessageLifetime = TimeSpan.FromDays(3650);
+
     public RabbitMqMessagingOptionsValidator()
     {
         RuleFor(x => x.HostName).NotEmpty().WithMessage("HostName is required");
@@ -256,6 +262,9 @@ internal sealed class RabbitMqMessagingOptionsValidator : AbstractValidator<Rabb
             .When(x => !string.IsNullOrWhiteSpace(x.ExchangeName))
             .WithMessage("Invalid ExchangeName format");
 
+        RuleFor(x => x.QueueArguments.MessageLifetime)
+            .InclusiveBetween(TimeSpan.Zero, _MaxMessageLifetime)
+            .WithMessage("QueueArguments.MessageLifetime must be from zero to 3,650 days, the range RabbitMQ accepts");
         RuleFor(x => x.QueueArguments.DeliveryLimit)
             .GreaterThan(0)
             .When(x => x.QueueArguments.DeliveryLimit is not null)

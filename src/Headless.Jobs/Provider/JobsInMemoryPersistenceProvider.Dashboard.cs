@@ -694,7 +694,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressMessage = job.ProgressMessage,
             ProgressUpdatedAt = job.ProgressUpdatedAt,
             Retries = job.Retries,
-            RetryIntervals = job.RetryIntervals?.ToArray(),
+            RetryDelays = job.RetryDelays?.ToArray(),
             CorrelationId = job.CorrelationId,
             CausationId = job.CausationId,
             TraceParent = job.TraceParent,
@@ -747,7 +747,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             ProgressUpdatedAt = occurrence.ProgressUpdatedAt,
             // An occurrence retries on its cron job's settings; it stores none of its own.
             Retries = cronJob?.Retries ?? 0,
-            RetryIntervals = cronJob?.RetryIntervals?.ToArray(),
+            RetryDelays = cronJob?.RetryDelays?.ToArray(),
             CorrelationId = occurrence.CorrelationId,
             CausationId = occurrence.CausationId,
             TraceParent = occurrence.TraceParent,

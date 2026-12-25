@@ -46,12 +46,12 @@ internal static class JobIntentFingerprint
 
         if (
             job.Retries < 0
-            || job.RetryIntervals?.Any(static value => value < 0) == true
+            || job.RetryDelays?.Any(static value => value < TimeSpan.Zero) == true
             || !Enum.IsDefined(job.OnNodeDeath)
         )
         {
             throw new ArgumentException(
-                "Keyed scheduling requires nonnegative retry counts and intervals and a known node-death policy.",
+                "Keyed scheduling requires nonnegative retry counts and delays and a known node-death policy.",
                 nameof(job)
             );
         }
@@ -64,7 +64,7 @@ internal static class JobIntentFingerprint
         var due = job.ExecutionTime!.Value;
         job.ExecutionTime = new DateTime(due.Ticks - (due.Ticks % 10), DateTimeKind.Utc);
         job.Request = job.Request?.ToArray();
-        job.RetryIntervals = job.RetryIntervals is { Length: > 0 } intervals ? intervals.ToArray() : null;
+        job.RetryDelays = job.RetryDelays is { Length: > 0 } delays ? delays.ToArray() : null;
     }
 
     internal static bool Matches<TJob>(TJob candidate, TJob current)

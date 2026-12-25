@@ -1267,7 +1267,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             Type = JobType.TimeJob,
             Retries = job.Retries,
             RetryCount = job.RetryCount,
-            RetryIntervals = job.RetryIntervals,
+            RetryDelays = job.RetryDelays,
             TenantId = job.TenantId,
             Culture = job.Culture,
             UICulture = job.UICulture,

@@ -50,7 +50,7 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
         props.GetProperty("Port").GetProperty("default").GetInt32().Should().Be(-1);
 
         var queueArgsProps = props.GetProperty("QueueArguments").GetProperty("properties");
-        queueArgsProps.GetProperty("MessageTTL").GetProperty("default").GetInt32().Should().Be(864000000);
+        queueArgsProps.GetProperty("MessageLifetime").GetProperty("default").GetString().Should().Be("10.00:00:00");
         queueArgsProps.GetProperty("EnableDeadLettering").GetProperty("default").GetBoolean().Should().BeFalse();
 
         foreach (var property in props.EnumerateObject())

@@ -103,7 +103,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             FunctionName = "dispose-race-drain",
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = async (_, _, _) =>
