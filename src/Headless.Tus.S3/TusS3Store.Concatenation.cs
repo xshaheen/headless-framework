@@ -74,7 +74,7 @@ public sealed partial class TusS3Store
             var lengths = await _LoadPartialLengthsAsync(keys, partialFiles, cancellationToken).ConfigureAwait(false);
             var length = lengths.Sum();
             var partSize = TusS3PartSize.ForUpload(length, _options);
-            var fileId = TusS3Keys.EnsureValid(await _fileIdProvider.CreateId(metadata).ConfigureAwait(false));
+            var fileId = await _CreateFileIdAsync(keys, metadata, cancellationToken).ConfigureAwait(false);
             var plan = TusS3ConcatPlan.Create(lengths, partSize);
 
             var state = new TusS3UploadState
@@ -92,15 +92,6 @@ public sealed partial class TusS3Store
                     _InterruptedCreationExpiration
                 ),
             };
-
-            // An id provider the application wrote can hand out an id twice. The build would then replace the finished
-            // upload that has it, and a pass that removes a stopped build would delete that upload.
-            if (await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false) is not null)
-            {
-                throw new InvalidOperationException(
-                    $"The file id provider returned '{fileId}' for a final upload, but a finished upload already has that id."
-                );
-            }
 
             // From here on every write goes without the caller's token: a write that is cancelled may still have
             // landed, and the build could then not tell what it has to remove. The token still stops the reads and

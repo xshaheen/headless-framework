@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Azure;
 using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,7 @@ public sealed partial class TusAzureStore : ITusCreationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new upload</returns>
+    /// <exception cref="RequestFailedException">An upload with the generated id already exists (409).</exception>
     public async Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         var fileId = await _fileIdProvider.CreateId(metadata).ConfigureAwait(false);
@@ -63,6 +65,7 @@ public sealed partial class TusAzureStore : ITusCreationStore
                     content: Stream.Null,
                     httpHeaders: httpHeaders,
                     metadata: blobMetadata.ToAzure(),
+                    conditions: _IfAbsent(),
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);

@@ -2,6 +2,7 @@
 
 using Headless.Tus;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.FileSystem;
 
@@ -17,11 +18,13 @@ public sealed class TusFileSystemBackend : ITusConformanceBackend<TusFileSystemS
     public Task<TusFileSystemStore> CreateStoreAsync(
         ILoggerFactory loggerFactory,
         TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
         CancellationToken cancellationToken
     )
     {
         var store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
+            fileIdProvider: fileIdProvider,
             loggerFactory: loggerFactory,
             timeProvider: timeProvider
         );
