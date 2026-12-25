@@ -198,7 +198,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `LeaseDuration`, `LeaseRenewalInterval`, `CancellationObservationInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
 | `ShutdownTimeout` | [execution.md](jobs/execution.md#shutdown-and-drain) |
 | `SchedulerTimeZone`, `DefaultMissedRunPolicy`, `DefaultMissedRunGraceSeconds`, `DefaultOverlapPolicy`, `FingerprintSweepInterval`, `FingerprintSweepBatchSize` | [recurring.md](jobs/recurring.md) |
-| `MaxChainDepth` | [scheduling.md](jobs/scheduling.md#typed-job-chains) |
+| `MaxChainDepth` | [scheduling.md](jobs/scheduling.md#typed-job-workflows) |
 | `DefaultFailurePolicy`, `ConfigureRetries`, `SetExceptionHandler` | [failures.md](jobs/failures.md) |
 | `ConfigureDefaults`, `ConfigureJob<TRequest>` | [scheduling.md](jobs/scheduling.md#set-startup-defaults) |
 | `Tune`, `RunOnly`, `Headless:Jobs:Jobs:{identity}` | [declaring.md](jobs/declaring.md#tune-jobs-and-filter-what-a-host-runs) |

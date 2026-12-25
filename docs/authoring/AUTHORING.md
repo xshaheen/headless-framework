@@ -45,7 +45,7 @@ A sentence that answers none of them goes, or moves to [AGENTS.md](../../AGENTS.
 ## Before you commit a docs change
 
 1. Search every removed or renamed public name across `docs/llms/`, package READMEs, and both root READMEs.
-2. Check each changed link and anchor.
+2. Run `make check-docs`. It fails on a link or anchor that does not resolve, in any Markdown file.
 3. Confirm each frontmatter package has one matching `## Headless.*` section, and each `src/Headless.*/README.md` links to exactly one guide.
 4. Compile changed C# samples. `tests/Headless.Docs.Examples.Tests.Unit` compiles every ```` ```csharp ```` block of the messaging, jobs, dashboards, and encryption guides and their topic files: run `make test-project TEST_PROJECT=Headless.Docs.Examples.Tests.Unit`. Mark a block ```` ```csharp no-compile ```` only for pseudo-code, a deliberately wrong example, or one that needs another assembly; never to silence a wrong block. [Compiled examples](#compiled-examples) covers how blocks compile and how to add a guide to the harness. Check samples in other guides against the current public API by hand.
 5. Confirm `README.md` and `README.ar.md` still list the same setup rows, catalog sections, and package links in the same order.
