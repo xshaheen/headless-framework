@@ -11,7 +11,7 @@ namespace Headless.Jobs;
 public sealed class JobOptionsBuilder
 {
     private int? _retries;
-    private int[]? _retryIntervals;
+    private TimeSpan[]? _retryDelays;
     private NodeDeathPolicy? _onNodeDeath;
     private string? _correlationId;
     private string? _causationId;
@@ -33,10 +33,10 @@ public sealed class JobOptionsBuilder
         return this;
     }
 
-    /// <summary>Copies retry delays in seconds; null inherits and an empty array replaces inherited intervals.</summary>
-    public JobOptionsBuilder WithRetryIntervals(params int[]? retryIntervals)
+    /// <summary>Copies the delay before each retry; null inherits and an empty array replaces inherited delays.</summary>
+    public JobOptionsBuilder WithRetryDelays(params TimeSpan[]? retryDelays)
     {
-        _retryIntervals = retryIntervals?.ToArray();
+        _retryDelays = retryDelays?.ToArray();
         return this;
     }
 
@@ -119,7 +119,7 @@ public sealed class JobOptionsBuilder
         new()
         {
             Retries = _retries,
-            RetryIntervals = _retryIntervals?.ToArray(),
+            RetryDelays = _retryDelays?.ToArray(),
             OnNodeDeath = _onNodeDeath,
             CorrelationId = _correlationId,
             CausationId = _causationId,

@@ -566,7 +566,7 @@ internal sealed class BatchSubscribeExecutor(
             BatchSettlement settlement;
             if (transactional)
             {
-                var succeededExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.SucceedMessageExpiredAfter);
+                var succeededExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
                 foreach (var row in rows)
                 {
                     row.ExpiresAt = succeededExpiresAt;
@@ -891,7 +891,7 @@ internal sealed class BatchSubscribeExecutor(
     {
         if (settlement.Completed.Count > 0)
         {
-            var expiresAt = timeProvider.GetUtcNow().AddSeconds(_options.SucceedMessageExpiredAfter);
+            var expiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
             var changes = settlement.Completed.ConvertAll(row =>
             {
                 row.ExpiresAt = expiresAt;
@@ -1076,7 +1076,7 @@ internal sealed class BatchSubscribeExecutor(
     {
         logger.ConsumeBatchHandedBack(fault, run.Descriptor.ResolvedConsumerIdentity, rows.Count);
 
-        var failedExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
+        var failedExpiresAt = timeProvider.GetUtcNow().Add(_options.FailedMessageRetention);
         var changes = rows.ConvertAll(row =>
         {
             var reservedInlineAttempts = row.InlineAttempts;

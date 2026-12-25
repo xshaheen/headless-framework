@@ -754,7 +754,7 @@ public sealed class JobsMetricsTests : TestBase
             ExecutionTime = _Now.UtcDateTime,
             Retries = retries,
             RetryCount = retryCount,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = body,

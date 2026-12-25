@@ -1466,19 +1466,19 @@ describe('jobs runs list reads', () => {
     await waitFor(() => expect(lastList(view)).not.toHaveProperty('from'))
   })
 
-  it('reads a run’s attempt out of its first try and retries, and its retry intervals', async () => {
-    const failed = run('Failed', { function: 'a.failed', retryCount: 2, retries: 3, retryIntervals: [30, 60] })
+  it('reads a run’s attempt out of its first try and retries, and its retry delays', async () => {
+    const failed = run('Failed', { function: 'a.failed', retryCount: 2, retries: 3, retryDelaySeconds: [0.25, 60] })
     const queued = run('Queued', { function: 'a.queued', retries: 1 })
     list({ runs: [failed, queued] })
 
     await user().click(await screen.findByRole('row', { name: /a\.failed/ }))
     await user().click(within(panel(failed.id)).getByRole('tab', { name: 'Overview' }))
     expect(field(panel(failed.id), 'Attempt')).toBe('Attempt 3 of 4')
-    expect(field(panel(failed.id), 'Retry intervals')).toBe('30 s, 60 s')
+    expect(field(panel(failed.id), 'Retry delays')).toBe('0.25 s, 60 s')
 
     await user().click(screen.getByRole('row', { name: /a\.queued/ }))
     expect(field(panel(queued.id), 'Attempt')).toBe('Not run yet, up to 2')
-    expect(within(panel(queued.id)).queryByText('Retry intervals', { selector: 'dt' })).toBeNull()
+    expect(within(panel(queued.id)).queryByText('Retry delays', { selector: 'dt' })).toBeNull()
   })
 })
 
@@ -1601,7 +1601,7 @@ describe('jobs run actions', () => {
 })
 
 describe('jobs create form', () => {
-  it('offers every run condition for a chain step and sends the one chosen with the retry intervals', async () => {
+  it('offers every run condition for a chain step and sends the one chosen with the retry delays', async () => {
     const actor = user()
     const view = list({
       extra: (request) =>
@@ -1614,7 +1614,7 @@ describe('jobs create form', () => {
     const form = await screen.findByRole('region', { name: 'Add chain' })
     await actor.selectOptions(within(form).getAllByRole('combobox', { name: 'Function' })[0]!, 'billing.charge')
     await actor.type(within(form).getByRole('textbox', { name: 'Retries' }), '{backspace}3')
-    await actor.type(within(form).getByRole('textbox', { name: /Retry intervals/ }), '30, 60 300')
+    await actor.type(within(form).getByRole('textbox', { name: /Retry delays/ }), '0.5, 60 300')
     await actor.click(within(form).getByRole('button', { name: 'Add step' }))
     await actor.selectOptions(within(form).getAllByRole('combobox', { name: 'Function' })[1]!, 'billing.refund')
 
@@ -1635,22 +1635,22 @@ describe('jobs create form', () => {
         function: 'billing.charge',
         children: [{ function: 'billing.refund', runCondition: 'OnFailureOrCancelled' }],
         retries: 3,
-        retryIntervals: [30, 60, 300],
+        retryDelaySeconds: [0.5, 60, 300],
       }),
     )
   })
 
-  it('refuses retry intervals that are not whole seconds, without sending the form', async () => {
+  it('refuses retry delays that are not seconds, without sending the form', async () => {
     const actor = user()
     const view = list({})
 
     await actor.click(await screen.findByRole('button', { name: 'Add time job' }))
     const form = await screen.findByRole('region', { name: 'Add time job' })
     await actor.selectOptions(within(form).getByRole('combobox', { name: 'Function' }), 'billing.charge')
-    await actor.type(within(form).getByRole('textbox', { name: /Retry intervals/ }), '30, soon')
+    await actor.type(within(form).getByRole('textbox', { name: /Retry delays/ }), '30, soon')
     await actor.click(within(form).getByRole('button', { name: 'Create job' }))
 
-    expect(await within(form).findByText('Retry intervals must be whole seconds, such as 30, 60, 300.')).toBeTruthy()
+    expect(await within(form).findByText('Retry delays must be numbers of seconds, such as 0.5, 30, 300.')).toBeTruthy()
     expect(view.requests.some((request) => request.path === 'jobs/time-jobs')).toBe(false)
   })
 

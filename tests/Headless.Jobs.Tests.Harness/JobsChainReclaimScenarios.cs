@@ -620,7 +620,7 @@ public static class JobsChainReclaimScenarios
             Function = function,
             RunCondition = runCondition,
             Retries = 1,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             OnNodeDeath = NodeDeathPolicy.Retry,
             Children = [.. children],
         };

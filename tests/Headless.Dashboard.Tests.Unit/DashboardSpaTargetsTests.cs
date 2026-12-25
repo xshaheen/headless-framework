@@ -46,7 +46,7 @@ public sealed class DashboardSpaTargetsTests : IDisposable
                 <PnpmTool>echo</PnpmTool>
                 <DashboardSpaCache>false</DashboardSpaCache>
               </PropertyGroup>
-              <Import Project="{Path.Combine(_FindRepoRoot(), "eng", "DashboardSpa.targets")}" />
+              <Import Project="{RepositoryFiles.FullPath("eng/DashboardSpa.targets")}" />
             </Project>
             """,
             AbortToken
@@ -87,18 +87,5 @@ public sealed class DashboardSpaTargetsTests : IDisposable
         process.ExitCode.Should().Be(0, output);
 
         return output;
-    }
-
-    private static string _FindRepoRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

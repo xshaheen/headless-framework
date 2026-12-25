@@ -86,6 +86,39 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     }
 
     [Theory]
+    [InlineData("{count} x {wrong}", "Unexpected placeholder '{wrong}' in plural form 'other'.")]
+    [InlineData("{count} x {name}", "Placeholder 'name' capture ('@') does not match the neutral catalog.")]
+    public void should_report_HRESX005_once_when_a_sibling_plural_form_uses_another_placeholder(
+        string other,
+        string expected
+    )
+    {
+        const string enJson = """
+            {
+              "name": "Order",
+              "errors": {
+                "limit": { "$plural": "count", "one": "One {@name}", "other": "{count} x {@name}" }
+              }
+            }
+            """;
+
+        var arJson = $$"""
+            { "errors": { "limit": { "other": "{{other}}" } } }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [("/proj/Order.en.res.json", enJson), ("/proj/Order.ar.res.json", arJson)]
+        );
+
+        diagnostics
+            .Should()
+            .ContainSingle(d => d.Id == "HRESX005")
+            .Which.GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain(expected);
+    }
+
+    [Theory]
     [InlineData("Hello {0}", "positional")]
     [InlineData("Hello {unclosed", "unclosed")]
     [InlineData("Hello stray}", "unmatched")]

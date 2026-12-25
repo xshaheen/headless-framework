@@ -131,7 +131,7 @@ public sealed class SetupSesWebhooksTests : TestBase
     [Fact]
     public async Task should_describe_the_options_in_the_configuration_schema()
     {
-        var path = Path.Combine(_FindRepoRoot(), "src", "Headless.Emails.Aws", "ConfigurationSchema.json");
+        var path = RepositoryFiles.FullPath("src/Headless.Emails.Aws/ConfigurationSchema.json");
         var schema = await JsonSchema.FromJsonAsync(await File.ReadAllTextAsync(path, AbortToken), AbortToken);
 
         schema.Validate(_Settings("TopicArns")).Should().BeEmpty();
@@ -183,17 +183,5 @@ public sealed class SetupSesWebhooksTests : TestBase
                 }
             )
             .Build();
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new DirectoryNotFoundException("The repository root was not found.");
     }
 }

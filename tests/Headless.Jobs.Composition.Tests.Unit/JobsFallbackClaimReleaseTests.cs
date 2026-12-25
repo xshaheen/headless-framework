@@ -128,7 +128,7 @@ public sealed class JobsFallbackClaimReleaseTests : TestBase
             FunctionName = "fn-timed-out",
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
         };

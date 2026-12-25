@@ -35,8 +35,8 @@ public sealed record CronDispatchCandidate
     /// <summary>Maximum retry attempts, carried onto materialized occurrences.</summary>
     public required int Retries { get; init; }
 
-    /// <summary>Per-attempt retry delays in seconds, carried onto materialized occurrences.</summary>
-    public int[]? RetryIntervals { get; init; }
+    /// <summary>The delay before each retry, carried onto materialized occurrences.</summary>
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>Node-death policy, carried onto materialized occurrences.</summary>
     public required NodeDeathPolicy OnNodeDeath { get; init; }

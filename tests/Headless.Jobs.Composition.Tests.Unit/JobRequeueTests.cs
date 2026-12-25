@@ -99,7 +99,9 @@ public sealed class JobRequeueTests : TestBase
         requeued.ExecutionTime.Should().Be(_Now.UtcDateTime, "the store's current instant, not the original due time");
         requeued.UpdatedAt.Should().Be(_Now);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
-        requeued.RetryIntervals.Should().Equal(5, 10, 20);
+        requeued
+            .RetryDelays.Should()
+            .Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
 
         var peek = await store.GetEarliestTimeJobsAsync(AbortToken);
         peek.Jobs.Select(x => x.Id).Should().Equal(job.Id);
@@ -459,7 +461,7 @@ public sealed class JobRequeueTests : TestBase
             ExceptionMessage = "boom",
             Retries = 3,
             RetryCount = 3,
-            RetryIntervals = [5, 10, 20],
+            RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20)],
             CreatedAt = _Now.AddHours(-2),
             UpdatedAt = _Now.AddHours(-1),
         };

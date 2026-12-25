@@ -63,7 +63,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     [InlineData("payload")]
     [InlineData("due")]
     [InlineData("retries")]
-    [InlineData("intervals")]
+    [InlineData("delays")]
     [InlineData("node-death")]
     [InlineData("all-policy")]
     public void fingerprint_changes_only_for_business_identity(string changed)
@@ -84,15 +84,15 @@ public sealed class KeyedJobSchedulingTests : TestBase
             case "retries":
                 modified.Retries = 1;
                 break;
-            case "intervals":
-                modified.RetryIntervals = [1];
+            case "delays":
+                modified.RetryDelays = [TimeSpan.FromSeconds(1)];
                 break;
             case "node-death":
                 modified.OnNodeDeath = NodeDeathPolicy.Skip;
                 break;
             case "all-policy":
                 modified.Retries = 4;
-                modified.RetryIntervals = [1, 3];
+                modified.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
                 modified.OnNodeDeath = NodeDeathPolicy.MarkFailed;
                 break;
         }
@@ -101,7 +101,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         JobIntentFingerprint.Normalize(modified);
         var originalFingerprint = JobIntentFingerprint.Compute(original, JobIntentFingerprint.Algorithm);
         var modifiedFingerprint = JobIntentFingerprint.Compute(modified, JobIntentFingerprint.Algorithm);
-        if (changed is "retries" or "intervals" or "node-death" or "all-policy")
+        if (changed is "retries" or "delays" or "node-death" or "all-policy")
         {
             modifiedFingerprint.Should().Be(originalFingerprint);
         }
@@ -117,7 +117,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
         var one = JobsKeyedSchedulingScenarios.Candidate();
         var two = JobsKeyedSchedulingScenarios.Candidate();
         two.ExecutionTime = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
-        two.RetryIntervals = [];
+        two.RetryDelays = [];
         two.TenantId = "other-tenant";
         two.CorrelationId = "other-root";
         two.Description = "other-display";
@@ -151,7 +151,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         var current = JobsKeyedSchedulingScenarios.Candidate();
         current.Retries = 3;
-        current.RetryIntervals = [2, 5];
+        current.RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
         current.OnNodeDeath = NodeDeathPolicy.Skip;
         JobIntentFingerprint.Normalize(current);
         current.FingerprintAlgorithm = JobIntentFingerprint.Algorithm;
@@ -165,13 +165,13 @@ public sealed class KeyedJobSchedulingTests : TestBase
 
         var candidate = JobsKeyedSchedulingScenarios.Candidate();
         candidate.Retries = 7;
-        candidate.RetryIntervals = [8, 13];
+        candidate.RetryDelays = [TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(13)];
         candidate.OnNodeDeath = NodeDeathPolicy.MarkFailed;
         JobIntentFingerprint.Normalize(candidate);
         var currentSnapshot = current.Clone();
         var candidateSnapshot = candidate.Clone();
-        var currentIntervals = current.RetryIntervals;
-        var candidateIntervals = candidate.RetryIntervals;
+        var currentDelays = current.RetryDelays;
+        var candidateDelays = candidate.RetryDelays;
         var currentRequest = current.Request;
         var candidateRequest = candidate.Request;
 
@@ -179,8 +179,8 @@ public sealed class KeyedJobSchedulingTests : TestBase
 
         current.Should().BeEquivalentTo(currentSnapshot);
         candidate.Should().BeEquivalentTo(candidateSnapshot);
-        current.RetryIntervals.Should().BeSameAs(currentIntervals);
-        candidate.RetryIntervals.Should().BeSameAs(candidateIntervals);
+        current.RetryDelays.Should().BeSameAs(currentDelays);
+        candidate.RetryDelays.Should().BeSameAs(candidateDelays);
         current.Request.Should().BeSameAs(currentRequest);
         candidate.Request.Should().BeSameAs(candidateRequest);
     }

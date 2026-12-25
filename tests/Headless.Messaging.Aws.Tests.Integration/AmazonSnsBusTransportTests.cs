@@ -22,11 +22,6 @@ public sealed class AmazonSnsBusTransportTests(LocalStackTestFixture fixture) : 
     protected override TransportCapabilities Capabilities =>
         new()
         {
-            // SQS FIFO supports ordering; standard queues do not guarantee order
-            SupportsOrdering = false,
-            SupportsDeadLetter = true,
-            SupportsPriority = false,
-            SupportsDelayedDelivery = true,
             SupportsBusTransport = true,
             SupportsQueueTransport = false,
             SupportsHeaders = true,

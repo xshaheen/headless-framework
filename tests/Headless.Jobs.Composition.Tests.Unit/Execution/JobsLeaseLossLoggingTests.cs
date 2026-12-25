@@ -56,7 +56,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
             FunctionName = function,
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = async (_, _, token) =>

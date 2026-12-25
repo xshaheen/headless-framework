@@ -198,7 +198,7 @@ Messaging stores each message as you publish it, so a body that carries a name, 
 
 | Where (PostgreSQL / SQL Server) | Holds | Kept until |
 | --- | --- | --- |
-| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceedMessageExpiredAfter` (1 day) after success, `FailedMessageExpiredAfter` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
+| `content` / `Content` in the published and received tables | The whole serialized envelope: headers and body | `SucceededMessageRetention` (1 day) after success, `FailedMessageRetention` (15 days) after a terminal failure, and `InboxRetention` (30 days) for a terminal inbox generation |
 | `exception_info` / `ExceptionInfo` in the same tables | The failure text, which can quote a value from the body | The row's own retention |
 | The broker | Its own copy of each message | The broker's retention and acknowledgement rules, which Messaging does not control |
 
@@ -206,7 +206,7 @@ Protect the stored copy in this order:
 
 1. **Keep personal data out of the payload.** Publish an id and let the consumer read the details it needs, so the stored envelope holds no personal fields. This also covers the broker copy, which nothing else on this list reaches.
 2. **Encrypt the database at rest.** Use Transparent Data Encryption on SQL Server, and the managed service's storage encryption or an encrypted volume on PostgreSQL. This protects disks and backups, not a user who can query the tables.
-3. **Shorten retention** to the shortest window your operators need: `SucceedMessageExpiredAfter` and `FailedMessageExpiredAfter` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
+3. **Shorten retention** to the shortest window your operators need: `SucceededMessageRetention` and `FailedMessageRetention` in [Host options](../messaging.md#host-options), and `InboxRetention` in [Host controls](consumers.md#host-controls). A shorter inbox retention also shortens duplicate suppression.
 4. **Mask failure text.** Call `AddHeadlessRedaction()` so `ExceptionInfo` is stored masked; see [Failure text and fingerprint](#failure-text-and-fingerprint). Without a redactor the text is stored as thrown, and the dashboard shows it to every user who may view the module.
 5. **Limit who reads payloads in the dashboard.** Set `MessagingDashboardOptions.PayloadPolicy` to a host policy narrower than the view policy. A user who passes only the view policy sees each message without its headers and body and cannot search content; see [Payload permission](dashboard.md#payload-permission).
 
@@ -258,9 +258,10 @@ setup.UsePostgreSql();
 
 ### Schema steps
 
-- `Messaging/1` creates the tables, constraints, and key indexes. `Messaging/2` creates retry-pickup, owner, and history indexes. `Messaging/3` installs `pg_trgm` and the trigram indexes for dashboard content search. `Messaging/4` adds the correlation and causation columns and the correlation indexes. `Messaging/5` rebuilds the inbox sequence index. `Messaging/6` replaces the status, added-time, and expiry indexes with smaller ones and drops the ones no query needs. An additional outbox runs the same steps for its published table as `MessagingOutbox/1` to `MessagingOutbox/5`, without the sequence index.
+- `Messaging/1` creates the tables, constraints, and key indexes. `Messaging/2` creates retry-pickup, owner, and history indexes. `Messaging/3` installs `pg_trgm` when the role may and builds trigram indexes on the message content. `Messaging/4` adds the correlation and causation columns and the correlation indexes. `Messaging/5` rebuilds the inbox sequence index. `Messaging/6` replaces the status, added-time, and expiry indexes with smaller ones and drops the ones no query needs. `Messaging/7` drops the trigram indexes of `Messaging/3`, because every state change of a message rewrote them. An additional outbox runs the same steps for its published table as `MessagingOutbox/1` to `MessagingOutbox/6`, without the sequence index.
 - Indexes are built with plain `CREATE INDEX`, which blocks writes to a large existing table until it finishes. `SchemaRunnerOptions.CommandTimeout` (default 10 minutes) bounds each statement.
-- **`pg_trgm` on managed PostgreSQL** (AWS RDS, Azure, Neon, Supabase): the app role usually cannot `CREATE EXTENSION`. The step then warns, skips the trigram indexes, and still records itself, so only dashboard content search is slow. Installing `pg_trgm` later does not add the indexes: have the DBA install the extension before the first start, or create the two trigram indexes by hand.
+- **Content search has no index.** A dashboard content search reads the rows its other filters leave, within the dashboard's `SearchTimeout`, so narrow it by time, status, or name on a large table. To index it anyway, have a DBA run `CREATE EXTENSION IF NOT EXISTS pg_trgm;` and then `CREATE INDEX CONCURRENTLY <name> ON headless.messaging_published USING gin (content gin_trgm_ops);`, and the same on `headless.messaging_received`, after the first provision. No later start drops them. The price is on the write path: with both indexes, storage touches more than twice the pages for each message.
+- **`pg_trgm` warning on managed PostgreSQL** (AWS RDS, Azure, Neon, Supabase): the app role usually cannot `CREATE EXTENSION`, so `Messaging/3` logs a warning and records itself. Ignore it: nothing in Messaging needs the extension.
 - A recorded step is never re-applied. A database created by an earlier pre-release build needs recreating, with its `headless_schema_history` rows.
 
 **Verify:** `resources provision` applies the steps, and the `messaging-storage-postgresql-default` readiness check reports `Healthy`.

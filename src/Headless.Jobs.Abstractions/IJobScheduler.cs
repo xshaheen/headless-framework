@@ -325,7 +325,7 @@ public interface IJobScheduler
     /// </returns>
     /// <remarks>
     /// The row restarts its retry budget: <c>RetryCount</c> returns to 0, the stored exception, owner, and lease are
-    /// cleared, and its execution time moves to the store's current instant. Its stored retry count and intervals are
+    /// cleared, and its execution time moves to the store's current instant. Its stored retry count and delays are
     /// kept. A chain member and a superseded keyed generation are refused. Requeue is one conditional transition from
     /// <c>Failed</c>, so repeating it, or racing it against another requeue, moves the row at most once.
     /// </remarks>

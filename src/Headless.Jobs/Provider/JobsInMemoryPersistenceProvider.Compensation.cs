@@ -581,7 +581,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     RequestPayloadBytes = request.RequestPayloadBytes,
                     Description = request.Description,
                     Retries = request.Retries,
-                    RetryIntervals = request.RetryIntervals?.ToArray(),
+                    RetryDelays = request.RetryDelays?.ToArray(),
                     Culture = request.Culture,
                     UICulture = request.UICulture,
                     AttemptTimeoutTicks = request.AttemptTimeoutTicks,
@@ -614,17 +614,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return false;
         }
 
-        if (existing.RetryIntervals is null && request.RetryIntervals is null)
+        if (existing.RetryDelays is null && request.RetryDelays is null)
         {
             return true;
         }
 
-        if (existing.RetryIntervals is null || request.RetryIntervals is null)
+        if (existing.RetryDelays is null || request.RetryDelays is null)
         {
             return false;
         }
 
-        return existing.RetryIntervals.AsSpan().SequenceEqual(request.RetryIntervals);
+        return existing.RetryDelays.AsSpan().SequenceEqual(request.RetryDelays);
     }
 
     // Shared drain used by CancelWorkflowAsync and deadline adjudication inside CompleteWorkflowAsync.
@@ -928,7 +928,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 Request = descriptor.Request?.ToArray(),
                 Description = descriptor.Description,
                 Retries = descriptor.Retries,
-                RetryIntervals = descriptor.RetryIntervals?.ToArray(),
+                RetryDelays = descriptor.RetryDelays?.ToArray(),
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 TenantId = instance.TenantId,
                 CorrelationId = instance.CorrelationId,

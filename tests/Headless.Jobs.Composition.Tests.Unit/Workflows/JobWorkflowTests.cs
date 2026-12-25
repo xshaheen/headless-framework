@@ -111,7 +111,7 @@ public sealed class JobWorkflowTests
         {
             Description = "child",
             Retries = 5,
-            RetryIntervals = [1, 2, 3],
+            RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)],
             OnNodeDeath = NodeDeathPolicy.Skip,
         };
         var childTime = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(3));

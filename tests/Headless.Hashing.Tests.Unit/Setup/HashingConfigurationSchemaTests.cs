@@ -11,15 +11,13 @@ namespace Tests.Setup;
 
 public sealed class HashingConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_hashing_schema_defaults_enums_and_payloads()
     {
         SetupSecretHashing.OptionsSectionPath.Should().Be("Headless:SecretHasher");
         Pbkdf2Sha256HashOptions.SectionPath.Should().Be("Headless:SecretHasher:Pbkdf2Sha256");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Hashing", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Hashing/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -167,21 +165,5 @@ public sealed class HashingConfigurationSchemaTests
         bareServices.AddHeadlessSecretHasher(setup => setup.UsePbkdf2Sha256());
         using var bareProvider = bareServices.BuildServiceProvider();
         bareProvider.GetRequiredService<IOptions<Pbkdf2Sha256HashOptions>>().Value.Iterations.Should().Be(600_000);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

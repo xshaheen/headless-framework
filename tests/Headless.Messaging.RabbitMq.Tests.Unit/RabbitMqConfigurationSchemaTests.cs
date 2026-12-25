@@ -18,12 +18,7 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
     {
         RabbitMqMessagingOptions.SectionPath.Should().Be("Headless:Messaging:RabbitMq");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.RabbitMq",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.RabbitMq/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -55,7 +50,7 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
         props.GetProperty("Port").GetProperty("default").GetInt32().Should().Be(-1);
 
         var queueArgsProps = props.GetProperty("QueueArguments").GetProperty("properties");
-        queueArgsProps.GetProperty("MessageTTL").GetProperty("default").GetInt32().Should().Be(864000000);
+        queueArgsProps.GetProperty("MessageLifetime").GetProperty("default").GetString().Should().Be("10.00:00:00");
         queueArgsProps.GetProperty("EnableDeadLettering").GetProperty("default").GetBoolean().Should().BeFalse();
 
         foreach (var property in props.EnumerateObject())
@@ -229,21 +224,5 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:RabbitMq:partner:UserName*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

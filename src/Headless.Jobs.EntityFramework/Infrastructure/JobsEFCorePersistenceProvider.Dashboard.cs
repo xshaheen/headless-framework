@@ -990,7 +990,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             ProgressMessage = x.ProgressMessage,
             ProgressUpdatedAt = x.ProgressUpdatedAt,
             Retries = x.Retries,
-            RetryIntervals = x.RetryIntervals,
+            RetryDelays = x.RetryDelays,
             CorrelationId = x.CorrelationId,
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,
@@ -1041,7 +1041,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             ProgressUpdatedAt = x.ProgressUpdatedAt,
             // An occurrence retries on its cron job's settings; it stores none of its own.
             Retries = x.CronJob.Retries,
-            RetryIntervals = x.CronJob.RetryIntervals,
+            RetryDelays = x.CronJob.RetryDelays,
             CorrelationId = x.CorrelationId,
             CausationId = x.CausationId,
             TraceParent = x.TraceParent,

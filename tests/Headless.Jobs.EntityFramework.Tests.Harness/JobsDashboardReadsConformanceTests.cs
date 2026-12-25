@@ -93,7 +93,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             var at = _Minute(-60);
             var reporting = _TimeJob(JobStatus.Idle, at);
             reporting.Retries = 3;
-            reporting.RetryIntervals = [10, 30, 60];
+            reporting.RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
             var silent = _TimeJob(JobStatus.Succeeded, at);
             await store.AddTimeJobsAsync([reporting, silent], ct);
             var claimed = (await store.AcquireImmediateTimeJobsAsync([reporting.Id], ct))
@@ -119,10 +119,12 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
             reported.ProgressUpdatedAt.Should().NotBeNull();
             reported.Retries.Should().Be(3);
-            reported.RetryIntervals.Should().Equal(10, 30, 60);
+            reported
+                .RetryDelays.Should()
+                .Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
             neverReported.ProgressUpdatedAt.Should().BeNull();
             neverReported.Retries.Should().Be(0);
-            neverReported.RetryIntervals.Should().BeNull();
+            neverReported.RetryDelays.Should().BeNull();
             var occurrenceRun = listed.Runs.Should().ContainSingle().Subject;
             occurrenceRun.Id.Should().Be(occurrence);
             occurrenceRun.Retries.Should().Be(2);

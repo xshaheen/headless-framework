@@ -9,5 +9,5 @@ namespace Headless.Payments.Paymob.CashIn;
 /// The URL to redirect the customer to for OTP entry and payment confirmation with their wallet provider.
 /// </param>
 /// <param name="OrderId">The Paymob-assigned order ID, for correlation with callback notifications.</param>
-/// <param name="Expiration">The payment key lifetime in seconds.</param>
-public sealed record PaymobWalletCashInResponse(string RedirectUrl, string OrderId, int Expiration);
+/// <param name="Expiration">How long the payment key stays valid after it is issued.</param>
+public sealed record PaymobWalletCashInResponse(string RedirectUrl, string OrderId, TimeSpan Expiration);

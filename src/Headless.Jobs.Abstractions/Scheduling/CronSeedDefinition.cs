@@ -34,9 +34,9 @@ namespace Headless.Jobs;
 /// Retry count to seed at creation, flattened from the job's resolved failure policy: its immediate plus its delayed
 /// retries.
 /// </param>
-/// <param name="RetryIntervals">
-/// Per-retry delays in whole seconds to seed at creation, or <see langword="null"/> when the policy does not retry:
-/// <c>0</c> for each immediate retry, then each delayed retry's delay before jitter, rounded up.
+/// <param name="RetryDelays">
+/// The delay before each retry to seed at creation, or <see langword="null"/> when the policy does not retry:
+/// zero for each immediate retry, then each delayed retry's delay before jitter.
 /// </param>
 /// <param name="Request">
 /// Serialized request payload to store at creation, or <see langword="null"/> for a job that takes no arguments, which
@@ -89,7 +89,7 @@ public readonly record struct CronSeedDefinition(
     string ContractVersion = JobContract.InitialVersion,
     string? TimeZoneId = null,
     int Retries = 0,
-    int[]? RetryIntervals = null,
+    TimeSpan[]? RetryDelays = null,
     byte[]? Request = null,
     string? Description = null,
     NodeDeathPolicy OnNodeDeath = NodeDeathPolicy.Retry,
@@ -114,7 +114,7 @@ public readonly record struct CronSeedDefinition(
         string contractVersion = JobContract.InitialVersion,
         string? timeZoneId = null,
         int retries = 0,
-        int[]? retryIntervals = null,
+        TimeSpan[]? retryDelays = null,
         string? culture = null,
         string? uiCulture = null
     )
@@ -131,7 +131,7 @@ public readonly record struct CronSeedDefinition(
             contractVersion,
             timeZoneId,
             retries,
-            retryIntervals,
+            retryDelays,
             Culture: culture,
             UICulture: uiCulture
         );
@@ -158,7 +158,7 @@ public readonly record struct CronSeedDefinition(
         string contractVersion = JobContract.InitialVersion,
         string? timeZoneId = null,
         int retries = 0,
-        int[]? retryIntervals = null,
+        TimeSpan[]? retryDelays = null,
         byte[]? request = null,
         string? description = null,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry,
@@ -180,7 +180,7 @@ public readonly record struct CronSeedDefinition(
             contractVersion,
             timeZoneId,
             retries,
-            retryIntervals,
+            retryDelays,
             request,
             description,
             onNodeDeath,

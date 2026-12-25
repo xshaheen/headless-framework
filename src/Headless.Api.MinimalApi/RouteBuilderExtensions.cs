@@ -249,6 +249,30 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
+    /// Maps every endpoint of <typeparamref name="TGroup"/>, which is one endpoint group or an assembly's generated
+    /// <c>EndpointsModule</c>.
+    /// </summary>
+    /// <remarks>
+    /// Call it once per group: a second call on the same route builder maps the same routes again, and a request to one
+    /// of them then fails as ambiguous.
+    /// </remarks>
+    /// <typeparam name="TGroup">The endpoint group to map.</typeparam>
+    /// <param name="endpoints">
+    /// The application or route group to map on. A route group's prefix and conventions apply to every mapped endpoint.
+    /// </param>
+    /// <returns><paramref name="endpoints"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> is <see langword="null"/>.</exception>
+    public static IEndpointRouteBuilder MapEndpoints<TGroup>(this IEndpointRouteBuilder endpoints)
+        where TGroup : IEndpointGroup, allows ref struct
+    {
+        Argument.IsNotNull(endpoints);
+
+        TGroup.Map(endpoints);
+
+        return endpoints;
+    }
+
+    /// <summary>
     /// Maps a GET route that returns the localized display values for enum <typeparamref name="TEnum"/> wrapped in a
     /// <see cref="CollectionEnvelope{T}"/> (<c>{ "items": [...] }</c>), varying responses by <c>Accept-Language</c>.
     /// </summary>

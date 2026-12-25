@@ -25,7 +25,7 @@ internal sealed record JobsTimeJobBody
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public double[]? RetryDelaySeconds { get; init; }
 
     public RunCondition? RunCondition { get; init; }
 
@@ -33,7 +33,7 @@ internal sealed record JobsTimeJobBody
 }
 
 /// <summary>
-/// The checks a time job body passes before any store read: each step names a function, its retries and intervals are
+/// The checks a time job body passes before any store read: each step names a function, its retries and retry delays are
 /// in range, and its request fits. Whether the function is registered and the zone is known are checked against the
 /// host after this.
 /// </summary>
@@ -43,7 +43,7 @@ internal sealed class JobsTimeJobBodyValidator : AbstractValidator<JobsTimeJobBo
     {
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
         RuleFor(body => body.Retries).JobsRetries();
-        RuleForEach(body => body.RetryIntervals).JobsRetryInterval();
+        RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
         // A chain step is a time job of its own, so its fields are named by their path: children[0].function.
         RuleForEach(body => body.Children)
@@ -68,7 +68,7 @@ internal sealed record JobsCronJobBody
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public double[]? RetryDelaySeconds { get; init; }
 }
 
 /// <summary>
@@ -82,7 +82,7 @@ internal sealed class JobsCronJobBodyValidator : AbstractValidator<JobsCronJobBo
         RuleFor(body => body.Function).NotEmpty().WithMessage("Choose a function.");
         RuleFor(body => body.Expression).NotEmpty().WithMessage("Enter a cron expression.");
         RuleFor(body => body.Retries).JobsRetries();
-        RuleForEach(body => body.RetryIntervals).JobsRetryInterval();
+        RuleForEach(body => body.RetryDelaySeconds).JobsRetryDelay();
         RuleFor(body => body.Request).JobsRequest();
     }
 }
@@ -312,6 +312,12 @@ internal sealed record JobsRunScope
 /// </summary>
 internal static class JobsRequestRules
 {
+    /// <summary>
+    /// The longest retry delay a request accepts, so a number no <see cref="TimeSpan"/> can hold is refused as a field
+    /// error instead of failing the request.
+    /// </summary>
+    public const int MaxRetryDelaySeconds = int.MaxValue;
+
     public static bool IsEnumOrEmpty<TEnum>(string? value)
         where TEnum : struct, Enum =>
         string.IsNullOrEmpty(value) || DashboardValidation.ParseEnum<TEnum>(value) is not null;
@@ -324,10 +330,16 @@ internal static class JobsRequestRules
             .WithErrorCode(DashboardValidation.MaximumRule)
             .WithMessage($"Retries cannot be more than {JobsCommands.MaxRetries}.");
 
-    public static IRuleBuilderOptions<T, int> JobsRetryInterval<T>(this IRuleBuilder<T, int> rule) =>
+    public static IRuleBuilderOptions<T, double> JobsRetryDelay<T>(this IRuleBuilder<T, double> rule) =>
         rule.GreaterThanOrEqualTo(0)
             .WithErrorCode(DashboardValidation.MinimumRule)
-            .WithMessage("Each retry interval is a number of seconds, zero or more.");
+            .WithMessage("Each retry delay is a number of seconds, zero or more.")
+            .LessThanOrEqualTo(MaxRetryDelaySeconds)
+            .WithErrorCode(DashboardValidation.MaximumRule)
+            .WithMessage($"Each retry delay is at most {MaxRetryDelaySeconds} seconds.");
+
+    /// <summary>Turns the validated seconds of a request body into the delays a job stores.</summary>
+    public static TimeSpan[]? ToRetryDelays(double[]? seconds) => seconds?.Select(TimeSpan.FromSeconds).ToArray();
 
     public static IRuleBuilderOptions<T, JsonElement?> JobsRequest<T>(this IRuleBuilder<T, JsonElement?> rule) =>
         rule.Must(static request =>

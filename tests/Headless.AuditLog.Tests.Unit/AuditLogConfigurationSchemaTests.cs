@@ -14,15 +14,13 @@ namespace Tests;
 
 public sealed class AuditLogConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_audit_log_core_schema_defaults_exclusions_and_payloads()
     {
         SetupAuditLog.OptionsSectionPath.Should().Be("Headless:AuditLog");
         AuditLogStorageOptions.SectionPath.Should().Be("Headless:AuditLog:Storage");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.AuditLog", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.AuditLog/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -132,7 +130,7 @@ public sealed class AuditLogConfigurationSchemaTests
     {
         actualSectionPath.Should().Be(expectedSectionPath);
 
-        var schemaPath = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -499,20 +497,4 @@ public sealed class AuditLogConfigurationSchemaTests
     }
 
     private sealed record StrategyHolder(CaptureErrorStrategy Strategy);
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
-    }
 }

@@ -11,6 +11,8 @@
     <Compile Include="..\Headless.Api\Internal\AsParametersMembers.cs" Link="Internal\AsParametersMembers.cs" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Mediator.Abstractions" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
   </ItemGroup>
   <ItemGroup>

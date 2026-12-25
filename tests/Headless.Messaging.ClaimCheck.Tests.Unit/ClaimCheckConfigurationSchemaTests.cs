@@ -18,12 +18,7 @@ public sealed class ClaimCheckConfigurationSchemaTests : TestBase
     {
         ClaimCheckOptions.SectionPath.Should().Be("Headless:Messaging:ClaimCheck");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.ClaimCheck",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.ClaimCheck/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -150,21 +145,5 @@ public sealed class ClaimCheckConfigurationSchemaTests : TestBase
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:ClaimCheck:Container*")
             .WithMessage("*Headless:Messaging:ClaimCheck:Retention*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

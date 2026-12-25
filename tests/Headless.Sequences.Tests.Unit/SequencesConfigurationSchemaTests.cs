@@ -15,8 +15,6 @@ namespace Tests;
 
 public sealed class SequencesConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Theory]
     [InlineData("Headless.Sequences.PostgreSql", "PostgreSql", PostgreSqlSequencesOptions.SectionPath, "sequences")]
     [InlineData("Headless.Sequences.SqlServer", "SqlServer", SqlServerSequencesOptions.SectionPath, "Sequences")]
@@ -30,7 +28,7 @@ public sealed class SequencesConfigurationSchemaTests
     {
         expectedSectionPath.Should().Be($"Headless:Sequences:{providerSegment}");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -157,21 +155,5 @@ public sealed class SequencesConfigurationSchemaTests
                 .Which.Failures.Should()
                 .Contain(static f => f.Contains("Headless:Sequences:Sqlite:CommandTimeout", StringComparison.Ordinal));
         }
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

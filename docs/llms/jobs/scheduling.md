@@ -96,10 +96,10 @@ Claims decide whether a row is due on the store's clock, so the store also sets 
 
 ### Set per-call options
 
-`JobOptions` carries per-call values: `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryIntervals`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
+`JobOptions` carries per-call values: `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `TenantId`, `Culture`, `UICulture`, `IsSystemJob`, `IdempotencyKey`, and `IdempotencyTtl`. `RecurringJobOptions`, for recurring calls, carries `Description`, `Retries`, `RetryDelays`, `OnNodeDeath`, `CorrelationId`, `CausationId`, `Culture`, `UICulture`, and a nullable IANA `TimeZoneId`. The execution time and the cron expression are method arguments, not options.
 
-- **Nullable fields inherit.** A null `Retries`, `RetryIntervals`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
-- **Retries override the policy for one call.** A call's `Retries` or `RetryIntervals` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
+- **Nullable fields inherit.** A null `Retries`, `RetryDelays`, or `OnNodeDeath` inherits the configured default. `Retries = 0` disables retries for that call.
+- **Retries override the policy for one call.** A call's `Retries` or `RetryDelays` overrides what the job's [failure policy](failures.md#failure-policy) would store for that run.
 - **Cancellation token overloads.** Omit an unused token, or pass `default` or `cancellationToken: default`, to select the token overload. Supplying `default` followed by a token selects the options overload. Bare `null` and `default` are ambiguous between the options-record and callback overloads: write `options:` or `configure:`.
 
 Fluent callbacks are available on `EnqueueAsync`, `ScheduleAsync`, and `ScheduleAfterAsync`, for both argument and job-class forms. Import `Headless.Jobs` for `JobOptionsBuilder` (singular; one call's options) and `JobSchedulerExtensions`. Do not confuse it with `JobsOptionsBuilder<TTimeJob, TCronJob>` (plural), which configures the whole subsystem inside `AddHeadlessJobs`.
@@ -113,12 +113,12 @@ public sealed class JobCaller(IJobScheduler scheduler)
         scheduler.EnqueueAsync(request, options => options.WithRetries(0).WithCorrelationId("checkout"), ct);
 
     public Task<Guid> ScheduleCleanupAsync(CancellationToken ct) =>
-        scheduler.ScheduleAfterAsync<CleanupJob>(TimeSpan.FromMinutes(5), options => options.WithRetryIntervals(2, 5), ct);
+        scheduler.ScheduleAfterAsync<CleanupJob>(TimeSpan.FromMinutes(5), options => options.WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)), ct);
 }
 ```
 
 - Each callback runs once, synchronously, on a fresh builder, before the call submits. Async callbacks are unsupported. A throwing callback submits nothing. `configure: null!` throws before submission.
-- `WithRetries(0)` disables retries. `WithRetryIntervals()` replaces inherited intervals with an empty array, and `WithRetryIntervals(null)` inherits them. Other nullable setters accept `null` to restore inheritance.
+- `WithRetries(0)` disables retries. `WithRetryDelays()` replaces inherited delays with an empty array, and `WithRetryDelays(null)` inherits them. Other nullable setters accept `null` to restore inheritance.
 - `AsSystemJob()` stays set when you reuse a builder. Use a fresh builder to reset it.
 - `Build()` returns a plain `JobOptions` without validation or resolved defaults. Builders copy retry arrays, so mutating an input array or a reused builder never changes an earlier snapshot. Concurrent mutation of one builder is unsupported.
 - `WithIdempotencyKey` and `WithIdempotencyTtl` set the enqueue idempotency window for one call.
@@ -148,7 +148,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 - Precedence is call, then function, then application default. Null fields inherit.
 - Configure each job through either `ConfigureJob<TRequest>` or `Tune(...).Options(...)`, not both.
-- `Retries` or `RetryIntervals` in a startup policy throws `ArgumentException` that names `DefaultFailurePolicy`, `[Job(FailurePolicy = ...)]`, and `Tune(...).FailurePolicy(...)` as the replacements.
+- `Retries` or `RetryDelays` in a startup policy throws `ArgumentException` that names `DefaultFailurePolicy`, `[Job(FailurePolicy = ...)]`, and `Tune(...).FailurePolicy(...)` as the replacements.
 - Tenant, system scope, description, correlation, causation, and idempotency values are per-call. A startup policy that sets them throws.
 - Each policy callback runs once, synchronously. A failing callback or an invalid setting leaves the earlier policy in place. Unknown identities and invalid settings fail before startup completes.
 
@@ -196,7 +196,7 @@ var result = await scheduler.ScheduleKeyedAsync(new JobKey("invoice-42"), new In
 - **Scope.** A key is unique per tenant or system scope, plus function, plus business key. The contract version is part of the intent, not the identity. Keys compare ordinally, hold at most 200 characters, and reject padding, controls, and invalid Unicode.
 - **Outcomes.** Keyed calls return `JobScheduleResult`, which separates the disposition from the observed run id, generation, and execution state. `Created` writes generation 1. `Existing` reports the current run with the same intent, even when it already finished. A different intent returns `Conflict`.
 - **Intent.** The `v1` intent fingerprint hashes the contract version, the exact stored argument bytes after schedule middleware, and the due time in UTC truncated to microseconds. Null and empty arguments differ. Retry policy, node-death policy, description, lineage, and tracing are not part of it. Resubmit with the same absolute instant and arguments that serialize to the same bytes.
-- **Policy of a duplicate.** `Retries`, `RetryIntervals`, and `OnNodeDeath` come from the first successful create. A later matching call returns `Existing` and changes nothing, even when it passes different overrides.
+- **Policy of a duplicate.** `Retries`, `RetryDelays`, and `OnNodeDeath` come from the first successful create. A later matching call returns `Existing` and changes nothing, even when it passes different overrides.
 - **Replace.** `ReplaceKeyedAsync(key, observedGeneration, request, dueInstant, options, ct)` reschedules or changes the arguments or policy. It advances to generation N+1 only while the current run is pending and unclaimed. A lost-response replay reports `StaleGeneration`. A replacement takes the call's policy even when the intent is unchanged.
 - **Cancel.** `CancelKeyedAsync(new JobKeyScope(functionName, tenantId), key, observedGeneration, ct)` targets that generation only. A pending run becomes `Cancelled`. A claimed run reports `CancellationRequested`, which is cooperative and does not prove the handler or its side effects stopped. A missing key returns `NotFound`.
 - **Retention.** Current and earlier keyed rows stay indefinitely. Ordinary edits, resets, retries, requeues, and deletes reject them, and a mixed delete rejects before removing anything. [Finished-run retention](operations.md#finished-run-retention) skips them, and there is no forget-key API, so size storage and backups for them.
@@ -246,7 +246,7 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 - **Retention.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`). The fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; `Running`, `Compensating`, and `CompensationFailed` workflows are never deleted). Retention defaults to off (`null`), so without it nothing is stamped and nothing is deleted. Standalone time jobs and cron occurrences use `ConfigureRetention` instead ([Finished-run retention](operations.md#finished-run-retention)).
 - **Frozen membership and delete rules.** Every step of a workflow is immutable after enqueue: ordinary edits, attaching children, requeues, and force deletes refuse workflow members (including one-step roots). Single-member deletes are refused; deleting through the root removes the whole workflow and its instance only after the workflow is no longer `Running`.
 - **Single-tenant scope.** Every step of a `JobWorkflow` must resolve to the same `TenantId` (or all run in system scope); mixed tenants reject before writing.
-- **Per-step options.** Each step carries `JobOptions` (description, retries, retry intervals, node-death policy) and an optional execution time. Priority comes from the job's declaration.
+- **Per-step options.** Each step carries `JobOptions` (description, retries, retry delays, node-death policy) and an optional execution time. Priority comes from the job's declaration.
 - **Build.** `Build()` returns an immutable `JobWorkflow`. Each `EnqueueAsync` writes a fresh instance and tree, so enqueueing one built workflow twice gives two independent instances.
 - **Atomic write.** `EnqueueAsync(JobWorkflow, ct)` writes the instance, the root, every descendant, and the hidden completion row in one transaction and returns the workflow/root id. Through `unit.Jobs` all of them commit with the unit. Through the injected scheduler they commit in the store's own transaction, so a failure leaves no partial workflow.
 - **Depth and node count.** `SchedulerOptionsBuilder.MaxChainDepth` (default 10) bounds the longest root-to-leaf path, and `SchedulerOptionsBuilder.MaxWorkflowNodes` (default 512) bounds total nodes per workflow. `EnqueueAsync` rejects a deeper or larger workflow before writing, naming the limit. `JobWorkflow.MaxStructuralDepth` (64) is the hard depth bound, and `MaxChainDepth` cannot exceed it.
@@ -514,7 +514,7 @@ public static class SagaWorkflowExample
 - **Static vs. dynamic registration.**
   - `CompensateWith(payload, options?)` or `CompensateWith<TJob>(options?)` attaches at most one static undo per non-wait node (rejected on wait nodes at build time). It starts unarmed and is armed durably immediately before handler invocation on every execution path; if the store refuses arming (lease lost or cancellation requested), the handler does not run.
   - `context.RegisterCompensationAsync(...)` requires a forward workflow step (refused on standalone jobs, cron jobs, and undo jobs). Repeating the same `(StepId, Function, OperationKey)` with identical contract version, payload digest, and frozen policy is idempotent (`Replayed`); repeating it with a different payload or policy throws `InvalidOperationException`.
-  - `JobCompensationOptions` freezes `OperationKey`, `Retries`, `RetryIntervals`, `Description`, `Culture`, `UICulture`, and `AttemptTimeout` (defaults to `SetDefaultCompensationAttemptTimeout`, 5 minutes). Limits default to 32 per step (`MaxCompensationsPerStep`), 512 per workflow (`MaxCompensationsPerWorkflow`), 64 KiB per undo payload (`MaxCompensationPayloadBytes`), and 8 MiB cumulative per workflow (`MaxWorkflowCompensationBytes`).
+  - `JobCompensationOptions` freezes `OperationKey`, `Retries`, `RetryDelays`, `Description`, `Culture`, `UICulture`, and `AttemptTimeout` (defaults to `SetDefaultCompensationAttemptTimeout`, 5 minutes). Limits default to 32 per step (`MaxCompensationsPerStep`), 512 per workflow (`MaxCompensationsPerWorkflow`), 64 KiB per undo payload (`MaxCompensationPayloadBytes`), and 8 MiB cumulative per workflow (`MaxWorkflowCompensationBytes`).
 - **Rollback rounds and read visibility.** When forward work drains with an unhandled failure or cancellation (a failure handled by `Catch` runs no undo), the completion transaction closes open signal keys and publishes undo rounds in reverse graph order (within a step, descending registration ordinal). Undos may read step results and signals on their forward step's ancestor chain, a branch undo may read its own branch value, and a join undo may read branch results; undos cannot call `SetResult`, `Decide`, or `RegisterCompensationAsync`.
 - **Attempt timeout, cancellation drain/grace, and dispatch grace.**
   - Undo attempts are bounded on the store clock by `AttemptTimeout` (enforced on lease renewal and reclaim).
@@ -683,7 +683,7 @@ Operational limits:
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.
 - **What an update may change.** `ITimeJobManager.UpdateAsync` edits only a job no node has started: one that is `Idle` and unowned, or `Queued`. Editing a `Queued` row releases its claim in the same write. A running, finished, owned `Idle`, or missing row returns a failed `JobResult` and changes nothing. A batch update is all-or-nothing. Status, owner, lease, retry count, and outcome are never taken from your entity. `IJobScheduler.RequeueAsync` is the way back from `Failed` ([failures.md](failures.md#requeue-a-failed-job)).
 - **Stamps.** New entities keep `Id`, `CreatedAt`, and `UpdatedAt` unset until the manager stamps them on add. Managers assign ids through the registered `IGuidGenerator` and times through the registered `TimeProvider`.
-- **Entity types.** `TimeJobEntity` and `TimeJobEntity<TTicker>` (parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryIntervals`, and `OnNodeDeath`.
+- **Entity types.** `TimeJobEntity` and `TimeJobEntity<TTicker>` (parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryDelays`, and `OnNodeDeath`.
 - **Cron on a non-PostgreSQL, non-SQL Server EF backend.** `ICronJobManager.AddAsync` and `AddBatchAsync` throw `NotSupportedException` there ([storage.md](storage.md#backend-support)).
 
 A manager-built request uses the host's serialization settings:
@@ -697,7 +697,7 @@ await timeJobManager.AddAsync(
         // requestSerialization is the host's JobsRequestSerializationOptions singleton (resolve from DI)
         Request = JobsHelper.CreateJobRequest(new OrderRequest("pay_123"), requestSerialization),
         Retries = 3,
-        RetryIntervals = [30, 60, 120], // seconds between attempts
+        RetryDelays = [TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2)],
     },
     ct
 );

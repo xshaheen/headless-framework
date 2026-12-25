@@ -102,6 +102,59 @@ public sealed class UnitOfWorkSettings
         return _settings.SetAsync(_unitOfWork, values, providerName, providerKey, forceToSet, cancellationToken);
     }
 
+    /// <summary>
+    /// Saves a group of settings read with <see cref="ISettingManager.GetVersionedAsync" /> inside the bound unit's
+    /// transaction, only while the group still has that version.
+    /// </summary>
+    /// <param name="values">
+    /// The new values keyed by setting name, for exactly the names the version was read for. A <see langword="null" />
+    /// value clears that setting.
+    /// </param>
+    /// <param name="providerName">The value provider name.</param>
+    /// <param name="providerKey">The provider-specific key, as passed to <see cref="ISettingManager.GetVersionedAsync" />.</param>
+    /// <param name="expectedVersion">The <see cref="VersionedSettingValues.Version" /> the caller read.</param>
+    /// <param name="forceToSet">
+    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write. It is current only once the unit commits.</returns>
+    /// <remarks>
+    /// The save works at any isolation level. No other transaction can change the group until the unit ends, so of two
+    /// saves from one version, the second waits for the first and then fails, unless the first rolled back or changed
+    /// nothing. The save is not retried.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">A required argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="values" /> is empty, or <paramref name="expectedVersion" /> is empty or white space.</exception>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="expectedVersion" /> was read, or the save lost to a concurrent write. Roll
+    /// the unit back: the database may already have ended its transaction.
+    /// </exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A setting is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">
+    /// The provider or the configured storage cannot write a versioned group inside a unit of work, or more than one
+    /// provider is registered under the name.
+    /// </exception>
+    public Task<string> SetVersionedAsync(
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        bool forceToSet = false,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _settings.SetVersionedAsync(
+            _unitOfWork,
+            values,
+            providerName,
+            providerKey,
+            expectedVersion,
+            forceToSet,
+            cancellationToken
+        );
+    }
+
     /// <summary>Writes a global setting value inside the bound unit's transaction.</summary>
     /// <param name="settingName">The setting name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the global value.</param>

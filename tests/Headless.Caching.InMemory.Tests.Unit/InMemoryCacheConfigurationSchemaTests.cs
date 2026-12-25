@@ -16,7 +16,7 @@ public sealed class InMemoryCacheConfigurationSchemaTests
     {
         InMemoryCacheOptions.SectionPath.Should().Be("Headless:Caching:InMemory");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Caching.InMemory", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Caching.InMemory/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -205,21 +205,5 @@ public sealed class InMemoryCacheConfigurationSchemaTests
 
         using var bareTierProvider = bareTierServices.BuildServiceProvider();
         bareTierProvider.GetRequiredService<IOptions<InMemoryCacheOptions>>().Value.MaxItems.Should().Be(10000);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

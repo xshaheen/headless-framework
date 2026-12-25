@@ -3,7 +3,12 @@
     <RootNamespace>Tests</RootNamespace>
     <IsTestProject>false</IsTestProject>
     <IsTestHarnessProject>true</IsTestHarnessProject>
+    <!-- The schemas the providers' tests read through ConfigurationSchemaTestHelper. -->
+    <RepositoryScans>src/Headless.Sms.*/ConfigurationSchema.json</RepositoryScans>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
     <PackageReference Include="NJsonSchema" />

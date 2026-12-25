@@ -167,7 +167,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             ExecutionTime = executionTime.UtcDateTime,
             Description = options?.Description,
             Retries = options?.Retries ?? 0,
-            RetryIntervals = options?.RetryIntervals,
+            RetryDelays = options?.RetryDelays,
             OnNodeDeath = options?.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options?.TenantId,
             Culture = options?.Culture,
