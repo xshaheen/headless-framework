@@ -118,6 +118,8 @@ public static class SetupTusS3
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads apart once the application's
             // tenancy setup scopes uploads by tenant.
             provider.GetRequiredService<TusTenantScope>(),
+            // Carries the endpoint's expiry and retention, so the store writes them with the upload itself.
+            provider.GetRequiredService<TusUploadLifetimeScope>(),
             provider.GetRequiredService<ITusS3ObjectHeadersProvider>(),
             provider.GetService<ITusFileIdProvider>(),
             provider.GetService<ILoggerFactory>(),
