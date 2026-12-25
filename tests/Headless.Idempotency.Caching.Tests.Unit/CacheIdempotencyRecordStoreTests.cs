@@ -421,7 +421,109 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             .Be("scrubbed");
     }
 
-    private static ServiceProvider _CreateServices(FakeTimeProvider? time = null)
+    [Fact]
+    public async Task should_find_the_result_by_its_tag_past_the_first_retention_when_a_completion_died_between_its_writes()
+    {
+        // given - a completion that keeps its result longer than the admission did, stopped after its first cache write
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        await using var dyingServices = _CreateServices(time, cache);
+        var dying = dyingServices.GetRequiredService<IIdempotentOperations>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var key = _Key();
+        const string tag = "subject:crash-test";
+
+        var first = await _AdmitAsync(dying, key);
+        await dying.AddTagAsync(first, tag, AbortToken);
+        control.BeforeSecondWrite(static () => throw new IOException("The process died."));
+
+        var death = async () => await _CompleteAsync(dying, first, "first");
+        await death.Should().ThrowAsync<IOException>();
+
+        // when - the caller retries once the dead attempt's lease expired, and the first retention passes
+        time.Advance(_Lease + TimeSpan.FromSeconds(1));
+        var retry = await _AdmitAsync(operations, key);
+
+        if (retry.IsAdmitted)
+        {
+            await operations.AddTagAsync(retry, tag, AbortToken);
+            await _CompleteAsync(operations, retry, "second");
+        }
+
+        time.Advance(_Retention * 2);
+
+        // then
+        (await operations.GetResultAsync(key, AbortToken)).Should().NotBeNull("its own retention has not passed");
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "a kept result stays reachable by its tag");
+        (await _ReadResultAsync(operations, key)).Should().Be("scrubbed");
+        retry.IsTakeover.Should().BeTrue("the dead attempt never stored a result");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_completion_and_keep_the_newer_result_when_a_takeover_completes_between_its_writes()
+    {
+        // given
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        await using var slowServices = _CreateServices(time, cache);
+        var slow = slowServices.GetRequiredService<IIdempotentOperations>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var key = _Key();
+        const string tag = "subject:stale-test";
+
+        var first = await _AdmitAsync(slow, key);
+        await slow.AddTagAsync(first, tag, AbortToken);
+        control.BeforeSecondWrite(async () =>
+        {
+            time.Advance(_Lease + TimeSpan.FromSeconds(1));
+            await _CompleteAsync(operations, await _AdmitAsync(operations, key), "second");
+        });
+
+        // when
+        var complete = async () => await _CompleteAsync(slow, first, "first");
+
+        // then
+        (await complete.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Stale);
+        (await _ReadResultAsync(operations, key)).Should().Be("second");
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "the takeover kept the tag");
+    }
+
+    [Fact]
+    public async Task should_keep_the_tag_entry_when_a_replacement_runs_between_the_writes_of_a_completion()
+    {
+        // given
+        var time = new FakeTimeProvider();
+        await using var services = _CreateServices(time);
+        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        await using var completingServices = _CreateServices(time, cache);
+        var completing = completingServices.GetRequiredService<IIdempotentOperations>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var key = _Key();
+        const string tag = "subject:interleave-test";
+        int? replacedBetween = null;
+
+        var admitted = await _AdmitAsync(completing, key);
+        await completing.AddTagAsync(admitted, tag, AbortToken);
+        control.BeforeSecondWrite(async () => replacedBetween = await _ScrubAsync(operations, tag));
+
+        // when
+        await _CompleteAsync(completing, admitted, "done");
+
+        // then
+        replacedBetween.Should().Be(0, "a replacement skips an operation that has not completed");
+        (await _ReadResultAsync(operations, key)).Should().Be("done");
+
+        time.Advance(_Retention * 2);
+
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "the earlier replacement left the tag entry in place");
+        (await _ReadResultAsync(operations, key)).Should().Be("scrubbed");
+    }
+
+    private static ServiceProvider _CreateServices(FakeTimeProvider? time = null, ICache? sharedCache = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -431,9 +533,9 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         }
 
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
-        services.AddHeadlessIdempotency(static setup =>
+        services.AddHeadlessIdempotency(setup =>
         {
-            setup.UseCache();
+            setup.RegisterExtension(new CacheIdempotencyOptionsExtension(sharedCache: sharedCache));
             setup.ConfigureOptions(static options => options.PurgeInterval = null);
         });
 
@@ -449,6 +551,37 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             retention: _Retention,
             cancellationToken: AbortToken
         );
+    }
+
+    private static async Task _CompleteAsync(
+        IIdempotentOperations operations,
+        IdempotentAdmission admission,
+        string result
+    )
+    {
+        // Kept far longer than the admission's retention, so a tag entry this completion did not extend expires first.
+        await operations.CompleteAsync(
+            admission,
+            _Bytes(result),
+            _Contract,
+            retention: _Retention * 24,
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static async Task<int> _ScrubAsync(IIdempotentOperations operations, string tag)
+    {
+        return await operations.ReplaceResultsByTagAsync(
+            tag,
+            _Bytes("scrubbed"),
+            _Contract,
+            cancellationToken: AbortToken
+        );
+    }
+
+    private static async Task<string> _ReadResultAsync(IIdempotentOperations operations, string key)
+    {
+        return Encoding.UTF8.GetString((await operations.GetResultAsync(key, AbortToken))!.Payload.Span);
     }
 
     private static string _Key()

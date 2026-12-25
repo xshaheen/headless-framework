@@ -225,12 +225,16 @@ internal sealed class CacheIdempotencyRecordStore(
             RecoveryContract = null,
         };
 
-        await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
-
+        // The index goes first, because nothing repairs it once the record is completed: a process that dies between the
+        // two writes leaves a pending record the next attempt completes, not a result its tags stop finding when the
+        // index entry of the earlier, shorter lifetime expires. A replacement by tag skips the pending record without
+        // pruning its entry, and an entry a refused completion leaves behind is pruned on use.
         if (completed.Tags is { Length: > 0 } tags)
         {
             await _IndexTagsAsync(key, tags, completed, now, cancellationToken).ConfigureAwait(false);
         }
+
+        await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask SetRecoveryPointAsync(
