@@ -210,6 +210,8 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     [Theory]
     // The binder fills the object a property holds, although the property has no setter.
     [InlineData("Filled:Region")]
+    [InlineData("FilledShape:Region")]
+    [InlineData("Names:0")]
     // It passes keys to the constructor of a type that has no other, by the parameter's name.
     [InlineData("Constructed:region")]
     [InlineData("Items:0:region")]
@@ -233,6 +235,10 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     // The binder cannot set a value the type computes, so the key has no effect.
     [InlineData("Computed")]
     [InlineData("Hidden")]
+    [InlineData("FixedArray")]
+    [InlineData("FixedList")]
+    [InlineData("FixedMap")]
+    [InlineData("FixedStruct")]
     public async Task should_stop_startup_when_the_binder_cannot_set_the_property(string key)
     {
         // given
@@ -243,6 +249,22 @@ public sealed class UnknownConfigurationKeyTests : TestBase
 
         // then
         failures.Should().Equal($"Headless:Messaging:Nats has no option \"{key}\" (from in-memory configuration).");
+        _ReadShapes(configuration).Should().NotContain("eu");
+    }
+
+    [Fact]
+    public async Task should_stop_startup_when_only_the_constructor_of_a_struct_has_the_key()
+    {
+        // given: the binder creates a struct without its constructor
+        var configuration = _Configure(("Headless:Messaging:Nats:Pairs:0:Key", "eu"));
+
+        // when
+        var failures = await _StartAsync(_BindShapes, configuration);
+
+        // then
+        failures
+            .Should()
+            .Equal("Headless:Messaging:Nats:Pairs:0 has no option \"Key\" (from in-memory configuration).");
         _ReadShapes(configuration).Should().NotContain("eu");
     }
 
@@ -363,6 +385,8 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     [Theory]
     [InlineData("Headless:HealthChecks:database:Enabled", "false")]
     [InlineData("Headless:HealthChecks:database:Tags:0", "live")]
+    // Hosts share configuration files, and this one does not register the check.
+    [InlineData("Headless:HealthChecks:tenant:eu:Enabled", "false")]
     public async Task should_start_when_a_health_check_key_is_valid(string key, string value)
     {
         var failures = await _StartAsync(_BindNats, (key, value));
@@ -453,6 +477,13 @@ public sealed class UnknownConfigurationKeyTests : TestBase
             options.DeepRegion,
             options.Computed,
             options.Hidden,
+            options.FilledShape.Region,
+            .. options.Names,
+            .. options.FixedArray,
+            .. options.FixedList,
+            .. options.FixedMap.Values,
+            options.FixedStruct.Region,
+            .. options.Pairs.Select(pair => pair.Key),
         ];
     }
 
@@ -525,6 +556,36 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         public string Computed => "computed";
 
         internal string? Hidden { get; set; }
+
+        public IRegion FilledShape { get; } = new Shape();
+
+        public ICollection<string> Names { get; } = [];
+
+        public string[] FixedArray { get; } = ["fixed"];
+
+        public IReadOnlyList<string> FixedList { get; } = ["fixed"];
+
+        public IReadOnlyDictionary<string, string> FixedMap { get; } =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+
+        public RegionStruct FixedStruct { get; }
+
+        public List<KeyValuePair<string, string>> Pairs { get; } = [];
+    }
+
+    private interface IRegion
+    {
+        string? Region { get; set; }
+    }
+
+    private sealed class Shape : IRegion
+    {
+        public string? Region { get; set; }
+    }
+
+    private struct RegionStruct
+    {
+        public string? Region { get; set; }
     }
 
     private sealed class Constructed(string region)

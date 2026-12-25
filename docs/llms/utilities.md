@@ -1214,13 +1214,13 @@ Headless has no section "Messging" (from environment variable Headless__Messging
 - **When you upgrade Headless,** search every source for `Headless:` keys and `Headless__` environment variables that the new version renamed or removed: `appsettings*.json`, deployment manifests, secret stores, and user secrets. A leftover key stops the new version.
 - **Host commands stop too.** `resources provision`, `seed`, `deploy`, `check`, and `describe` validate options first, so a leftover key in a deploy job's environment fails the deploy step.
 - **One failure lists every problem,** beside the errors for missing or invalid values. It never prints a key's value.
-- **The section of a package this host does not register passes,** so hosts can share a configuration file. The keys inside that section are not checked.
+- **The section of a package this host does not register passes,** so hosts can share a configuration file. The keys inside that section are not checked. The same holds for the section of a health check this host does not register.
 - **Free names pass:** dictionary keys, list indexes, and the names of instances in a section that supports them, such as `Headless:Blobs:S3:invoices`. The keys below them are checked.
 - **An option that takes one value has no keys below it.** A list under such an option stops the start. For example, set `Headless:Messaging:Nats:Servers` to one string instead of `Servers:0` and `Servers:1`.
 - **Your own sections are not checked.** Keep them outside the `Headless` root, because an unlisted section there stops the start. A Headless options type is checked wherever you bind it, such as `MyApp:Nats`.
 - **To add your own options type to a Headless section,** bind it with `services.BindOptions<TOptions>(section)` or `Configure<TOptions, TValidator>(...)`. The check then accepts its keys. It cannot see a plain `services.Configure<TOptions>(section)`, so it reports keys that only such a type reads.
 
-**Verify:** set the environment variable `Headless__HealthChecks__database__Enbaled=false` and run `dotnet MyApp.dll check`. It exits non-zero and names `Headless:HealthChecks:database`.
+**Verify:** with a Headless health check named `database` registered, set the environment variable `Headless__HealthChecks__database__Enbaled=false` and run `dotnet MyApp.dll check`. It exits non-zero and names `Headless:HealthChecks:database`.
 
 ### Configuration schemas and IDE completion
 

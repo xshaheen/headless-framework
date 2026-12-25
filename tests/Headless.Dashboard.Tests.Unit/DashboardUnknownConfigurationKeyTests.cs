@@ -61,6 +61,20 @@ public sealed class DashboardUnknownConfigurationKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_name_a_key_for_a_setting_that_only_code_sets()
+    {
+        // given
+        await using var provider = _BuildProvider([], dashboard => dashboard.SetBasePath("/"));
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then: a key under the section would stop the next start
+        var exception = (await act.Should().ThrowAsync<OptionsValidationException>()).Which;
+        exception.Message.Should().Contain("BasePath cannot be the root path").And.NotContain("Headless:Dashboard");
+    }
+
+    [Fact]
     public async Task should_start_when_every_dashboard_key_is_valid()
     {
         // given
@@ -78,7 +92,10 @@ public sealed class DashboardUnknownConfigurationKeyTests : TestBase
         await act.Should().NotThrowAsync();
     }
 
-    private static ServiceProvider _BuildProvider((string Key, string Value)[] values)
+    private static ServiceProvider _BuildProvider(
+        (string Key, string Value)[] values,
+        Action<HeadlessDashboardSetupBuilder>? configure = null
+    )
     {
         (string Key, string Value)[] authentication =
         [
@@ -94,7 +111,11 @@ public sealed class DashboardUnknownConfigurationKeyTests : TestBase
 
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().ConfigureForwarding().Contributions());
+        services.AddHeadlessDashboard(dashboard =>
+        {
+            dashboard.WithNoAuth().ConfigureForwarding().Contributions();
+            configure?.Invoke(dashboard);
+        });
         services.AddDashboardAuthentication("ops");
 
         return services.BuildServiceProvider();

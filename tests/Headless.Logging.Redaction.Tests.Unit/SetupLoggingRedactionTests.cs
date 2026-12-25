@@ -214,13 +214,15 @@ public sealed class SetupLoggingRedactionTests : TestBase
         // given
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection([
-                KeyValuePair.Create("Headless:Logging:Redaction:Key", (string?)_HmacKey),
-                KeyValuePair.Create("Headless:Logging:Redaction:KeyId", (string?)"7"),
+                KeyValuePair.Create("Headless:Redaction:Hmac:Key", (string?)_HmacKey),
+                KeyValuePair.Create("Headless:Redaction:Hmac:KeyId", (string?)"7"),
             ])
             .Build();
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddHeadlessRedaction(setup => setup.UseHmac(configuration.GetSection("Headless:Logging:Redaction")));
+        // Any bound section makes the host check the whole Headless root.
+        services.BindOptions<ApplicationOptions>(configuration.GetSection("MyApp"));
+        services.AddHeadlessRedaction(setup => setup.UseHmac(configuration.GetSection("Headless:Redaction:Hmac")));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -236,6 +238,8 @@ public sealed class SetupLoggingRedactionTests : TestBase
             .NotBeNullOrEmpty()
             .And.NotContain("alice");
     }
+
+    private sealed class ApplicationOptions;
 
     public static TheoryData<string> HeadlessClassifications =>
         [

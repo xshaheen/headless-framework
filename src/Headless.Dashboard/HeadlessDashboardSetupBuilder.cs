@@ -260,7 +260,10 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         // The validator checks the forwarding settings as part of the dashboard's options, so their section names the key
         // in its errors. Only the section below binds.
-        Services.NameOptionsConfigurationSection<HeadlessDashboardOptions>("Headless:Dashboard");
+        Services.NameOptionsConfigurationSection<HeadlessDashboardOptions>(
+            "Headless:Dashboard",
+            nameof(HeadlessDashboardOptions.Forwarding)
+        );
         Services.TrackOptionsConfigurationSection<DashboardForwardingOptions>(DashboardForwardingOptions.SectionPath);
         _forwardingConfigurators.Add(
             static (forwarding, serviceProvider) =>

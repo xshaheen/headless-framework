@@ -140,7 +140,7 @@ public static class OptionsBuilderFluentValidationExtensions
             {
                 failures.Add(
                     OptionsConfigurationKeyFormatter.FormatFailure(
-                        binding?.Path,
+                        binding?.Holds(error.PropertyName) is true ? binding.Path : null,
                         boundSection,
                         configurationRoot,
                         optionTypeName,

@@ -249,6 +249,35 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
         exception.ToString().Should().Contain("KeyPrefix").And.NotContain(PostgreSqlDistributedLockOptions.SectionPath);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_refuse_an_unknown_key_when_the_application_binds_the_section_itself(bool standaloneFirst)
+    {
+        // given: the provider's delegate runs after the application's own binding, which still reads the section
+        await using var provider = _BuildWithSection("KeyPrefixx", services =>
+        {
+            services
+                .AddOptions<PostgreSqlDistributedLockOptions>()
+                .BindSection(PostgreSqlDistributedLockOptions.SectionPath);
+
+            if (standaloneFirst)
+            {
+                services.AddHeadlessPostgreSqlTransactionLocks();
+            }
+
+            services.AddHeadlessDistributedLocks(setup =>
+                setup.UsePostgreSql(options => options.ConnectionString = "Host=localhost;Database=headless")
+            );
+        });
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*Did you mean \"KeyPrefix\"?");
+    }
+
     private static ServiceProvider _BuildWithSection(string key, Action<IServiceCollection> register)
     {
         var configuration = new ConfigurationBuilder()

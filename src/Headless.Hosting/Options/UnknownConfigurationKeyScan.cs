@@ -43,7 +43,6 @@ internal sealed class UnknownConfigurationKeyScan
     }
 
     /// <summary>Returns one message per unknown key or section, ordered by path.</summary>
-    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(HeadlessHealthCheckOptions))]
     public IReadOnlyCollection<string> Run()
     {
         foreach (var group in _boundSections.GroupBy(bound => bound.Path, StringComparer.OrdinalIgnoreCase))
@@ -64,13 +63,6 @@ internal sealed class UnknownConfigurationKeyScan
                 _CheckChildren(bound.Section ?? _configuration.GetSection(bound.Path), types, allowsNamedSections);
             }
         }
-
-        // Each registered check tracks its own section. A shared file may also tune a check of another host, whose name
-        // is not known here.
-        _CheckChildren(
-            _configuration.GetSection(HeadlessHealthCheckOptions.SectionPath),
-            [typeof(Dictionary<string, HeadlessHealthCheckOptions>)]
-        );
 
         // A host that binds the whole root to one type has declared the root's keys itself.
         if (!_sectionPaths.Contains(KnownConfigurationSections.Root))
@@ -244,10 +236,8 @@ internal sealed class UnknownConfigurationKeyScan
                 continue;
             }
 
-            var propertyType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
-
             // Without a public setter the binder can only fill the object the property already holds.
-            if (property.SetMethod is not { IsPublic: true } && _IsScalar(propertyType))
+            if (property.SetMethod is not { IsPublic: true } && !_CanFillInPlace(property.PropertyType))
             {
                 continue;
             }
@@ -269,8 +259,9 @@ internal sealed class UnknownConfigurationKeyScan
             }
         }
 
-        // The binder passes the keys to a constructor when the type has none without parameters.
-        if (type.GetConstructor(Type.EmptyTypes) is null)
+        // The binder passes the keys to a constructor when the type has none without parameters. A value type always has
+        // one, though reflection does not list it.
+        if (!type.IsValueType && type.GetConstructor(Type.EmptyTypes) is null)
         {
             foreach (var parameter in type.GetConstructors().SelectMany(constructor => constructor.GetParameters()))
             {
@@ -282,6 +273,25 @@ internal sealed class UnknownConfigurationKeyScan
                 yield return (property?.Name ?? parameter.Name ?? string.Empty, parameter.ParameterType);
             }
         }
+    }
+
+    /// <summary>Whether the binder can write to the object a property of <paramref name="type"/> already holds.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = _TrimmingJustification)]
+    private static bool _CanFillInPlace(Type type)
+    {
+        if (type.IsValueType || type.IsArray || _IsScalar(type))
+        {
+            return false;
+        }
+
+        // It replaces the value of a collection interface that has no Add, which needs a setter.
+        return !type.IsInterface
+            || _GetElementType(type) is null
+            || type.GetInterfaces()
+                .Prepend(type)
+                .Any(contract =>
+                    contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(ICollection<>)
+                );
     }
 
     private const string _TrimmingJustification =

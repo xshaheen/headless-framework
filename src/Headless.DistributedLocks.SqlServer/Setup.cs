@@ -209,10 +209,12 @@ public static class SetupDistributedLocksSqlServer
         public void AddServices(IServiceCollection services)
         {
             // UseSqlServer owns the options in either registration order. Its explicit overloads skip the section.
-            services.Remove(_StandaloneBinding);
-            services.UntrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
-                SqlServerDistributedLockOptions.SectionPath
-            );
+            if (services.Remove(_StandaloneBinding))
+            {
+                services.UntrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
+                    SqlServerDistributedLockOptions.SectionPath
+                );
+            }
 
             if (_configuration is not null)
             {

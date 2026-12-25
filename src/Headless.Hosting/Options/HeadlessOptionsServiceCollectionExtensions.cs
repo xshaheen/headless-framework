@@ -756,24 +756,26 @@ public static class HeadlessOptionsServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Records the section path that names the keys of <typeparamref name="TOptions"/> in a validation error, without
-    /// declaring that the host reads those keys. For options whose validator covers more than the host binds.
+    /// Records the section path that names the keys below <paramref name="property"/> of <typeparamref name="TOptions"/> in
+    /// a validation error, without declaring that the host reads the section. For options whose validator covers more
+    /// than the host binds.
     /// </summary>
     internal static IServiceCollection NameOptionsConfigurationSection<TOptions>(
         this IServiceCollection services,
-        string sectionPath
+        string sectionPath,
+        string property
     )
         where TOptions : class
     {
         return services.AddSingleton(
-            new OptionsConfigurationSection<TOptions>(Options.Options.DefaultName, sectionPath, Section: null)
+            new OptionsConfigurationSection<TOptions>(Options.Options.DefaultName, sectionPath, Section: null, property)
         );
     }
 
     /// <summary>
-    /// Removes what <c>TrackOptionsConfigurationSection</c> recorded for the default instance of
-    /// <typeparamref name="TOptions"/> at <paramref name="sectionPath"/>, for a registration that stops reading a section
-    /// an earlier one bound.
+    /// Undoes one <c>TrackOptionsConfigurationSection</c> call for the default instance of <typeparamref name="TOptions"/>
+    /// at <paramref name="sectionPath"/>, for a registration that stops reading a section an earlier one bound. An
+    /// application that also binds the section keeps the record of its own call.
     /// </summary>
     internal static IServiceCollection UntrackOptionsConfigurationSection<TOptions>(
         this IServiceCollection services,
@@ -781,29 +783,32 @@ public static class HeadlessOptionsServiceCollectionExtensions
     )
         where TOptions : class
     {
-        for (var i = services.Count - 1; i >= 0; i--)
-        {
-            var descriptor = services[i];
-
-            var tracks =
-                !descriptor.IsKeyedService
-                && descriptor.ImplementationInstance switch
-                {
-                    OptionsConfigurationSection<TOptions> { Name.Length: 0, Section: null } named => _IsAt(named.Path),
-                    BoundConfigurationSection { Section: null } bound => bound.OptionsType == typeof(TOptions)
-                        && _IsAt(bound.Path),
-                    _ => false,
-                };
-
-            if (tracks)
-            {
-                services.RemoveAt(i);
-            }
-        }
+        removeOne(instance =>
+            instance is OptionsConfigurationSection<TOptions> { Name.Length: 0, Section: null } named
+            && isAt(named.Path)
+        );
+        removeOne(instance =>
+            instance is BoundConfigurationSection { Section: null } bound
+            && bound.OptionsType == typeof(TOptions)
+            && isAt(bound.Path)
+        );
 
         return services;
 
-        bool _IsAt(string path) => string.Equals(path, sectionPath, StringComparison.OrdinalIgnoreCase);
+        // The records of two calls are equal, so it does not matter whose is removed.
+        void removeOne(Func<object?, bool> matches)
+        {
+            var descriptor = services.FirstOrDefault(descriptor =>
+                !descriptor.IsKeyedService && matches(descriptor.ImplementationInstance)
+            );
+
+            if (descriptor is not null)
+            {
+                services.Remove(descriptor);
+            }
+        }
+
+        bool isAt(string path) => string.Equals(path, sectionPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private static IServiceCollection _TrackBoundSection<

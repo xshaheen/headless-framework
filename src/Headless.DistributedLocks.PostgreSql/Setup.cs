@@ -251,10 +251,12 @@ public static class SetupDistributedLocksPostgreSql
         public void AddServices(IServiceCollection services)
         {
             // UsePostgreSql owns the options in either registration order. Its explicit overloads skip the section.
-            services.Remove(_StandaloneBinding);
-            services.UntrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
-                PostgreSqlDistributedLockOptions.SectionPath
-            );
+            if (services.Remove(_StandaloneBinding))
+            {
+                services.UntrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
+                    PostgreSqlDistributedLockOptions.SectionPath
+                );
+            }
 
             if (_configuration is not null)
             {

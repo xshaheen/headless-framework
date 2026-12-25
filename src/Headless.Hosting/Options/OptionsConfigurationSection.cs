@@ -10,8 +10,26 @@ namespace Microsoft.Extensions.Options;
 /// Records the configuration section bound to a specific named (or default) options instance so
 /// FluentValidation errors can report the configuration key and source instead of only the CLR type name.
 /// </summary>
-internal sealed record OptionsConfigurationSection<TOptions>(string Name, string Path, IConfigurationSection? Section)
-    where TOptions : class;
+/// <param name="Name">The options instance's name.</param>
+/// <param name="Path">The section's full path.</param>
+/// <param name="Section">The bound section, or <see langword="null"/> when it is read from the host's configuration.</param>
+/// <param name="Property">
+/// The only property whose keys the section holds, or <see langword="null"/> when it holds the keys of every property.
+/// </param>
+internal sealed record OptionsConfigurationSection<TOptions>(
+    string Name,
+    string Path,
+    IConfigurationSection? Section,
+    string? Property = null
+)
+    where TOptions : class
+{
+    /// <summary>Whether a key of this section sets the property a validation error names.</summary>
+    public bool Holds(string propertyName)
+    {
+        return Property is null || propertyName.StartsWith($"{Property}.", StringComparison.Ordinal);
+    }
+}
 
 /// <summary>
 /// Records a bound section beside its <see cref="OptionsConfigurationSection{TOptions}"/> whatever its options type, so
