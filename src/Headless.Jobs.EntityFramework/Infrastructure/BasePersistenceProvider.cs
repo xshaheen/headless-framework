@@ -4454,7 +4454,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 LeaseGeneration = x.Lease.Generation,
                 x.RetryCount,
                 x.Retries,
-                x.RetryIntervals,
+                x.RetryDelays,
                 x.AttemptStartedAt,
                 x.CompensationAttemptTimeoutTicks,
             })
@@ -4547,16 +4547,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             else
             {
                 var delay = TimeSpan.Zero;
-                if (candidate.RetryIntervals is { Length: > 0 } intervals)
+                if (candidate.RetryDelays is { Length: > 0 } delays)
                 {
-                    var index = Math.Clamp(nextRetryCount - 1, 0, intervals.Length - 1);
-                    if (intervals[index] > 0)
+                    var index = Math.Clamp(nextRetryCount - 1, 0, delays.Length - 1);
+                    if (delays[index] > TimeSpan.Zero)
                     {
-                        delay = TimeSpan.FromSeconds(intervals[index]);
+                        delay = delays[index];
                     }
                 }
 
-                var nextDue = storeNow.Add(delay);
+                var nextDue = JobContract.SafeAddOffset(storeNow, delay);
                 var updated = await targetQuery
                     .ExecuteUpdateAsync(
                         setter =>
@@ -4896,7 +4896,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 MissedRunGraceSeconds = entry.MissedRunGraceSeconds,
                                 OnOverlap = entry.OnOverlap,
                                 Retries = entry.Retries,
-                                RetryIntervals = entry.RetryIntervals?.ToArray(),
+                                RetryDelays = entry.RetryDelays?.ToArray(),
                                 OnNodeDeath = entry.OnNodeDeath,
                                 Description = entry.Description,
                                 EvaluationFingerprint = entry.EvaluationFingerprint,
@@ -5143,7 +5143,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     x.ReconciledThroughUtc,
                     x.NextDueUtc,
                     x.Retries,
-                    x.RetryIntervals,
+                    x.RetryDelays,
                     x.OnNodeDeath,
                     x.MissedRunGraceSeconds,
                     x.OnMissedRun,
@@ -5209,7 +5209,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             ReconciledThroughUtc = x.ReconciledThroughUtc,
                             NextDueUtc = x.NextDueUtc,
                             Retries = x.Retries,
-                            RetryIntervals = x.RetryIntervals,
+                            RetryDelays = x.RetryDelays,
                             OnNodeDeath = x.OnNodeDeath,
                             MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                             OnMissedRun = x.OnMissedRun,
@@ -5616,7 +5616,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         x.ReconciledThroughUtc,
                         x.NextDueUtc,
                         x.Retries,
-                        x.RetryIntervals,
+                        x.RetryDelays,
                         x.OnNodeDeath,
                         x.MissedRunGraceSeconds,
                         x.OnMissedRun,
@@ -5646,7 +5646,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             ReconciledThroughUtc = x.ReconciledThroughUtc,
                             NextDueUtc = x.NextDueUtc,
                             Retries = x.Retries,
-                            RetryIntervals = x.RetryIntervals,
+                            RetryDelays = x.RetryDelays,
                             OnNodeDeath = x.OnNodeDeath,
                             MissedRunGraceSeconds = x.MissedRunGraceSeconds,
                             OnMissedRun = x.OnMissedRun,

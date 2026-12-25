@@ -255,7 +255,7 @@ public sealed class InternalJobsManagerTests : TestBase
             Function = "daily-report",
             Expression = "0 0 5 * * *",
             Retries = 3,
-            RetryIntervals = [10, 30, 60],
+            RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],
         };
         var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
         {
@@ -290,7 +290,9 @@ public sealed class InternalJobsManagerTests : TestBase
         context.FunctionName.Should().Be("daily-report");
         context.Retries.Should().Be(3);
         context.RetryCount.Should().Be(1);
-        context.RetryIntervals.Should().Equal(10, 30, 60);
+        context
+            .RetryDelays.Should()
+            .Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
         context.ExecutionTime.Should().Be(occurrence.ExecutionTime);
         await sut.Sender.Received(2).UpdateCronOccurrenceFromExecutionState<FakeCronJob>(Arg.Any<JobExecutionState>());
         await sut
@@ -936,7 +938,7 @@ public sealed class InternalJobsManagerTests : TestBase
             FunctionName = functionName,
             Type = type,
             ExecutionTime = _StoreNow,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             ClaimOwner = claimOwner,

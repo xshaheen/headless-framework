@@ -37,7 +37,7 @@ internal interface IJobsDashboardWriter
     Task<string?> EditTimeJobAsync(Guid id, JobsDashboardTimeJobEdit edit, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Adds a new standalone time job carrying a stored time job's function, request, retries, intervals,
+    /// Adds a new standalone time job carrying a stored time job's function, request, retries, retry delays,
     /// description, and tenant, with no business key, due at <paramref name="executionTime"/> or now.
     /// </summary>
     /// <returns>The new job's id, or <see langword="null"/> when the source no longer exists.</returns>
@@ -117,7 +117,7 @@ internal sealed record JobsDashboardTimeJobDraft
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>When a chain step runs after its parent; ignored on the root.</summary>
     public RunCondition? RunCondition { get; init; }
@@ -140,7 +140,7 @@ internal sealed record JobsDashboardCronJobDraft
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 }
 
 /// <summary>The fields of a time job an operator changes; each one left unset keeps its stored value.</summary>
@@ -156,5 +156,5 @@ internal sealed record JobsDashboardTimeJobEdit
 
     public int? Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 }

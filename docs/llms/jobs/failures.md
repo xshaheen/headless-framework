@@ -69,20 +69,20 @@ Configuration adjusts the numbers without a redeploy and keeps the fail rules:
 2. A job with neither gets `DefaultFailurePolicy`. A later `DefaultFailurePolicy` call replaces an earlier one. Without one, the job does not retry.
 3. `Headless:Jobs:Jobs:{identity}:FailurePolicy` then overrides `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, or `DelayedMaxDelay` of the winner.
 
-An unknown key, an invalid value, or a declared policy whose `Configure` throws fails startup. `ConfigureDefaults`, `ConfigureJob<TRequest>`, and `Tune(...).Options(...)` reject `Retries` and `RetryIntervals` with an `ArgumentException`, because the policy owns them. Only a scheduling call's `Retries`, `RetryIntervals`, `WithRetries`, or `WithRetryIntervals` overrides the stored count for one run.
+An unknown key, an invalid value, or a declared policy whose `Configure` throws fails startup. `ConfigureDefaults`, `ConfigureJob<TRequest>`, and `Tune(...).Options(...)` reject `Retries` and `RetryDelays` with an `ArgumentException`, because the policy owns them. Only a scheduling call's `Retries`, `RetryDelays`, `WithRetries`, or `WithRetryDelays` overrides the stored count for one run.
 
 **Verify:** the `failurePolicy` of the job in the `jobs` section of `describe` shows the resolved numbers ([host manifest](operations.md#host-manifest)).
 
 ### What a row stores
 
-Scheduling flattens the resolved policy into the row's durable `Retries` and `RetryIntervals`:
+Scheduling flattens the resolved policy into the row's durable `Retries` and `RetryDelays`:
 
 - `Retries` is `ImmediateRetries + DelayedRetries`, and excludes the first execution.
-- Each immediate retry stores `0` seconds. Each delayed retry stores its base delay rounded up to whole seconds. Jitter is not stored.
-- A call that sets `WithRetries(n)` stores `n` and only the call's own intervals. A call that sets only `WithRetryIntervals(...)` keeps the policy's count with the call's intervals.
-- Rows added through `ITimeJobManager`, `ICronJobManager`, or the dashboard keep the `Retries` and `RetryIntervals` they carry. The policy is not applied.
-- A row with no intervals waits the policy's delays: none for its immediate retries, then the policy's jittered delay, held at the cap once doubling reaches it. A retry past the immediate retries of a policy with no delayed retries waits 30 seconds.
-- When `RetryIntervals` is shorter than `Retries`, the last interval repeats. Each interval is clamped between zero and 24 hours.
+- Each immediate retry stores `TimeSpan.Zero`. Each delayed retry stores its base delay, cut to whole microseconds. Jitter is not stored.
+- A call that sets `WithRetries(n)` stores `n` and only the call's own delays. A call that sets only `WithRetryDelays(...)` keeps the policy's count with the call's delays.
+- Rows added through `ITimeJobManager`, `ICronJobManager`, or the dashboard keep the `Retries` and `RetryDelays` they carry. The policy is not applied.
+- A row with no stored delays waits the policy's delays: none for its immediate retries, then the policy's jittered delay, held at the cap once doubling reaches it. A retry past the immediate retries of a policy with no delayed retries waits 30 seconds.
+- When `RetryDelays` is shorter than `Retries`, the last delay repeats. Each delay is clamped between zero and 24 hours.
 
 **Policy changes and stored rows.** Fail rules are looked up by function name when the run executes, so a changed fail rule applies to rows already stored. A changed count or delay applies only to rows scheduled afterwards.
 
@@ -342,7 +342,7 @@ public static async Task<bool> TryRequeueOccurrenceAsync(IJobScheduler scheduler
     await scheduler.RequeueOccurrenceAsync(occurrenceId, ct) == JobRequeueOutcome.Requeued;
 ```
 
-- **`RequeueAsync(timeJobId)`** moves a `Failed`, `Cancelled`, or `Skipped` standalone time job to `Idle`. `RetryCount` returns to 0. The stored exception, skip reason, cancel request, failure fingerprint, progress, owner, and lease are cleared. `ExecutionTime` moves to the store's current instant, so the next claim runs it. The stored `Retries` and `RetryIntervals` stay, so the row gets its full budget again.
+- **`RequeueAsync(timeJobId)`** moves a `Failed`, `Cancelled`, or `Skipped` standalone time job to `Idle`. `RetryCount` returns to 0. The stored exception, skip reason, cancel request, failure fingerprint, progress, owner, and lease are cleared. `ExecutionTime` moves to the store's current instant, so the next claim runs it. The stored `Retries` and `RetryDelays` stay, so the row gets its full budget again.
 - **`RequeueOccurrenceAsync(occurrenceId)`** does the same for a cron occurrence but keeps its `ExecutionTime`, which identifies the instant it stands for, so the fallback sweep (`FallbackIntervalChecker`) claims it. An occurrence of a paused definition can be requeued and waits until the definition resumes.
 - **Refusals** return the reason and change nothing:
 

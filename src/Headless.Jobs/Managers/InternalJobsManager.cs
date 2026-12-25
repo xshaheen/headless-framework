@@ -438,7 +438,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             Type = JobType.TimeJob,
             Retries = timeJob.Retries,
             RetryCount = timeJob.RetryCount,
-            RetryIntervals = timeJob.RetryIntervals,
+            RetryDelays = timeJob.RetryDelays,
             TenantId = timeJob.TenantId,
             Culture = timeJob.Culture,
             UICulture = timeJob.UICulture,
@@ -491,7 +491,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             TenantId = child.TenantId,
             Culture = child.Culture,
             UICulture = child.UICulture,
-            RetryIntervals = child.RetryIntervals,
+            RetryDelays = child.RetryDelays,
             ParentId = child.ParentId,
             WorkflowId = child.WorkflowId,
             StepName = child.StepName,
@@ -784,7 +784,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 IsPaused = earliestStored.CronJob.IsPaused,
                 ScheduleRevision = earliestStored.CronJob.ScheduleRevision,
                 Retries = earliestStored.CronJob.Retries,
-                RetryIntervals = earliestStored.CronJob.RetryIntervals,
+                RetryDelays = earliestStored.CronJob.RetryDelays,
                 OnNodeDeath = earliestStored.CronJob.OnNodeDeath,
                 NextCronOccurrence = new NextCronOccurrence(earliestStored.Id, earliestStored.CreatedAt)
                 {
@@ -1014,7 +1014,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             IsPaused = false,
             ScheduleRevision = candidate.ScheduleRevision,
             Retries = candidate.Retries,
-            RetryIntervals = candidate.RetryIntervals,
+            RetryDelays = candidate.RetryDelays,
             OnNodeDeath = candidate.OnNodeDeath,
             NextCronOccurrence = new NextCronOccurrence(recovery.CoalescedRun.Id, recovery.CoalescedRun.CreatedAt)
             {
@@ -1151,7 +1151,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             IsPaused = false,
             ScheduleRevision = candidate.ScheduleRevision,
             Retries = candidate.Retries,
-            RetryIntervals = candidate.RetryIntervals,
+            RetryDelays = candidate.RetryDelays,
             OnNodeDeath = materialized.OnNodeDeath ?? candidate.OnNodeDeath,
             NextCronOccurrence = new NextCronOccurrence(occurrenceId, createdAt),
         };
@@ -3133,7 +3133,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             RequestPayloadBytes = undoBytes,
             Description = resolvedOptions.Description,
             Retries = resolvedOptions.Retries ?? 0,
-            RetryIntervals = resolvedOptions.RetryIntervals,
+            RetryDelays = resolvedOptions.RetryDelays,
             Culture = culture,
             UICulture = uiCulture,
             AttemptTimeoutTicks = attemptTimeout.Ticks,

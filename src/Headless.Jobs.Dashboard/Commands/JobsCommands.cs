@@ -35,7 +35,7 @@ internal sealed class JobsCommands(
     public const string ExecutionTimeArgument = "executionTime";
     public const string RequestArgument = "request";
     public const string RetriesArgument = "retries";
-    public const string RetryIntervalsArgument = "retryIntervals";
+    public const string RetryDelaysArgument = "retryDelaySeconds";
     public const string ExpectedRevisionArgument = "expectedRevision";
     public const string CompensationJobIdArgument = "compensationJobId";
 
@@ -196,8 +196,8 @@ internal sealed class JobsCommands(
                     },
                     new()
                     {
-                        Name = RetryIntervalsArgument,
-                        Label = "Retry intervals (seconds)",
+                        Name = RetryDelaysArgument,
+                        Label = "Retry delays (seconds)",
                         Kind = DashboardArgumentKind.Json,
                         MaxLength = 2000,
                     },
@@ -1256,12 +1256,12 @@ internal sealed class JobsCommands(
     )
     {
         invalid = string.Empty;
-        int[]? intervals = null;
+        TimeSpan[]? delays = null;
 
-        if (_Text(arguments, RetryIntervalsArgument) is { } text && !_TryReadIntervals(text, out intervals))
+        if (_Text(arguments, RetryDelaysArgument) is { } text && !_TryReadDelays(text, out delays))
         {
             edit = new JobsDashboardTimeJobEdit();
-            invalid = "Retry intervals must be a JSON array of whole seconds, such as [30, 60, 300]";
+            invalid = "Retry delays must be a JSON array of seconds, such as [0.5, 30, 300]";
 
             return false;
         }
@@ -1281,16 +1281,16 @@ internal sealed class JobsCommands(
                 && retries.TryGetDecimal(out var count)
                     ? (int)count
                     : null,
-            RetryIntervals = intervals,
+            RetryDelays = delays,
         };
 
         return true;
     }
 
-    // The shell checked the text is JSON, not that it is a list of non-negative whole numbers.
-    private static bool _TryReadIntervals(string text, out int[]? intervals)
+    // The shell checked the text is JSON, not that it is a list of delays in seconds.
+    private static bool _TryReadDelays(string text, out TimeSpan[]? delays)
     {
-        intervals = null;
+        delays = null;
 
         try
         {
@@ -1301,19 +1301,23 @@ internal sealed class JobsCommands(
                 return false;
             }
 
-            var values = new List<int>(document.RootElement.GetArrayLength());
+            var values = new List<TimeSpan>(document.RootElement.GetArrayLength());
 
             foreach (var item in document.RootElement.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var seconds) || seconds < 0)
+                if (
+                    item.ValueKind != JsonValueKind.Number
+                    || !item.TryGetDouble(out var seconds)
+                    || seconds is < 0 or > JobsRequestRules.MaxRetryDelaySeconds
+                )
                 {
                     return false;
                 }
 
-                values.Add(seconds);
+                values.Add(TimeSpan.FromSeconds(seconds));
             }
 
-            intervals = [.. values];
+            delays = [.. values];
 
             return true;
         }

@@ -76,7 +76,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 await attempt1Release.Task; // Ignores CancellationToken.
             });
             job.Retries = 1;
-            job.RetryIntervals = [10];
+            job.RetryDelays = [TimeSpan.FromSeconds(10)];
 
             var runTask = harness.ExecuteAsync(job);
 
@@ -196,7 +196,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 await release.Task;
             });
             job.Retries = 3;
-            job.RetryIntervals = [1, 2, 3];
+            job.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
 
             var runTask = harness.ExecuteAsync(job);
             await entered.Task.Bounded();
@@ -1582,7 +1582,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     FunctionName = TimeoutHarness.DefaultFunction,
                     Type = JobType.TimeJob,
                     ExecutionTime = _BaseTime,
-                    RetryIntervals = [0],
+                    RetryDelays = [TimeSpan.Zero],
                     Status = JobStatus.Queued,
                     RunCondition = RunCondition.OnFailure,
                     CachedDelegate = (_, _, _) =>
@@ -1690,7 +1690,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 }
             });
             job.Retries = 3;
-            job.RetryIntervals = [1, 2, 3];
+            job.RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3)];
 
             var runTask = harness.ExecuteAsync(job);
             await failedAndHung.Task.Bounded();
@@ -2219,7 +2219,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             FunctionName = functionName,
             Type = JobType.TimeJob,
             ExecutionTime = _BaseTime,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.InProgress,
             CachedDelegate = handler,
         };

@@ -73,7 +73,7 @@ public sealed class JobFailureFingerprintsTests : TestBase
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
             Retries = 1,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             ClaimOwner = "node-a@1",
             CachedDelegate = (_, _, _) =>

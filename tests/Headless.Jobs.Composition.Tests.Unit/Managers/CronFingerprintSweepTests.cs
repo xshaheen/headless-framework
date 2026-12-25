@@ -762,7 +762,7 @@ public sealed class CronFingerprintSweepTests : TestBase
             ReconciledThroughUtc = definition.ReconciledThroughUtc,
             NextDueUtc = definition.NextDueUtc,
             Retries = definition.Retries,
-            RetryIntervals = definition.RetryIntervals,
+            RetryDelays = definition.RetryDelays,
             OnNodeDeath = definition.OnNodeDeath,
             MissedRunGraceSeconds = definition.MissedRunGraceSeconds,
             OnMissedRun = definition.OnMissedRun,

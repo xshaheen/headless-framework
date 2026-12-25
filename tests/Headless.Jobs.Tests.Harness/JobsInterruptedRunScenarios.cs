@@ -274,10 +274,12 @@ public static class JobsInterruptedRunScenarios
         var root = _NewEndedRoot("undo-root");
         var retried = _NewUndo("undo-retried", root, retryCount: 0);
         var spent = _NewUndo("undo-spent", root, retryCount: 1);
+        var unbounded = _NewUndo("undo-unbounded", root, retryCount: 0);
+        unbounded.RetryDelays = [TimeSpan.MaxValue];
         await _AddWorkflowAsync(backend, root, cancellationToken);
 
         var counts = await _ReclaimAsync(backend, path, cancellationToken);
-        counts.Released.Should().Be(1);
+        counts.Released.Should().Be(2);
         counts.MarkedFailed.Should().Be(1);
 
         const string reason = "Compensation attempt exceeded its configured attempt timeout.";
@@ -305,6 +307,10 @@ public static class JobsInterruptedRunScenarios
         storedSpent.ExceptionMessage.Should().Be(reason);
         storedSpent.FailureFingerprint.Should().Be(JobFailureFingerprints.CompensationAttemptTimedOut);
         storedSpent.Lease.State.Should().Be(expectedLease);
+
+        var storedUnbounded = await _ReadAsync(backend, unbounded.Id, cancellationToken);
+        storedUnbounded.Status.Should().Be(JobStatus.Idle);
+        storedUnbounded.ExecutionTime.Should().HaveYear(9999, "a delay no date can hold stops at the last one");
     }
 
     /// <summary>
@@ -764,7 +770,7 @@ public static class JobsInterruptedRunScenarios
         undo.ExecutionTime = FixedInstants.LongPastUtc;
         undo.AttemptStartedAt = FixedInstants.LongPast;
         undo.RetryCount = retryCount;
-        undo.RetryIntervals = [600];
+        undo.RetryDelays = [TimeSpan.FromSeconds(600)];
         undo.Lease = _Lease(FixedInstants.LongPast);
         return undo;
     }
@@ -792,7 +798,7 @@ public static class JobsInterruptedRunScenarios
             Id = Guid.NewGuid(),
             Function = function,
             Retries = 1,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             OnNodeDeath = policy,
         };
 

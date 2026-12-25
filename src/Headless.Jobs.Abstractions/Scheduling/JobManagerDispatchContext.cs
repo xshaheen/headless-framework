@@ -30,8 +30,8 @@ public class JobManagerDispatchContext(Guid id)
     /// <summary>Maximum number of retry attempts on failure.</summary>
     public int Retries { get; set; }
 
-    /// <summary>Per-attempt retry delay in seconds; <see langword="null"/> uses the default backoff.</summary>
-    public int[]? RetryIntervals { get; set; }
+    /// <summary>The delay before each retry; <see langword="null"/> uses the default backoff.</summary>
+    public TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>Node-death policy carried from the cron definition to stamp onto generated occurrences.</summary>
     public NodeDeathPolicy OnNodeDeath { get; set; } = NodeDeathPolicy.Retry;

@@ -503,7 +503,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <summary>
     /// Atomically moves a <c>Failed</c>, <c>Cancelled</c>, or <c>Skipped</c> standalone time job back to <c>Idle</c>:
     /// <c>RetryCount</c> 0, exception, skip reason, owner, lease, cancellation flag, and run audit cleared, and <c>ExecutionTime</c> set to the store's current
-    /// instant so the main peek claims it promptly. Stored <c>Retries</c> and <c>RetryIntervals</c> are kept.
+    /// instant so the main peek claims it promptly. Stored <c>Retries</c> and <c>RetryDelays</c> are kept.
     /// <c>TraceParent</c> is replaced with <paramref name="traceParent"/>, because the requeue is the new cause.
     /// </summary>
     /// <param name="jobId">Identifier of the time job to requeue.</param>

@@ -133,9 +133,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("integer")
                     .HasColumnName("retries");
 
-                b.PrimitiveCollection<int[]>("RetryIntervals")
-                    .HasColumnType("integer[]")
-                    .HasColumnName("retry_intervals");
+                b.PrimitiveCollection<TimeSpan[]>("RetryDelays")
+                    .HasColumnType("interval[]")
+                    .HasColumnName("retry_delays");
 
                 b.Property<long>("ScheduleRevision")
                     .ValueGeneratedOnAdd()
@@ -517,9 +517,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("integer")
                     .HasColumnName("retry_count");
 
-                b.PrimitiveCollection<int[]>("RetryIntervals")
-                    .HasColumnType("integer[]")
-                    .HasColumnName("retry_intervals");
+                b.PrimitiveCollection<TimeSpan[]>("RetryDelays")
+                    .HasColumnType("interval[]")
+                    .HasColumnName("retry_delays");
 
                 b.Property<string>("RunCondition")
                     .HasMaxLength(32)

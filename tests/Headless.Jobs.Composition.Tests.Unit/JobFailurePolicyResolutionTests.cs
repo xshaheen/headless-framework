@@ -36,7 +36,15 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         // then: 2 immediate retries wait nothing, then 3 delayed retries double from 30 seconds.
         var stored = await _TimeJobAsync(provider, id);
         stored.Retries.Should().Be(5);
-        stored.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        stored
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
     }
 
     [Fact]
@@ -53,7 +61,15 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var definition = (await store.GetCronJobsAsync(predicate: null, AbortToken)).Single(x => x.Id == id);
         definition.Retries.Should().Be(5);
-        definition.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        definition
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
     }
 
     [Fact]
@@ -69,7 +85,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         // then
         var stored = await _TimeJobAsync(provider, id);
         stored.Retries.Should().Be(1);
-        stored.RetryIntervals.Should().BeNull();
+        stored.RetryDelays.Should().BeNull();
         var definition = provider.GetRequiredService<JobFunctionRegistry>().GetFailurePolicy(_Declared);
         definition.ImmediateRetries.Should().Be(2);
         definition.DelayedRetries.Should().Be(3);
@@ -89,7 +105,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         // then
         var stored = await _TimeJobAsync(provider, id);
         stored.Retries.Should().Be(0);
-        stored.RetryIntervals.Should().BeNull();
+        stored.RetryDelays.Should().BeNull();
         provider.GetRequiredService<JobFunctionRegistry>().GetFailurePolicy(_Undeclared).TotalAttempts.Should().Be(1);
     }
 
@@ -106,7 +122,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         undeclared.Retries.Should().Be(1);
-        undeclared.RetryIntervals.Should().Equal(10);
+        undeclared.RetryDelays.Should().Equal(TimeSpan.FromSeconds(10));
         declared.Retries.Should().Be(5);
     }
 
@@ -122,7 +138,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         stored.Retries.Should().Be(2);
-        stored.RetryIntervals.Should().Equal(0, 0);
+        stored.RetryDelays.Should().Equal(TimeSpan.Zero, TimeSpan.Zero);
     }
 
     [Fact]
@@ -142,9 +158,9 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         declared.Retries.Should().Be(1);
-        declared.RetryIntervals.Should().Equal(10);
+        declared.RetryDelays.Should().Equal(TimeSpan.FromSeconds(10));
         undeclared.Retries.Should().Be(1);
-        undeclared.RetryIntervals.Should().Equal(0);
+        undeclared.RetryDelays.Should().Equal(TimeSpan.Zero);
         var registry = provider.GetRequiredService<JobFunctionRegistry>();
         registry.GetFailurePolicy(_Declared).ShouldFail(new TimeoutException()).Should().BeFalse();
     }
@@ -168,7 +184,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         stored.Retries.Should().Be(2);
-        stored.RetryIntervals.Should().Equal(5, 6);
+        stored.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(6));
         var definition = provider.GetRequiredService<JobFunctionRegistry>().GetFailurePolicy(_Declared);
         definition.ShouldFail(new TimeoutException()).Should().BeTrue();
     }
@@ -188,11 +204,11 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         stored.Retries.Should().Be(2);
-        stored.RetryIntervals.Should().Equal(0, 10);
+        stored.RetryDelays.Should().Equal(TimeSpan.Zero, TimeSpan.FromSeconds(10));
     }
 
     [Fact]
-    public async Task should_round_a_sub_second_delay_up_to_whole_seconds()
+    public async Task should_store_a_fractional_policy_delay_exactly()
     {
         // given
         await using var provider = _Provider(options =>
@@ -207,15 +223,33 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         // when
         var stored = await _TimeJobAsync(provider, await scheduler.EnqueueAsync<UndeclaredJob>(AbortToken));
 
-        // then: 1.2 seconds rounds up to 2, and its doubling, 2.4 seconds, rounds up to 3.
+        // then
         stored.Retries.Should().Be(2);
-        stored.RetryIntervals.Should().Equal(2, 3);
+        stored.RetryDelays.Should().Equal(TimeSpan.FromMilliseconds(1200), TimeSpan.FromMilliseconds(2400));
+    }
+
+    [Fact]
+    public async Task should_cut_a_calls_delay_to_the_microseconds_every_store_keeps()
+    {
+        // given
+        await using var provider = _Provider();
+        var scheduler = provider.GetRequiredService<IJobScheduler>();
+
+        // when
+        var id = await scheduler.EnqueueAsync<UndeclaredJob>(
+            options => options.WithRetries(1).WithRetryDelays(TimeSpan.FromTicks(12_345_678)),
+            AbortToken
+        );
+
+        // then
+        var stored = await _TimeJobAsync(provider, id);
+        stored.RetryDelays.Should().Equal(TimeSpan.FromTicks(12_345_670));
     }
 
     [Theory]
     [InlineData(_Declared)]
     [InlineData(_Undeclared)]
-    public void should_return_a_fresh_interval_array_from_every_flattened_policy_call(string functionName)
+    public void should_return_a_fresh_delay_array_from_every_flattened_policy_call(string functionName)
     {
         // given: the declared identity has its own policy and the undeclared one falls back to the host default.
         var policy = new FailurePolicyBuilder().Delayed(2, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1)).Build();
@@ -228,14 +262,14 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
             DefaultFailurePolicy = policy,
         };
 
-        // when: a caller changes the intervals it stored on a row
-        var first = registry.GetFlattenedFailurePolicy(functionName).RetryIntervals!;
-        first[0] = 999;
-        var second = registry.GetFlattenedFailurePolicy(functionName).RetryIntervals!;
+        // when: a caller changes the delays it stored on a row
+        var first = registry.GetFlattenedFailurePolicy(functionName).RetryDelays!;
+        first[0] = TimeSpan.FromSeconds(999);
+        var second = registry.GetFlattenedFailurePolicy(functionName).RetryDelays!;
 
         // then
         second.Should().NotBeSameAs(first);
-        second.Should().Equal(10, 20);
+        second.Should().Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
     }
 
     [Theory]
@@ -255,7 +289,9 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
                 _ = source switch
                 {
                     "defaults" => options.ConfigureDefaults(job => job.WithRetries(3)),
-                    "request" => options.ConfigureJob<PolicyArgs>(job => job.WithRetryIntervals(2, 5)),
+                    "request" => options.ConfigureJob<PolicyArgs>(job =>
+                        job.WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))
+                    ),
                     _ => options.Tune(_Declared, job => job.Options(policy => policy.WithRetries(2))),
                 };
             });
@@ -350,12 +386,28 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         // then
         seeded.Retries.Should().Be(5);
-        seeded.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        seeded
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
         var reseeded = (await store.GetCronJobsAsync(predicate: null, AbortToken)).Single(x =>
             string.Equals(x.Function, _Nightly, StringComparison.Ordinal)
         );
         reseeded.Retries.Should().Be(5);
-        reseeded.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        reseeded
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
     }
 
     // A host that seeds on startup: the seeders run, then the initializer opens activation.

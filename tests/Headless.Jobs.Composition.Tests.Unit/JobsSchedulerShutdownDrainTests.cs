@@ -153,7 +153,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             FunctionName = "immediate-drain",
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = async (_, _, cancellationToken) =>

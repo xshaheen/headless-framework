@@ -68,7 +68,7 @@ One policy type works for a message consumer and for a job. Both runtimes resolv
 3. Otherwise the host's `DefaultFailurePolicy`, and without one the framework default.
 4. The `FailurePolicy` configuration section then overrides the numeric values of the winner (`ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`) and keeps its fail rules. An unknown key, an unparseable value, or an invalid combination fails startup with the configuration path.
 
-For a job, a scheduling call's `WithRetries` and `WithRetryIntervals` then override the stored retry count and intervals of that one run. Fail rules always come from the resolved policy. A Messaging publisher cannot choose a consumer's policy.
+For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override the stored retry count and delays of that one run. Fail rules always come from the resolved policy. A Messaging publisher cannot choose a consumer's policy.
 
 ### Runtime comparison
 

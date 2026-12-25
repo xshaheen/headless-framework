@@ -296,7 +296,7 @@ public static class JobsJoinScenarios
             Function = function,
             RunCondition = runCondition,
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Children = [.. children],
         };
     }

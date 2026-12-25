@@ -24,7 +24,7 @@ internal static class MappingExtensions
             IsPaused = item.IsPaused,
             ScheduleRevision = item.ScheduleRevision,
             Retries = item.Retries,
-            RetryIntervals = item.RetryIntervals,
+            RetryDelays = item.RetryDelays,
         };
     }
 
@@ -46,7 +46,7 @@ internal static class MappingExtensions
             ScheduleRevision = e.ScheduleRevision,
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
-            RetryIntervals = e.RetryIntervals,
+            RetryDelays = e.RetryDelays,
             Retries = e.Retries,
         };
     }
@@ -71,7 +71,7 @@ internal static class MappingExtensions
             TenantId = e.TenantId,
             Culture = e.Culture,
             UICulture = e.UICulture,
-            RetryIntervals = e.RetryIntervals,
+            RetryDelays = e.RetryDelays,
             CreatedAt = e.CreatedAt,
             UpdatedAt = e.UpdatedAt,
             ParentId = e.ParentId,
@@ -235,7 +235,7 @@ internal static class MappingExtensions
                 UICulture = e.CronJob.UICulture,
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
-                RetryIntervals = e.CronJob.RetryIntervals,
+                RetryDelays = e.CronJob.RetryDelays,
                 Retries = e.CronJob.Retries,
                 OnNodeDeath = e.CronJob.OnNodeDeath,
             },
@@ -282,7 +282,7 @@ internal static class MappingExtensions
                 CreatedAt = e.CronJob.CreatedAt,
                 UpdatedAt = e.CronJob.UpdatedAt,
                 Expression = e.CronJob.Expression,
-                RetryIntervals = e.CronJob.RetryIntervals,
+                RetryDelays = e.CronJob.RetryDelays,
                 Retries = e.CronJob.Retries,
                 OnNodeDeath = e.CronJob.OnNodeDeath,
             },

@@ -369,7 +369,7 @@ public sealed class JobCulturePropagationTests : TestBase
             Type = JobType.TimeJob,
             ExecutionTime = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc),
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             Culture = "fr-FR",
             UICulture = "ar-EG",

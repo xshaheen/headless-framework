@@ -55,7 +55,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             var row = context.ChangeTracker.Entries<RetryTimeJob>().Single().Entity;
             // Mutations after the first durable write must not contaminate the replacement attempt.
             row.Request![0] = 99;
-            row.RetryIntervals![0] = 99;
+            row.RetryDelays![0] = TimeSpan.FromSeconds(99);
             row.CustomLabel = "failed-attempt";
         });
         await using var host = await _CreateRetryHostAsync(fault);
@@ -78,13 +78,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         candidate.BusinessKey.Should().Be(key.Value);
         candidate.Generation.Should().Be(result.Generation);
         candidate.Request.Should().Equal(1, 2, 3);
-        candidate.RetryIntervals.Should().Equal(2, 5);
+        candidate.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
         candidate.CustomLabel.Should().Be("consumer-value");
 
         await using var context = await _CreateRetryContextAsync(host);
         var stored = await context.Set<RetryTimeJob>().SingleAsync(row => row.Id == result.RunId, AbortToken);
         stored.Request.Should().Equal(1, 2, 3);
-        stored.RetryIntervals.Should().Equal(2, 5);
+        stored.RetryDelays.Should().Equal(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5));
         stored.CustomLabel.Should().Be("consumer-value");
         stored.IntentFingerprint.Should().Be(candidate.IntentFingerprint);
         (await context.Set<RetryTimeJob>().CountAsync(AbortToken)).Should().Be(replace ? 2 : 1);
@@ -439,7 +439,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             ContractVersion = "1",
             ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
             Request = [1, 2, 3],
-            RetryIntervals = [2, 5],
+            RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
             CustomLabel = "consumer-value",
         };
 

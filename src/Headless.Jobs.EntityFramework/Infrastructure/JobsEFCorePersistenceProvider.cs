@@ -1807,7 +1807,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                         .SetProperty(x => x.UICulture, update.Definition.UICulture)
                                         .SetProperty(x => x.Request, update.Definition.Request)
                                         .SetProperty(x => x.Retries, update.Definition.Retries)
-                                        .SetProperty(x => x.RetryIntervals, update.Definition.RetryIntervals)
+                                        .SetProperty(x => x.RetryDelays, update.Definition.RetryDelays)
                                         .SetProperty(x => x.OnNodeDeath, update.Definition.OnNodeDeath)
                                         // The runtime API is the AUTHORITY for these two. The attribute only seeds them
                                         // at creation and is never reapplied, so persisting them here is what makes an
