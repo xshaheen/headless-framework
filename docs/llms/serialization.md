@@ -53,11 +53,10 @@ public interface ISerializer
 }
 ```
 
-`SerializerExtensions` adds adapters for the shapes call sites usually hold. When you already hold a contiguous buffer, call the `ReadOnlyMemory<byte>` overload directly.
+`SerializerExtensions` adds adapters for the shapes call sites usually hold. When you already hold a contiguous buffer, call the `ReadOnlyMemory<byte>` overload directly. It accepts a `byte[]` and reads it in place.
 
 | Method | Input | Output | Behavior |
 | --- | --- | --- | --- |
-| `Deserialize<T>(byte[])` | `byte[]` | `T?` | Reads in place, no copy |
 | `Deserialize<T>(string?)` | `string?` | `T?` | UTF-8 for a text serializer, Base64-decoded for a binary one. `null` returns `default` without calling the serializer |
 | `Deserialize<T>(Stream)`, `Deserialize(Stream, Type)` | `Stream` | `T?` | Reads the stream into a pooled buffer first |
 | `SerializeToBytes<T>(T?)` | `T?` | `byte[]?` | Null-safe |
@@ -115,7 +114,7 @@ None.
 
 ### Design and runtime behavior
 
-- `byte[]`, `string`, and `Stream` overloads are convenience adapters over the buffer contract. The `Stream` overloads copy through a pooled buffer.
+- The `string` and `Stream` overloads, and `SerializeToBytes`, are convenience adapters over the buffer contract. The `Stream` overloads copy through a pooled buffer.
 - `Deserialize<T>(string?)` on a binary serializer expects Base64, the form `SerializeToString` produced.
 
 ---
