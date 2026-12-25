@@ -155,7 +155,7 @@ internal sealed class InMemoryTotpStore(
         InMemoryEnlistment.Validate(unitOfWork, "ITotpService");
     }
 
-    public Task<TotpAuthenticatorStoreRecord?> GetEnlistedAsync(
+    public async Task<TotpAuthenticatorStoreRecord?> GetEnlistedAsync(
         IUnitOfWork unitOfWork,
         string subjectId,
         CancellationToken cancellationToken
@@ -164,8 +164,9 @@ internal sealed class InMemoryTotpStore(
         Argument.IsNotNullOrWhiteSpace(subjectId);
         cancellationToken.ThrowIfCancellationRequested();
         var transaction = _table.Join(unitOfWork);
+        var row = await _LockExistingAsync(transaction, subjectId, cancellationToken).ConfigureAwait(false);
 
-        return Task.FromResult(transaction.Read(subjectId)?.ToRecord(transaction.Now(_timeProvider)));
+        return row?.ToRecord(transaction.Now(_timeProvider));
     }
 
     public Task<DateTimeOffset?> TryConfirmEnlistedAsync(
@@ -257,20 +258,34 @@ internal sealed class InMemoryTotpStore(
         Argument.IsNotNullOrWhiteSpace(subjectId);
 
         var transaction = _table.Join(unitOfWork);
-        await transaction.LockAsync(subjectId, cancellationToken).ConfigureAwait(false);
-        var current = transaction.Read(subjectId);
+        var current = await _LockExistingAsync(transaction, subjectId, cancellationToken).ConfigureAwait(false);
         var (result, next) = change(current, transaction.Now(_timeProvider));
 
-        if (ReferenceEquals(next, current))
-        {
-            transaction.Unlock(subjectId);
-        }
-        else
+        if (!ReferenceEquals(next, current))
         {
             transaction.Stage(subjectId, next);
         }
 
         return result;
+    }
+
+    // As the relational stores do: an existing row stays locked until the unit ends, whether or not the unit changes it,
+    // and a subject without one is not locked. No change creates a row, so an absent subject never needs its lock.
+    private static async ValueTask<Row?> _LockExistingAsync(
+        UnitRowTransaction<string, Row> transaction,
+        string subjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        await transaction.LockAsync(subjectId, cancellationToken).ConfigureAwait(false);
+        var row = transaction.Read(subjectId);
+
+        if (row is null)
+        {
+            transaction.Unlock(subjectId);
+        }
+
+        return row;
     }
 
     private static Change<DateTimeOffset?> _Confirm(

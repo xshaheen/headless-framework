@@ -109,8 +109,10 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
             )
         );
 
+        // None of the locked reads writes anything for an absent subject, and a unit can stay open long: locking the
+        // absent key would make other subjects wait for it.
         _lockedReadAllSql = dialect.Render(
-            new SqlLockedRead(_authenticatorsTable, [new(a.SubjectId, "SubjectId")], authCols)
+            new SqlLockedRead(_authenticatorsTable, [new(a.SubjectId, "SubjectId")], authCols, LockAbsentKey: false)
         );
 
         _replacePendingSql = dialect.Render(
@@ -150,7 +152,8 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
                 _authenticatorsTable,
                 [new(a.SubjectId, "SubjectId")],
                 [a.TenantId, a.EnrollmentId],
-                KeyPredicate: $"{a.ConfirmedAt} IS NOT NULL"
+                KeyPredicate: $"{a.ConfirmedAt} IS NOT NULL",
+                LockAbsentKey: false
             )
         );
 
@@ -162,7 +165,8 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
                 _authenticatorsTable,
                 [new(a.SubjectId, "SubjectId")],
                 [a.ConfirmedAt],
-                KeyPredicate: $"{a.ConfirmedAt} IS NOT NULL"
+                KeyPredicate: $"{a.ConfirmedAt} IS NOT NULL",
+                LockAbsentKey: false
             )
         );
 

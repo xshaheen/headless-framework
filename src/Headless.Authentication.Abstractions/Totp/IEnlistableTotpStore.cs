@@ -26,8 +26,9 @@ public interface IEnlistableTotpStore : ITotpStore
 
     /// <summary>Reads the authenticator inside the unit's transaction, with the unit's own writes.</summary>
     /// <remarks>
-    /// The caller usually writes the row next. When a plain read keeps a shared lock at the unit's isolation level, take the
-    /// write lock here, or two units that verify the same subject deadlock.
+    /// Take the row's write lock here and keep it until the unit ends: the caller usually writes the row next, so two units
+    /// that each keep a shared lock from a plain read deadlock. Lock only a row that exists. A lock on an absent subject's key
+    /// can make other subjects wait for the unit.
     /// </remarks>
     Task<TotpAuthenticatorStoreRecord?> GetEnlistedAsync(
         IUnitOfWork unitOfWork,

@@ -186,7 +186,7 @@ Read this section only when you write your own relational store. Application cod
 
 | Shape | Does | Result |
 | --- | --- | --- |
-| `SqlLockedRead` | Reads one row by key under an update-intent lock (a key-range lock when absent). | The row, or none |
+| `SqlLockedRead` | Reads one row by key under an update-intent lock (on SQL Server, a key-range lock when absent). That range lock also makes writes of the next stored key wait, so pass `LockAbsentKey: false` when you write nothing for an absent row. | The row, or none |
 | `SqlFencedTransition` | One conditional `UPDATE` whose `WHERE` is the fence. Run it after a locked read of the same key. | Applied flag, then the written columns |
 | `SqlInsertIfAbsent` | Inserts the keyed row only when no row has the key, never raising a duplicate-key error. | Inserted flag, then the columns |
 | `SqlInsertListIfAbsent` | Inserts one row per element of a list parameter, only where no row has the key, never raising a duplicate-key error for a stored or repeated key. Name the unique index over the key in `KeyIndex`: on SQL Server the statement reads and locks through it, so inserts of unrelated keys do not wait for each other. Lock what the lists belong to first, such as their parent row: transactions that insert overlapping lists can deadlock. | Row count |

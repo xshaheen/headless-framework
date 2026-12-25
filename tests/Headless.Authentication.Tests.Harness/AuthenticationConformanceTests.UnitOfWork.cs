@@ -1103,6 +1103,90 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         (await waiting).Succeeded.Should().Be(!firstCommits);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_hold_an_authenticator_until_the_unit_ends_even_after_a_wrong_code(bool recoveryCode)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        const string subjectId = "totp-unit-wrong-code";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var code = _CodeNow(host, sharedKey);
+
+        await using var scope = await _BeginAsync(host);
+        var wrong = recoveryCode
+            ? await scope.Unit.Totp.VerifyAsync(
+                new RecoveryCodeCredential { SubjectId = subjectId, Code = "AAAA-AAAA-AAAA-AAAA" },
+                cancellationToken: AbortToken
+            )
+            : await scope.Unit.Totp.VerifyAsync(
+                new TotpCredential { SubjectId = subjectId, Code = _WrongCode(host, sharedKey) },
+                cancellationToken: AbortToken
+            );
+        wrong.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+        // Without the unit's lock the authenticator would be gone before the unit tries the right code.
+        var disabling = totp.DisableAsync(subjectId, AbortToken);
+        disabling.IsCompleted.Should().BeFalse();
+        var right = new TotpCredential { SubjectId = subjectId, Code = code };
+        (await scope.Unit.Totp.VerifyAsync(right, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+        await scope.CommitAsync(AbortToken);
+
+        (await disabling).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_make_other_subjects_wait_for_a_unit_that_checked_a_subject_without_totp()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+
+        // The keys are neighbors: an engine that locks the gap of an absent key also locks the next row and refuses
+        // inserts between them.
+        const string missing = "totp-unit-gap-1";
+        const string newcomer = "totp-unit-gap-2";
+        const string enrolled = "totp-unit-gap-3";
+        await _EnrollAsync(host, services.ServiceProvider, enrolled);
+
+        Func<TestUnit, Task>[] checks =
+        [
+            async scope =>
+                (
+                    await scope.Unit.Totp.VerifyAsync(
+                        new TotpCredential { SubjectId = missing, Code = "123456" },
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .Succeeded.Should()
+                    .BeFalse(),
+            async scope =>
+                (
+                    await scope.Unit.Totp.VerifyAsync(
+                        new RecoveryCodeCredential { SubjectId = missing, Code = "AAAA-AAAA-AAAA-AAAA" },
+                        cancellationToken: AbortToken
+                    )
+                )
+                    .Succeeded.Should()
+                    .BeFalse(),
+            async scope => (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(missing, AbortToken)).Should().BeNull(),
+            async scope => (await scope.Unit.Totp.DisableAsync(missing, AbortToken)).Should().BeFalse(),
+        ];
+
+        foreach (var check in checks)
+        {
+            await using var scope = await _BeginAsync(host);
+            await check(scope);
+
+            // A wait here lasts until the unit ends, which is after these calls: it surfaces as a command timeout.
+            await totp.BeginSetupAsync(_MakeSetup(newcomer), AbortToken);
+            (await totp.RegenerateRecoveryCodesAsync(enrolled, AbortToken)).Should().HaveCount(10);
+            (await totp.DisableAsync(newcomer, AbortToken)).Should().BeTrue();
+        }
+    }
+
     [Fact]
     public async Task should_keep_an_observed_unit_replayable_until_totp_writes()
     {
@@ -1381,6 +1465,19 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
     private static string _CodeNow(TestHostScope host, string sharedKey) =>
         TotpAlgorithm.ComputeCode(sharedKey, host.TimeProvider.GetUtcNow());
+
+    private static string _WrongCode(TestHostScope host, string sharedKey)
+    {
+        var now = host.TimeProvider.GetUtcNow();
+        string[] accepted =
+        [
+            TotpAlgorithm.ComputeCode(sharedKey, now.AddSeconds(-30)),
+            TotpAlgorithm.ComputeCode(sharedKey, now),
+            TotpAlgorithm.ComputeCode(sharedKey, now.AddSeconds(30)),
+        ];
+
+        return new[] { "000000", "111111", "222222", "333333" }.First(code => !accepted.Contains(code));
+    }
 
     private static Task<CredentialVerificationResult> _UseRecoveryCodeAsync(
         ICredentialVerifier<RecoveryCodeCredential> verifier,
