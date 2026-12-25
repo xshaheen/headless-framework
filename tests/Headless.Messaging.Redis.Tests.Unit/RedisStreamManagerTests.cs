@@ -46,6 +46,30 @@ public sealed class RedisStreamManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_end_the_publish_at_its_token_when_the_server_does_not_answer()
+    {
+        // given
+        var answer = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockDatabase.StreamAddAsync(default, _NoEntries, default, default).ReturnsForAnyArgs(answer.Task);
+        using var publishTimeout = new CancellationTokenSource();
+
+        // when
+        var act = async () =>
+        {
+            var publish = _sut.PublishAsync("orders-stream", _SampleEntry, publishTimeout.Token);
+            await publishTimeout.CancelAsync();
+
+            // An answer after the cancellation ends a publish that ignores its token, which then fails the test
+            // instead of hanging it.
+            answer.SetResult(new RedisValue("1234567-0"));
+            await publish;
+        };
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task should_connect_and_acknowledge_message()
     {
         _mockDatabase.StreamAcknowledgeAsync(default, default, RedisValue.Null, default).ReturnsForAnyArgs(1L);
