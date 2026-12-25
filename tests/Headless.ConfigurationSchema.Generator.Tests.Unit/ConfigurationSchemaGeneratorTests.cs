@@ -365,6 +365,53 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
     }
 
     [Fact]
+    public void should_omit_the_default_when_the_property_is_required()
+    {
+        const string source = """
+            using System;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Entries", typeof(Entries.EntriesOptions))]
+
+            namespace Entries;
+
+            public sealed record EntryOptions
+            {
+                public required TimeSpan Duration { get; init; }
+                public TimeSpan Jitter { get; init; }
+            }
+
+            public sealed class EntriesOptions
+            {
+                public required int Size { get; set; }
+                public int Shards { get; set; } = 4;
+                public EntryOptions? EntryDefaults { get; set; }
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("EntriesProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        schemaJson.Should().NotBeNullOrWhiteSpace();
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var props = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Entries")
+            .GetProperty("properties");
+
+        props.GetProperty("Size").GetProperty("type").GetString().Should().Be("integer");
+        props.GetProperty("Size").TryGetProperty("default", out _).Should().BeFalse();
+        props.GetProperty("Shards").GetProperty("default").GetInt32().Should().Be(4);
+
+        var entryProps = props.GetProperty("EntryDefaults").GetProperty("properties");
+        entryProps.GetProperty("Duration").GetProperty("type").GetString().Should().Be("string");
+        entryProps.GetProperty("Duration").TryGetProperty("default", out _).Should().BeFalse();
+        entryProps.GetProperty("Jitter").GetProperty("default").GetString().Should().Be("00:00:00");
+    }
+
+    [Fact]
     public void should_return_null_when_assembly_has_no_configuration_schema_attribute()
     {
         const string source = """
