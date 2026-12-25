@@ -9,6 +9,7 @@ using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Tests.Simulation;
 
@@ -434,6 +435,10 @@ internal static class PipelineHosts
         CancellationToken cancellationToken
     )
     {
+        // No wait of the stop is longer than this. A longer one belongs to an attempt still running, such as the next
+        // renewal of its lease: moving to it only makes the attempt renew and arm another, while the stop needs no time.
+        var longestWait = host.Services.GetRequiredService<IOptions<MessagingOptions>>().Value.ShutdownTimeout;
+
         for (var step = 0; !stopping.IsCompleted; step++)
         {
             if (step == _MaxSteps)
@@ -443,7 +448,7 @@ internal static class PipelineHosts
 
             var armed = host.Clock.WaitMark;
             var nearest = host.Clock.PendingWaitsArmedSince(mark).FirstOrDefault(static due => due > TimeSpan.Zero);
-            if (nearest > TimeSpan.Zero)
+            if (nearest > TimeSpan.Zero && nearest <= longestWait)
             {
                 await host.AdvanceAsync(nearest, cancellationToken).ConfigureAwait(false);
                 continue;
