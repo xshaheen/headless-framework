@@ -656,6 +656,32 @@ public sealed class SettingManager(
         );
     }
 
+    /// <inheritdoc/>
+    public Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        bool forceToSet = false,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
+
+        return _SetCoreAsync(
+            unitOfWork,
+            values,
+            providerName,
+            providerKey,
+            forceToSet,
+            expectedVersion,
+            cancellationToken
+        );
+    }
+
     /// <summary>
     /// Validates every setting and the provider, resolves the values to store, and writes them through each provider
     /// registered under <paramref name="providerName"/>. With a unit, the fallback comparison and the writes run inside
@@ -698,22 +724,40 @@ public sealed class SettingManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
-        var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
-        if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
-        {
-            var stored = await writeProviders[0]
-                .GetAllVersionedAsync(requested.ConvertAll(item => item.Key), providerKey, cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var item in stored.Values)
-            {
-                currentEncrypted[item.Name] = item.Value;
-            }
-        }
-
         if (unitOfWork is not null)
         {
             // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
             writeProviders.ForEach(static provider => _Enlistable(provider));
+        }
+
+        var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
+        {
+            IReadOnlyList<SettingValue> stored;
+
+            if (unitOfWork is null)
+            {
+                var group = await writeProviders[0]
+                    .GetAllVersionedAsync(requested.ConvertAll(item => item.Key), providerKey, cancellationToken)
+                    .ConfigureAwait(false);
+                stored = group.Values;
+            }
+            else
+            {
+                stored = await writeProviders[0]
+                    .GetAllEnlistedAsync(
+                        unitOfWork,
+                        [.. requested.Select(item => item.Key)],
+                        providerKey,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            foreach (var item in stored)
+            {
+                currentEncrypted[item.Name] = item.Value;
+            }
         }
 
         var writes = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
@@ -786,9 +830,19 @@ public sealed class SettingManager(
             {
                 try
                 {
-                    committedVersion = await provider
-                        .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
-                        .ConfigureAwait(false);
+                    committedVersion = unitOfWork is null
+                        ? await provider
+                            .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
+                            .ConfigureAwait(false)
+                        : await _Enlistable(provider)
+                            .SetAllVersionedEnlistedAsync(
+                                unitOfWork,
+                                writes,
+                                providerKey,
+                                expectedVersion,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                 }
                 catch (DBConcurrencyException exception)
                 {
