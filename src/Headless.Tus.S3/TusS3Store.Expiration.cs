@@ -80,6 +80,10 @@ public sealed partial class TusS3Store
     /// read when that upload's state does not record them. It never touches a multipart upload on any other key.
     /// </para>
     /// <para>
+    /// A concatenation that stopped before its final upload was recorded is removed the same way once it is 24 hours
+    /// old, and is not counted: no client ever received its id, so no upload expired. Its partial uploads stay.
+    /// </para>
+    /// <para>
     /// Removal runs on <see cref="CancellationToken.None"/>: once an upload is found abandoned its removal finishes even
     /// when the caller shuts down, and the token bounds only the listing. One upload's failure is logged and does not
     /// stop the rest.
@@ -351,7 +355,11 @@ public sealed partial class TusS3Store
     }
 
     /// <summary>Claims an abandoned upload as gone, then destroys its objects.</summary>
-    /// <returns><see langword="true"/> when the upload was claimed and removed</returns>
+    /// <remarks>
+    /// An interrupted concatenation is removed without <paramref name="beforeRemove"/>: nobody ever received its id, so
+    /// there is no upload to report.
+    /// </remarks>
+    /// <returns><see langword="true"/> when the upload expired and was removed</returns>
     private async Task<bool> _RemoveAbandonedUploadAsync(
         TusS3Keys keys,
         string fileId,
@@ -361,6 +369,7 @@ public sealed partial class TusS3Store
     )
     {
         var state = upload.State!;
+        var isUnansweredBuild = state.Concat is { Kind: TusS3ConcatKind.Final };
         state.Status = TusS3UploadStatus.Gone;
 
         try
@@ -386,6 +395,7 @@ public sealed partial class TusS3Store
         // has been told. An upload the caller keeps stays claimed, and the next pass offers it again.
         if (
             beforeRemove is not null
+            && !isUnansweredBuild
             && !await _OfferForRemovalAsync(beforeRemove, fileId, state.Metadata, isFinished: false, cancellationToken)
                 .ConfigureAwait(false)
         )
@@ -413,7 +423,7 @@ public sealed partial class TusS3Store
             return false;
         }
 
-        return true;
+        return !isUnansweredBuild;
     }
 
     /// <summary>
