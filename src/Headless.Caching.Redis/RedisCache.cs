@@ -2046,7 +2046,7 @@ public sealed class RedisCache(
             var batchDeletes = new List<Func<Task<long>>>(slotBuckets.Count);
 
             // Batches overlap up to the in-flight cap, so the removal costs a few round-trip waves instead of one
-            // round trip per batch. Each batch still logs and skips its own failure, as the sequential loop did.
+            // round trip per batch. On a failing batch the others are still deleted before the exception surfaces.
             foreach (var (slot, bucket) in slotBuckets)
             {
                 foreach (var batch in bucket.Chunk(_BatchSize))
@@ -2067,13 +2067,16 @@ public sealed class RedisCache(
                 }
                 catch (Exception e)
                 {
+                    // Logged per batch because only the first failure reaches the caller.
                     _logger.LogUnableToDeleteHashSlotKeys(e, slot, hashSlotKeys);
-                    return 0;
+                    throw;
                 }
             }
         }
         else
         {
+            ExceptionDispatchInfo? firstFailure = null;
+
             foreach (var batch in redisKeys.Chunk(_BatchSize))
             {
                 try
@@ -2084,8 +2087,11 @@ public sealed class RedisCache(
                 catch (Exception e)
                 {
                     _logger.LogUnableToDeleteKeys(e, batch);
+                    firstFailure ??= ExceptionDispatchInfo.Capture(e);
                 }
             }
+
+            firstFailure?.Throw();
         }
 
         CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationRemove, CachingMetrics.TierL2, deleted);

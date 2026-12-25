@@ -1,6 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Redis;
+using Headless.Serializer;
+using StackExchange.Redis;
 
 namespace Tests;
 
@@ -191,6 +194,52 @@ public sealed class RemoveTests(RedisCacheFixture fixture) : RedisCacheTestBase(
             var exists = await cache.ExistsAsync(key, AbortToken);
             exists.Should().BeFalse();
         }
+    }
+
+    [Fact]
+    public async Task should_remove_the_other_batches_when_one_batch_fails_during_remove_all()
+    {
+        // given a Redis user that may not touch the 250 keys of the first batch
+        await FlushAsync();
+        const string user = "remove-all-limited";
+        using var cache = CreateCache();
+        var denied = Enumerable.Range(0, 250).Select(i => $"denied:{i}").ToArray();
+        var allowed = Enumerable.Range(0, 3).Select(i => $"allowed:{i}").ToArray();
+        await cache.UpsertAllAsync(
+            denied.Concat(allowed).ToDictionary(key => key, _ => "value", StringComparer.Ordinal),
+            TimeSpan.FromMinutes(5),
+            AbortToken
+        );
+        var server = Fixture.ConnectionMultiplexer.GetServers()[0];
+        await server.ExecuteAsync("ACL", "SETUSER", user, "on", "nopass", "+@all", "&*", "~*allowed:*");
+
+        try
+        {
+            var options = ConfigurationOptions.Parse(Fixture.ConnectionString);
+            options.User = user;
+            options.Password = "any";
+            await using var limited = await ConnectionMultiplexer.ConnectAsync(options);
+            using var scripts = new HeadlessRedisScriptsLoader(limited);
+            using var limitedCache = new RedisCache(
+                new SystemJsonSerializer(),
+                TimeProvider.System,
+                new RedisCacheOptions { ConnectionMultiplexer = limited },
+                scripts
+            );
+
+            // when
+            var act = async () => await limitedCache.RemoveAllAsync([.. denied, .. allowed], AbortToken);
+
+            // then
+            await act.Should().ThrowAsync<RedisServerException>().WithMessage("*NOPERM*");
+        }
+        finally
+        {
+            await server.ExecuteAsync("ACL", "DELUSER", user);
+        }
+
+        (await cache.GetAllAsync<string>(allowed, AbortToken)).Values.Should().OnlyContain(value => !value.HasValue);
+        (await cache.GetAllAsync<string>(denied, AbortToken)).Values.Should().OnlyContain(value => value.HasValue);
     }
 
     [Fact]

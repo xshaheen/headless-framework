@@ -1248,7 +1248,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
-    public async Task should_propagate_exception_and_clear_l1_when_remove_all_l2_fails_mid_batch()
+    public async Task should_propagate_exception_clear_l1_and_notify_peers_when_remove_all_l2_fails_mid_batch()
     {
         // given — the L2 bulk removal throws
         var l1 = CreateLocalCache();
@@ -1268,7 +1268,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         // when
         var act = async () => await cache.RemoveAllAsync(keys, AbortToken);
 
-        // then — failure propagates, L1 is cleaned before rethrow, nothing published, nothing queued
+        // then — failure propagates, L1 is cleaned before rethrow, nothing queued
         await act.Should().ThrowAsync<InvalidOperationException>();
 
         foreach (var key in keys)
@@ -1278,8 +1278,57 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 .BeFalse("L1 is cleaned before the rethrow to avoid stale entries");
         }
 
-        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
+        // L2 may have removed some keys before it failed, so the peers drop their copies of all of them
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(message => message.Keys!.SequenceEqual(keys)),
+                Arg.Any<CancellationToken>()
+            );
         cache.RecoveryQueue!.Count.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_surface_the_l2_failure_when_remove_all_also_cannot_notify_peers(bool callerCancels)
+    {
+        // given — the L2 bulk removal throws, then the caller leaves during the publish, or the backplane is down
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 batch failed"));
+        var delivered = new List<CacheInvalidationMessage>();
+        var publisher = Substitute.For<IHybridCacheBackplane>();
+        publisher
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                if (!callerCancels)
+                {
+                    throw new InvalidOperationException("backplane down");
+                }
+
+                caller.Cancel();
+                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                delivered.Add(call.Arg<CacheInvalidationMessage>());
+
+                return ValueTask.CompletedTask;
+            });
+        var cache = CreateHybridCache(l1, l2, new HybridCacheOptions { ReThrowBackplaneExceptions = true }, publisher);
+        await l1.UpsertAsync("bulk-remove", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () => await cache.RemoveAllAsync(["bulk-remove"], caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("L2 batch failed");
+        (await l1.GetAsync<int>("bulk-remove", AbortToken)).HasValue.Should().BeFalse();
+        if (callerCancels)
+        {
+            delivered.Should().ContainSingle().Which.Keys.Should().Equal("bulk-remove");
+        }
     }
 
     [Fact]

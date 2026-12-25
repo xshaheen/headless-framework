@@ -52,7 +52,13 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
     /// <param name="providerKey">The provider-specific key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="unitOfWork" />, <paramref name="providerName" />, or <paramref name="providerKey" /> is <see langword="null" />.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName" /> or <paramref name="providerKey" /> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task DeleteAsync(

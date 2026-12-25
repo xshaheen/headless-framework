@@ -25,7 +25,8 @@ internal static class FeatureValueCacheInvalidation
     public static readonly TimeSpan Expiration = TimeSpan.FromHours(5);
 
     /// <summary>Fills each of <paramref name="cacheItems"/> only where the cache holds no entry yet.</summary>
-    public static async ValueTask FillAbsentAsync(
+    /// <returns>How many entries were absent and are now filled.</returns>
+    public static async ValueTask<int> FillAbsentAsync(
         ICache cache,
         IDictionary<string, FeatureValueCacheItem> cacheItems,
         CancellationToken cancellationToken
@@ -33,10 +34,10 @@ internal static class FeatureValueCacheInvalidation
     {
         if (cacheItems.Count == 0)
         {
-            return;
+            return 0;
         }
 
-        await cache.TryInsertAllAsync(cacheItems, Expiration, cancellationToken).ConfigureAwait(false);
+        return await cache.TryInsertAllAsync(cacheItems, Expiration, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
