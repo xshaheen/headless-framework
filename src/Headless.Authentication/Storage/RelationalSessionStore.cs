@@ -396,18 +396,25 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     {
         return _RunReadAsync(
             "auth.session.get",
-            async (connection, ct) =>
-            {
-                await using var command = _Command(connection, transaction: null, _getSql);
-                _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                return await reader.ReadAsync(ct).ConfigureAwait(false)
-                    ? await _ReadStoreRecordAsync(reader, ct).ConfigureAwait(false)
-                    : null;
-            },
+            (connection, ct) => _GetAsync(connection, transaction: null, sessionId, ct),
             cancellationToken
         );
+    }
+
+    private async Task<SessionStoreRecord?> _GetAsync(
+        DbConnection connection,
+        DbTransaction? transaction,
+        Guid sessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _Command(connection, transaction, _getSql);
+        _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? await _ReadStoreRecordAsync(reader, cancellationToken).ConfigureAwait(false)
+            : null;
     }
 
     public Task<SessionRecord?> GetActiveAsync(Guid sessionId, CancellationToken cancellationToken)
@@ -437,291 +444,274 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
 
         return _RunAsync(
             "auth.session.rotate",
-            async (connection, transaction, ct) =>
+            (connection, transaction, ct) => _RotateAsync(connection, transaction, request, ct),
+            cancellationToken
+        );
+    }
+
+    private async Task<SessionStoreRotateResult> _RotateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        SessionStoreRotateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        // 1. Acquire update-intent row lock on the session before evaluating the store clock.
+        SessionStoreRecord? locked;
+
+        await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
+        {
+            _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, request.SessionId);
+            await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            locked = await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+                ? await _ReadStoreRecordAsync(reader, cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        if (locked is null)
+        {
+            return new SessionStoreRotateResult
             {
-                // 1. Acquire update-intent row lock on the session before evaluating the store clock.
-                SessionStoreRecord? locked;
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.NotFound,
+            };
+        }
 
-                await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
-                {
-                    _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, request.SessionId);
-                    await using var reader = await lockCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    locked = await reader.ReadAsync(ct).ConfigureAwait(false)
-                        ? await _ReadStoreRecordAsync(reader, ct).ConfigureAwait(false)
-                        : null;
-                }
+        var session = locked.Session;
 
-                if (locked is null)
-                {
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.NotFound,
-                    };
-                }
+        if (session.IsRevoked)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.Revoked,
+                Record = locked,
+            };
+        }
 
-                var session = locked.Session;
+        if (!session.AllowRefresh)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.RefreshNotAllowed,
+                Record = locked,
+            };
+        }
 
-                if (session.IsRevoked)
-                {
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.Revoked,
-                        Record = locked,
-                    };
-                }
+        // 2. If this is an impersonation session, verify the ENTIRE ancestor chain is active.
+        if (session.Impersonation is { } impersonation)
+        {
+            await using var parentCommand = _Command(connection, transaction, _isActiveSql);
+            _dialect.AddParameter(parentCommand, "SessionId", SqlColumnType.Guid, impersonation.ImpersonatorSessionId);
+            var parentActive = Convert.ToInt32(
+                await parentCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false),
+                CultureInfo.InvariantCulture
+            );
 
-                if (!session.AllowRefresh)
-                {
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.RefreshNotAllowed,
-                        Record = locked,
-                    };
-                }
-
-                // 2. If this is an impersonation session, verify the ENTIRE ancestor chain is active.
-                if (session.Impersonation is { } impersonation)
-                {
-                    await using var parentCommand = _Command(connection, transaction, _isActiveSql);
-                    _dialect.AddParameter(
-                        parentCommand,
-                        "SessionId",
-                        SqlColumnType.Guid,
-                        impersonation.ImpersonatorSessionId
-                    );
-                    var parentActive = Convert.ToInt32(
-                        await parentCommand.ExecuteScalarAsync(ct).ConfigureAwait(false),
-                        CultureInfo.InvariantCulture
-                    );
-
-                    if (parentActive != 1)
-                    {
-                        await using var revokeChild = _Command(connection, transaction, _revokeSingleSql);
-                        _dialect.AddParameter(revokeChild, "SessionId", SqlColumnType.Guid, session.SessionId);
-                        _dialect.AddParameter(
-                            revokeChild,
-                            "Reason",
-                            SqlColumnType.Int16,
-                            (short)SessionRevocationReason.ParentSessionRevoked
-                        );
-                        await revokeChild.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                        return new SessionStoreRotateResult
-                        {
-                            Succeeded = false,
-                            FailureReason = SessionRefreshFailureReason.ParentSessionInactive,
-                            Record = locked,
-                        };
-                    }
-                }
-
-                // 3. Evaluate deadlines and grace window on the database clock under the held lock.
-                bool absoluteExpired;
-                bool idleExpired;
-                bool withinGrace;
-
-                await using (var statusCommand = _Command(connection, transaction, _clockStatusSql))
-                {
-                    _dialect.AddParameter(statusCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
-                    _dialect.AddDuration(statusCommand, "GraceWindow", request.GraceWindow);
-                    await using var reader = await statusCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        return new SessionStoreRotateResult
-                        {
-                            Succeeded = false,
-                            FailureReason = SessionRefreshFailureReason.NotFound,
-                        };
-                    }
-
-                    absoluteExpired = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 1;
-                    idleExpired = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
-                    withinGrace = Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1;
-                }
-
-                if (absoluteExpired)
-                {
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.AbsoluteExpired,
-                        Record = locked,
-                    };
-                }
-
-                if (idleExpired)
-                {
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.IdleExpired,
-                        Record = locked,
-                    };
-                }
-
-                // 4. Current generation presented -> atomic CAS increment with merged device & session metadata.
-                if (request.PresentedGeneration == session.Generation)
-                {
-                    var mergedDevice = AuthenticationJsonSerializer.MergeDeviceMetadata(
-                        session.DeviceMetadata,
-                        request.DeviceMetadata
-                    );
-                    var mergedMetadata = AuthenticationJsonSerializer.MergeMetadata(
-                        session.Metadata,
-                        request.MetadataUpdates
-                    );
-
-                    var deviceMetadataJson = AuthenticationJsonSerializer.SerializeDeviceMetadata(mergedDevice);
-                    var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(mergedMetadata);
-
-                    await using var casCommand = _Command(connection, transaction, _rotateCasSql);
-                    _dialect.AddParameter(casCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
-                    _dialect.AddParameter(
-                        casCommand,
-                        "PresentedGeneration",
-                        SqlColumnType.Int64,
-                        request.PresentedGeneration
-                    );
-                    _dialect.AddDuration(casCommand, "IdleLifetime", request.IdleLifetime);
-                    _dialect.AddParameter(casCommand, "DeviceMetadataJson", SqlColumnType.Json, deviceMetadataJson);
-                    _dialect.AddParameter(command: casCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
-
-                    var casOutcome = await SqlFencedCommand
-                        .ExecuteAsync<
-                            SessionStoreRecord,
-                            (
-                                long Generation,
-                                DateTimeOffset RotatedAt,
-                                DateTimeOffset IdleExpiresAt,
-                                SessionDeviceMetadata? Device,
-                                IReadOnlyDictionary<string, string>? Metadata
-                            )
-                        >(
-                            casCommand,
-                            lockedRead: false,
-                            static (_, _) => throw new UnreachableException(),
-                            static async (reader, token) =>
-                            {
-                                var gen = reader.GetInt64(1);
-                                var rotatedAt = await reader
-                                    .GetFieldValueAsync<DateTimeOffset>(2, token)
-                                    .ConfigureAwait(false);
-                                var idleExpires = await reader
-                                    .GetFieldValueAsync<DateTimeOffset>(3, token)
-                                    .ConfigureAwait(false);
-                                var devJson = await reader.IsDBNullAsync(4, token).ConfigureAwait(false)
-                                    ? null
-                                    : reader.GetString(4);
-                                var metaJson = await reader.IsDBNullAsync(5, token).ConfigureAwait(false)
-                                    ? null
-                                    : reader.GetString(5);
-
-                                return (
-                                    gen,
-                                    rotatedAt,
-                                    idleExpires,
-                                    AuthenticationJsonSerializer.DeserializeDeviceMetadata(devJson),
-                                    AuthenticationJsonSerializer.DeserializeMetadata(metaJson)
-                                );
-                            },
-                            ct
-                        )
-                        .ConfigureAwait(false);
-
-                    return casOutcome.Match(
-                        (updated, _) =>
-                            new SessionStoreRotateResult
-                            {
-                                Succeeded = true,
-                                ReusedWithinGrace = false,
-                                Record = locked with
-                                {
-                                    Session = session with
-                                    {
-                                        Generation = updated.Generation,
-                                        RotatedAt = updated.RotatedAt,
-                                        IdleExpiresAt = updated.IdleExpiresAt,
-                                        DeviceMetadata = updated.Device,
-                                        Metadata = updated.Metadata,
-                                    },
-                                },
-                            },
-                        _ => new SessionStoreRotateResult
-                        {
-                            Succeeded = false,
-                            FailureReason = SessionRefreshFailureReason.IdleExpired,
-                            Record = locked,
-                        }
-                    );
-                }
-
-                // 5. Immediately preceding generation within grace window -> apply app grace policy.
-                if (
-                    request.PresentedGeneration == session.Generation - 1
-                    && request.GraceWindow > TimeSpan.Zero
-                    && withinGrace
-                )
-                {
-                    if (request.GracePolicy == SessionGracePolicy.Conflict)
-                    {
-                        return new SessionStoreRotateResult
-                        {
-                            Succeeded = false,
-                            FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
-                            Record = locked,
-                        };
-                    }
-
-                    return new SessionStoreRotateResult
-                    {
-                        Succeeded = true,
-                        ReusedWithinGrace = true,
-                        Record = locked,
-                    };
-                }
-
-                // 6. Reuse outside grace window (or older generation) -> revoke entire chain + all descendants.
-                await using var revokeCommand = _Command(connection, transaction, _revokeChainSql);
-                _dialect.AddParameter(revokeCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
+            if (parentActive != 1)
+            {
+                await using var revokeChild = _Command(connection, transaction, _revokeSingleSql);
+                _dialect.AddParameter(revokeChild, "SessionId", SqlColumnType.Guid, session.SessionId);
                 _dialect.AddParameter(
-                    revokeCommand,
+                    revokeChild,
                     "Reason",
-                    SqlColumnType.Int16,
-                    (short)SessionRevocationReason.TokenReuse
-                );
-                _dialect.AddParameter(
-                    revokeCommand,
-                    "CascadeReason",
                     SqlColumnType.Int16,
                     (short)SessionRevocationReason.ParentSessionRevoked
                 );
-                _dialect.AddParameter(
-                    revokeCommand,
-                    "RevocationDetail",
-                    SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
-                    value: null
-                );
-                _dialect.AddParameter(
-                    revokeCommand,
-                    "RevokedBySubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    value: null
-                );
-                await revokeCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                await revokeChild.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
                 return new SessionStoreRotateResult
                 {
                     Succeeded = false,
-                    FailureReason = SessionRefreshFailureReason.TokenReuseDetected,
+                    FailureReason = SessionRefreshFailureReason.ParentSessionInactive,
                     Record = locked,
                 };
-            },
-            cancellationToken
+            }
+        }
+
+        // 3. Evaluate deadlines and grace window on the database clock under the held lock.
+        bool absoluteExpired;
+        bool idleExpired;
+        bool withinGrace;
+
+        await using (var statusCommand = _Command(connection, transaction, _clockStatusSql))
+        {
+            _dialect.AddParameter(statusCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
+            _dialect.AddDuration(statusCommand, "GraceWindow", request.GraceWindow);
+            await using var reader = await statusCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.NotFound,
+                };
+            }
+
+            absoluteExpired = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) == 1;
+            idleExpired = Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
+            withinGrace = Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1;
+        }
+
+        if (absoluteExpired)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.AbsoluteExpired,
+                Record = locked,
+            };
+        }
+
+        if (idleExpired)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.IdleExpired,
+                Record = locked,
+            };
+        }
+
+        // 4. Current generation presented -> atomic CAS increment with merged device & session metadata.
+        if (request.PresentedGeneration == session.Generation)
+        {
+            var mergedDevice = AuthenticationJsonSerializer.MergeDeviceMetadata(
+                session.DeviceMetadata,
+                request.DeviceMetadata
+            );
+            var mergedMetadata = AuthenticationJsonSerializer.MergeMetadata(session.Metadata, request.MetadataUpdates);
+
+            var deviceMetadataJson = AuthenticationJsonSerializer.SerializeDeviceMetadata(mergedDevice);
+            var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(mergedMetadata);
+
+            await using var casCommand = _Command(connection, transaction, _rotateCasSql);
+            _dialect.AddParameter(casCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
+            _dialect.AddParameter(casCommand, "PresentedGeneration", SqlColumnType.Int64, request.PresentedGeneration);
+            _dialect.AddDuration(casCommand, "IdleLifetime", request.IdleLifetime);
+            _dialect.AddParameter(casCommand, "DeviceMetadataJson", SqlColumnType.Json, deviceMetadataJson);
+            _dialect.AddParameter(command: casCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
+
+            var casOutcome = await SqlFencedCommand
+                .ExecuteAsync<
+                    SessionStoreRecord,
+                    (
+                        long Generation,
+                        DateTimeOffset RotatedAt,
+                        DateTimeOffset IdleExpiresAt,
+                        SessionDeviceMetadata? Device,
+                        IReadOnlyDictionary<string, string>? Metadata
+                    )
+                >(
+                    casCommand,
+                    lockedRead: false,
+                    static (_, _) => throw new UnreachableException(),
+                    static async (reader, token) =>
+                    {
+                        var gen = reader.GetInt64(1);
+                        var rotatedAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, token).ConfigureAwait(false);
+                        var idleExpires = await reader
+                            .GetFieldValueAsync<DateTimeOffset>(3, token)
+                            .ConfigureAwait(false);
+                        var devJson = await reader.IsDBNullAsync(4, token).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(4);
+                        var metaJson = await reader.IsDBNullAsync(5, token).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(5);
+
+                        return (
+                            gen,
+                            rotatedAt,
+                            idleExpires,
+                            AuthenticationJsonSerializer.DeserializeDeviceMetadata(devJson),
+                            AuthenticationJsonSerializer.DeserializeMetadata(metaJson)
+                        );
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            return casOutcome.Match(
+                (updated, _) =>
+                    new SessionStoreRotateResult
+                    {
+                        Succeeded = true,
+                        ReusedWithinGrace = false,
+                        Record = locked with
+                        {
+                            Session = session with
+                            {
+                                Generation = updated.Generation,
+                                RotatedAt = updated.RotatedAt,
+                                IdleExpiresAt = updated.IdleExpiresAt,
+                                DeviceMetadata = updated.Device,
+                                Metadata = updated.Metadata,
+                            },
+                        },
+                    },
+                _ => new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.IdleExpired,
+                    Record = locked,
+                }
+            );
+        }
+
+        // 5. Immediately preceding generation within grace window -> apply app grace policy.
+        if (request.PresentedGeneration == session.Generation - 1 && request.GraceWindow > TimeSpan.Zero && withinGrace)
+        {
+            if (request.GracePolicy == SessionGracePolicy.Conflict)
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
+                    Record = locked,
+                };
+            }
+
+            return new SessionStoreRotateResult
+            {
+                Succeeded = true,
+                ReusedWithinGrace = true,
+                Record = locked,
+            };
+        }
+
+        // 6. Reuse outside grace window (or older generation) -> revoke entire chain + all descendants.
+        await using var revokeCommand = _Command(connection, transaction, _revokeChainSql);
+        _dialect.AddParameter(revokeCommand, "SessionId", SqlColumnType.Guid, session.SessionId);
+        _dialect.AddParameter(revokeCommand, "Reason", SqlColumnType.Int16, (short)SessionRevocationReason.TokenReuse);
+        _dialect.AddParameter(
+            revokeCommand,
+            "CascadeReason",
+            SqlColumnType.Int16,
+            (short)SessionRevocationReason.ParentSessionRevoked
         );
+        _dialect.AddParameter(
+            revokeCommand,
+            "RevocationDetail",
+            SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
+            value: null
+        );
+        _dialect.AddParameter(
+            revokeCommand,
+            "RevokedBySubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            value: null
+        );
+        await revokeCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        return new SessionStoreRotateResult
+        {
+            Succeeded = false,
+            FailureReason = SessionRefreshFailureReason.TokenReuseDetected,
+            Record = locked,
+        };
     }
 
     public Task<bool> IsActiveAsync(Guid sessionId, CancellationToken cancellationToken)
@@ -1127,38 +1117,57 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     {
         return _RunAsync(
             "auth.session.record_factor_proofs",
-            async (connection, transaction, ct) =>
-            {
-                SessionStoreRecord? locked;
-
-                await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
-                {
-                    _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, sessionId);
-                    await using var reader = await lockCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    locked = await reader.ReadAsync(ct).ConfigureAwait(false)
-                        ? await _ReadStoreRecordAsync(reader, ct).ConfigureAwait(false)
-                        : null;
-                }
-
-                if (locked is null || locked.Session.IsRevoked)
-                {
-                    return null;
-                }
-
-                var updatedProofs = replace
-                    ? [.. proofs]
-                    : AuthenticationJsonSerializer.MergeFactorProofs(locked.Session.FactorProofs, proofs);
-                var json = AuthenticationJsonSerializer.SerializeFactorProofs(updatedProofs);
-
-                await using var updateCommand = _Command(connection, transaction, _updateFactorProofsSql);
-                _dialect.AddParameter(updateCommand, "SessionId", SqlColumnType.Guid, sessionId);
-                _dialect.AddParameter(updateCommand, "FactorProofsJson", SqlColumnType.Json, json);
-                var affected = await updateCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                return affected == 1 ? locked.Session with { FactorProofs = updatedProofs } : null;
-            },
+            (connection, transaction, ct) =>
+                _UpdateFactorProofsAsync(
+                    connection,
+                    transaction,
+                    sessionId,
+                    proofs,
+                    replace,
+                    isInRealm: static _ => true,
+                    ct
+                ),
             cancellationToken
         );
+    }
+
+    private async Task<SessionRecord?> _UpdateFactorProofsAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        bool replace,
+        Func<SessionRecord, bool> isInRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        SessionStoreRecord? locked;
+
+        await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
+        {
+            _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, sessionId);
+            await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            locked = await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+                ? await _ReadStoreRecordAsync(reader, cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        if (locked is null || locked.Session.IsRevoked || !isInRealm(locked.Session))
+        {
+            return null;
+        }
+
+        var updatedProofs = replace
+            ? [.. proofs]
+            : AuthenticationJsonSerializer.MergeFactorProofs(locked.Session.FactorProofs, proofs);
+        var json = AuthenticationJsonSerializer.SerializeFactorProofs(updatedProofs);
+
+        await using var updateCommand = _Command(connection, transaction, _updateFactorProofsSql);
+        _dialect.AddParameter(updateCommand, "SessionId", SqlColumnType.Guid, sessionId);
+        _dialect.AddParameter(updateCommand, "FactorProofsJson", SqlColumnType.Json, json);
+        var affected = await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        return affected == 1 ? locked.Session with { FactorProofs = updatedProofs } : null;
     }
 
     private string _BuildAncestorChainQuery(bool returnRow)
@@ -1501,6 +1510,92 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _CreateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<SessionStoreRecord?> GetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _GetAsync(connection, transaction, sessionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<bool> IsWithinGraceWindowEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        TimeSpan graceWindow,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        await using var command = _Command(connection, transaction, _clockStatusSql);
+        _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
+        _dialect.AddDuration(command, "GraceWindow", graceWindow);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            && Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture) == 1;
+    }
+
+    public async Task<SessionStoreRotateResult> RotateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreRotateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _RotateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<SessionRecord?> RecordFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        string? requiredRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(proofs);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _UpdateFactorProofsAsync(
+                connection,
+                transaction,
+                sessionId,
+                proofs,
+                replace: false,
+                isInRealm: session => string.Equals(session.Realm, requiredRealm, StringComparison.Ordinal),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<SessionRecord?> ReplaceFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(proofs);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _UpdateFactorProofsAsync(
+                connection,
+                transaction,
+                sessionId,
+                proofs,
+                replace: true,
+                isInRealm: static _ => true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public async Task<SessionRecord?> UpdateScopeEnlistedAsync(

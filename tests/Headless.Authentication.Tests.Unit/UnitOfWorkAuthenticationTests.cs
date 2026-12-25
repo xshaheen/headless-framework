@@ -157,6 +157,58 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_see_a_rotation_committed_after_an_in_memory_unit_staged_a_change()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession("rebase-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using var unit = await _BeginAsync(provider);
+        await unit.Sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest
+            {
+                SessionId = sessionId,
+                UpdateAccountId = true,
+                AccountId = "account-2",
+            },
+            AbortToken
+        );
+        await sessions.RefreshAsync(request, AbortToken);
+        var refreshed = await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+        await unit.CompleteAsync(AbortToken);
+
+        refreshed.ReusedWithinGrace.Should().BeTrue();
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.Generation.Should().Be(2);
+        stored.AccountId.Should().Be("account-2");
+    }
+
+    [Fact]
+    public async Task should_release_the_session_when_an_in_memory_unit_ends_without_completing()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession("abandoned-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        Task<SessionRefreshResult> waiting;
+        await using (var unit = await _BeginAsync(provider))
+        {
+            (await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+            waiting = sessions.RefreshAsync(request, AbortToken);
+            waiting.IsCompleted.Should().BeFalse();
+        }
+
+        var refreshed = await waiting;
+        refreshed.ReusedWithinGrace.Should().BeFalse();
+        refreshed.Session!.Generation.Should().Be(2);
+    }
+
+    [Fact]
     public async Task should_not_revive_a_session_revoked_while_an_in_memory_unit_was_open()
     {
         await using var provider = _CreateProvider();

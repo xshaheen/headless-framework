@@ -48,6 +48,11 @@ public sealed record SessionRefreshValidationResult
 /// and before the store commits generation rotation, so locked, suspended, or security-stamp-mismatched accounts are
 /// refused without advancing the generation counter.
 /// </summary>
+/// <remarks>
+/// It does not run for a replayed refresh token, which revokes the session whatever the application would decide.
+/// <c>unit.Sessions.RefreshAsync</c> runs it too, from a new service scope and outside the unit's transaction, before the
+/// caller's own guard. Do not read a row there that the unit has already changed: the read can wait for the unit.
+/// </remarks>
 [PublicAPI]
 public interface ISessionRefreshValidator
 {

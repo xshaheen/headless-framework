@@ -89,26 +89,30 @@ internal sealed class SessionManager(
         var options = _optionsMonitor.CurrentValue;
         var keyRing = SessionRequests.CreateKeyRing(options);
 
-        if (!RefreshTokenProtector.Verify(keyRing, existing.SessionSalt.Span, in parsed))
+        if (SessionRequests.CheckRefresh(request, keyRing, existing, in parsed) is { } refusal)
         {
-            return SessionRefreshResult.Failure(SessionRefreshFailureReason.InvalidToken);
-        }
-
-        // Enforce strict trust-domain isolation: a refresh token issued in one realm can never mint tokens or run
-        // validators/rotation in another realm.
-        var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
-
-        if (!string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
-        {
-            return SessionRefreshResult.Failure(SessionRefreshFailureReason.InvalidToken);
-        }
-
-        if (!existing.Session.AllowRefresh)
-        {
+            // An unverified caller learns nothing about the session it named.
             return SessionRefreshResult.Failure(
-                SessionRefreshFailureReason.RefreshNotAllowed,
-                session: existing.Session
+                refusal,
+                session: refusal == SessionRefreshFailureReason.RefreshNotAllowed ? existing.Session : null
             );
+        }
+
+        var rotate = SessionRequests.PrepareRotate(request, options, existing.Session, parsed.Generation);
+
+        // A replayed token revokes the chain whatever the validators would say, so it is recognized before they run: a
+        // validator that refuses the account would otherwise hide a stolen token. Generations only grow, so an older one
+        // can never rotate here, and with the Conflict policy the store reissues nothing either.
+        if (parsed.Generation < existing.Session.Generation)
+        {
+            var replayed = await _store
+                .RotateAsync(rotate with { GracePolicy = SessionGracePolicy.Conflict }, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (replayed.FailureReason != SessionRefreshFailureReason.ConcurrentRefreshConflict)
+            {
+                return await _FailRefreshAsync(replayed, existing.Session, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         // Run domain eligibility validators AFTER HMAC verification and BEFORE committing generation increment,
@@ -150,51 +154,11 @@ internal sealed class SessionManager(
             }
         }
 
-        // Preserve the lifetime class and account type chosen at sign-in across every rotation.
-        var (idle, _) = options.ResolveLifetimes(
-            existing.Session.LifetimeClass,
-            existing.Session.AccountType,
-            customIdle: request.CustomIdleLifetime,
-            customAbsolute: null
-        );
-        idle = SqlPortable.Truncate(idle);
-
-        var graceWindow = SqlPortable.Truncate(request.CustomGraceWindow ?? options.GraceWindow);
-
-        var rotated = await _store
-            .RotateAsync(
-                new SessionStoreRotateRequest
-                {
-                    SessionId = parsed.SessionId,
-                    PresentedGeneration = parsed.Generation,
-                    IdleLifetime = idle,
-                    GraceWindow = graceWindow,
-                    GracePolicy = options.GracePolicy,
-                    DeviceMetadata = request.DeviceMetadata,
-                    MetadataUpdates = request.MetadataUpdates,
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var rotated = await _store.RotateAsync(rotate, cancellationToken).ConfigureAwait(false);
 
         if (!rotated.Succeeded || rotated.Record is null)
         {
-            var failureSession = rotated.Record?.Session ?? existing.Session;
-
-            if (rotated.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
-            {
-                _logger.LogRefreshTokenReuseDetected(parsed.SessionId);
-
-                foreach (var hook in _lifecycleHooks)
-                {
-                    await hook.OnReuseDetectedAsync(failureSession, cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            return SessionRefreshResult.Failure(
-                rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken,
-                session: failureSession
-            );
+            return await _FailRefreshAsync(rotated, existing.Session, cancellationToken).ConfigureAwait(false);
         }
 
         var refreshToken = SessionRequests.CreateRefreshToken(keyRing, rotated.Record);
@@ -225,6 +189,30 @@ internal sealed class SessionManager(
             accessToken,
             refreshToken,
             rotated.ReusedWithinGrace
+        );
+    }
+
+    private async Task<SessionRefreshResult> _FailRefreshAsync(
+        SessionStoreRotateResult rotated,
+        SessionRecord existing,
+        CancellationToken cancellationToken
+    )
+    {
+        var session = rotated.Record?.Session ?? existing;
+
+        if (rotated.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
+        {
+            _logger.LogRefreshTokenReuseDetected(session.SessionId);
+
+            foreach (var hook in _lifecycleHooks)
+            {
+                await hook.OnReuseDetectedAsync(session, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        return SessionRefreshResult.Failure(
+            rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken,
+            session: session
         );
     }
 
