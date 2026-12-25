@@ -40,7 +40,7 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                     return false;
                 }
 
-                return await _IsFinishedAsync(_StoreFor(folder), fileId, cancellationToken).ConfigureAwait(false)
+                return await _IsFinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
                     && await _TryWriteClaimAsync(folder, fileId, claimToken, duration, cancellationToken)
                         .ConfigureAwait(false);
             },
@@ -125,8 +125,16 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                         return false;
                     }
 
+                    // The answer says whether the upload is still there, which decides nothing here: a cleanup pass may
+                    // already have found this commitment and finished the removal, which is still this consumer's.
                     await TusFileSystemPaths
-                        .WriteAtomicallyAsync(removing, commitment, cancellationToken)
+                        .TryWriteSidecarAsync(
+                            folder,
+                            fileId,
+                            TusFileSystemPaths.RemovingExtension,
+                            commitment,
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
 
                     return true;
@@ -151,6 +159,19 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
         await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
 
         return true;
+    }
+
+    /// <summary>
+    /// Whether a consumer committed the upload's removal, so that whoever finds the upload finishes it and tells no
+    /// observer.
+    /// </summary>
+    private static async Task<bool> _IsConsumedAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        var removing = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension);
+
+        return File.Exists(removing)
+            && await TusFileSystemPaths.ReadOptionalAsync(removing, cancellationToken).ConfigureAwait(false)
+                is { Length: > 0 };
     }
 
     /// <summary>
@@ -196,7 +217,7 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
         return held is not null && held.Token == claimToken;
     }
 
-    private async Task<bool> _TryWriteClaimAsync(
+    private Task<bool> _TryWriteClaimAsync(
         string folder,
         string fileId,
         Guid claimToken,
@@ -204,20 +225,15 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
         CancellationToken cancellationToken
     )
     {
-        var path = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.ClaimExtension);
         var claim = new UploadClaim(claimToken, _timeProvider.GetUtcNow() + duration);
 
-        await TusFileSystemPaths.WriteAtomicallyAsync(path, claim.ToString(), cancellationToken).ConfigureAwait(false);
-
-        if (File.Exists(Path.Combine(folder, fileId)))
-        {
-            return true;
-        }
-
-        // The application's own delete takes no retention lock, so it may have removed the upload since the check.
-        File.Delete(path);
-
-        return false;
+        return TusFileSystemPaths.TryWriteSidecarAsync(
+            folder,
+            fileId,
+            TusFileSystemPaths.ClaimExtension,
+            claim.ToString(),
+            cancellationToken
+        );
     }
 
     private static async Task<UploadClaim?> _ReadClaimAsync(

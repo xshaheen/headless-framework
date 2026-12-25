@@ -235,4 +235,120 @@ public sealed class TotpRfc6238GeneratorTests
         resultSha256.Should().BeFalse();
         resultSha512.Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(-2, false)]
+    [InlineData(-1, true)]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void should_return_step_that_generated_code_when_it_is_inside_variance(int stepOffset, bool isAccepted)
+    {
+        //given
+        const long currentStep = 9_540_240; // 2024-06-01T12:00:00Z in 3-minute steps
+        var timestep = TimeSpan.FromMinutes(3);
+        var secret = "secret"u8.ToArray();
+        var code = _CreateGeneratorAt(currentStep + stepOffset, timestep).GenerateCode(secret, timestep, "modifier");
+        var generator = _CreateGeneratorAt(currentStep, timestep);
+
+        //when
+        var matchedStep = generator.FindMatchingTimeStep(secret, code, timestep, variance: 1, "modifier");
+        var isValid = generator.ValidateCode(secret, code, timestep, variance: 1, "modifier");
+
+        //then
+        matchedStep.Should().Be(isAccepted ? currentStep + stepOffset : null);
+        isValid.Should().Be(isAccepted);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void should_return_newest_step_when_code_matches_two_steps(int stepOffset)
+    {
+        //given - the RFC 6238 test key produces the same code for these two consecutive steps
+        const long olderStep = 10_664_063;
+        const long newerStep = olderStep + 1;
+        const int code = 220_181;
+        var timestep = TimeSpan.FromMinutes(3);
+        var secret = "12345678901234567890"u8.ToArray();
+        _CreateGeneratorAt(olderStep, timestep).GenerateCode(secret, timestep).Should().Be(code);
+        _CreateGeneratorAt(newerStep, timestep).GenerateCode(secret, timestep).Should().Be(code);
+
+        //when
+        var matchedStep = _CreateGeneratorAt(olderStep + stepOffset, timestep)
+            .FindMatchingTimeStep(secret, code, timestep, variance: 2);
+
+        //then
+        matchedStep.Should().Be(newerStep);
+    }
+
+    [Theory]
+    [InlineData("other", TotpHashMode.Sha256, 0)]
+    [InlineData("modifier", TotpHashMode.Sha1, 0)]
+    [InlineData("modifier", TotpHashMode.Sha256, 1)]
+    public void should_return_null_when_modifier_hash_mode_or_code_differs(
+        string modifier,
+        TotpHashMode hashMode,
+        int codeDelta
+    )
+    {
+        //given
+        var timestep = TimeSpan.FromMinutes(3);
+        var secret = "secret"u8.ToArray();
+        var generator = _CreateGeneratorAt(9_540_240, timestep);
+        var code = generator.GenerateCode(secret, timestep, "modifier", TotpHashMode.Sha256);
+
+        //when
+        var matchedStep = generator.FindMatchingTimeStep(
+            secret,
+            code + codeDelta,
+            timestep,
+            variance: 2,
+            modifier,
+            hashMode
+        );
+
+        //then
+        matchedStep.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_skip_negative_steps_when_window_starts_before_unix_epoch()
+    {
+        //given
+        var timestep = TimeSpan.FromMinutes(3);
+        var secret = "secret"u8.ToArray();
+        var generator = _CreateGeneratorAt(0, timestep);
+        var code = generator.GenerateCode(secret, timestep);
+
+        //when
+        var matchedStep = generator.FindMatchingTimeStep(secret, code, timestep, variance: 2);
+
+        //then
+        matchedStep.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_throw_when_find_matching_time_step_with_invalid_arguments()
+    {
+        //given
+        var timestep = TimeSpan.FromMinutes(3);
+        var secret = "secret"u8.ToArray();
+        var generator = _CreateGeneratorAt(0, timestep);
+
+        //when
+        Action nullSecret = () => generator.FindMatchingTimeStep(null!, 123456, timestep);
+        Action zeroTimestep = () => generator.FindMatchingTimeStep(secret, 123456, TimeSpan.Zero);
+        Action negativeVariance = () => generator.FindMatchingTimeStep(secret, 123456, timestep, variance: -1);
+
+        //then
+        nullSecret.Should().ThrowExactly<ArgumentNullException>();
+        zeroTimestep.Should().ThrowExactly<ArgumentOutOfRangeException>();
+        negativeVariance.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    private static TotpRfc6238Generator _CreateGeneratorAt(long step, TimeSpan timestep) =>
+        new(new FakeTimeProvider(DateTimeOffset.UnixEpoch + (timestep * step)));
 }

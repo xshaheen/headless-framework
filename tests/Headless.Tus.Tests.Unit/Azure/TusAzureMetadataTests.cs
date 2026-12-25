@@ -549,6 +549,23 @@ public sealed class TusAzureMetadataTests : TestBase
         dict.Should().NotContainKey(TusAzureMetadata.PartialUploadsKey);
     }
 
+    [Fact]
+    public void should_forget_the_deletion_of_partial_uploads_and_keep_their_ids_when_it_is_done()
+    {
+        // given
+        var (dict, metadata) = _FromAzure((TusAzureMetadata.PartialUploadsKey, "id1,id2"));
+        metadata.DeletesPartials.Should().BeFalse();
+        metadata.DeletesPartials = true;
+        TusAzureMetadata.FromAzure(dict).DeletesPartials.Should().BeTrue();
+
+        // when
+        metadata.DeletesPartials = false;
+
+        // then
+        metadata.DeletesPartials.Should().BeFalse();
+        dict.Should().ContainSingle().Which.Key.Should().Be(TusAzureMetadata.PartialUploadsKey);
+    }
+
     #endregion
 
     #region LastChunkBlocks Property
@@ -619,6 +636,7 @@ public sealed class TusAzureMetadataTests : TestBase
         TusAzureMetadata.CreatedDateKey.Should().Be("tus_created");
         TusAzureMetadata.ConcatTypeKey.Should().Be("tus_concat_type");
         TusAzureMetadata.PartialUploadsKey.Should().Be("tus_partial_uploads");
+        TusAzureMetadata.DeletePartialsKey.Should().Be("tus_delete_partials");
         TusAzureMetadata.RawMetadataKey.Should().Be("tus_metadata");
         TusAzureMetadata.LastChunkBlocksKey.Should().Be("tus_last_chunk_blocks");
         TusAzureMetadata.LastChunkChecksumKey.Should().Be("tus_last_chunk_checksum");

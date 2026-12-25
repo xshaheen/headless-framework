@@ -356,11 +356,11 @@ services.AddHeadlessMessaging(setup =>
 
 ### Host options
 
-Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the options of their area: retry and lease options in [Retries](messaging/retries.md), circuit breaker in [Circuit Breaker](messaging/retries.md#circuit-breaker), request/reply in [Request/reply](messaging/request-reply.md#setup), history retention and orphan probes in [Operations](messaging/operations.md#operation-history-retention), and `BacklogSamplingInterval` in [Outbox and inbox backlog](messaging/observability.md#outbox-and-inbox-backlog).
+Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the options of their area: retry and lease options in [Retries](messaging/retries.md), circuit breaker in [Circuit Breaker](messaging/retries.md#circuit-breaker), request/reply in [Request/reply](messaging/request-reply.md#setup), history retention and orphan probes in [Operations](messaging/operations.md#operation-history-retention), `MissingSubscriptionTimeout` in [Messages waiting for a runtime subscription](messaging/operations.md#messages-waiting-for-a-runtime-subscription), and `BacklogSamplingInterval` in [Outbox and inbox backlog](messaging/observability.md#outbox-and-inbox-backlog).
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `MessageNamePrefix` | `null` | Prefixes every message name, framework `headless.*` names included. Consumer identities are never prefixed. |
+| `MessageNamePrefix` | `null` | Prefixes every message name, framework `headless.*` names included. The framework adds the dot: `"prod"` turns `orders.placed` into `prod.orders.placed`, and `"prod."` fails startup. Consumer identities are never prefixed. |
 | `Version` | `v1` | Isolates services that share tables or a lock store. At most 20 characters; a longer value fails startup. |
 | `DefaultDeliveryMode` | `Durable` | Delivery mode of an `IBus` or `IQueue` publish that sets none and whose contract pins none. See [Delivery Modes](messaging/publishing.md#delivery-modes). |
 | `MinimumInboxGuarantee` | `Transactional` | Guarantee the storage must declare for durable consumers (`ProcessLocal` < `Durable` < `Transactional`). A weaker value is an explicit opt-down. |

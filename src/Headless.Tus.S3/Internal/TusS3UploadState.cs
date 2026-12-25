@@ -29,6 +29,11 @@ internal sealed class TusS3UploadState
 
     public TusS3ConcatInfo? Concat { get; set; }
 
+    /// <summary>
+    /// When the unfinished upload expires. From <see cref="TusS3UploadStatus.Committing"/> on, it is instead the
+    /// removal deadline of the finished upload, because the state is copied as its
+    /// <see cref="TusS3CompletedRecord"/>; only the write that moves the upload to committing sets it then.
+    /// </summary>
     public DateTimeOffset? ExpiresAt { get; set; }
 
     /// <summary>The multipart upload the parts belong to, created when the first part is written.</summary>
@@ -67,7 +72,10 @@ internal sealed class TusS3UploadState
     /// </summary>
     public bool CompletingFromDeclaredLength { get; set; }
 
-    /// <summary>The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>.</summary>
+    /// <summary>
+    /// The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>, or the one its creation
+    /// chose when it started there, as an empty upload and a final upload do.
+    /// </summary>
     public DateTimeOffset? ExpiresAtBeforeCompleting { get; set; }
 
     /// <summary>
@@ -77,8 +85,9 @@ internal sealed class TusS3UploadState
     public DateTimeOffset? CommittingAt { get; set; }
 
     /// <summary>
-    /// The sliding expiration window, learned from the expiry tusdotnet sets right after an append. Once known, each
-    /// append's commit moves the expiry itself, so the refresh that follows the append needs no write of its own.
+    /// The sliding expiration window: the endpoint's, stored at creation, or learned from the expiry tusdotnet sets
+    /// right after an append when no endpoint named one. Once known, each append's commit moves the expiry itself, so
+    /// the refresh that follows the append needs no write of its own.
     /// <see langword="null"/> under absolute expiration, which tusdotnet never refreshes after an append.
     /// </summary>
     public TimeSpan? SlidingExpirationWindow { get; set; }
@@ -106,7 +115,10 @@ internal enum TusS3UploadStatus
     /// <summary>The upload accepts appends.</summary>
     Active = 0,
 
-    /// <summary>The final bytes are durable and one request owns turning them into the finished object.</summary>
+    /// <summary>
+    /// The final bytes are durable and one request owns turning them into the finished object. A final upload is in
+    /// this state while it is built, because its bytes are its partial uploads'.
+    /// </summary>
     Completing = 1,
 
     /// <summary>The upload's parts are gone (the provider aborted its multipart upload); it is reported as missing.</summary>

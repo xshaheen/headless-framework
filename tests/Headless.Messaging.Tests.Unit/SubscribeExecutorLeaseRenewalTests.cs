@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -23,6 +24,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
 {
     private static readonly TimeSpan _DispatchTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _RenewalInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan _FirstLease = TimeSpan.FromSeconds(15);
     private static readonly IServiceProvider _EmptyScope = new ServiceCollection().BuildServiceProvider();
 
     private readonly TimerSignalingFakeTimeProvider _clock = new(DateTimeOffset.UnixEpoch);
@@ -230,6 +232,163 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
         Volatile.Read(ref _renewals).Should().Be(renewalsAtCommit);
     }
 
+    [Fact]
+    public async Task should_run_the_handler_without_a_lease_write_when_the_admission_took_the_lease()
+    {
+        // given
+        _HandlerSucceeds();
+        var executor = _CreateExecutor();
+
+        // when
+        var result = await executor.ExecuteAsync(
+            _CreateFirstLeasedMessage(),
+            _EmptyScope,
+            _CreateDescriptor(),
+            AbortToken
+        );
+
+        // then: the outcome is the only write, fenced on the attempt the admission reserved
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls().Should().BeEmpty();
+        await _storage
+            .Received(1)
+            .ChangeReceiveRetryStateAsync(
+                Arg.Any<MediumMessage>(),
+                StatusName.Succeeded,
+                Arg.Any<MessageContentWrite>(),
+                Arg.Any<RetryDelay?>(),
+                Arg.Any<bool>(),
+                Arg.Any<int>(),
+                originalInlineAttempts: 1,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_extend_the_admissions_lease_before_the_handler_when_the_row_waited_for_its_turn()
+    {
+        // given: a third of the short lease has passed
+        _RenewalsReturn(true);
+        _HandlerSucceeds();
+        var executor = _CreateExecutor();
+        var message = _CreateFirstLeasedMessage();
+        _clock.Advance(_FirstLease / 3);
+
+        // when
+        var result = await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls().Should().Equal(nameof(IDataStorage.RenewReceiveLeaseAsync));
+        message.InlineAttempts.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_run_the_handler_only_when_it_can_take_the_row_again_after_the_admissions_lease_lapsed(
+        bool taken
+    )
+    {
+        // given: the renewal finds the lease lapsed, and another node may have taken the row since
+        _RenewalsReturn(false);
+        _HandlerSucceeds();
+        var circuitBreaker = Substitute.For<ICircuitBreakerStateManager>();
+        var executor = _CreateExecutor(circuitBreaker: circuitBreaker);
+        _storage
+            .LeaseReceiveAndReserveAttemptAsync(default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(ValueTask.FromResult(taken));
+        var message = _CreateFirstLeasedMessage();
+        _clock.Advance(_FirstLease * 2);
+
+        // when
+        await executor.ExecuteAsync(message, _EmptyScope, _CreateDescriptor(), AbortToken);
+
+        // then: the attempt the admission reserved is not counted twice
+        await _storage
+            .Received(1)
+            .LeaseReceiveAndReserveAttemptAsync(message, _DispatchTimeout, 1, Arg.Any<CancellationToken>());
+        message.InlineAttempts.Should().Be(1);
+        await _invoker.Received(taken ? 1 : 0).InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>());
+        if (!taken)
+        {
+            _AssertNoStateWritten();
+            circuitBreaker.ReceivedWithAnyArgs(1).ReleaseHalfOpenProbe(default!, default);
+        }
+    }
+
+    [Fact]
+    public async Task should_renew_early_when_a_long_handler_runs_under_the_admissions_lease()
+    {
+        // given: a handler that lasts until its lease is renewed
+        _RenewalsReturn(true);
+        _invoker
+            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await _firstRenewal.Task.Bounded();
+                return new ConsumerExecutedResult(null, null, "message-id", null, null);
+            });
+        var executor = _CreateExecutor();
+
+        // when: a third of the admission's lease passes, well before the full lease's own cadence
+        var execution = executor.ExecuteAsync(
+            _CreateFirstLeasedMessage(),
+            _EmptyScope,
+            _CreateDescriptor(),
+            AbortToken
+        );
+        await _clock.WhenTimerCreated(_FirstLease / 3).Bounded();
+        _clock.Advance(_FirstLease / 3);
+        var result = await execution.Bounded();
+
+        // then
+        result.Succeeded.Should().BeTrue();
+        _LeaseCalls().Should().Equal(nameof(IDataStorage.RenewReceiveLeaseAsync));
+        await _storage
+            .Received(1)
+            .RenewReceiveLeaseAsync(Arg.Any<MediumMessage>(), _DispatchTimeout, Arg.Any<CancellationToken>());
+    }
+
+    private void _HandlerSucceeds()
+    {
+        _invoker
+            .InvokeAsync(Arg.Any<ConsumerContext>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new ConsumerExecutedResult(null, null, "message-id", null, null)));
+    }
+
+    /// <summary>A row as its admission leaves it when it took the lease of the first attempt.</summary>
+    private MediumMessage _CreateFirstLeasedMessage()
+    {
+        var message = _CreateMessage();
+        message.InlineAttempts = 1;
+        message.Lease = new RowLeaseSnapshot(
+            1,
+            RowLeaseState.Active,
+            _clock.GetUtcNow().Add(_FirstLease),
+            "store-owner",
+            0
+        );
+        message.FirstAttemptLease = new FirstAttemptLease(_clock.GetTimestamp(), _FirstLease);
+
+        return message;
+    }
+
+    private List<string> _LeaseCalls()
+    {
+        return
+        [
+            .. _storage
+                .ReceivedCalls()
+                .Select(call => call.GetMethodInfo().Name)
+                .Where(name =>
+                    name.StartsWith("Lease", StringComparison.Ordinal)
+                    || name.StartsWith("Renew", StringComparison.Ordinal)
+                    || name.StartsWith("Reserve", StringComparison.Ordinal)
+                ),
+        ];
+    }
+
     /// <summary>
     /// Stands in for the EF inbox runners: runs the attempt's callback inside a unit and records how it ended, which is
     /// what decides whether the real runners commit or roll back.
@@ -338,7 +497,10 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
             .NotContain(name => name.StartsWith("Change", StringComparison.Ordinal));
     }
 
-    private SubscribeExecutor _CreateExecutor(InboxGuarantee? minimumInboxGuarantee = null)
+    private SubscribeExecutor _CreateExecutor(
+        InboxGuarantee? minimumInboxGuarantee = null,
+        ICircuitBreakerStateManager? circuitBreaker = null
+    )
     {
         _storage
             .LeaseReceiveAndReserveAttemptAsync(
@@ -398,7 +560,7 @@ public sealed class SubscribeExecutorLeaseRenewalTests : TestBase
             _clock,
             provider.GetRequiredService<ILogger<SubscribeExecutor>>(),
             options,
-            Substitute.For<ICircuitBreakerStateManager>()
+            circuitBreaker ?? Substitute.For<ICircuitBreakerStateManager>()
         );
     }
 

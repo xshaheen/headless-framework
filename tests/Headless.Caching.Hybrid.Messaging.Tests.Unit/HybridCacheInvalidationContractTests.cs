@@ -41,10 +41,7 @@ public sealed class HybridCacheInvalidationContractTests : TestBase
                     setup.UseInMemoryStorage();
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     setup.UseConventions(static conventions =>
-                        conventions
-                            .UseKebabCaseMessageNames()
-                            .WithMessageNamePrefix("app.")
-                            .WithMessageNameSuffix(".event")
+                        conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
             },

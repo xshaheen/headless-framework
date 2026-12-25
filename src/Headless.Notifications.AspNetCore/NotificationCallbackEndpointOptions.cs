@@ -14,10 +14,10 @@ public sealed class NotificationCallbackEndpointOptions
     /// <summary>Gets or sets the maximum allowed raw webhook body size in bytes. Defaults to <see cref="DefaultMaxBodyBytes"/> (256 KiB).</summary>
     public int MaxBodyBytes { get; set; } = DefaultMaxBodyBytes;
 
-    /// <summary>Gets or sets the query parameter name inspected for a callback token. Defaults to <c>token</c>.</summary>
-    public string TokenQueryParameter { get; set; } = "token";
-
-    /// <summary>Gets or sets the route parameter name inspected for a callback token. Defaults to <c>token</c>.</summary>
+    /// <summary>
+    /// Gets or sets the route parameter name inspected for a callback token. Defaults to <c>token</c>. A route token
+    /// wins over a query token, whose parameter name comes from <c>NotificationsOptions.CallbackTokenQueryParameter</c>.
+    /// </summary>
     public string TokenRouteParameter { get; set; } = "token";
 
     /// <summary>Gets or sets the route parameter name used for the channel on parameterized routes. Defaults to <c>channel</c>.</summary>

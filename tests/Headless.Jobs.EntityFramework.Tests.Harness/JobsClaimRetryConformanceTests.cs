@@ -25,6 +25,8 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
 {
     private const string _ClaimRetryEventName = "JobsClaimTransientRetry";
 
+    protected TFixture Fixture => fixture;
+
     /// <summary>Creates the exception the provider's driver raises when the database picks a deadlock victim.</summary>
     protected abstract Exception CreateTransientClaimFailure();
 
@@ -243,7 +245,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     public virtual Task loading_the_jobs_a_fallback_claim_took_retries_a_deadlock() =>
         _AssertClaimSurvivesLoadDeadlockAsync(
             "fallback-load-deadlock",
-            _SeedTimeJobAsync,
+            SeedTimeJobAsync,
             async (store, _, ct) => (await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Select(x => x.Id),
             AbortToken
         );
@@ -252,7 +254,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     public virtual Task loading_immediately_acquired_jobs_retries_a_deadlock() =>
         _AssertClaimSurvivesLoadDeadlockAsync(
             "immediate-load-deadlock",
-            _SeedTimeJobAsync,
+            SeedTimeJobAsync,
             async (store, id, ct) => (await store.AcquireImmediateTimeJobsAsync([id], ct)).Select(x => x.Id),
             AbortToken
         );
@@ -261,7 +263,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     public virtual Task loading_the_occurrences_a_fallback_claim_took_retries_a_deadlock() =>
         _AssertClaimSurvivesLoadDeadlockAsync(
             "fallback-cron-load-deadlock",
-            _SeedOccurrenceAsync,
+            SeedOccurrenceAsync,
             async (store, _, ct) =>
                 (await store.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)).Select(x => x.Id),
             AbortToken
@@ -271,7 +273,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     public virtual Task loading_immediately_acquired_occurrences_retries_a_deadlock() =>
         _AssertClaimSurvivesLoadDeadlockAsync(
             "immediate-cron-load-deadlock",
-            _SeedOccurrenceAsync,
+            SeedOccurrenceAsync,
             async (store, id, ct) => (await store.AcquireImmediateCronOccurrencesAsync([id], ct)).Select(x => x.Id),
             AbortToken
         );
@@ -279,7 +281,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     // A fixed past time is due on any database clock.
     private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    private static async Task<Guid> _SeedTimeJobAsync(
+    protected static async Task<Guid> SeedTimeJobAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         CancellationToken ct
     )
@@ -295,7 +297,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         return job.Id;
     }
 
-    private static async Task<Guid> _SeedOccurrenceAsync(
+    protected static async Task<Guid> SeedOccurrenceAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         CancellationToken ct
     )

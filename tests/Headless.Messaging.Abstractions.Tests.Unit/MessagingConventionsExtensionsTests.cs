@@ -35,22 +35,20 @@ public sealed class MessagingConventionsExtensionsTests
     }
 
     [Fact]
-    public void should_mutate_only_the_targeted_properties_when_topic_prefix_and_suffix()
+    public void should_mutate_only_the_suffix_when_with_message_name_suffix()
     {
         // given
         var conventions = new MessagingConventions
         {
             MessageNaming = MessageNamingConvention.TypeName,
-            MessageNamePrefix = "before.",
             MessageNameSuffix = ".old",
         };
 
         // when
-        conventions.WithMessageNamePrefix("after.").WithMessageNameSuffix(".new");
+        conventions.WithMessageNameSuffix(".new");
 
         // then
         conventions.MessageNaming.Should().Be(MessageNamingConvention.TypeName);
-        conventions.MessageNamePrefix.Should().Be("after.");
         conventions.MessageNameSuffix.Should().Be(".new");
     }
 
@@ -61,15 +59,11 @@ public sealed class MessagingConventionsExtensionsTests
         var conventions = new MessagingConventions();
 
         // when
-        var result = conventions
-            .UseKebabCaseMessageNames()
-            .WithMessageNamePrefix("orders.")
-            .WithMessageNameSuffix(".v1");
+        var result = conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".v1");
 
         // then
         result.Should().BeSameAs(conventions);
         conventions.MessageNaming.Should().Be(MessageNamingConvention.KebabCase);
-        conventions.MessageNamePrefix.Should().Be("orders.");
         conventions.MessageNameSuffix.Should().Be(".v1");
     }
 }

@@ -278,6 +278,28 @@ public sealed class DialectStatementTests : TestBase
             new(d.Quote("PK_t"), [d.Quote("p"), d.Quote("k")])
         );
 
+    [Fact]
+    public void should_seek_a_claim_on_sql_server_alone_and_keep_its_lock_hints()
+    {
+        var sqlServer = SqlServerDialect.Instance;
+        var postgreSql = PostgreSqlDialect.Instance;
+
+        sqlServer
+            .Render(_Claim(sqlServer) with { Seek = true })
+            .Should()
+            .Be(
+                sqlServer
+                    .Render(_Claim(sqlServer))
+                    .Replace("WITH (UPDLOCK", "WITH (FORCESEEK, UPDLOCK", StringComparison.Ordinal)
+            )
+            .And.Contain("WITH (FORCESEEK, UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)");
+        sqlServer.Render(_Claim(sqlServer)).Should().NotContain("FORCESEEK");
+        postgreSql
+            .Render(_Claim(postgreSql) with { Seek = true })
+            .Should()
+            .Be(postgreSql.Render(_Claim(postgreSql)), "PostgreSQL has no such hint and must run the same text");
+    }
+
     private static SqlClaimNext _Claim(ISqlDialect d) =>
         new(
             d.Qualify("s", "t"),

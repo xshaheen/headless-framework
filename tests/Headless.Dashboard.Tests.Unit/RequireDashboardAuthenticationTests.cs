@@ -77,9 +77,9 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
     }
 
     [Fact]
-    public async Task leaves_the_endpoint_anonymous_when_the_mode_is_none()
+    public async Task leaves_the_endpoint_open_when_the_mode_is_anonymous()
     {
-        await using var app = await _StartSingleAsync(auth => auth.Mode = AuthMode.None);
+        await using var app = await _StartSingleAsync(auth => auth.Mode = AuthMode.Anonymous);
         using var client = app.GetTestClient();
 
         using var response = await _SendAsync(client, _Path, authorization: null);
@@ -332,7 +332,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
     [Fact]
     public async Task refuses_to_build_an_endpoint_for_an_unregistered_name()
     {
-        // An unconfigured name reads as a default AuthConfig whose mode is None, which would serve the endpoint openly.
+        // No validator runs for a name nothing configured, so the endpoint itself must refuse to be built.
         // The host's authorization builds its endpoints while the pipeline is built, so the host never starts.
         var act = () =>
             _StartAsync(

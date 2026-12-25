@@ -144,6 +144,13 @@ public sealed record SqlKeyIndex(string Name, IReadOnlyList<string> Columns);
 /// <param name="BatchSizeParameter">
 /// The parameter that bounds how many rows one statement claims, or <see langword="null" /> to claim one.
 /// </param>
+/// <param name="Seek">
+/// Whether SQL Server must reach the rows by seeking an index instead of scanning the table. It compares with the
+/// database clock through a variable whose value it does not know, so on a large table it can guess that many rows are
+/// due and scan them all. Set it only when <paramref name="Filter" /> compares the leading key column of an index with
+/// a value, because SQL Server refuses the statement (error 8622) when no index can serve it. PostgreSQL and SQLite
+/// ignore it.
+/// </param>
 [PublicAPI]
 public sealed record SqlClaimNext(
     string Table,
@@ -152,7 +159,8 @@ public sealed record SqlClaimNext(
     IReadOnlyList<string> OrderBy,
     string Set,
     IReadOnlyList<string> Returning,
-    string? BatchSizeParameter = null
+    string? BatchSizeParameter = null,
+    bool Seek = false
 );
 
 /// <summary>

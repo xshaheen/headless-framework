@@ -268,9 +268,9 @@ public sealed class ModelBuildingConventionsTests : TestBase
         context.Entry(row).State.Should().Be(EntityState.Unchanged);
     }
 
-    private static Headless.Primitives.File _CreateFile()
+    private static StoredFile _CreateFile()
     {
-        return new Headless.Primitives.File
+        return new StoredFile
         {
             Id = "file-1",
             DisplayName = "report.pdf",
@@ -468,7 +468,7 @@ public sealed class ModelBuildingConventionsTests : TestBase
 
         public PrimitiveState State { get; init; }
 
-        public Headless.Primitives.File? Attachment { get; init; }
+        public StoredFile? Attachment { get; init; }
 
         public LocalizedText? Names { get; set; }
     }

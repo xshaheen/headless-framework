@@ -35,7 +35,8 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
         await _SoakAsync(
             "S3 split stores (Redis coordination)",
             ClusterCoordination.Redis,
-            Settings.SoakDuration(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(30))
+            // Long enough for a freeze, which outlasts the lease, to fit in one fault's share of the run.
+            Settings.SoakDuration(TimeSpan.FromSeconds(120), TimeSpan.FromMinutes(30))
         );
     }
 
@@ -190,7 +191,10 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
             output
         );
         violations.Should().BeEmpty();
-        judgement.Verdict.Violations.Should().ContainSingle();
+        judgement
+            .Verdict.Violations.Should()
+            .HaveCount(2)
+            .And.ContainSingle(violation => violation.Contains("under one lease generation"));
     }
 
     [Fact]
@@ -261,14 +265,16 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
         var plan = ClusterFaultPlan.Create(
             seed,
             soak,
-            // At least one of each kind, so every smoke run kills, freezes, partitions both ways, and restarts.
+            // At least one of each kind, so every smoke run kills, freezes, partitions both ways, restarts, and
+            // crashes the database.
             faults: Math.Max(Enum.GetValues<ClusterFaultKind>().Length, (int)(soak.TotalSeconds / 30)),
             nodes: cluster.Nodes.Count,
             ClusterTimings.FreezeLength
         );
         output($"{scenario} on {store.Store}: {Settings}, scenario seed {seed}, soak {soak}; fault plan {plan}");
 
-        // when — jobs keep arriving while the plan kills, freezes, partitions, and restarts nodes
+        // when — jobs keep arriving while the plan kills, freezes, partitions, and restarts nodes, and
+        // crashes the database under all of them
         cluster.StartSampling();
         var origin = cluster.Ledger.Now;
         var enqueue = cluster.RunWorkloadAsync(new ClusterWorkload(seed), perSecond: 2, soak, AbortToken);
@@ -301,12 +307,16 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
     /// <summary>
     /// The oracles judge only what the run recorded, so a run that recorded too little passes them having exercised
     /// nothing: an enqueue the control host failed is a job no oracle ever sees, and a failed store sample is a gap
-    /// the orphan bound cannot see across. The control host reaches the store directly, so both are harness faults.
+    /// the orphan bound cannot see across. No node fault touches the control host's route, so both are harness faults
+    /// unless a crash had the database down, which the cluster counts apart.
     /// </summary>
     private static IEnumerable<string> _InputViolations(JobsCluster cluster, LedgerSnapshot ledger)
     {
         // A missed sample widens the orphan bound by one period; past this share the bound no longer means anything.
         const double maxSampleFailureShare = 0.1;
+
+        // A body that starts as the database goes down cannot read its generation; more than a few means the read broke.
+        const double maxUnknownGenerationShare = 0.1;
 
         if (ledger.Specs.Count == 0)
         {
@@ -318,6 +328,17 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
             yield return string.Create(
                 CultureInfo.InvariantCulture,
                 $"{enqueueFailures} enqueue(s) through the control host failed, so their jobs were never judged"
+            );
+        }
+
+        var completed = ledger.Attempts.Where(attempt => attempt.End == AttemptEnd.Completed).ToList();
+        var unknown = completed.Count(attempt => attempt.Generation is null);
+
+        if (unknown > completed.Count * maxUnknownGenerationShare)
+        {
+            yield return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{unknown} of {completed.Count} completed bodies never read their lease generation, so double completions were not observed"
             );
         }
 
@@ -336,7 +357,7 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
     private static string _Health(JobsCluster cluster) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"wall {cluster.Ledger.Now.TotalSeconds:F0}s, enqueue failures {cluster.CountEnqueueFailures()}, sample failures {cluster.CountSampleFailures()}/{cluster.Tracker.Samples}, observation failures {cluster.Reader.CountObservationFailures()}, node warnings {cluster.Log.Count}"
+            $"wall {cluster.Ledger.Now.TotalSeconds:F0}s, enqueue failures {cluster.CountEnqueueFailures()} (and {cluster.CountOutageEnqueueFailures()} with the database down), sample failures {cluster.CountSampleFailures()}/{cluster.Tracker.Samples} (and {cluster.CountOutageSampleFailures()} with the database down), observation failures {cluster.Reader.CountObservationFailures()}, node warnings {cluster.Log.Count}"
         );
 
     private void _Report(

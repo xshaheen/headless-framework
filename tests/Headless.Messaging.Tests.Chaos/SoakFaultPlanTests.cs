@@ -53,6 +53,19 @@ public sealed class SoakFaultPlanTests : TestBase
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(424242)]
+    public void should_inject_every_kind_when_the_smoke_soak_runs(int seed)
+    {
+        var size = ChaosProfile.Smoke.Soak;
+
+        var plan = SoakFaultPlan.Create(seed, size.Duration, size.Faults, size.Hosts);
+
+        plan.Faults.Select(fault => fault.Kind).Should().BeEquivalentTo(Enum.GetValues<SoakFaultKind>());
+    }
+
+    [Theory]
     [InlineData("full", "full")]
     [InlineData(" FULL ", "full")]
     [InlineData("smoke", "smoke")]

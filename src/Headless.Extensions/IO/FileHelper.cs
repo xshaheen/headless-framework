@@ -3,7 +3,6 @@
 using Headless.Checks;
 using Headless.Primitives;
 using Headless.Threading;
-using File = System.IO.File;
 
 namespace Headless.IO;
 

@@ -266,6 +266,31 @@ public sealed class TusAzureTenancyTests(TusAzureFixture fixture) : TestBase
         (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(300);
     }
 
+    [Fact]
+    public async Task should_finish_deleting_a_tenants_partials_from_outside_any_tenant()
+    {
+        // given - a tenant's final upload that still has to delete a partial, and another tenant's upload with its id
+        var partialId = await _CreateAsync(_Acme, 300, Faker.Random.Bytes(300));
+        var finalId = await _CreateAsync(_Acme, 300, Faker.Random.Bytes(300));
+        var final = _Container.GetBlobClient($"{_options.BlobPrefix}.tenants/acme/{finalId}");
+        var stored = await final.GetPropertiesAsync(cancellationToken: AbortToken);
+        var metadata = stored.Value.Metadata;
+        metadata[TusAzureMetadata.ConcatTypeKey] = "final";
+        metadata[TusAzureMetadata.PartialUploadsKey] = partialId;
+        metadata["tus_delete_partials"] = "1";
+        await final.SetMetadataAsync(metadata, cancellationToken: AbortToken);
+        var others = _Container.GetBlobClient($"{_options.BlobPrefix}.tenants/globex/{partialId}");
+        await others.UploadAsync(BinaryData.FromBytes(Faker.Random.Bytes(300)), AbortToken);
+
+        // when - the cleanup job runs with no ambient tenant
+        await _store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - only the partial of the final upload's own tenant is gone
+        (await _ListBlobNamesAsync()).Should().BeEquivalentTo(final.Name, others.Name);
+        stored = await final.GetPropertiesAsync(cancellationToken: AbortToken);
+        stored.Value.Metadata.Should().NotContainKey("tus_delete_partials");
+    }
+
     /// <summary>Wired as an application wires it: the store comes from UseAzure and the scoping from the tenancy setup.</summary>
     private ServiceProvider _BuildProvider(bool scoped)
     {

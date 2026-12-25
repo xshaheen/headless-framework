@@ -82,13 +82,13 @@ internal sealed partial class TusUploadLifecycle(
     }
 
     /// <summary>
-    /// Gives the upload that just finished on <paramref name="endpoint"/> the removal deadline the endpoint asks
-    /// for. A failure is logged and leaves the upload without a deadline, so nothing removes it.
+    /// Gives the upload that just finished the removal deadline its endpoint asks for, unless the store wrote it with
+    /// the finish. A failure is logged and leaves the upload without the exact deadline.
     /// </summary>
-    public async Task RecordFinishedAsync(string fileId, TusEndpointRegistration endpoint)
+    public async Task RecordFinishedAsync(string fileId, TusUploadLifetime lifetime)
     {
         if (
-            options.Get(endpoint.Name).FinishedUploadRetention is not { } retention
+            lifetime is not { FinishedUploadRetention: { } retention, IsDeadlineRecorded: false }
             || store is not ITusUploadLifecycleStore lifecycleStore
         )
         {
@@ -99,7 +99,11 @@ internal sealed partial class TusUploadLifecycle(
         {
             // Not tied to the request: the upload is finished whether or not its client is still there.
             var recorded = await lifecycleStore
-                .SetRetentionDeadlineAsync(fileId, timeProvider.GetUtcNow() + retention, CancellationToken.None)
+                .SetRetentionDeadlineAsync(
+                    fileId,
+                    TusUploadLifetime.After(timeProvider.GetUtcNow(), retention),
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
 
             if (!recorded)
@@ -136,7 +140,7 @@ internal sealed partial class TusUploadLifecycle(
     [LoggerMessage(
         EventId = 3307,
         Level = LogLevel.Error,
-        Message = "Could not record the retention deadline of finished upload {FileId}; nothing removes it"
+        Message = "Could not record the retention deadline of finished upload {FileId}; nothing removes it unless the store kept a fallback deadline"
     )]
     private static partial void LogRetentionNotRecorded(ILogger logger, Exception? exception, string fileId);
 }

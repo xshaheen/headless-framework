@@ -119,6 +119,12 @@ public static class TransportConformanceTestBindings
                 (
                     PublishDuringOutage,
                     nameof(NetworkFaultTestsBase.should_keep_consuming_after_publishes_during_an_outage)
+                ),
+                (
+                    UnacknowledgedDeliveryRecovery,
+                    nameof(
+                        NetworkFaultTestsBase.should_run_an_unacknowledged_delivery_once_on_another_host_when_its_host_died
+                    )
                 )
             ),
             .. For<TTest>(extra),

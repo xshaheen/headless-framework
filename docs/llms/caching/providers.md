@@ -72,7 +72,7 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 | Option | Default | Description |
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `MaxItems` | 10000 | Most items before `CapacityPolicy` applies. `null` removes the cap. |
 | `CapacityPolicy` | `EvictLru` | What a write does at `MaxItems` or `MaxMemorySize`. `EvictLru` evicts live entries. `RejectNewEntries` refuses the write; see [Refuse writes at capacity](#refuse-writes-at-capacity). |
 | `CloneValues` | `false` | Clone values on read and write, so callers cannot mutate a cached instance. Without it the cache stores and returns object references. |
@@ -198,7 +198,7 @@ Canonical section `Headless:Caching:Redis` (`RedisCacheOptions.SectionPath`; nam
 | --- | --- | --- |
 | `ConnectionMultiplexer` | The registered `IConnectionMultiplexer` | The StackExchange.Redis multiplexer the cache uses. |
 | `KeyPrefix` | `""` | Prefix for all cache keys and for the tag and clear marker keys. |
-| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
+| `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. When set, its `Duration` must be greater than zero, or the host fails to start. |
 | `ReadMode` | `CommandFlags.None` | StackExchange.Redis flags for read operations, such as `PreferReplica`. |
 | `TagMarkerRefreshWindow` | 2 seconds | How long a tag or clear marker read from Redis is reused before the next read fetches it again, measured on the registered `TimeProvider`. A test with a `FakeTimeProvider` advances it past the window to make one instance see another's invalidation. A longer window saves round trips but delays when this instance sees another instance's invalidation; see [How fast other instances see it](invalidation.md#how-fast-other-instances-see-it). Must be greater than zero. |
 

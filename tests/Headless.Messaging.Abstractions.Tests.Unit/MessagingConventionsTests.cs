@@ -34,23 +34,6 @@ public sealed class MessagingConventionsTests : TestBase
     }
 
     [Fact]
-    public void should_apply_prefix_to_generated_topic_name()
-    {
-        // given
-        var conventions = new MessagingConventions
-        {
-            MessageNaming = MessageNamingConvention.TypeName,
-            MessageNamePrefix = "prod.",
-        };
-
-        // when
-        var topicName = conventions.GetMessageName(typeof(OrderPlacedEvent));
-
-        // then
-        topicName.Should().Be("prod.OrderPlacedEvent");
-    }
-
-    [Fact]
     public void should_apply_suffix_to_generated_topic_name()
     {
         // given
@@ -68,31 +51,12 @@ public sealed class MessagingConventionsTests : TestBase
     }
 
     [Fact]
-    public void should_apply_both_prefix_and_suffix()
-    {
-        // given
-        var conventions = new MessagingConventions
-        {
-            MessageNaming = MessageNamingConvention.TypeName,
-            MessageNamePrefix = "myapp.",
-            MessageNameSuffix = ".events",
-        };
-
-        // when
-        var topicName = conventions.GetMessageName(typeof(OrderPlacedEvent));
-
-        // then
-        topicName.Should().Be("myapp.OrderPlacedEvent.events");
-    }
-
-    [Fact]
-    public void should_apply_prefix_and_suffix_with_kebab_case()
+    public void should_apply_suffix_with_kebab_case()
     {
         // given
         var conventions = new MessagingConventions
         {
             MessageNaming = MessageNamingConvention.KebabCase,
-            MessageNamePrefix = "app-",
             MessageNameSuffix = "-messageName",
         };
 
@@ -100,7 +64,7 @@ public sealed class MessagingConventionsTests : TestBase
         var topicName = conventions.GetMessageName(typeof(OrderPlacedEvent));
 
         // then
-        topicName.Should().Be("app-order-placed-event-messageName");
+        topicName.Should().Be("order-placed-event-messageName");
     }
 
     [Fact]

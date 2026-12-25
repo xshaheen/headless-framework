@@ -93,10 +93,14 @@ public class HeadlessRedisClusterFixture()
     /// <inheritdoc />
     protected override async ValueTask InitializeAsync()
     {
-        await base.InitializeAsync().ConfigureAwait(false);
-        await _EnsureLocalDockerHostAsync().ConfigureAwait(false);
-
         var cancellationToken = TestContext.Current.CancellationToken;
+
+        // Not the base start: it keeps a failure and throws it on every later use of the container, so a second start
+        // could never succeed.
+        await ImagePullRetry
+            .StartAsync(Container.StartAsync, ImagePullRetry.DefaultDelay, cancellationToken)
+            .ConfigureAwait(false);
+        await _EnsureLocalDockerHostAsync().ConfigureAwait(false);
 
         // Before the nodes announce their ports: a restart onto other host ports loses nothing yet, because the
         // announced addresses, slots, and MEETs below all read the ports this check settles on.

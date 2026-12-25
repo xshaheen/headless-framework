@@ -21,8 +21,8 @@ namespace Headless.Dashboard;
 /// (<see cref="DashboardModuleCatalog.GetPolicy"/>) are evaluated against the session's copied claims; a
 /// <see langword="null"/> policy is the host's default policy. A module may be operated, or its payloads read, only by
 /// a user who may also view it. Basic and API-key authentication share one credential
-/// for every module, so an authenticated user may view and operate everything, and <see cref="AuthMode.None"/> opens
-/// everything to everyone.
+/// for every module, so an authenticated user may view and operate everything, and <see cref="AuthMode.Anonymous"/>
+/// opens everything to everyone. An unset or undefined mode opens nothing.
 /// </para>
 /// <para>
 /// One evaluation runs each distinct policy once, so modules that inherit the shell's policies cost one check.
@@ -54,7 +54,7 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
 
         if (config.Mode != AuthMode.Host)
         {
-            var open = config.Mode == AuthMode.None || _IsAuthenticated(user);
+            var open = _IsOpen(config.Mode, user);
             foreach (var id in catalog.ModuleIds)
             {
                 access[id] = new DashboardModuleAccess
@@ -97,19 +97,9 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
     {
         var config = auth.Get(_Name);
 
-        if (config.Mode == AuthMode.None)
-        {
-            return true;
-        }
-
-        if (!_IsAuthenticated(user))
-        {
-            return false;
-        }
-
         if (config.Mode != AuthMode.Host)
         {
-            return true;
+            return _IsOpen(config.Mode, user);
         }
 
         var passes = _SessionEvaluator(context, user, session);
@@ -161,7 +151,7 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
 
         switch (config.Mode)
         {
-            case AuthMode.None:
+            case AuthMode.Anonymous:
                 return _Everything(authenticated: true, name: null);
 
             case AuthMode.Host:
@@ -191,7 +181,8 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
                 };
             }
 
-            default:
+            case AuthMode.Basic
+            or AuthMode.ApiKey:
             {
                 var session = await DashboardHostSession.AuthenticateAsync(context, _Name).ConfigureAwait(false);
                 if (session is { Succeeded: true, Principal: { } principal })
@@ -208,6 +199,9 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
                     ? _Everything(authenticated: true, result.Username)
                     : _Everything(authenticated: false, name: null);
             }
+
+            default:
+                return _Everything(authenticated: false, name: null);
         }
     }
 
@@ -334,6 +328,17 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
         };
     }
 
+    // The modes without policies of their own grant every module or none.
+    private static bool _IsOpen(AuthMode? mode, ClaimsPrincipal user)
+    {
+        return mode switch
+        {
+            AuthMode.Anonymous => true,
+            AuthMode.Basic or AuthMode.ApiKey => _IsAuthenticated(user),
+            _ => false,
+        };
+    }
+
     private static bool _IsAuthenticated(ClaimsPrincipal user)
     {
         return user.Identities.Any(static identity => identity.IsAuthenticated);
@@ -430,11 +435,11 @@ internal static class DashboardShellAccess
                 .ApplicationServices.GetRequiredService<IOptionsMonitor<AuthConfig>>()
                 .Get(SetupDashboard.AuthenticationName);
             var session = DashboardHostSession.SchemeName(SetupDashboard.AuthenticationName);
-            var peer = config.Mode == AuthMode.None ? null : _FindPeer(endpoint.ApplicationServices, module);
+            var peer = config.Mode == AuthMode.Anonymous ? null : _FindPeer(endpoint.ApplicationServices, module);
 
             switch (config.Mode)
             {
-                case AuthMode.None:
+                case AuthMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());
                     break;
 
@@ -447,7 +452,8 @@ internal static class DashboardShellAccess
                     );
                     break;
 
-                default:
+                case AuthMode.Basic
+                or AuthMode.ApiKey:
                 {
                     // The session cookie serves the browser; the credential header still serves scripts.
                     endpoint.Metadata.Add(
@@ -466,6 +472,9 @@ internal static class DashboardShellAccess
                     endpoint.Metadata.Add(policy.Build());
                     break;
                 }
+
+                default:
+                    throw SetupDashboardAuthentication.UndefinedMode(SetupDashboard.AuthenticationName);
             }
         });
     }

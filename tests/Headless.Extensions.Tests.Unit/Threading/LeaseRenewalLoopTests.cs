@@ -295,6 +295,120 @@ public sealed class LeaseRenewalLoopTests : TestBase
         Volatile.Read(ref _calls).Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_renew_a_shorter_taken_lease_at_a_third_of_it_and_then_on_the_full_cadence()
+    {
+        // given: a 15-second lease taken two seconds before the loop starts
+        var takenAt = _clock.GetTimestamp();
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await using var loop = _StartTaken(takenAt, TimeSpan.FromSeconds(15), _ =>
+            ValueTask.FromResult(LeaseRenewalOutcome.Renewed)
+        );
+
+        // when: the lease is five seconds old
+        await _clock.WaitForTimerAsync(AbortToken);
+        _clock.Advance(TimeSpan.FromSeconds(3) - TimeSpan.FromTicks(1));
+        var callsBeforeAThird = Volatile.Read(ref _calls);
+        _clock.Advance(TimeSpan.FromTicks(1));
+        await _clock.WaitForTimerAsync(AbortToken);
+        var callsAtAThird = Volatile.Read(ref _calls);
+
+        // and: the renewal granted the full lease
+        _clock.Advance(_Interval - TimeSpan.FromTicks(1));
+        var callsBeforeTheInterval = Volatile.Read(ref _calls);
+        _clock.Advance(TimeSpan.FromTicks(1));
+        await loop.StopAsync().Bounded();
+
+        // then
+        callsBeforeAThird.Should().Be(0);
+        callsAtAThird.Should().Be(1);
+        callsBeforeTheInterval.Should().Be(1);
+        Volatile.Read(ref _calls).Should().Be(2);
+        loop.IsLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_renew_a_taken_lease_at_once_when_a_third_of_it_has_already_passed()
+    {
+        // given
+        var takenAt = _clock.GetTimestamp();
+        _clock.Advance(TimeSpan.FromSeconds(5));
+
+        // when
+        await using var loop = _StartTaken(takenAt, TimeSpan.FromSeconds(15), _ =>
+            ValueTask.FromResult(LeaseRenewalOutcome.Renewed)
+        );
+        await _clock.WaitForTimerAsync(AbortToken);
+        await loop.StopAsync().Bounded();
+
+        // then
+        Volatile.Read(ref _calls).Should().Be(1);
+        loop.IsLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_work_once_failures_could_let_the_shorter_taken_lease_lapse()
+    {
+        // given
+        var storeDown = new TimeoutException("store down");
+        await using var loop = _StartTaken(_clock.GetTimestamp(), TimeSpan.FromSeconds(15), _ => throw storeDown);
+
+        // when: the first failure, at five seconds, leaves one more tick before the lease ends
+        await _clock.AdvanceOnTimerAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await _clock.WaitForTimerAsync(AbortToken);
+        var lostAfterOneFailure = loop.IsLost;
+
+        // and: the second, at ten seconds, leaves none
+        _clock.Advance(TimeSpan.FromSeconds(5));
+        await loop.StopAsync().Bounded();
+
+        // then
+        lostAfterOneFailure.Should().BeFalse();
+        loop.IsLost.Should().BeTrue();
+        loop.WorkToken.IsCancellationRequested.Should().BeTrue();
+        _losses.Should().ContainSingle().Which.Should().BeSameAs(storeDown);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(31)]
+    public void should_reject_a_taken_lease_that_is_empty_or_longer_than_a_renewal_grants(int takenSeconds)
+    {
+        // when
+        var act = () =>
+            _StartTaken(_clock.GetTimestamp(), TimeSpan.FromSeconds(takenSeconds), _ =>
+                ValueTask.FromResult(LeaseRenewalOutcome.Renewed)
+            );
+
+        // then
+        act.Should().Throw<ArgumentException>().WithParameterName("takenDuration");
+        _clock.TimersCreated.Should().Be(0);
+    }
+
+    private LeaseRenewalLoop _StartTaken(
+        long takenAt,
+        TimeSpan takenDuration,
+        Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew
+    )
+    {
+        return LeaseRenewalLoop.Start(
+            takenAt,
+            takenDuration,
+            _Lease,
+            _Interval,
+            token =>
+            {
+                Interlocked.Increment(ref _calls);
+                return renew(token);
+            },
+            _failures.Enqueue,
+            _losses.Enqueue,
+            _clock,
+            _timeoutClock,
+            AbortToken
+        );
+    }
+
     private LeaseRenewalLoop _Start(
         Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew,
         TimeSpan? interval = null,

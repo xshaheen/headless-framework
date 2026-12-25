@@ -2,10 +2,12 @@
 
 using System.Diagnostics;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Internal;
 
@@ -17,10 +19,12 @@ internal sealed class OutboxMessageWriter(
     MessagingTelemetry? telemetry = null,
     IMessageWorkObserver? workObserver = null,
     ILogger<OutboxMessageWriter>? logger = null,
-    IMessageClaimCheck? claimCheck = null
+    IMessageClaimCheck? claimCheck = null,
+    IOptions<MessagingOptions>? options = null
 )
 {
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
+    private readonly RetryPolicyOptions? _retryPolicy = options?.Value.RetryPolicy;
 
     internal Task<Guid> WriteAsync(
         PreparedPublishMessage publishRequest,
@@ -76,6 +80,7 @@ internal sealed class OutboxMessageWriter(
                 Content = serializer.Serialize(origin, transport.Body),
                 Lane = publishRequest.Lane,
                 TransportName = transportName,
+                FirstAttemptLease = _RequestFirstAttemptLease(decision),
             };
 
             // Use the unit of work/transaction captured in the caller's frame — never re-read Current here. If the
@@ -202,6 +207,18 @@ internal sealed class OutboxMessageWriter(
 
             throw;
         }
+    }
+
+    /// <summary>
+    /// The lease the row's insert takes for the send that follows it, or <see langword="null"/> for a row that waits for
+    /// its publish time. The insert also reserves the first attempt, so a host that dies before the send spends it; a
+    /// policy with a single attempt per dispatch has none to spare, and its row takes its lease when the send starts.
+    /// </summary>
+    private FirstAttemptLease? _RequestFirstAttemptLease(DeliveryDecision decision)
+    {
+        return decision.PublishAt is null && _retryPolicy?.HasMoreInlineAttempts(0) == true
+            ? FirstAttemptLease.Request(_retryPolicy, timeProvider)
+            : null;
     }
 
     /// <summary>

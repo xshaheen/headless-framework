@@ -7,6 +7,7 @@ using Headless;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
+using Headless.Messaging.Retry;
 using Headless.Messaging.Transactions;
 using Headless.Messaging.Transport;
 using Headless.MultiTenancy;
@@ -353,6 +354,69 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
 
         dispatcher.CommittedMessages.Should().ContainSingle().Which.Should().BeSameAs(stored);
         dispatcher.PublishCalls.Should().Be(0, "durable acceptance ends when the row commit succeeds");
+    }
+
+    [Theory]
+    [InlineData(1, null, true)]
+    [InlineData(0, null, false)]
+    [InlineData(1, 30, false)]
+    public async Task should_ask_the_insert_to_lease_only_a_row_its_host_sends_now_with_an_attempt_to_spare(
+        int inlineRetries,
+        int? delayMinutes,
+        bool leases
+    )
+    {
+        // given
+        var storage = Substitute.For<IDataStorage>();
+        List<MediumMessage> written = [];
+        storage
+            .StoreMessageAsync(default!, default(MediumMessage)!, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                written.Add(call.ArgAt<MediumMessage>(1));
+                return ValueTask.FromResult(_BuildMessage());
+            });
+        storage
+            .StoreScheduledMessageAsync(default!, default!, default, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                written.Add(call.ArgAt<MediumMessage>(1));
+                return ValueTask.FromResult(_BuildMessage());
+            });
+        await using var dispatcher = new RecordingCommittedDispatcher();
+        var options = Options.Create(
+            new MessagingOptions { RetryPolicy = { RetryStrategy = TestRetryStrategies.ZeroDelay(inlineRetries) } }
+        );
+        var writer = new OutboxMessageWriter(
+            storage,
+            dispatcher,
+            new JsonUtf8Serializer(options),
+            _clock,
+            options: options
+        );
+        var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
+        var decision = DeliveryDecisionResolver.Resolve(
+            MessageLane.Bus,
+            DeliveryMode.Durable,
+            requireCoordination: false,
+            delayMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
+            DeliveryCoordination.None,
+            _clock.GetUtcNow()
+        );
+
+        // when
+        await writer.WriteAsync(request, decision, AbortToken);
+
+        // then
+        written
+            .Should()
+            .ContainSingle()
+            .Which.FirstAttemptLease.Should()
+            .Be(
+                leases
+                    ? new FirstAttemptLease(_clock.GetTimestamp(), options.Value.RetryPolicy.InitialDispatchGrace)
+                    : null
+            );
     }
 
     [Fact]

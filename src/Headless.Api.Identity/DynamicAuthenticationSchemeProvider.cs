@@ -22,7 +22,7 @@ namespace Headless.Api.Identity;
 ///     scheme enables query keys → that API-key scheme.
 ///   </description></item>
 ///   <item><description>
-///     <c>Authorization: Basic …</c> header present → the <c>AddBasicSchema</c> scheme.
+///     <c>Authorization: Basic …</c> header present → the <c>AddBasicScheme</c> scheme.
 ///   </description></item>
 ///   <item><description>
 ///     Other <c>Authorization</c> header (e.g. <c>Bearer</c>) present → the scheme named <c>Bearer</c>, or else the
@@ -43,7 +43,7 @@ namespace Headless.Api.Identity;
 /// happens to carry an API key or bearer token would otherwise fail.
 /// </para>
 /// <para>
-/// <c>AddBasicSchema</c> and <c>AddApiKey</c> register this provider only in place of the stock
+/// <c>AddBasicScheme</c> and <c>AddApiKey</c> register this provider only in place of the stock
 /// <see cref="AuthenticationSchemeProvider"/>; a scheme provider the application registered itself is kept.
 /// </para>
 /// </remarks>
@@ -95,7 +95,7 @@ public sealed class DynamicAuthenticationSchemeProvider(
 
         if (apiKeyMatches.Count > 0)
         {
-            return _Pick(apiKeyMatches, AuthenticationConstants.Schemas.ApiKey);
+            return _Pick(apiKeyMatches, AuthenticationConstants.Schemes.ApiKey);
         }
 
         if (!request.Headers.TryGetValue(HttpHeaderNames.Authorization, out var value))
@@ -105,11 +105,11 @@ public sealed class DynamicAuthenticationSchemeProvider(
 
         var isBasicAuth = value
             .ToString()
-            .StartsWith(AuthenticationConstants.Schemas.Basic, StringComparison.OrdinalIgnoreCase);
+            .StartsWith(AuthenticationConstants.Schemes.Basic, StringComparison.OrdinalIgnoreCase);
 
         return isBasicAuth
-            ? _Pick(catalog.Basic, AuthenticationConstants.Schemas.Basic)
-            : _Pick(catalog.Bearer, AuthenticationConstants.Schemas.Bearer);
+            ? _Pick(catalog.Basic, AuthenticationConstants.Schemes.Basic)
+            : _Pick(catalog.Bearer, AuthenticationConstants.Schemes.Bearer);
     }
 
     private bool _CarriesApiKey(HttpRequest request, AuthenticationScheme scheme)
@@ -180,20 +180,20 @@ public sealed class DynamicAuthenticationSchemeProvider(
             {
                 if (
                     _IsHandler(scheme.HandlerType, typeof(ApiKeyAuthenticationHandler<,>))
-                    || _IsNamed(scheme, AuthenticationConstants.Schemas.ApiKey)
+                    || _IsNamed(scheme, AuthenticationConstants.Schemes.ApiKey)
                 )
                 {
                     apiKey.Add(scheme);
                 }
                 else if (
                     _IsHandler(scheme.HandlerType, typeof(BasicAuthenticationHandler<,>))
-                    || _IsNamed(scheme, AuthenticationConstants.Schemas.Basic)
+                    || _IsNamed(scheme, AuthenticationConstants.Schemes.Basic)
                 )
                 {
                     basic.Add(scheme);
                 }
                 else if (
-                    _IsJwtBearerHandler(scheme.HandlerType) || _IsNamed(scheme, AuthenticationConstants.Schemas.Bearer)
+                    _IsJwtBearerHandler(scheme.HandlerType) || _IsNamed(scheme, AuthenticationConstants.Schemes.Bearer)
                 )
                 {
                     bearer.Add(scheme);

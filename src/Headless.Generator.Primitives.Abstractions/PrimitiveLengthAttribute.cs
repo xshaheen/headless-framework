@@ -7,7 +7,7 @@ namespace Headless.Generator.Primitives;
 /// <param name="maximumLength">The maximum allowed length.</param>
 /// <param name="validate">Indicates whether string length validation is enabled.</param>
 [AttributeUsage(AttributeTargets.Class)]
-public sealed class StringLengthAttribute(int minimumLength, int maximumLength, bool validate = true) : Attribute
+public sealed class PrimitiveLengthAttribute(int minimumLength, int maximumLength, bool validate = true) : Attribute
 {
     /// <summary>Gets the maximum allowed length.</summary>
     public int MaximumLength { get; } = maximumLength;

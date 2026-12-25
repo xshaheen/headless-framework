@@ -588,6 +588,7 @@ internal sealed partial class ConsumerRegister
                                     Content = admittedContent,
                                     Lane = lane,
                                     SequenceKey = MessageSequenceKey.For(executor, message),
+                                    FirstAttemptLease = _RequestFirstAttemptLease(executor),
                                 },
                                 inboxRetention: executor.InboxRetention,
                                 cancellationToken: CancellationToken.None
@@ -713,6 +714,24 @@ internal sealed partial class ConsumerRegister
                 _circuitBreakerStateManager?.ReleaseHalfOpenProbe(circuitKey, admissionEpoch);
             }
         }
+    }
+
+    /// <summary>
+    /// The lease an admission takes for the attempt that follows it, or <see langword="null"/> for a consumer whose
+    /// delivery may wait longer than that lease lasts: behind its key, for its batch, or for a rate permit. The
+    /// admission also reserves the first attempt, so a host that dies before the handler runs spends it; a consumer
+    /// without immediate retries has none to spare, and its row takes its lease when the attempt starts.
+    /// </summary>
+    private FirstAttemptLease? _RequestFirstAttemptLease(ConsumerExecutorDescriptor consumer)
+    {
+        return
+            consumer is { Sequential: false, IsBatch: false, RateLimit: null }
+            && new ConsumeRetryBudget(consumer.FailurePolicy).HasMoreInlineAttempts(
+                retries: 0,
+                inlineRetriesCompleted: 0
+            )
+            ? FirstAttemptLease.Request(_options.RetryPolicy, _timeProvider)
+            : null;
     }
 
     /// <summary>

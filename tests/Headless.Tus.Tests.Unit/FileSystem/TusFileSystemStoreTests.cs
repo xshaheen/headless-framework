@@ -17,6 +17,7 @@ public sealed class TusFileSystemStoreTests : TestBase
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("headless-tus-fs-store-");
     private readonly FakeTimeProvider _clock = new();
+    private readonly TusUploadLifetimeScope _lifetimes = new();
     private readonly List<TusFileSystemStore> _stores = [];
 
     protected override async ValueTask DisposeAsyncCore()
@@ -33,13 +34,15 @@ public sealed class TusFileSystemStoreTests : TestBase
     private TusFileSystemStore _Store(
         TusTenantScope? tenantScope = null,
         ITusFileLockProvider? locks = null,
+        ITusFileIdProvider? fileIds = null,
         int retentionLockAttempts = 50
     )
     {
         var store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
             tenantScope,
-            fileIdProvider: null,
+            _lifetimes,
+            fileIds,
             locks,
             LoggerFactory,
             _clock,
@@ -319,6 +322,172 @@ public sealed class TusFileSystemStoreTests : TestBase
         File.Exists(_Path(recent)).Should().BeTrue();
     }
 
+    /// <summary>Binds the store calls to an endpoint that keeps a finished upload for <paramref name="retention"/>.</summary>
+    private IDisposable _BindRetention(TimeSpan? retention) =>
+        _lifetimes.Bind(new TusUploadLifetime(TimeSpan.FromDays(1), retention));
+
+    [Fact]
+    public async Task should_count_a_pending_retention_from_the_last_write_until_the_exact_deadline_is_recorded()
+    {
+        // given - an upload whose finish was never recorded, last written an hour ago
+        var store = _Store();
+        string fileId;
+
+        using (_BindRetention(TimeSpan.FromHours(6)))
+        {
+            fileId = await _CreateFinishedAsync(store);
+        }
+
+        var lastWrite = _clock.GetUtcNow().AddHours(-1);
+        File.SetLastWriteTimeUtc(_Path(fileId), lastWrite.UtcDateTime);
+
+        // when, then
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(lastWrite.AddHours(6));
+
+        // when, then - the exact deadline replaces it
+        var exact = _clock.GetUtcNow().AddHours(2);
+        (await store.SetRetentionDeadlineAsync(fileId, exact, AbortToken)).Should().BeTrue();
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(exact);
+    }
+
+    [Fact]
+    public async Task should_keep_an_upload_for_good_when_its_pending_retention_is_cleared()
+    {
+        // given
+        var store = _Store();
+        string fileId;
+
+        using (_BindRetention(TimeSpan.FromHours(6)))
+        {
+            fileId = await _CreateFinishedAsync(store);
+        }
+
+        File.SetLastWriteTimeUtc(_Path(fileId), _clock.GetUtcNow().UtcDateTime);
+
+        // when
+        (await store.SetRetentionDeadlineAsync(fileId, expiresAt: null, AbortToken)).Should().BeTrue();
+        _clock.Advance(TimeSpan.FromDays(30));
+        var removed = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        removed.Should().Be(0);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_judge_an_unfinished_upload_by_its_expiry_when_its_retention_is_pending()
+    {
+        // given - an unfinished upload whose retention, counted from its last write, passed long ago
+        var store = _Store();
+        string fileId;
+
+        using (_BindRetention(TimeSpan.FromHours(1)))
+        {
+            fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        }
+
+        File.SetLastWriteTimeUtc(_Path(fileId), _clock.GetUtcNow().AddDays(-2).UtcDateTime);
+        await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddHours(1), AbortToken);
+
+        // when, then - not before its expiry
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().BeNull();
+        (await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken)).Should().Be(0);
+
+        // when, then - after it
+        _clock.Advance(TimeSpan.FromHours(2));
+        (await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken)).Should().Be(1);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null, 6)]
+    [InlineData(6, null)]
+    [InlineData(6, 48)]
+    public async Task should_follow_the_retention_in_force_when_the_last_bytes_arrive(int? atCreation, int? atFinish)
+    {
+        // given - the endpoint's retention changes while an upload is in progress
+        var store = _Store();
+        string fileId;
+
+        using (_BindRetention(atCreation is { } created ? TimeSpan.FromHours(created) : null))
+        {
+            fileId = await store.CreateFileAsync(3, _Metadata, AbortToken);
+        }
+
+        // when
+        using (_BindRetention(atFinish is { } finished ? TimeSpan.FromHours(finished) : null))
+        {
+            await using var body = new MemoryStream([1, 2, 3]);
+            await store.AppendDataAsync(fileId, body, AbortToken);
+        }
+
+        // then
+        var lastWrite = _clock.GetUtcNow();
+        File.SetLastWriteTimeUtc(_Path(fileId), lastWrite.UtcDateTime);
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken))
+            .Should()
+            .Be(atFinish is { } hours ? lastWrite.AddHours(hours) : null);
+        File.Exists(_Path(fileId + ".retention")).Should().Be(atFinish is not null);
+    }
+
+    [Fact]
+    public async Task should_count_the_pending_retention_from_the_length_that_finished_the_upload()
+    {
+        // given - every byte arrived two days before the client declares the length
+        var store = _Store();
+        using var bound = _BindRetention(TimeSpan.FromHours(6));
+        var fileId = await store.CreateFileAsync(-1, _Metadata, AbortToken);
+        await using var body = new MemoryStream([1, 2, 3]);
+        await store.AppendDataAsync(fileId, body, AbortToken);
+        File.SetLastWriteTimeUtc(_Path(fileId), _clock.GetUtcNow().AddDays(-2).UtcDateTime);
+
+        // when - the declaration finishes the upload, and its deadline is never recorded
+        await store.SetUploadLengthAsync(fileId, 3, AbortToken);
+
+        // then
+        (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(_clock.GetUtcNow().AddHours(6));
+    }
+
+    [Theory]
+    [InlineData(".retention")]
+    [InlineData(".uploadlength")]
+    public async Task should_never_leave_a_finished_empty_upload_without_its_retention(string failsToWrite)
+    {
+        // given - the creation of an empty upload stops at one of its writes
+        var store = _Store(fileIds: new BlockedSidecarFileIds(_root.FullName, failsToWrite));
+        using var bound = _BindRetention(TimeSpan.FromHours(6));
+
+        // when
+        var act = () => store.CreateFileAsync(0, _Metadata, AbortToken);
+        await act.Should().ThrowAsync<Exception>();
+
+        // then - it has no length yet, so it is not finished, and goes as a half-created upload does
+        var fileId = BlockedSidecarFileIds.FileId;
+        Directory.Delete(_Path(fileId + failsToWrite));
+        (await store.GetUploadLengthAsync(fileId, AbortToken)).Should().BeNull();
+        File.SetLastWriteTimeUtc(_Path(fileId), _clock.GetUtcNow().AddHours(-23).UtcDateTime);
+        (await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken)).Should().Be(0);
+        _clock.Advance(TimeSpan.FromHours(2));
+        (await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken)).Should().Be(1);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_finish_an_empty_upload_with_its_retention_pending()
+    {
+        // given
+        var store = _Store();
+        using var bound = _BindRetention(TimeSpan.FromHours(6));
+
+        // when
+        var fileId = await store.CreateFileAsync(0, _Metadata, AbortToken);
+
+        // then
+        (await store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(0);
+        (await File.ReadAllTextAsync(_Path(fileId + ".retention"), AbortToken)).Should().Be("pending 06:00:00");
+    }
+
     [Fact]
     public async Task should_judge_an_unfinished_uploads_expiry_on_the_stores_clock()
     {
@@ -404,9 +573,14 @@ public sealed class TusFileSystemStoreTests : TestBase
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_finish_a_consumers_half_done_removal_without_telling_an_observer(bool dataFileWasDeleted)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task should_finish_a_consumers_half_done_removal_without_telling_an_observer(
+        bool dataFileWasDeleted,
+        bool byProtocolPass
+    )
     {
         // given - a consumer whose process died right after its removal was committed, on an upload with a far deadline
         var locks = new InterposedRetentionLocks();
@@ -425,11 +599,12 @@ public sealed class TusFileSystemStoreTests : TestBase
             File.Delete(_Path(fileId));
         }
 
+        // when - a pass of either kind on a restarted store
         var offers = 0;
-
-        // when - a pass on a restarted store
-        var removed = await _Store()
-            .RemoveExpiredUploadsAsync(
+        var restarted = _Store();
+        var removed = byProtocolPass
+            ? await restarted.RemoveExpiredFilesAsync(AbortToken)
+            : await restarted.RemoveExpiredUploadsAsync(
                 (_, _) =>
                 {
                     offers++;
@@ -466,6 +641,31 @@ public sealed class TusFileSystemStoreTests : TestBase
         // then
         byAnother.Should().BeFalse();
         repeated.Should().BeTrue();
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_not_report_a_held_claim_as_lost_when_the_data_file_goes_during_the_removal()
+    {
+        // given - a consumer that commits its removal while the data file goes, as when a cleanup pass finds the
+        // commitment and finishes the removal before the consumer's call does
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        var token = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, token, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        locks.BeforeFirstLock = () =>
+        {
+            File.Delete(_Path(fileId));
+
+            return Task.CompletedTask;
+        };
+
+        // when
+        var removed = await store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+
+        // then - the claim was held to the end, and nothing of the upload is left
+        removed.Should().BeTrue();
         Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
     }
 
@@ -570,6 +770,128 @@ public sealed class TusFileSystemStoreTests : TestBase
         Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_delete_what_a_stopped_delete_left_without_telling_an_observer(bool byProtocolPass)
+    {
+        // given - an upload with every file that can lie beside one, tusdotnet's written by tusdotnet itself, and a
+        // delete whose process died once the data file was gone
+        string[] own = [".retention", ".claim", ".reserved", ".unverified", ".removing"];
+        var store = _Store();
+        var fileId = await store.CreatePartialFileAsync(3, _Metadata, AbortToken);
+        await store.SetExpirationAsync(fileId, _clock.GetUtcNow().AddDays(30), AbortToken);
+        await using var body = new MemoryStream([1, 2, 3]);
+        await store.AppendDataAsync(fileId, body, AbortToken);
+
+        foreach (var extension in own)
+        {
+            await File.WriteAllTextAsync(_Path(fileId + extension), string.Empty, AbortToken);
+            await File.WriteAllTextAsync(_Path($"{fileId}{extension}.tmp-0"), string.Empty, AbortToken);
+        }
+
+        File.Delete(_Path(fileId));
+
+        // when - a pass of either kind on a restarted store
+        var offers = 0;
+        var restarted = _Store();
+        var removed = byProtocolPass
+            ? await restarted.RemoveExpiredFilesAsync(AbortToken)
+            : await restarted.RemoveExpiredUploadsAsync(
+                (_, _) =>
+                {
+                    offers++;
+
+                    return ValueTask.CompletedTask;
+                },
+                AbortToken
+            );
+
+        // then - the upload was deleted, it did not expire
+        offers.Should().Be(0);
+        removed.Should().Be(0);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_leave_no_file_of_a_deleted_upload_once_a_folder_with_the_name_of_one_is_gone()
+    {
+        // given - a claimed upload, and a folder where one of its files belongs, which a file delete refuses
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.TryClaimAsync(fileId, Guid.NewGuid(), TimeSpan.FromMinutes(5), AbortToken);
+        Directory.CreateDirectory(_Path(fileId + ".retention"));
+
+        // when - whether the delete stops at the folder or passes it by, a later pass runs once the folder is gone
+        await Record.ExceptionAsync(() => store.DeleteFileAsync(fileId, AbortToken));
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
+        Directory.Delete(_Path(fileId + ".retention"));
+        await _Store().RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_delete_no_file_but_those_of_an_upload_that_is_gone()
+    {
+        // given - an upload beside the temporary file of a stopped write, files the store does not know, and one file of
+        // an upload that is gone
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        var gone = Guid.NewGuid().ToString("N");
+        string[] others = [$"{fileId}.claim.tmp-0", "web.config", ".DS_Store", ".claim", $"{gone}.claim.bak"];
+
+        foreach (var name in others)
+        {
+            await File.WriteAllTextAsync(_Path(name), string.Empty, AbortToken);
+        }
+
+        var kept = Directory.GetFiles(_root.FullName);
+        await File.WriteAllTextAsync(_Path($"{gone}.claim"), string.Empty, AbortToken);
+
+        // when
+        await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
+
+        // then
+        Directory.GetFiles(_root.FullName).Should().BeEquivalentTo(kept);
+    }
+
+    [Theory]
+    [InlineData(".uploadlength")]
+    [InlineData(".metadata")]
+    [InlineData(".uploadconcat")]
+    public async Task should_create_the_data_file_before_any_file_beside_it(string failsToWrite)
+    {
+        // given - a creation that stops at one of its writes. A pass deletes a file that has no data file beside it, so
+        // a tusdotnet that changes this order must fail here first
+        var store = _Store(fileIds: new BlockedSidecarFileIds(_root.FullName, failsToWrite));
+
+        // when
+        var create = () => store.CreatePartialFileAsync(3, _Metadata, AbortToken);
+        await create.Should().ThrowAsync<Exception>();
+
+        // then
+        File.Exists(_Path(BlockedSidecarFileIds.FileId)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_leave_a_removal_whose_observers_were_not_told_to_the_pass_that_tells_them()
+    {
+        // given - a removal a pass committed and an observer refused
+        var store = _Store();
+        var fileId = await _CreateFinishedAsync(store);
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
+        await store.RemoveExpiredUploadsAsync((_, _) => throw new InvalidOperationException("refused"), AbortToken);
+
+        // when - the pass that tells nobody
+        var removed = await store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then
+        removed.Should().Be(0);
+        (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
+    }
+
     /// <summary>
     /// The default upload lock, except for the retention lock of the uploads in <see cref="Held"/>, which another
     /// caller holds, and a first retention lock request that finds the lock busy while
@@ -635,5 +957,23 @@ public sealed class TusFileSystemStoreTests : TestBase
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Names an upload and puts a folder where one of its files goes, so the store fails at that write and the upload
+    /// stays as a crash there leaves it.
+    /// </summary>
+    private sealed class BlockedSidecarFileIds(string root, string extension) : ITusFileIdProvider
+    {
+        public const string FileId = "0123456789abcdef0123456789abcdef";
+
+        public Task<string> CreateId(string metadata)
+        {
+            Directory.CreateDirectory(Path.Combine(root, FileId + extension));
+
+            return Task.FromResult(FileId);
+        }
+
+        public Task<bool> ValidateId(string fileId) => Task.FromResult(true);
     }
 }
