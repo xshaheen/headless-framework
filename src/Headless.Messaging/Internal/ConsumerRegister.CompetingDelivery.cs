@@ -17,7 +17,7 @@ internal sealed partial class ConsumerRegister
 {
     /// <summary>
     /// Delivers one message of a competing subscription: resolves its consumer and circuit, runs the receive stage,
-    /// then stores and dispatches it through the inbox, or stores a poison row and commits.
+    /// then stores and dispatches it through the inbox, or stores a poison row and dead-letters it.
     /// </summary>
     private async Task _OnCompetingMessageAsync(
         IConsumerClient client,
@@ -417,7 +417,7 @@ internal sealed partial class ConsumerRegister
 
                 var content = _serializer.Serialize(message);
 
-                var stored = await _storage
+                var outcome = await _storage
                     .StoreReceivedExceptionMessageAsync(
                         name,
                         consumerIdentity,
@@ -434,7 +434,9 @@ internal sealed partial class ConsumerRegister
                     )
                     .ConfigureAwait(false);
 
-                // Only the delivery whose write stored the poison row counts it, so a redelivery is not counted again.
+                // Only the delivery whose write stored the poison row counts it, answers its caller, and runs OnTerminal,
+                // so a redelivery repeats none of them.
+                var stored = outcome is ReceivedExceptionStoreOutcome.Stored;
                 if (stored)
                 {
                     _telemetry.Metrics.RecordConsumeTerminal(
@@ -460,74 +462,47 @@ internal sealed partial class ConsumerRegister
                     );
                 }
 
-                // Settlement is must-complete: never abandon it on host shutdown. Only the delivery that stored the
-                // poison row dead-letters; a redelivery of a message already recorded terminal is committed, so the
-                // broker's dead-letter destination holds one copy per poisoned message.
-                if (stored)
+                // Settlement is must-complete: never abandon it on host shutdown.
+                if (outcome is ReceivedExceptionStoreOutcome.Refused)
                 {
-                    var (reason, description) = _DescribeDeadLetter(dispatchBypassException, receiveRejectIsPolicy);
-                    await client
-                        .DeadLetterAsync(sender, reason, description, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    // The message succeeded, runs now, or waits for its next attempt, so the broker's dead-letter
+                    // destination must not hold it.
+                    await client.CommitAsync(sender, CancellationToken.None).ConfigureAwait(false);
+                    transportSettled = true;
                 }
                 else
                 {
-                    await client.CommitAsync(sender, CancellationToken.None).ConfigureAwait(false);
-                }
-
-                transportSettled = true;
-
-                // A request rejected on arrival never reaches a consumer; its caller learns so at once. Only the delivery
-                // that stored the poison row answers, so a redelivery of it stays silent.
-                if (stored && RequestEnvelope.IsRequest(lane, message.Headers) && _GetResponderReplies() is { } replies)
-                {
-                    await replies
-                        .SendFaultAsync(
-                            message,
-                            dispatchBypassException is SubscriberNotFoundException
-                                ? RequestFaultCodes.NoResponder
-                                : RequestFaultCodes.RequestRejected,
-                            dispatchBypassException
-                        )
-                        .ConfigureAwait(false);
-                }
-
-                if (stored)
-                {
-                    // Poisoned-on-arrival messages bypass the normal Dispatcher scope, so the callback gets a fresh
-                    // async scope instead of the root provider. RetryHelper applies the configured OnTerminalTimeout
-                    // and swallows handler exceptions; the subscription/host shutdown token lets a cooperative
-                    // callback short-circuit when the consumer is stopping. The message never reached a consumer, so
-                    // it ends as a permanent failure with no retries spent; storageId is the storage's "no row
-                    // identifier" sentinel because no MediumMessage exists on this path.
-                    await using var terminalScope = serviceScopeFactory.CreateAsyncScope();
-
-                    await RetryHelper
-                        .RunOnTerminalAsync(
-                            _options.RetryPolicy,
-                            message,
-                            lane,
-                            storageId: Guid.Empty,
-                            retryCount: 0,
-                            dispatchBypassException
-                                ?? new InvalidOperationException(
-                                    exceptionInfo ?? "Received message contains exception information."
-                                ),
-                            terminalScope.ServiceProvider,
-                            MessageType.Subscribe,
-                            MessageTerminalReason.PermanentFailure,
-                            _logger,
-                            _backoffClock,
-                            hostShutdownToken
-                        )
-                        .ConfigureAwait(false);
-                }
-                else if (!stored)
-                {
-                    if (_logger.IsEnabled(LogLevel.Information))
+                    // The broker still delivers a message whose poison row is already stored when the delivery that
+                    // stored it stopped before the dead-letter call, or that call failed, so this one repeats it.
+                    try
                     {
-                        _logger.SkippingPoisonedOnTerminalAlreadyTerminal(message.Id);
+                        var (reason, description) = _DescribeDeadLetter(dispatchBypassException, receiveRejectIsPolicy);
+                        await client
+                            .DeadLetterAsync(sender, reason, description, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        transportSettled = true;
                     }
+                    finally
+                    {
+                        // Reported also when the dead-letter call threw, because the redelivery finds the row stored and
+                        // stays silent. It comes after the call: OnTerminal can outlast the broker's hold on the delivery.
+                        if (stored)
+                        {
+                            await _ReportPoisonedAsync(
+                                    message,
+                                    lane,
+                                    dispatchBypassException,
+                                    exceptionInfo,
+                                    hostShutdownToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                if (!stored && _logger.IsEnabled(LogLevel.Information))
+                {
+                    _logger.SkippingPoisonedOnTerminalAlreadyRecorded(message.Id, outcome);
                 }
 
                 // A poisoned message never reached its consumer, so no attempt ran; the publish-side retry budget says
@@ -831,6 +806,61 @@ internal sealed partial class ConsumerRegister
 
             return false;
         }
+    }
+
+    /// <summary>
+    /// Tells the application that a message was poisoned on arrival: answers a request's caller with a fault, then runs
+    /// <see cref="RetryPolicyOptions.OnTerminal"/>. Neither throws when its receiver fails.
+    /// </summary>
+    private async Task _ReportPoisonedAsync(
+        Message message,
+        MessageLane lane,
+        Exception? cause,
+        string? exceptionInfo,
+        CancellationToken hostShutdownToken
+    )
+    {
+        // A request rejected on arrival never reaches a consumer; its caller learns so at once.
+        if (RequestEnvelope.IsRequest(lane, message.Headers) && _GetResponderReplies() is { } replies)
+        {
+            await replies
+                .SendFaultAsync(
+                    message,
+                    cause is SubscriberNotFoundException
+                        ? RequestFaultCodes.NoResponder
+                        : RequestFaultCodes.RequestRejected,
+                    cause
+                )
+                .ConfigureAwait(false);
+        }
+
+        // Poisoned-on-arrival messages bypass the normal Dispatcher scope, so the callback gets a fresh
+        // async scope instead of the root provider. RetryHelper applies the configured OnTerminalTimeout
+        // and swallows handler exceptions; the subscription/host shutdown token lets a cooperative
+        // callback short-circuit when the consumer is stopping. The message never reached a consumer, so
+        // it ends as a permanent failure with no retries spent; storageId is the storage's "no row
+        // identifier" sentinel because no MediumMessage exists on this path.
+        await using var terminalScope = serviceScopeFactory.CreateAsyncScope();
+
+        await RetryHelper
+            .RunOnTerminalAsync(
+                _options.RetryPolicy,
+                message,
+                lane,
+                storageId: Guid.Empty,
+                retryCount: 0,
+                cause
+                    ?? new InvalidOperationException(
+                        exceptionInfo ?? "Received message contains exception information."
+                    ),
+                terminalScope.ServiceProvider,
+                MessageType.Subscribe,
+                MessageTerminalReason.PermanentFailure,
+                _logger,
+                _backoffClock,
+                hostShutdownToken
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>

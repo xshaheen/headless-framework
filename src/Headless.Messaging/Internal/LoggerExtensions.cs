@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
 using Microsoft.Extensions.Logging;
 
@@ -734,11 +735,15 @@ internal static partial class LoggerExtensions
 
     [LoggerMessage(
         EventId = 70,
-        EventName = "SkippingPoisonedOnTerminalAlreadyTerminal",
+        EventName = "SkippingPoisonedOnTerminalAlreadyRecorded",
         Level = LogLevel.Information,
-        Message = "Skipping poisoned-message OnTerminal: message {MessageId} already terminal"
+        Message = "Skipping poisoned-message OnTerminal: message {MessageId} already has a row (outcome={Outcome})"
     )]
-    internal static partial void SkippingPoisonedOnTerminalAlreadyTerminal(this ILogger logger, string messageId);
+    internal static partial void SkippingPoisonedOnTerminalAlreadyRecorded(
+        this ILogger logger,
+        string messageId,
+        ReceivedExceptionStoreOutcome outcome
+    );
 
     [LoggerMessage(
         EventId = 71,

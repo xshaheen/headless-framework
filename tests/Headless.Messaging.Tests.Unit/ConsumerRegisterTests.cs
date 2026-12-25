@@ -1423,7 +1423,7 @@ public sealed class ConsumerRegisterTests : TestBase
             "receive-dead-letter-throws",
             body: "{invalid"u8.ToArray(),
             nativeDeadLetter: true,
-            deadLetterThrows: true
+            deadLetterFailures: 1
         );
 
         run.Storage.ReceivedExceptionRows.Should().ContainSingle();
@@ -1432,7 +1432,7 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
-    public async Task receive_poison_redelivery_already_recorded_terminal_is_committed_not_dead_lettered_again()
+    public async Task receive_poison_redelivery_already_recorded_failed_is_dead_lettered_again_not_committed()
     {
         await using var run = await _RunReceiveDeliveryAsync(
             "receive-dead-letter-redelivery",
@@ -1443,8 +1443,45 @@ public sealed class ConsumerRegisterTests : TestBase
 
         await run.RedeliverAsync(_ReadyTransport("receive-dead-letter-redelivery", "{invalid"u8.ToArray()));
 
+        run.Client.DeadLetters.Should().HaveCount(2);
+        run.Client.DeadLetters.Should().OnlyContain(copy => copy.Reason == "DeserializationFailed");
+        run.Client.CommitCount.Should().Be(0);
+        run.TerminalEvents.Should().ContainSingle("only the delivery that stored the failure reports it");
+    }
+
+    [Fact]
+    public async Task receive_rejected_request_is_answered_once_when_its_first_dead_letter_call_fails()
+    {
+        const string messageId = "receive-request-dead-letter-throws";
+        var headers = _RequestHeaders(_FixedNow.AddSeconds(30));
+        await using var run = await _RunReceiveDeliveryAsync(
+            messageId,
+            RecordingReceiveMiddleware.Rejecting("envelope-defect", new InvalidOperationException("bad envelope")),
+            publisherHeaders: headers,
+            lane: MessageLane.Queue,
+            queueResponder: true,
+            nativeDeadLetter: true,
+            deadLetterFailures: 1
+        );
+
+        // The delivery goes back to the broker, and its caller already has the fault: the redelivery sends none.
+        run.Client.RejectCount.Should().Be(1);
+        run.Client.DeadLetters.Should().BeEmpty();
+        _AssertFaultReply(run, headers, "request_rejected", expectedTenant: null);
+        run.TerminalEvents.Should().ContainSingle();
+
+        var redelivered = _WithHeaders(
+            headers,
+            (Headers.MessageId, messageId),
+            (Headers.MessageName, _ReadyMessageName)
+        );
+        await run.RedeliverAsync(new TransportMessage(redelivered, "{}"u8.ToArray()));
+
         run.Client.DeadLetters.Should().ContainSingle();
-        run.Client.CommitCount.Should().Be(1);
+        run.Client.RejectCount.Should().Be(1);
+        run.Client.CommitCount.Should().Be(0);
+        run.Replies.Sent.Should().ContainSingle();
+        run.TerminalEvents.Should().ContainSingle();
     }
 
     [Fact]
@@ -1744,14 +1781,14 @@ public sealed class ConsumerRegisterTests : TestBase
         MessageLane lane = MessageLane.Bus,
         bool queueResponder = false,
         bool nativeDeadLetter = false,
-        bool deadLetterThrows = false,
+        int deadLetterFailures = 0,
         int admissionFailures = 0
     )
     {
         await using var client = new InboxConsumerClient
         {
             NativeDeadLetter = nativeDeadLetter,
-            DeadLetterThrows = deadLetterThrows,
+            DeadLetterFailures = deadLetterFailures,
         };
         var dispatcher = Substitute.For<IDispatcher>();
         List<Message> dispatchedOrigins = [];
@@ -2821,7 +2858,10 @@ public sealed class ConsumerRegisterTests : TestBase
         public int CommitCount => Volatile.Read(ref _commitCount);
         public int RejectCount => Volatile.Read(ref _rejectCount);
         public bool NativeDeadLetter { get; init; }
-        public bool DeadLetterThrows { get; init; }
+
+        /// <summary>Gets or sets how many of the next dead-letter calls throw.</summary>
+        public int DeadLetterFailures { get; set; }
+
         public List<(string Reason, string? Description)> DeadLetters { get; } = [];
         public ConcurrentQueue<TimeSpan> RedeliveryDelays { get; } = new();
 
@@ -2859,8 +2899,9 @@ public sealed class ConsumerRegisterTests : TestBase
                 return CommitAsync(sender, cancellationToken);
             }
 
-            if (DeadLetterThrows)
+            if (DeadLetterFailures > 0)
             {
+                DeadLetterFailures--;
                 throw new InvalidOperationException("broker unavailable");
             }
 

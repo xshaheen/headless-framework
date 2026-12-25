@@ -1005,7 +1005,7 @@ internal sealed partial class InMemoryDataStorage(
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -1031,7 +1031,7 @@ internal sealed partial class InMemoryDataStorage(
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -1053,8 +1053,8 @@ internal sealed partial class InMemoryDataStorage(
 
         // Upsert on (Version, MessageId, ConsumerIdentity) — mirrors the SQL providers' MERGE / ON CONFLICT
         // semantics so broker redelivery doesn't accumulate duplicate rows. The terminal-row guard
-        // also matches: a Succeeded/Failed entry with no scheduled retry is left alone so a
-        // previously-succeeded row isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
+        // also matches: an entry that recorded an outcome is left alone so a previously-succeeded row
+        // isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
         //
         // Lookup is O(1) via the secondary identity index, outside the per-write lock. The lock is
         // still required to serialize "decided not found → insert" against another concurrent
@@ -1086,17 +1086,22 @@ internal sealed partial class InMemoryDataStorage(
 
             if (existing is not null)
             {
-                if (MessageTerminalState.IsTerminal(existing.StatusName, existing.NextRetryAt))
+                if (existing.StatusName is StatusName.Failed && existing.NextRetryAt is null)
                 {
-                    // Terminal — leave it alone.
-                    return ValueTask.FromResult(false);
+                    // An earlier delivery recorded this failure, and may have stopped before the broker took the
+                    // message out.
+                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.AlreadyFailed);
                 }
 
-                if (_HasLiveLease(existing, timeProvider.GetUtcNow()))
+                // A succeeded row stays succeeded. A failed row between two attempts keeps the content that arrived
+                // intact, which its next attempt runs. A leased row is running now: revoking its lease would drop the
+                // outcome its attempt records later and leave a handled message failed.
+                if (
+                    existing.StatusName is StatusName.Succeeded or StatusName.Failed
+                    || _HasLiveLease(existing, timeProvider.GetUtcNow())
+                )
                 {
-                    // An attempt is running this message. Revoking its lease would drop the outcome it records later
-                    // and leave a handled message failed.
-                    return ValueTask.FromResult(false);
+                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Refused);
                 }
 
                 existing.StatusName = StatusName.Failed;
@@ -1110,7 +1115,7 @@ internal sealed partial class InMemoryDataStorage(
                 existing.SequenceKey = null;
                 _StampChange(existing);
 
-                return ValueTask.FromResult(true);
+                return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
             }
 
             var id = guidGenerator.Create();
@@ -1135,7 +1140,7 @@ internal sealed partial class InMemoryDataStorage(
             ReceivedMessages[id] = row;
             _receivedIdentityIndex[indexKey] = id;
 
-            return ValueTask.FromResult(true);
+            return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
         }
     }
 

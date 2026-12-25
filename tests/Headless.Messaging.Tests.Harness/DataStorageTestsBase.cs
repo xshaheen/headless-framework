@@ -1091,7 +1091,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         );
 
         // then
-        stored.Should().BeTrue();
+        stored.Should().Be(ReceivedExceptionStoreOutcome.Stored);
 
         if (Capabilities.SupportsMonitoringApi)
         {
@@ -3510,30 +3510,141 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeTrue("application clock skew must not reject the active owner's fenced state write");
     }
 
+    /// <summary>
+    /// The first failure on arrival is stored, and every later one finds it: the caller learns that the message already
+    /// failed, so it can dead-letter the redelivery without reporting the failure again.
+    /// </summary>
     [Guarantee("MSG-STORE-01")]
     [Fact]
-    public virtual async Task should_report_false_when_received_exception_message_is_already_terminal()
+    public virtual async Task should_report_already_failed_when_a_message_rejected_on_arrival_is_rejected_again()
     {
+        var messageId = $"rejected-again-{Guid.NewGuid():N}";
+        var content = GetSerializer().Serialize(CreateMessage(messageId));
+
+        var first = await _StoreFailedOnArrivalAsync("poisoned", content, "first");
+        var second = await _StoreFailedOnArrivalAsync("poisoned", content, "second");
+
+        first.Should().Be(ReceivedExceptionStoreOutcome.Stored);
+        second.Should().Be(ReceivedExceptionStoreOutcome.AlreadyFailed);
+        var row = (await ReadReceivedFailuresAsync(messageId, AbortToken)).Should().ContainSingle().Subject;
+        row.ExceptionInfo.Should().Be("first", "the row keeps the failure that was stored");
+    }
+
+    /// <summary>
+    /// A handler ran this message. Its caller dead-letters a message that already failed, so a success must never be
+    /// reported as one.
+    /// </summary>
+    [Guarantee("MSG-STORE-01")]
+    [Fact]
+    public virtual async Task should_refuse_a_failure_on_arrival_when_the_message_succeeded()
+    {
+        // given
         var storage = GetStorage();
-        var content = GetSerializer().Serialize(CreateMessage());
+        var message = CreateMessage();
+        var handled = await storage.StoreReceivedMessageAsync("handled-redelivery", "test-group", message, AbortToken);
+        (await _WriteStateAsync(storage, published: false, handled, StatusName.Succeeded, retryDelay: null))
+            .Should()
+            .BeTrue();
 
-        var first = await storage.StoreReceivedExceptionMessageAsync(
-            "poisoned",
-            "test-group",
-            content,
-            "first",
-            AbortToken
-        );
-        var second = await storage.StoreReceivedExceptionMessageAsync(
-            "poisoned",
-            "test-group",
-            content,
-            "second",
-            AbortToken
+        // when
+        var outcome = await _StoreFailedOnArrivalAsync(
+            "handled-redelivery",
+            GetSerializer().Serialize(message),
+            "redelivery failure"
         );
 
-        first.Should().BeTrue();
-        second.Should().BeFalse();
+        // then
+        outcome.Should().Be(ReceivedExceptionStoreOutcome.Refused);
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var row = await storage.GetMonitoringApi().GetReceivedMessageAsync(handled.StorageId, AbortToken);
+            row!.StatusName.Should().Be(StatusName.Succeeded);
+            row.ExceptionInfo.Should().BeNull();
+        }
+    }
+
+    /// <summary>
+    /// A failed row with a due time is between two attempts, so its message has not failed for good. A redelivery that
+    /// fails on arrival leaves the next attempt in place, whether that attempt is ahead or already due.
+    /// </summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(0)]
+    public virtual async Task should_refuse_a_failure_on_arrival_when_the_message_waits_for_its_next_attempt(
+        int retryDelaySeconds
+    )
+    {
+        // given
+        var storage = GetStorage();
+        var message = CreateMessage();
+        var waiting = await storage.StoreReceivedMessageAsync("waiting-redelivery", "test-group", message, AbortToken);
+        waiting.ExceptionInfo = "attempt failure";
+        (
+            await _WriteStateAsync(
+                storage,
+                published: false,
+                waiting,
+                StatusName.Failed,
+                TimeSpan.FromSeconds(retryDelaySeconds)
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // when
+        var outcome = await _StoreFailedOnArrivalAsync(
+            "waiting-redelivery",
+            GetSerializer().Serialize(message),
+            "redelivery failure"
+        );
+
+        // then
+        outcome.Should().Be(ReceivedExceptionStoreOutcome.Refused);
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            var row = await storage.GetMonitoringApi().GetReceivedMessageAsync(waiting.StorageId, AbortToken);
+            row!.NextRetryAt.Should().NotBeNull("the message still has its next attempt");
+            row.ExceptionInfo.Should().Be("attempt failure");
+        }
+    }
+
+    /// <summary>
+    /// A received message no attempt holds and that recorded no outcome yet is failed by the redelivery, so its first
+    /// dispatch finds it finished instead of running a message the broker already dead-lettered.
+    /// </summary>
+    [Fact]
+    public virtual async Task should_store_a_failure_on_arrival_over_a_row_no_attempt_holds()
+    {
+        // given
+        var storage = GetStorage();
+        var message = CreateMessage();
+        var undispatched = await storage.StoreReceivedMessageAsync(
+            "undispatched-redelivery",
+            "test-group",
+            message,
+            AbortToken
+        );
+
+        // when
+        var outcome = await _StoreFailedOnArrivalAsync(
+            "undispatched-redelivery",
+            GetSerializer().Serialize(message),
+            "redelivery failure"
+        );
+
+        // then
+        outcome.Should().Be(ReceivedExceptionStoreOutcome.Stored);
+        (await storage.LeaseReceiveAsync(undispatched, TimeSpan.FromMinutes(5), AbortToken)).Should().BeFalse();
+    }
+
+    private async Task<ReceivedExceptionStoreOutcome> _StoreFailedOnArrivalAsync(
+        string messageName,
+        string content,
+        string exceptionInfo
+    )
+    {
+        return await GetStorage()
+            .StoreReceivedExceptionMessageAsync(messageName, "test-group", content, exceptionInfo, AbortToken);
     }
 
     /// <summary>
@@ -3559,7 +3670,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         );
 
         // then: the failure is not stored, and the running attempt still records its success
-        stored.Should().BeFalse("a live lease holds the row");
+        stored.Should().Be(ReceivedExceptionStoreOutcome.Refused, "a live lease holds the row");
         (await _WriteSucceededAsync(storage, published: false, running)).Should().BeTrue();
 
         if (Capabilities.SupportsMonitoringApi)
@@ -3587,10 +3698,22 @@ public abstract partial class DataStorageTestsBase : TestBase
         var paddedAgain = await _StorePoisonAsync(paddedMessageId, paddedConsumer);
         var bareAgain = await _StorePoisonAsync(messageId, consumerIdentity);
 
-        bare.Should().BeTrue();
-        padded.Should().BeTrue("a trailing space in the identity key names a different row");
-        paddedAgain.Should().BeFalse("a redelivery of the padded key still finds its own terminal row");
-        bareAgain.Should().BeFalse("a redelivery of the bare key still finds its own terminal row");
+        bare.Should().Be(ReceivedExceptionStoreOutcome.Stored);
+        padded
+            .Should()
+            .Be(ReceivedExceptionStoreOutcome.Stored, "a trailing space in the identity key names a different row");
+        paddedAgain
+            .Should()
+            .Be(
+                ReceivedExceptionStoreOutcome.AlreadyFailed,
+                "a redelivery of the padded key still finds its own terminal row"
+            );
+        bareAgain
+            .Should()
+            .Be(
+                ReceivedExceptionStoreOutcome.AlreadyFailed,
+                "a redelivery of the bare key still finds its own terminal row"
+            );
     }
 
     [Fact]
@@ -3651,7 +3774,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     {
         var storage = GetStorage();
         var messageId = $"not-admitted-{Guid.NewGuid():N}";
-        (await _StorePoisonAsync(messageId, "orders.consumer-a")).Should().BeTrue();
+        (await _StorePoisonAsync(messageId, "orders.consumer-a")).Should().Be(ReceivedExceptionStoreOutcome.Stored);
 
         (
             await storage.IsInboxMessageAdmittedAsync(
@@ -3667,7 +3790,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             .BeFalse("a poison row records a delivery that never reached the inbox");
     }
 
-    private async Task<bool> _StorePoisonAsync(string messageId, string consumerIdentity)
+    private async Task<ReceivedExceptionStoreOutcome> _StorePoisonAsync(string messageId, string consumerIdentity)
     {
         return await GetStorage()
             .StoreReceivedExceptionMessageAsync(
@@ -3685,27 +3808,33 @@ public abstract partial class DataStorageTestsBase : TestBase
         // Fan-out concurrency test for StoreReceivedExceptionMessageAsync's upsert identity
         // (Version, MessageId, Group). N parallel writers for the SAME message must collapse
         // to exactly one row; the first creates a Failed/NULL row so all losers observe the
-        // terminal guard and return false.
+        // terminal guard and report the message as already failed.
         var storage = GetStorage();
         var content = GetSerializer().Serialize(CreateMessage($"storm-{Guid.NewGuid():N}"));
         const string consumerIdentity = "storm-group";
         const int concurrency = 64;
 
-        var results = new ConcurrentBag<bool>();
+        var results = new ConcurrentBag<ReceivedExceptionStoreOutcome>();
         await _RunBarrierStormAsync(concurrency, async index =>
         {
-            var ok = await storage.StoreReceivedExceptionMessageAsync(
+            var outcome = await storage.StoreReceivedExceptionMessageAsync(
                 "redelivery-storm",
                 consumerIdentity,
                 content,
                 $"writer-{index}",
                 AbortToken
             );
-            results.Add(ok);
+            results.Add(outcome);
         });
 
-        results.Count(x => x).Should().Be(1, "exactly one concurrent upsert must insert the row");
-        results.Count(x => !x).Should().Be(concurrency - 1, "all losers must observe the existing terminal row");
+        results
+            .Count(x => x is ReceivedExceptionStoreOutcome.Stored)
+            .Should()
+            .Be(1, "exactly one concurrent upsert must insert the row");
+        results
+            .Count(x => x is ReceivedExceptionStoreOutcome.AlreadyFailed)
+            .Should()
+            .Be(concurrency - 1, "all losers must observe the existing terminal row");
 
         var followUp = await storage.StoreReceivedExceptionMessageAsync(
             "redelivery-storm",
@@ -3714,7 +3843,9 @@ public abstract partial class DataStorageTestsBase : TestBase
             "post-storm",
             AbortToken
         );
-        followUp.Should().BeFalse("the row is terminal — no further upserts should succeed");
+        followUp
+            .Should()
+            .Be(ReceivedExceptionStoreOutcome.AlreadyFailed, "the row is terminal — no further upserts should succeed");
     }
 
     [Fact]
@@ -3731,21 +3862,21 @@ public abstract partial class DataStorageTestsBase : TestBase
         foreach (var consumerIdentity in consumers)
         {
             var content = serializer.Serialize(CreateMessage(messageId));
-            var results = new ConcurrentBag<bool>();
+            var results = new ConcurrentBag<ReceivedExceptionStoreOutcome>();
             var exceptions = new ConcurrentBag<Exception>();
 
             await _RunBarrierStormAsync(concurrency, async index =>
             {
                 try
                 {
-                    var ok = await storage.StoreReceivedExceptionMessageAsync(
+                    var outcome = await storage.StoreReceivedExceptionMessageAsync(
                         "first-insert-storm",
                         consumerIdentity,
                         content,
                         $"writer-{index}",
                         AbortToken
                     );
-                    results.Add(ok);
+                    results.Add(outcome);
                 }
                 catch (Exception ex)
                 {
@@ -3759,11 +3890,11 @@ public abstract partial class DataStorageTestsBase : TestBase
                     $"no concurrent insert should surface a unique-violation or sqlstate 23505 to the caller (consumer={consumerIdentity})"
                 );
             results
-                .Count(x => x)
+                .Count(x => x is ReceivedExceptionStoreOutcome.Stored)
                 .Should()
                 .Be(1, $"exactly one writer must insert the row (consumer={consumerIdentity})");
             results
-                .Count(x => !x)
+                .Count(x => x is ReceivedExceptionStoreOutcome.AlreadyFailed)
                 .Should()
                 .Be(
                     concurrency - 1,
