@@ -216,13 +216,14 @@ builder.Services.AddHeadlessJobs(options =>
 });
 ```
 
-- `OnExhausted` runs once, in a fresh DI scope, after the run's owned transition to `Failed`: when the budget ran out, a fail rule matched, the stored argument could not be deserialized, or crash recovery found the budget spent.
+- `OnExhausted` runs at most once, in a fresh DI scope, after the run's owned transition to `Failed`: when the budget ran out, a fail rule matched, the stored argument could not be deserialized, or crash recovery found the budget spent.
 - It does not run for `TerminateExecutionException`, for lease loss, or when another node already wrote the terminal status.
+- **Best effort across crashes.** The `Failed` write commits first. A process that dies before the callback never fires it, and nothing replays it. A run that recovery itself fails under `NodeDeathPolicy.MarkFailed` fires no callback either. Treat the callback as a notification. The stored `Failed` run is the record.
 - `OnExhaustedTimeout` bounds it on the system clock, so a test host whose `TimeProvider` never advances still cuts off a hung callback. A timeout or a callback exception is logged and contained.
 
 ### Exception handler
 
-`IJobExceptionHandler` receives every failed attempt, not only the last one. Use it for per-attempt side effects such as alerting, metrics, and log sinks. Use `OnExhausted` for the once-only terminal notification.
+`IJobExceptionHandler` receives every failed attempt, not only the last one. Use it for per-attempt side effects such as alerting, metrics, and log sinks. Use `OnExhausted` for the terminal notification, which runs at most once per run. A crash can lose a call to either one, because both follow the write that records the failure.
 
 ```csharp
 public sealed class MyJobExceptionHandler(ILogger<MyJobExceptionHandler> logger)
