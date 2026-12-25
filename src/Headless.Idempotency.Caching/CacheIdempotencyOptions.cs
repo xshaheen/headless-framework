@@ -18,9 +18,9 @@ public sealed class CacheIdempotencyOptions
     public const string SectionPath = "Headless:Idempotency:Caching";
 
     /// <summary>
-    /// Gets or sets the prefix of every cache key this provider writes: one entry per record plus the generation
-    /// counter. Default: <c>headless:idempotency:</c>. Give applications that share one cache distinct prefixes, or
-    /// they share records and generations.
+    /// Gets or sets the prefix of every cache key this provider writes: one entry per record, one set per tag, and the
+    /// generation counter. Default: <c>headless:idempotency:</c>. Give applications that share one cache distinct
+    /// prefixes, or they share records and generations.
     /// </summary>
     public string KeyPrefix { get; set; } = "headless:idempotency:";
 

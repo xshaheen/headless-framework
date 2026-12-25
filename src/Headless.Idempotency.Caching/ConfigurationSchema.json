@@ -21,7 +21,7 @@
                 },
                 "KeyPrefix": {
                   "type": "string",
-                  "description": "Gets or sets the prefix of every cache key this provider writes: one entry per record plus the generation counter. Default: headless:idempotency:. Give applications that share one cache distinct prefixes, or they share records and generations.",
+                  "description": "Gets or sets the prefix of every cache key this provider writes: one entry per record, one set per tag, and the generation counter. Default: headless:idempotency:. Give applications that share one cache distinct prefixes, or they share records and generations.",
                   "default": "headless:idempotency:"
                 }
               },
