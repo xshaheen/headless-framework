@@ -7,6 +7,7 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Checks;
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Extensions.Store;
@@ -99,7 +100,10 @@ public sealed partial class TusAzureStore
                 chunkLength: bytesWritten,
                 hasher,
                 checksumAlgorithm: hasher is null ? null : stream.GetUploadChecksumInfo()!.Algorithm,
-                awaitsTrailerVerification: _AwaitsTrailerVerification(cancellationToken)
+                awaitsTrailerVerification: TusChecksumTrailer.AwaitsVerification(
+                    _httpContextAccessor?.HttpContext?.Request,
+                    cancellationToken
+                )
             )
             .ConfigureAwait(false);
 

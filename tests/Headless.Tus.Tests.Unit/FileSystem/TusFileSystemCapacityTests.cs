@@ -87,6 +87,42 @@ public sealed class TusFileSystemCapacityTests : TestBase
         (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_owe_again_the_bytes_an_unaccepted_chunk_gives_back(bool stoppedBeforeVerification)
+    {
+        // given - an upload of 600 bytes that all arrived in one chunk with a declared checksum
+        var store = _Store();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 1)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = TusTrailerRequest.Create("sha1 AAAA");
+
+        await using (var body = new MemoryStream(new byte[600]))
+        {
+            await store.AppendDataAsync(fileId, body, AbortToken);
+        }
+
+        _free -= 600;
+
+        // when - the checksum does not match, or it was never verified and the next append drops the chunk
+        if (stoppedBeforeVerification)
+        {
+            _accessor.HttpContext = null;
+            await store.AppendDataAsync(fileId, Stream.Null, AbortToken);
+        }
+        else
+        {
+            (await store.VerifyChecksumAsync(fileId, "sha1", new byte[20], AbortToken)).Should().BeFalse();
+        }
+
+        _free += 600;
+
+        // then - the upload owes its 600 bytes again, so 300 more is the most that fits beside the first reservation
+        (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 299)).Should().BeNull();
+    }
+
     [Fact]
     public async Task should_keep_a_deferred_uploads_reservation_until_it_is_removed()
     {
@@ -328,6 +364,26 @@ public sealed class TusFileSystemCapacityTests : TestBase
         await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
 
         // then - pruned tracked entry frees the 600 bytes without needing a refusal rescan
+        (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
+        store.OwedScanCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_free_the_room_of_an_upload_whose_delete_stopped_on_another_host()
+    {
+        // given - a tracked upload, and another host that died once it had deleted the data file
+        var store = _Store();
+        var context = new DefaultHttpContext();
+        _accessor.HttpContext = context;
+        (await _ReserveAsync(store, context, 600)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = null;
+        File.Delete(Path.Combine(_root.FullName, fileId));
+
+        // when - the pass that deletes what is left
+        await store.RemoveExpiredFilesAsync(AbortToken);
+
+        // then - its 600 bytes are free again without another scan
         (await _ReserveAsync(store, new DefaultHttpContext(), 900)).Should().BeNull();
         store.OwedScanCount.Should().Be(1);
     }
