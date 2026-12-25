@@ -154,7 +154,7 @@ public static class HeadlessDbContextExtensions
         {
             return await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (_TryGetConstraintViolation(exception, out var violation))
+        catch (Exception exception) when (TryGetConstraintViolation(exception, out var violation))
         {
             if (describe(violation) is { } conflict)
             {
@@ -165,7 +165,7 @@ public static class HeadlessDbContextExtensions
         }
     }
 
-    private static bool _TryGetConstraintViolation(
+    internal static bool TryGetConstraintViolation(
         Exception exception,
         [NotNullWhen(true)] out ConstraintViolation? violation
     )
