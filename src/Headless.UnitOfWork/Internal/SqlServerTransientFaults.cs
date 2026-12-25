@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.ComponentModel;
 using System.Data.Common;
 using System.Net.Sockets;
 using System.Reflection;
@@ -230,7 +231,9 @@ internal static class SqlServerTransientFaults
     /// mid-read as error number 0 at a connection-closing severity, usually over the <see cref="IOException" /> or
     /// <see cref="SocketException" /> that caused it, and none of those carries a number in the transient set. An
     /// error number 0 below that severity is a client-side failure of the statement, not of the connection, so it
-    /// stays permanent. Whether a replay is safe is not decided here: the transaction a dropped connection held is
+    /// stays permanent. A connect no server answers carries the operating system's code as its number instead, 258 for
+    /// a wait timeout, over the <see cref="Win32Exception" /> of that code; the severity tells it from a command
+    /// timeout, which carries the same cause at severity 11. Whether a replay is safe is not decided here: the transaction a dropped connection held is
     /// rolled back by the server, and every replayer refuses to replay once the commit started.
     /// </summary>
     public static bool IsConnectionFailure(DbException exception)
@@ -244,6 +247,12 @@ internal static class SqlServerTransientFaults
         }
 
         var exceptionSeverity = _ReadClass(exception);
+
+        if (exception.InnerException is Win32Exception && exceptionSeverity >= _ConnectionClosingSeverity)
+        {
+            return true;
+        }
+
         var any = false;
 
         if (
@@ -291,7 +300,8 @@ internal static class SqlServerTransientFaults
 
     /// <summary>
     /// Whether any error <paramref name="exception" /> carries is a SQL Server error a replay may cure, or the
-    /// exception reports a broken or unreachable connection (<see cref="IsConnectionFailure" />).
+    /// exception reports a broken or unreachable connection (<see cref="IsConnectionFailure" />). When SqlClient could
+    /// not recover a broken session, the last connection attempt decides.
     /// </summary>
     public static bool HasTransientError(DbException exception)
     {
@@ -303,7 +313,22 @@ internal static class SqlServerTransientFaults
             }
         }
 
-        return IsConnectionFailure(exception);
+        return IsConnectionFailure(exception) || _IsFailedRecoveryOverTransientError(exception);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="exception" /> is SqlClient giving up on recovering an idle connection that broke, over a
+    /// last connection attempt that failed with a fault a replay may cure. SqlClient raises it as error number 0 at
+    /// severity 11, which reads as a failure of the statement, and keeps the attempt's own <c>SqlException</c> beneath
+    /// it. That attempt carries an <see cref="IOException" /> only when the connection was reset, not when it was
+    /// closed. The statement was never sent, so the attempt's fault is the whole story.
+    /// </summary>
+    private static bool _IsFailedRecoveryOverTransientError(DbException exception)
+    {
+        return _ReadNumber(exception) == _ClientConnectionErrorNumber
+            && exception.InnerException is DbException attempt
+            && IsSqlClientException(attempt)
+            && HasTransientError(attempt);
     }
 
     /// <summary>

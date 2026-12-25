@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel;
 using System.Data.Common;
 using System.Net.Sockets;
 using Headless;
@@ -94,6 +95,54 @@ public sealed class RelationalTransientFaultsTests : TestBase
         );
 
         RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0, (byte)20, true)] // the server closed the connection during the pre-login handshake
+    [InlineData(40613, (byte)17, true)] // the database is failing over
+    [InlineData(18456, (byte)14, false)] // the login was refused: a fresh connection meets the same answer
+    public void should_classify_a_failed_session_recovery_by_its_last_attempt(int number, byte severity, bool expected)
+    {
+        // SqlClient reports "The connection is broken and recovery is not possible" as number 0 at severity 11, over
+        // the exception of the last connection attempt. A graceful close leaves no I/O error beneath that attempt.
+        var exception = new Microsoft.Data.SqlClient.SqlException(
+            0,
+            severity: 11,
+            inner: new Microsoft.Data.SqlClient.SqlException(number, severity)
+        );
+
+        RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_not_read_the_cause_of_an_error_the_server_reported()
+    {
+        // The server answered with a constraint violation, so what lies beneath it does not make a replay useful.
+        var exception = new Microsoft.Data.SqlClient.SqlException(
+            2627,
+            inner: new Microsoft.Data.SqlClient.SqlException(0, severity: 20)
+        );
+
+        RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(258, (byte)20, true)] // no answer to the connect: the client closed the connection over the wait timeout
+    [InlineData(-2, (byte)11, false)] // a command timeout carries the same cause, and the statement may have completed
+    public void should_classify_an_operating_system_wait_timeout_by_its_severity(
+        int number,
+        byte severity,
+        bool expected
+    )
+    {
+        const int waitTimeout = 258;
+        var exception = new Microsoft.Data.SqlClient.SqlException(
+            number,
+            severity,
+            inner: new Win32Exception(waitTimeout)
+        );
+
+        RelationalTransientFaults.IsTransient(exception, CancellationToken.None).Should().Be(expected);
     }
 
     [Fact]
