@@ -2,6 +2,7 @@
 
 using System.Net;
 using Headless.Payments.Paymob.CashIn;
+using Microsoft.Extensions.Options;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
 
@@ -11,7 +12,7 @@ public sealed partial class PaymobCashInBrokerTests
 {
     public static readonly TheoryData<TimeSpan?, int> RequestPaymentKeyData = new()
     {
-        { null, 3_600 },
+        { null, 2_700 },
         { TimeSpan.FromMinutes(30), 1_800 },
     };
 
@@ -25,8 +26,9 @@ public sealed partial class PaymobCashInBrokerTests
         // given
         var request = _GetPaymentKeyRequest(requestExpiration);
         var (authenticator, token) = _SetupGentAuthenticationToken();
-        var lifetime = fixture.CashInOptions.PaymentKeyLifetime;
-        lifetime.Should().Be(TimeSpan.FromHours(1));
+        var lifetime = TimeSpan.FromMinutes(45);
+        var optionsAccessor = Substitute.For<IOptionsMonitor<PaymobCashInOptions>>();
+        optionsAccessor.CurrentValue.Returns(fixture.CashInOptions with { PaymentKeyLifetime = lifetime });
         var internalRequest = new CashInPaymentKeyInternalRequest(request, token, lifetime);
         var internalRequestJson = JsonSerializer.Serialize(internalRequest);
         var response = CashInTestData.PaymentKeyResponse(Faker);
@@ -39,7 +41,7 @@ public sealed partial class PaymobCashInBrokerTests
             .RespondWith(Response.Create().WithBody(responseJson));
 
         // when
-        var broker = new PaymobCashInBroker(fixture.HttpClient, authenticator, fixture.OptionsAccessor);
+        var broker = new PaymobCashInBroker(fixture.HttpClient, authenticator, optionsAccessor);
         var result = await broker.RequestPaymentKeyAsync(request, AbortToken);
 
         // then

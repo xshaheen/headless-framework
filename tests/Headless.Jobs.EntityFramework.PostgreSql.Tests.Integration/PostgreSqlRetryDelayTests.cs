@@ -10,7 +10,7 @@ public sealed class PostgreSqlRetryDelayTests(PostgreSqlJobsCoordinationFixture 
     protected override string CopyStatement(string schema, string table) => $"""
         UPDATE {schema}.{table}
         SET retry_delays = ARRAY(
-            SELECT make_interval(secs => s.seconds)
+            SELECT make_interval(secs => GREATEST(s.seconds, 0))
             FROM unnest(retry_intervals) WITH ORDINALITY AS s (seconds, position)
             ORDER BY s.position)
         WHERE retry_intervals IS NOT NULL;

@@ -134,7 +134,7 @@ internal sealed class JobSchedulingPolicies
         var result = (call ?? _defaults) with
         {
             Retries = retries,
-            RetryDelays = _ToStoredPrecision(retryDelays),
+            RetryDelays = retryDelays,
             OnNodeDeath = call?.OnNodeDeath ?? function?.OnNodeDeath ?? _defaults.OnNodeDeath ?? NodeDeathPolicy.Retry,
             // The idempotency window is per call by contract: it is never inherited from host/function policy
             // (Snapshot rejects it there), so only the call's own key and TTL survive resolution.
@@ -142,7 +142,12 @@ internal sealed class JobSchedulingPolicies
             IdempotencyTtl = call?.IdempotencyTtl,
         };
         _ValidateOptions(result);
-        return result;
+
+        // Only after validation: cutting a delay a few ticks below zero makes it a valid zero.
+        return result with
+        {
+            RetryDelays = _ToStoredPrecision(retryDelays),
+        };
     }
 
     /// <summary>

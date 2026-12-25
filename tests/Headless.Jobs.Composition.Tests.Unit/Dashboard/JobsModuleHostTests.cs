@@ -151,6 +151,37 @@ public sealed class JobsModuleHostTests : TestBase
     }
 
     [Fact]
+    public async Task should_create_a_time_job_with_the_retries_and_delays_the_operator_chose()
+    {
+        // given
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var created = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                retries = 2,
+                retryDelaySeconds = new[] { 0.5, 30 },
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var job = await store.GetTimeJobByIdAsync(id, AbortToken);
+        job!.Retries.Should().Be(2);
+        job.RetryDelays.Should().Equal(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
     public async Task should_create_a_cron_job_with_the_retries_and_delays_the_operator_chose()
     {
         // given

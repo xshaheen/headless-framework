@@ -10,6 +10,7 @@ namespace Tests;
 public static class JobsRetryDelayScenarios
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan _DueSlack = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// A failing run waits a sub-second delay in process and a longer one in the store. The host must register
@@ -46,11 +47,12 @@ public static class JobsRetryDelayScenarios
         run!.RetryDelays.Should().Equal(delays);
         AlwaysFailingJobsModule.Invocations(id).Should().Be(3);
 
-        // A lower bound only: a loaded runner may start a retry late, never early.
+        // A lower bound only: a loaded runner may start a retry late. A store hands out a run up to one second before it
+        // is due, so the stored delay may be that much shorter.
         var attempts = await store.GetTimeJobAttemptsAsync(id, cancellationToken);
         var starts = attempts.OrderBy(x => x.Number).Select(x => x.StartedAt!.Value).ToArray();
         starts.Should().HaveCount(3);
         (starts[1] - starts[0]).Should().BeGreaterThanOrEqualTo(delays[0]);
-        (starts[2] - starts[1]).Should().BeGreaterThanOrEqualTo(delays[1]);
+        (starts[2] - starts[1]).Should().BeGreaterThanOrEqualTo(delays[1] - _DueSlack);
     }
 }

@@ -246,6 +246,24 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
         stored.RetryDelays.Should().Equal(TimeSpan.FromTicks(12_345_670));
     }
 
+    [Fact]
+    public async Task should_refuse_a_calls_negative_delay_when_it_is_shorter_than_a_microsecond()
+    {
+        // given
+        await using var provider = _Provider();
+        var scheduler = provider.GetRequiredService<IJobScheduler>();
+
+        // when
+        var act = () =>
+            scheduler.EnqueueAsync<UndeclaredJob>(
+                options => options.WithRetries(1).WithRetryDelays(TimeSpan.FromTicks(-1)),
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*must be non-negative*");
+    }
+
     [Theory]
     [InlineData(_Declared)]
     [InlineData(_Undeclared)]

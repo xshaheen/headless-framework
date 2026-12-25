@@ -38,7 +38,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
                 IframeSrc: broker.CreateIframeSrc(iframeId: request.IframeSrc, token: paymentKey),
                 PaymentKey: paymentKey,
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }
@@ -94,7 +94,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             new PaymobWalletCashInResponse(
                 RedirectUrl: pay.Value.RedirectUrl,
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }
@@ -148,7 +148,7 @@ internal sealed class PaymobCashInService(IPaymobCashInBroker broker, ILogger<Pa
             new PaymobKioskCashInResponse(
                 BillingReference: pay.Value.Data.BillReference.ToString(CultureInfo.InvariantCulture),
                 OrderId: orderId.ToString(CultureInfo.InvariantCulture),
-                Expiration: request.ExpirationSeconds
+                Expiration: TimeSpan.FromSeconds(request.ExpirationSeconds)
             )
         );
     }

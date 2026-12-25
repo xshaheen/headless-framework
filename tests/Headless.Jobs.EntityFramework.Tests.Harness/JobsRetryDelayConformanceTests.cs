@@ -48,7 +48,7 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
     [Fact]
     public virtual async Task copy_statement_keeps_the_delays_of_the_previous_release_in_every_table()
     {
-        int[]?[] cases = [null, [], [0, 5, 30, 3_600], [129_600, 2_592_000, int.MaxValue]];
+        int[]?[] cases = [null, [], [0, 5, 30, 3_600], [-5, 10], [129_600, 2_592_000, int.MaxValue]];
 
         await using var host = await fixture.StartHostAsync("node-a", start: false, cancellationToken: AbortToken);
         await using var previous = new PreviousReleaseContext(fixture);
@@ -82,7 +82,8 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
 
         foreach (var (ids, seconds) in rows)
         {
-            var expected = seconds?.Select(x => TimeSpan.FromSeconds(x));
+            // The previous release ran a negative delay as no wait.
+            var expected = seconds?.Select(x => TimeSpan.FromSeconds(Math.Max(x, 0)));
 
             foreach (var stored in await _ReadDelaysAsync(host.Services, ids))
             {
