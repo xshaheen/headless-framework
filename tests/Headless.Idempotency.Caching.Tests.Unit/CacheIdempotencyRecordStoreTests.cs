@@ -598,6 +598,75 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         retry.IsTakeover.Should().BeTrue("the dead attempt never stored a result");
     }
 
+    [Fact]
+    public async Task should_find_a_result_by_its_tag_until_it_expires_when_the_clock_of_the_completing_host_is_ahead()
+    {
+        // given - a replacement on the host that is behind keeps the record until the retention ends on that host's clock
+        var time = new FakeTimeProvider();
+        var timeAhead = new FakeTimeProvider(time.GetUtcNow() + TimeSpan.FromSeconds(5));
+        await using var services = _CreateServices(time);
+        await using var aheadServices = _CreateServices(timeAhead, services.GetRequiredService<ICache>());
+        var ahead = aheadServices.GetRequiredService<IIdempotentOperations>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var key = _Key();
+        const string tag = "subject:ahead-test";
+
+        var admitted = await _AdmitAsync(ahead, key);
+        await ahead.AddTagAsync(admitted, tag, AbortToken);
+        await ahead.CompleteAsync(admitted, _Bytes("stored"), _Contract, _Retention, cancellationToken: AbortToken);
+        (await _ScrubAsync(operations, tag)).Should().Be(1);
+
+        // when - the retention is over on the completing host's clock, and not yet on the other one
+        time.Advance(_Retention + TimeSpan.FromSeconds(3));
+        timeAhead.Advance(_Retention + TimeSpan.FromSeconds(3));
+
+        // then
+        (await _ReadResultAsync(operations, key)).Should().Be("scrubbed", "this host still replays the result");
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "a result that still replays is still found by its tag");
+    }
+
+    [Fact]
+    public async Task should_find_a_result_by_its_tag_until_it_expires_when_a_losing_completion_ran_on_a_host_that_is_ahead()
+    {
+        // given - both calls keep the end of the admission's longer retention, so they write the same tag entry
+        var time = new FakeTimeProvider();
+        var timeAhead = new FakeTimeProvider(time.GetUtcNow() + TimeSpan.FromSeconds(5));
+        await using var services = _CreateServices(time);
+        var (cache, control) = InterleavedCache.Wrap(services.GetRequiredService<ICache>());
+        await using var aheadServices = _CreateServices(timeAhead, cache);
+        var ahead = aheadServices.GetRequiredService<IIdempotentOperations>();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var shorter = _Retention / 2;
+        var key = _Key();
+        const string tag = "subject:ahead-twice-test";
+
+        var admitted = await _AdmitAsync(operations, key);
+        await operations.AddTagAsync(admitted, tag, AbortToken);
+        control.BeforeWrite(1, async () =>
+            await operations.CompleteAsync(
+                admitted,
+                _Bytes("stored"),
+                _Contract,
+                shorter,
+                cancellationToken: AbortToken
+            )
+        );
+
+        var losing = async () =>
+            await ahead.CompleteAsync(admitted, _Bytes("lost"), _Contract, shorter, cancellationToken: AbortToken);
+        (await losing.Should().ThrowAsync<StaleAdmissionException>())
+            .Which.Reason.Should()
+            .Be(IdempotentLeaseStatus.Completed);
+
+        // when - the retention is over on the losing host's clock, and not yet on the other one
+        time.Advance(_Retention - TimeSpan.FromSeconds(3));
+        timeAhead.Advance(_Retention - TimeSpan.FromSeconds(3));
+
+        // then
+        (await _ReadResultAsync(operations, key)).Should().Be("stored", "this host still replays the result");
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "a result that still replays is still found by its tag");
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

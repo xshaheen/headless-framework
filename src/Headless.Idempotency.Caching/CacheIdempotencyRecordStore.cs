@@ -56,6 +56,11 @@ internal sealed class CacheIdempotencyRecordStore(
     private static readonly TimeSpan _MaxEntryLifetime = TimeSpan.FromDays(36_500);
     private static readonly TimeSpan _MinEntryLifetime = TimeSpan.FromSeconds(1);
 
+    // How far apart the clocks of two hosts may be, which is also how much longer a tag lists a result than the result
+    // is kept. The completing host computes the listing's lifetime from its own clock, so without the extra time the
+    // listing would expire while a host whose clock is behind still replays the result.
+    private static readonly TimeSpan _MaxClockSkew = TimeSpan.FromMinutes(1);
+
     private readonly ConditionalWeakTable<IUnitOfWork, OwnedUnit> _ownedUnits = [];
     private readonly string _keyPrefix = options.KeyPrefix;
     private readonly string _generationKey = GenerationKey(options.KeyPrefix);
@@ -231,7 +236,7 @@ internal sealed class CacheIdempotencyRecordStore(
             // The index goes first, because nothing repairs it once the record is completed: a process that dies before
             // the swap leaves a pending record the next attempt completes, not a result its tags never find.
             string[] members = [_TagMember(completed.RetentionUntil, key.Key)];
-            var lifetime = _Lifetime(completed, now);
+            var lifetime = _Lifetime(completed, now) + _MaxClockSkew;
 
             foreach (var tag in tags)
             {
