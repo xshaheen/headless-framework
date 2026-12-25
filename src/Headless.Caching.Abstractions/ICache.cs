@@ -37,9 +37,10 @@ public interface ICache
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     /// <returns>The cached or newly created value wrapped in <see cref="CacheValue{T}"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// Thrown when <see cref="CacheEntryOptions.Duration"/> is not positive, or when fail-safe is enabled and
-    /// <see cref="CacheEntryOptions.FailSafeMaxDuration"/> or
-    /// <see cref="CacheEntryOptions.FailSafeThrottleDuration"/> is not positive.
+    /// Thrown when the entry options are invalid, for example a timeout that is not positive, or, when fail-safe is
+    /// enabled, a <see cref="CacheEntryOptions.FailSafeMaxDuration"/> or
+    /// <see cref="CacheEntryOptions.FailSafeThrottleDuration"/> that is not positive. A non-positive
+    /// <see cref="CacheEntryOptions.Duration"/> does not throw; it expires the entry immediately.
     /// </exception>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
@@ -67,7 +68,8 @@ public interface ICache
     /// <returns>The cached, extended, or newly created value wrapped in <see cref="CacheValue{T}"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when the entry options (including an adaptive replacement set by the factory) are invalid, for
-    /// example a non-positive <see cref="CacheEntryOptions.Duration"/>.
+    /// example a timeout that is not positive. A non-positive <see cref="CacheEntryOptions.Duration"/> does not
+    /// throw; it expires the entry immediately.
     /// </exception>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="key"/> is empty.</exception>
