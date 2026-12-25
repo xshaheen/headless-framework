@@ -1381,28 +1381,25 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var jobs = dbContext.Set<TTimeJob>();
+        // An Operation's compare-and-set: a row written since its scope read, a requeued run that failed again
+        // included, matches no row.
+        var compareMarker = expectedChangedAt is not null;
+        var marker = expectedChangedAt is { } expected ? DateTime.SpecifyKind(expected, DateTimeKind.Utc) : default;
 
         // One autocommit statement whose predicate carries every eligibility rule, so a concurrent requeue, a keyed
         // supersede, or a claim can only make it match no row. ScheduledAt is re-stamped to the database clock in
         // the same statement: the main peek ignores rows older than a second, and the store is the clock it compares.
-        var target = jobs.Where(x => x.Id == jobId).Where(JobRequeueRules.RequeueableTimeJob(jobs));
+        var affected = await ExecuteWriteWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                {
+                    var jobs = dbContext.Set<TTimeJob>();
+                    var target = jobs.Where(x => x.Id == jobId).Where(JobRequeueRules.RequeueableTimeJob(jobs));
+                    if (compareMarker)
+                    {
+                        target = target.Where(x => x.ChangedAt == marker);
+                    }
 
-        // An Operation's compare-and-set: a row written since its scope read, a requeued run that failed again
-        // included, matches no row.
-        if (expectedChangedAt is { } expected)
-        {
-            var marker = DateTime.SpecifyKind(expected, DateTimeKind.Utc);
-            target = target.Where(x => x.ChangedAt == marker);
-        }
-
-        var affected = await dbContext
-            .RunStatementAsync(
-                ct =>
-                    target.ExecuteUpdateAsync(
+                    return target.ExecuteUpdateAsync(
                         setters =>
                             setters
                                 .SetChangedAt()
@@ -1425,7 +1422,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 .SetProperty(x => x.TraceParent, traceParent)
                                 .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                         ct
-                    ),
+                    );
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1436,10 +1434,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         }
 
         // Nothing moved; read the row back only to name the refusal.
-        var row = await dbContext
-            .RunStatementAsync(
-                ct =>
-                    jobs.AsNoTracking()
+        var row = await ExecuteReadWithDeadlockRetryAsync(
+                (dbContext, ct) =>
+                {
+                    var jobs = dbContext.Set<TTimeJob>();
+                    return jobs.AsNoTracking()
                         .WhereVisibleTimeJob()
                         .Where(x => x.Id == jobId)
                         .Select(x => new
@@ -1451,7 +1450,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             x.BusinessKey,
                             x.IsCurrentGeneration,
                         })
-                        .SingleOrDefaultAsync(ct),
+                        .SingleOrDefaultAsync(ct);
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2591,14 +2591,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var skipped = await _SkipStrandedTimedChildrenBoundedAsync(attempt.DbContext, cancellationToken)
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(cancellationToken).ConfigureAwait(false);
 
                     return skipped;
@@ -2848,6 +2847,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
             catch (Exception ex)
                 when (!commitStarted
+                    && ex is not RetryLimitExceededException
                     && retry + 1 < MaxDeadlockRetryAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
@@ -2875,6 +2875,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             (dbContext, token) => dbContext.RunStatementAsync(ct => read(dbContext, ct), token),
             maxDuration: null,
             includeSerializationConflict: true,
+            cancellationToken
+        );
+
+    // One autocommit statement leaves nothing behind when it loses a deadlock, so a fresh context can send it again.
+    // Inside a caller's transaction the deadlock ended that whole transaction, so the error reaches the caller.
+    protected Task<TResult> ExecuteWriteWithDeadlockRetryAsync<TResult>(
+        Func<TDbContext, CancellationToken, Task<TResult>> write,
+        CancellationToken cancellationToken
+    ) =>
+        _ExecuteAutonomousWithDeadlockRetryAsync(
+            (dbContext, token) => dbContext.RunStatementAsync(ct => write(dbContext, ct), token),
+            maxDuration: null,
+            includeSerializationConflict: false,
             cancellationToken
         );
 
@@ -3634,10 +3647,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // while the transaction is open is simply missed on this tick and reclaimed on the next (this sweep is
         // idempotent by design). Do not "fix" this by removing the transaction: that reintroduces the half-reclaimed
         // node the transaction exists to prevent.
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -3921,6 +3932,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             .ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -4264,10 +4276,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // #316 clock-skew: lease-expiry is decided by the DB clock, never the reclaiming node's TimeProvider.
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -4425,6 +4435,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     await _BringEndedWorkflowCompletionsForwardAsync(dbContext, ended, CancellationToken.None)
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -6113,10 +6124,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // See ReleaseDeadNodeTimeJobResourcesAsync: strict WhereOwnedBy, one transaction so a crash between the
         // writes can't leave a half-reclaimed row, and CancellationToken.None for the reclaim writes.
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -6218,6 +6227,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         )
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -6296,10 +6306,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // #316 clock-skew: lease-expiry is decided by the DB clock, never the reclaiming node's TimeProvider.
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobReclaimCounts>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -6374,6 +6382,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         )
                         .ConfigureAwait(false);
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts

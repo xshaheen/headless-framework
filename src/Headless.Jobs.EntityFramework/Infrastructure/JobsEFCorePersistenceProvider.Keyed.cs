@@ -170,11 +170,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        return JobsStoreTransaction.ExecuteAsync<TDbContext, TResult>(
-            DbContextFactory,
-            async (attempt, ct) =>
+        return ExecuteTransactionWithDeadlockRetryAsync(
+            async (attempt, markCommitStarted, ct) =>
             {
                 var result = await operation(attempt.DbContext, ct).ConfigureAwait(false);
+                markCommitStarted();
                 await attempt.CommitAsync(ct).ConfigureAwait(false);
                 return result;
             },

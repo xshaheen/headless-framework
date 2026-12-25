@@ -77,10 +77,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return JobRequeueOutcome.Conflict;
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, JobRequeueOutcome>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
                     var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
@@ -169,6 +167,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return JobRequeueOutcome.Conflict;
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                     return JobRequeueOutcome.Requeued;
                 },

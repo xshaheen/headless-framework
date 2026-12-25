@@ -1070,13 +1070,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (!JobValuesMapped())
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            return await dbContext
-                    .RunStatementAsync(
-                        ct =>
+            return await ExecuteWriteWithDeadlockRetryAsync(
+                        (dbContext, ct) =>
                             dbContext
                                 .Set<CronJobOccurrenceEntity<TCronJob>>()
                                 .Where(x =>
@@ -1088,10 +1083,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ConfigureAwait(false) > 0;
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, bool>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var deleted = await attempt
                         .DbContext.Set<CronJobOccurrenceEntity<TCronJob>>()
@@ -1111,6 +1104,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             ct
                         )
                         .ConfigureAwait(false);
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
                     return true;
                 },
@@ -1544,10 +1538,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, TCronJob?>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob?>(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -1597,6 +1589,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .AsNoTracking()
                         .SingleAsync(x => x.Id == cronJobId, cancellationToken)
                         .ConfigureAwait(false);
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                     await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
 
@@ -1615,10 +1608,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, TCronJob?>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob?>(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -1708,6 +1699,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .AsNoTracking()
                         .SingleAsync(x => x.Id == cronJobId, cancellationToken)
                         .ConfigureAwait(false);
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                     await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
 
@@ -1753,10 +1745,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, TCronJob[]?>(
-                DbContextFactory,
-                async (attempt, _) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync<TCronJob[]?>(
+                async (attempt, markCommitStarted, _) =>
                 {
                     var dbContext = attempt.DbContext;
                     var definitionIds = updates.Select(x => x.Definition.Id).ToArray();
@@ -2003,6 +1993,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
                     await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
 
@@ -2193,12 +2184,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         int result;
         if (!JobValuesMapped())
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-            result = await dbContext
-                .RunStatementAsync(
-                    ct =>
+            result = await ExecuteWriteWithDeadlockRetryAsync(
+                    (dbContext, ct) =>
                         dbContext
                             .Set<TCronJob>()
                             .Where(x => ((IEnumerable<Guid>)cronJobIds).Contains(x.Id))
@@ -2210,10 +2197,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         else
         {
             var orderedIds = cronJobIds.Distinct().Order().ToArray();
-            result = await JobsStoreTransaction
-                .ExecuteAsync<TDbContext, int>(
-                    DbContextFactory,
-                    async (attempt, ct) =>
+            result = await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
                     {
                         var dbContext = attempt.DbContext;
                         // Lock parent definitions in key order before reading their occurrences so no occurrence is
@@ -2250,6 +2235,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         await DeleteOwnerValuesAsync(dbContext, JobValueOwnerKind.CronJobOccurrence, occurrenceIds, ct)
                             .ConfigureAwait(false);
 
+                        markCommitStarted();
                         await attempt.CommitAsync(ct).ConfigureAwait(false);
                         return deleted;
                     },
@@ -2265,10 +2251,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<int?> RemoveIdleCronJobAsync(Guid cronJobId, CancellationToken cancellationToken = default)
     {
-        var removed = await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int?>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        var removed = await ExecuteTransactionWithDeadlockRetryAsync<int?>(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var dbContext = attempt.DbContext;
 
@@ -2319,6 +2303,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .Where(x => x.Id == cronJobId)
                         .ExecuteDeleteAsync(ct)
                         .ConfigureAwait(false);
+                    markCommitStarted();
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return stored;
@@ -2657,12 +2642,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (!JobValuesMapped())
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-            return await dbContext
-                .RunStatementAsync(
-                    ct =>
+            return await ExecuteWriteWithDeadlockRetryAsync(
+                    (dbContext, ct) =>
                         dbContext
                             .Set<CronJobOccurrenceEntity<TCronJob>>()
                             .Where(x => ((IEnumerable<Guid>)cronJobOccurrences).Contains(x.Id))
@@ -2672,10 +2653,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var deleted = await attempt
                         .DbContext.Set<CronJobOccurrenceEntity<TCronJob>>()
@@ -2694,6 +2673,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
                     return deleted;
                 },
