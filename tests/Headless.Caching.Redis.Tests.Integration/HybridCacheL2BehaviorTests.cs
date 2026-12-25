@@ -297,14 +297,18 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         // when
         var existsOnWriter = await nodeA.ExistsAsync(key, AbortToken);
         var existsOnPeer = await nodeB.ExistsAsync(key, AbortToken);
-        var expiration = await nodeB.GetExpirationAsync(key, AbortToken);
+        var expirationOnWriter = await nodeA.GetExpirationAsync(key, AbortToken);
+        var expirationOnPeer = await nodeB.GetExpirationAsync(key, AbortToken);
         var expired = await nodeB.ExpireAsync(key, AbortToken);
 
         // then
         existsOnWriter.Should().BeTrue();
         existsOnPeer.Should().BeTrue();
-        expiration.Should().NotBeNull();
+        expirationOnWriter.Should().BeCloseTo(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1));
+        expirationOnPeer.Should().BeCloseTo(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1));
         expired.Should().BeTrue();
+        (await nodeA.ExistsAsync(key, AbortToken)).Should().BeFalse();
+        (await nodeB.ExistsAsync(key, AbortToken)).Should().BeFalse();
         (await nodeA.GetAllSetMembersAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 

@@ -1686,7 +1686,7 @@ public abstract class CacheConformanceTestsBase : TestBase
     }
 
     [Fact]
-    public virtual async Task should_report_a_set_as_present_until_its_longest_lived_member_expires()
+    public virtual async Task should_report_a_set_with_the_expiration_of_its_longest_lived_member()
     {
         await ResetAsync();
         var cache = CreateCache(Faker.Random.AlphaNumeric(8));
@@ -1696,13 +1696,12 @@ public abstract class CacheConformanceTestsBase : TestBase
 
         var exists = await cache.ExistsAsync(key, AbortToken);
         var expiration = await cache.GetExpirationAsync(key, AbortToken);
+        await cache.SetRemoveAsync(key, new[] { "longer" }, expiration: null, AbortToken);
+        var remaining = await cache.GetExpirationAsync(key, AbortToken);
 
         exists.Should().BeTrue();
-        expiration.Should().NotBeNull();
-        expiration!
-            .Value.Should()
-            .BeGreaterThan(TimeSpan.FromMinutes(9))
-            .And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(10));
+        expiration.Should().BeGreaterThan(TimeSpan.FromMinutes(9)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(10));
+        remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(4)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(5));
     }
 
     [Fact]

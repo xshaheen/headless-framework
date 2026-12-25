@@ -249,10 +249,18 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         await Fixture.ConnectionMultiplexer.GetDatabase().HashSetAsync(key, "field", "value");
 
         // when
-        var act = async () => await cache.ExistsAsync(key, AbortToken);
+        Func<Task>[] calls =
+        [
+            async () => await cache.ExistsAsync(key, AbortToken),
+            async () => await cache.GetExpirationAsync(key, AbortToken),
+            async () => await cache.ExpireAsync(key, AbortToken),
+        ];
 
         // then
-        (await act.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
+        foreach (var call in calls)
+        {
+            (await call.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
+        }
     }
 
     private sealed record TestSetObject
