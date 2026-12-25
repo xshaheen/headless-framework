@@ -33,8 +33,6 @@ public abstract class TusUploadClaimConformanceTestsBase<TStore>(ITusConformance
     private static readonly DateTimeOffset _Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan _Duration = TimeSpan.FromMinutes(5);
 
-    private readonly ITusConformanceBackend<TStore> _backend = backend;
-
     [Fact]
     public virtual async Task should_let_a_reopened_store_claim_an_upload_only_after_a_dead_consumers_claim_expires()
     {
@@ -311,7 +309,7 @@ public abstract class TusUploadClaimConformanceTestsBase<TStore>(ITusConformance
     {
         var clock = new FakeTimeProvider(_Start + ahead);
 
-        return (await _backend.CreateStoreAsync(LoggerFactory, clock, AbortToken), clock);
+        return (await Backend.CreateStoreAsync(LoggerFactory, clock, fileIdProvider: null, AbortToken), clock);
     }
 
     private async Task<string> _CreateFinishedUploadAsync(TStore store, DateTimeOffset? deadline)

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Tus;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -29,6 +30,7 @@ internal sealed class TusS3StoreFactory(string bucket = TusS3StoreFactory.Bucket
         S3TestClient client,
         ILoggerFactory loggerFactory,
         TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
         CancellationToken cancellationToken
     )
     {
@@ -45,7 +47,13 @@ internal sealed class TusS3StoreFactory(string bucket = TusS3StoreFactory.Bucket
         // before a scenario touches it.
         await new TusS3BucketProvisioner(client.S3, options, loggerFactory).ProvisionAsync(cancellationToken);
 
-        return new TusS3Store(client.S3, options, loggerFactory: loggerFactory, timeProvider: timeProvider);
+        return new TusS3Store(
+            client.S3,
+            options,
+            fileIdProvider: fileIdProvider,
+            loggerFactory: loggerFactory,
+            timeProvider: timeProvider
+        );
     }
 
     public void Dispose()

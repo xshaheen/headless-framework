@@ -56,6 +56,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new partial upload</returns>
+    /// <exception cref="RequestFailedException">An upload with the generated id already exists (409).</exception>
     public async Task<string> CreatePartialFileAsync(
         long uploadLength,
         string? metadata,
@@ -83,6 +84,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                     content: Stream.Null,
                     httpHeaders: httpHeaders,
                     metadata: blobMetadata.ToAzure(),
+                    conditions: _IfAbsent(),
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -137,6 +139,9 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// <exception cref="TusStoreException">
     /// thrown if any partial file id is invalid, does not exist, is not a partial upload, or has
     /// not been fully uploaded
+    /// </exception>
+    /// <exception cref="RequestFailedException">
+    /// thrown if an upload with the generated id already exists (409); its content stays as it was
     /// </exception>
     public async Task<string> CreateFinalFileAsync(
         string[] partialFiles,
@@ -249,11 +254,8 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             // opaque Azure 400 the commit below would otherwise raise.
             blobMetadata.EnsureWithinAzureMetadataLimit();
 
-            // Commit all blocks to create the final file, applying the same content-type/HTTP headers the
-            // regular and partial create paths set (CreateFileAsync / CreatePartialFileAsync). The final
-            // id was just generated and this request read no prior state for it, so there is no ETag to
-            // match; If-None-Match: * instead guarantees the commit creates the blob and can never replace
-            // an existing upload that happens to carry the same id.
+            // Commit all blocks to create the final file, applying the same content-type/HTTP headers and the same
+            // condition as the regular and partial create paths (CreateFileAsync / CreatePartialFileAsync).
             _EnsureWithinBlockLimit(blockIds.Count);
             var commitOptions = new CommitBlockListOptions
             {
@@ -261,7 +263,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                 HttpHeaders = await _blobHttpHeadersProvider
                     .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
                     .ConfigureAwait(false),
-                Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All },
+                Conditions = _IfAbsent(),
             };
 
             // A cancelled commit may still land, and nobody would then know the id of the upload it created.

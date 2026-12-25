@@ -399,19 +399,6 @@ public abstract class ConcatenationRecoveryTestsBase(IS3TestBackend backend) : T
 
         return response.MultipartUploads ?? [];
     }
-
-    private sealed class FixedFileIdProvider(string fileId) : ITusFileIdProvider
-    {
-        public Task<string> CreateId(string metadata)
-        {
-            return Task.FromResult(fileId);
-        }
-
-        public Task<bool> ValidateId(string fileId)
-        {
-            return Task.FromResult(true);
-        }
-    }
 }
 
 [Collection<TusS3RustFsFixture>]
