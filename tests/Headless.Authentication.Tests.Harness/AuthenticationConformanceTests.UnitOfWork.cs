@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Authentication;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -352,6 +353,41 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             {
                 await scope.Unit.RollbackAsync();
             }
+        }
+
+        var stored = await sessions.GetAsync(sessionId, AbortToken);
+        stored!.RevocationReason.Should().Be(SessionRevocationReason.TokenReuse);
+        log.Entries.Should().Equal($"reuse {sessionId}");
+    }
+
+    [Fact]
+    public async Task should_report_a_replay_once_when_the_commit_lands_but_its_outcome_is_unknown()
+    {
+        var log = new HookLog();
+        await using var host = await _CreateRefreshHostAsync(log);
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "in-doubt-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+        log.Entries.Clear();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        // The observed unit only supplies the provider's transaction; the unit under test owns it.
+        await using (var source = await Fixture.EnlistObservedUnitAsync(factory, AbortToken))
+        {
+            IUnitOfWorkResource resource = source.Unit.Resource is IRelationalUnitOfWorkResource relational
+                ? new InDoubtRelationalResource(relational)
+                : new InDoubtResource();
+            await using var unit = await factory.BeginAsync(_ => ValueTask.FromResult(resource), AbortToken);
+            (await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+
+            var complete = () => unit.CompleteAsync(AbortToken).AsTask();
+            await complete.Should().ThrowAsync<UnitOfWorkInDoubtException>();
         }
 
         var stored = await sessions.GetAsync(sessionId, AbortToken);
@@ -1074,6 +1110,37 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
     private static SessionIssueRequest _MakeSession(TestHostScope host, string subjectId) =>
         new() { Subject = _MakeSubject(subjectId, "t1", host.TimeProvider.GetUtcNow()) };
+
+    private class InDoubtResource : IUnitOfWorkResource
+    {
+        public bool IsOwned => true;
+
+        public bool IsTransactionCompleted { get; private set; }
+
+        public async ValueTask CommitAsync(CancellationToken cancellationToken)
+        {
+            await CommitCoreAsync(cancellationToken);
+            IsTransactionCompleted = true;
+
+            throw new UnitOfWorkInDoubtException("The connection dropped before the commit was acknowledged.");
+        }
+
+        public ValueTask RollbackAsync(CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+        protected virtual Task CommitCoreAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+
+    private sealed class InDoubtRelationalResource(IRelationalUnitOfWorkResource inner)
+        : InDoubtResource,
+            IRelationalUnitOfWorkResource
+    {
+        public DbConnection Connection => inner.Connection;
+
+        public DbTransaction Transaction => inner.Transaction;
+
+        protected override Task CommitCoreAsync(CancellationToken cancellationToken) =>
+            Transaction.CommitAsync(cancellationToken);
+    }
 
     private sealed class HookLog
     {

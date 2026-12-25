@@ -54,8 +54,9 @@ public sealed class UnitOfWorkSessions
     /// scope of their own, runs <paramref name="guard" />, then locks the session, checks it again, and rotates it. Lock and
     /// check your own rows in the guard: they are locked before the session, and stay locked until the unit ends, so an
     /// account cannot be suspended between the check and the rotation. The guard runs only for a verified token of a session
-    /// that is not revoked, and never for a replayed one. A refusal leaves the refresh token usable, unless it asks to revoke
-    /// the session; that revocation is part of the unit.
+    /// that is not revoked, and never for a replayed one. When another transaction changed the session's tenant, account, or
+    /// account type meanwhile, the refresh returns <see cref="SessionRefreshFailureReason.ConcurrentRefreshConflict" />. A
+    /// refusal leaves the refresh token usable, unless it asks to revoke the session; that revocation is part of the unit.
     /// </para>
     /// <para>
     /// A replayed token revokes the session in the unit. When the unit rolls back, a callback applies the revocation again
@@ -78,7 +79,7 @@ public sealed class UnitOfWorkSessions
     /// <returns>The outcome. A refusal is returned, not thrown, and leaves the unit active.</returns>
     /// <exception cref="ArgumentException">A field of <paramref name="request" /> is invalid.</exception>
     /// <exception cref="InvalidOperationException">
-    /// The unit is no longer active, or the configured store cannot write inside it.
+    /// The unit is no longer active or does not own its transaction, or the configured store cannot write inside it.
     /// </exception>
     public Task<UnitOfWorkSessionRefreshResult> RefreshAsync(
         SessionRefreshRequest request,

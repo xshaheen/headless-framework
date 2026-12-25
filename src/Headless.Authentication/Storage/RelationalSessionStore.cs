@@ -165,7 +165,10 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                 """;
         }
 
-        _getSql = $"SELECT {_selectAllColumns} FROM {_table} WHERE {c.SessionId} = @SessionId;";
+        // A unit reads the session with these before its guard locks the application's rows. A lock kept from here would
+        // reverse that order, and two units that each keep a shared one deadlock when they rotate.
+        var unheldTable = dialect.ReadWithoutHoldingLock(_table);
+        _getSql = $"SELECT {_selectAllColumns} FROM {unheldTable} WHERE {c.SessionId} = @SessionId;";
 
         _lockedReadSql = dialect.Render(new SqlLockedRead(_table, [new(c.SessionId, "SessionId")], allCols));
 
@@ -176,7 +179,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
                     + $"CASE WHEN {c.AbsoluteExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, "
                     + $"CASE WHEN {c.IdleExpiresAt} <= {SqlDialectTokens.Now} THEN 1 ELSE 0 END, "
                     + $"CASE WHEN {c.RotatedAt} IS NOT NULL AND {graceLimitExpr} >= {SqlDialectTokens.Now} THEN 1 ELSE 0 END "
-                    + $"FROM {_table} WHERE {c.SessionId} = @SessionId;"
+                    + $"FROM {unheldTable} WHERE {c.SessionId} = @SessionId;"
             )
         );
 

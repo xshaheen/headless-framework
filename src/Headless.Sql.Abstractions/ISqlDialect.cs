@@ -127,6 +127,18 @@ public interface ISqlDialect
     string ReadWithoutWaiting(string table);
 
     /// <summary>
+    /// Returns a reference to <paramref name="table" /> for a plain read that keeps no lock after the statement, whatever the
+    /// transaction's isolation level. Use it to look at a row before you lock other rows, then check the row again under
+    /// its own lock.
+    /// </summary>
+    /// <remarks>
+    /// PostgreSQL never locks a row for a plain read. SQL Server keeps a shared lock until the transaction ends at repeatable
+    /// read and serializable, which this read opts out of (<c>READCOMMITTED</c>). The read can still wait for a row another
+    /// transaction has locked, and it is not repeatable.
+    /// </remarks>
+    string ReadWithoutHoldingLock(string table);
+
+    /// <summary>
     /// Returns <paramref name="instant" /> moved by the duration bound with <see cref="AddDuration" /> under
     /// <paramref name="parameter" />, backward when <paramref name="subtract" /> is set.
     /// </summary>

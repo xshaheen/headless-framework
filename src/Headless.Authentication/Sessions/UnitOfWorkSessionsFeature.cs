@@ -134,7 +134,7 @@ internal sealed class UnitOfWorkSessionsFeature(
             {
                 logger.LogRefreshTokenReuseDetected(session.SessionId);
                 _NotifyAfterCommit(unitOfWork, hook => hook.OnReuseDetectedAsync(session, CancellationToken.None));
-                unitOfWork.OnFailed(_ => _ReapplyReuseRevocationAsync(session, rotate));
+                unitOfWork.OnFailed(failure => _ReapplyReuseRevocationAsync(session, rotate, failure.Reason));
             }
 
             return _Refuse(rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken, session);
@@ -328,7 +328,11 @@ internal sealed class UnitOfWorkSessionsFeature(
             : await guard(context, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask _ReapplyReuseRevocationAsync(SessionRecord session, SessionStoreRotateRequest rotate)
+    private async ValueTask _ReapplyReuseRevocationAsync(
+        SessionRecord session,
+        SessionStoreRotateRequest rotate,
+        UnitOfWorkFailureReason failure
+    )
     {
         // The unit may have rolled back the very rotation that made this token old; then nothing was replayed.
         var committed = await store.GetAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
@@ -344,7 +348,14 @@ internal sealed class UnitOfWorkSessionsFeature(
             .RotateAsync(rotate with { GracePolicy = SessionGracePolicy.Conflict }, CancellationToken.None)
             .ConfigureAwait(false);
 
-        if (replayed.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
+        // A commit reported as failed can still have landed. The session is then already revoked for this replay, and the
+        // hook that waits for a completed unit never ran.
+        var landed =
+            failure == UnitOfWorkFailureReason.InDoubt
+            && replayed.FailureReason == SessionRefreshFailureReason.Revoked
+            && replayed.Record?.Session.RevocationReason == SessionRevocationReason.TokenReuse;
+
+        if (landed || replayed.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
         {
             await _NotifyAsync(hook => hook.OnReuseDetectedAsync(session, CancellationToken.None))
                 .ConfigureAwait(false);

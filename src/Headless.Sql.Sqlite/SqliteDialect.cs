@@ -178,6 +178,13 @@ public sealed class SqliteDialect : ISqlDialect
         return table;
     }
 
+    /// <inheritdoc />
+    /// <remarks>SQLite locks the whole database, not rows, so no table reference changes what a read holds.</remarks>
+    public string ReadWithoutHoldingLock(string table)
+    {
+        return table;
+    }
+
     public void AddDuration(DbCommand command, string parameter, TimeSpan duration)
     {
         command.Parameters.Add(
