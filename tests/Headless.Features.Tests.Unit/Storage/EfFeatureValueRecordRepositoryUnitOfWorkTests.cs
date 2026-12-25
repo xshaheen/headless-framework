@@ -6,6 +6,7 @@ using Headless.Caching;
 using Headless.Features;
 using Headless.Hosting;
 using Headless.UnitOfWork;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -274,6 +275,136 @@ public sealed class EfFeatureValueRecordRepositoryUnitOfWorkTests
                 Arg.Is<IEnumerable<string>>(keys => keys.SequenceEqual(new[] { key })),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task should_commit_an_enlisted_versioned_save_and_write_the_cache_only_after_commit()
+    {
+        // given one stored name and more absent ones than one insert statement holds
+        await using var owner = await CreateOwnerAsync();
+        await Repository.InsertAsync(_Value("Reports.Seats"), AbortToken);
+        _cache.ClearReceivedCalls();
+        HashSet<string> names = ["Reports.Seats", .. Enumerable.Range(0, 150).Select(i => $"App.Absent{i}")];
+        var version = await _VersionAsync(names);
+        var values = names.ToDictionary(name => name, _ => (string?)null, StringComparer.Ordinal);
+        values["App.Absent0"] = "new";
+        string saved;
+
+        // when
+        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
+        {
+            saved = await _Store().SetAllVersionedEnlistedAsync(unit, values, "Tenant", "t1", version, AbortToken);
+            _cache.ReceivedCalls().Should().BeEmpty();
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then only the requested change is stored, and the rows that held the absent names are gone
+        (await Repository.GetListAsync("Tenant", "t1", AbortToken))
+            .Select(x => (x.Name, x.Value))
+            .Should()
+            .Equal(("App.Absent0", "new"));
+        saved.Should().Be(await _VersionAsync(names)).And.NotBe(version);
+        _cache.ReceivedCalls().Should().NotBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_one_of_two_enlisted_saves_from_the_same_version_succeed(bool staleSnapshot)
+    {
+        // given two owners of one empty group, on two connections
+        await using var owner = await CreateOwnerAsync();
+        await owner.Database.ExecuteSqlRawAsync("PRAGMA journal_mode = WAL", AbortToken);
+        HashSet<string> names = ["Reports.Seats", "Reports.Exports"];
+        var version = await _VersionAsync(names);
+        // The driver retries a busy database until the command timeout, even when only a new snapshot could succeed.
+        await using var otherConnection = new SqliteConnection(
+            $"{owner.Database.GetConnectionString()};Default Timeout={(staleSnapshot ? 1 : 30)}"
+        );
+        await otherConnection.OpenAsync(AbortToken);
+        await using var other = CreateContext(
+            new DbContextOptionsBuilder<FeaturesDbContext>().UseSqlite(otherConnection).Options
+        );
+        var first = await Factory.BeginAsync(owner, AbortToken);
+        await using var firstLease = first;
+
+        // when a deferred transaction read before the first commit, or an immediate one waits for it to begin
+        if (staleSnapshot)
+        {
+            await using var deferred = otherConnection.BeginTransaction(deferred: true);
+            await other.Database.UseTransactionAsync(deferred, AbortToken);
+            await using var second = Factory.Enlist(other, other.Database.CurrentTransaction!);
+            (await Repository.GetListEnlistedAsync(second, "Tenant", "t1", AbortToken)).Should().BeEmpty();
+            await _SaveAsync(first, version, ("Reports.Seats", "dark"), ("Reports.Exports", null));
+            await first.CompleteAsync(AbortToken);
+            await _ShouldConflictAsync(_SaveAsync(second, version, ("Reports.Seats", null), ("Reports.Exports", "ar")));
+            await second.RollbackAsync();
+        }
+        else
+        {
+            await _SaveAsync(first, version, ("Reports.Seats", "dark"), ("Reports.Exports", null));
+            var losing = Task.Run(
+                async () =>
+                {
+                    await using var second = await Factory.BeginAsync(other, AbortToken);
+
+                    return await _SaveAsync(second, version, ("Reports.Seats", null), ("Reports.Exports", "ar"));
+                },
+                AbortToken
+            );
+            await first.CompleteAsync(AbortToken);
+            await _ShouldConflictAsync(losing);
+        }
+
+        // then
+        (await Repository.GetListAsync("Tenant", "t1", AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .Be("dark");
+
+        static async Task _ShouldConflictAsync(Task<string> save)
+        {
+            var act = () => save;
+            await act.Should().ThrowExactlyAsync<DBConcurrencyException>();
+        }
+    }
+
+    private Task<string> _SaveAsync(IUnitOfWork unit, string version, params (string Name, string? Value)[] values)
+    {
+        return _Store()
+            .SetAllVersionedEnlistedAsync(
+                unit,
+                values.ToDictionary(x => x.Name, x => x.Value, StringComparer.Ordinal),
+                "Tenant",
+                "t1",
+                version,
+                AbortToken
+            );
+    }
+
+    private async Task<string> _VersionAsync(HashSet<string> names)
+    {
+        return FeatureValueVersion.Compute(
+            "Tenant",
+            "t1",
+            names,
+            await Repository.GetListAsync(names, "Tenant", "t1", AbortToken)
+        );
+    }
+
+    private FeatureValueStore _Store()
+    {
+        var guidGenerator = Substitute.For<IGuidGenerator>();
+        guidGenerator.Create().Returns(_ => Guid.NewGuid());
+
+        return new FeatureValueStore(
+            Substitute.For<IFeatureDefinitionManager>(),
+            Repository,
+            guidGenerator,
+            _cache,
+            NullLogger<FeatureValueStore>.Instance
+        );
     }
 
     private static FeatureValueRecord _Value(string name)

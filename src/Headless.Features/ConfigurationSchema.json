@@ -131,6 +131,13 @@
                   ],
                   "description": "Gets or sets the name of the table that stores feature group definitions. Default: null, which uses the database's conventional name: feature_group_definitions on PostgreSQL, FeatureGroupDefinitions elsewhere. A configured name is used verbatim."
                 },
+                "FeatureValueScopesTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that holds one lock row for each scope a feature value was written to. Default: null, which uses the database's conventional name: feature_value_scopes on PostgreSQL, FeatureValueScopes elsewhere. A configured name is used verbatim. Its key columns take the lengths of the values table's ProviderName and ProviderKey columns."
+                },
                 "FeatureValuesNameMaxLength": {
                   "type": "integer",
                   "description": "Maximum length of the values table's Name column. Default: FeatureValueRecordConstants.NameMaxLength (128).",
@@ -138,12 +145,12 @@
                 },
                 "FeatureValuesProviderKeyMaxLength": {
                   "type": "integer",
-                  "description": "Maximum length of the values table's ProviderKey column, the scope a value applies to. Default: FeatureValueRecordConstants.ProviderKeyMaxLength (64).",
+                  "description": "Maximum length of the ProviderKey column in the values and scopes tables, the scope a value applies to. Default: FeatureValueRecordConstants.ProviderKeyMaxLength (64).",
                   "default": 64
                 },
                 "FeatureValuesProviderNameMaxLength": {
                   "type": "integer",
-                  "description": "Maximum length of the values table's ProviderName column. Default: FeatureValueRecordConstants.ProviderNameMaxLength (64).",
+                  "description": "Maximum length of the ProviderName column in the values and scopes tables. Default: FeatureValueRecordConstants.ProviderNameMaxLength (64).",
                   "default": 64
                 },
                 "FeatureValuesTableName": {

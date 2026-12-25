@@ -42,6 +42,14 @@ public sealed class FeaturesStorageOptions
     public string? FeatureGroupDefinitionsTableName { get; set; }
 
     /// <summary>
+    /// Gets or sets the name of the table that holds one lock row for each scope a feature value was written to. Default:
+    /// <see langword="null"/>, which uses the database's conventional name: <c>feature_value_scopes</c> on PostgreSQL,
+    /// <c>FeatureValueScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the lengths of the
+    /// values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
+    /// </summary>
+    public string? FeatureValueScopesTableName { get; set; }
+
+    /// <summary>
     /// Maximum length of the values table's <c>Name</c> column. Default: <see
     /// cref="FeatureValueRecordConstants.NameMaxLength"/> (128).
     /// </summary>
@@ -59,13 +67,13 @@ public sealed class FeaturesStorageOptions
     public int FeatureValuesValueMaxLength { get; set; } = FeatureValueRecordConstants.ValueMaxLength;
 
     /// <summary>
-    /// Maximum length of the values table's <c>ProviderName</c> column. Default: <see
+    /// Maximum length of the <c>ProviderName</c> column in the values and scopes tables. Default: <see
     /// cref="FeatureValueRecordConstants.ProviderNameMaxLength"/> (64).
     /// </summary>
     public int FeatureValuesProviderNameMaxLength { get; set; } = FeatureValueRecordConstants.ProviderNameMaxLength;
 
     /// <summary>
-    /// Maximum length of the values table's <c>ProviderKey</c> column, the scope a value applies to. Default: <see
+    /// Maximum length of the <c>ProviderKey</c> column in the values and scopes tables, the scope a value applies to. Default: <see
     /// cref="FeatureValueRecordConstants.ProviderKeyMaxLength"/> (64).
     /// </summary>
     public int FeatureValuesProviderKeyMaxLength { get; set; } = FeatureValueRecordConstants.ProviderKeyMaxLength;
@@ -138,6 +146,14 @@ public sealed class FeaturesStorageOptions
     public string ResolveFeatureGroupDefinitionsTableName(StorageNamingStyle style)
     {
         return HeadlessStorageNaming.Resolve(FeatureGroupDefinitionsTableName, style, "FeatureGroupDefinitions");
+    }
+
+    /// <summary>Returns the feature value scopes table name to use on a database with <paramref name="style"/>.</summary>
+    /// <param name="style">The naming style of the target database.</param>
+    /// <returns>The configured name, or the conventional default for <paramref name="style"/>.</returns>
+    public string ResolveFeatureValueScopesTableName(StorageNamingStyle style)
+    {
+        return HeadlessStorageNaming.Resolve(FeatureValueScopesTableName, style, "FeatureValueScopes");
     }
 }
 

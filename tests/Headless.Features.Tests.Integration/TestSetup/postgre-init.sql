@@ -67,6 +67,18 @@ END $EF$;
 DO $EF$
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
+    CREATE TABLE headless.feature_value_scopes (
+        provider_name character varying(64) NOT NULL,
+        provider_key character varying(64) NOT NULL,
+        revision bigint NOT NULL,
+        CONSTRAINT pk_feature_value_scopes PRIMARY KEY (provider_name, provider_key)
+    );
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
     CREATE INDEX ix_feature_definitions_group_name ON headless.feature_definitions (group_name);
     CREATE UNIQUE INDEX ix_feature_definitions_name ON headless.feature_definitions (name);
     CREATE UNIQUE INDEX ix_feature_group_definitions_name ON headless.feature_group_definitions (name);

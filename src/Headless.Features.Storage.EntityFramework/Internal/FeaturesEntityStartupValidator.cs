@@ -24,7 +24,7 @@ internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider 
     /// <param name="cancellationToken">Token to cancel context creation.</param>
     /// <exception cref="InvalidOperationException">
     /// The <typeparamref name="TContext"/> does not contain one of the required feature entity types
-    /// (<see cref="FeatureValueRecord"/>, <see cref="FeatureDefinitionRecord"/>, or
+    /// (<see cref="FeatureValueRecord"/>, <see cref="FeatureValueScope"/>, <see cref="FeatureDefinitionRecord"/>, or
     /// <see cref="FeatureGroupDefinitionRecord"/>) or the required SQL Server collation.
     /// Ensure <c>modelBuilder.ConfigureHeadlessFeatures(...)</c>
     /// is called in <c>OnModelCreating</c>.
@@ -42,6 +42,7 @@ internal sealed class FeaturesEntityStartupValidator<TContext>(IServiceProvider 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         _EnsureEntity(context, typeof(FeatureValueRecord), nameof(FeatureValueRecord));
+        _EnsureEntity(context, typeof(FeatureValueScope), nameof(FeatureValueScope));
         _EnsureEntity(context, typeof(FeatureDefinitionRecord), nameof(FeatureDefinitionRecord));
         _EnsureEntity(context, typeof(FeatureGroupDefinitionRecord), nameof(FeatureGroupDefinitionRecord));
         SqlServerScopeCollation.EnsureConfigured(

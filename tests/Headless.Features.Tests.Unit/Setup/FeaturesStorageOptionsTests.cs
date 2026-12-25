@@ -97,16 +97,30 @@ public sealed class FeaturesStorageOptionsTests
         resolved.FeatureValuesTableName.Should().BeNull();
         resolved.FeatureDefinitionsTableName.Should().BeNull();
         resolved.FeatureGroupDefinitionsTableName.Should().BeNull();
+        resolved.FeatureValueScopesTableName.Should().BeNull();
     }
 
     [Theory]
-    [InlineData(StorageNamingStyle.PascalCase, "FeatureValues", "FeatureDefinitions", "FeatureGroupDefinitions")]
-    [InlineData(StorageNamingStyle.SnakeCase, "feature_values", "feature_definitions", "feature_group_definitions")]
+    [InlineData(
+        StorageNamingStyle.PascalCase,
+        "FeatureValues",
+        "FeatureDefinitions",
+        "FeatureGroupDefinitions",
+        "FeatureValueScopes"
+    )]
+    [InlineData(
+        StorageNamingStyle.SnakeCase,
+        "feature_values",
+        "feature_definitions",
+        "feature_group_definitions",
+        "feature_value_scopes"
+    )]
     public void should_resolve_default_table_names_in_the_database_naming_style(
         StorageNamingStyle style,
         string valuesTable,
         string definitionsTable,
-        string groupDefinitionsTable
+        string groupDefinitionsTable,
+        string scopesTable
     )
     {
         // given
@@ -116,6 +130,7 @@ public sealed class FeaturesStorageOptionsTests
         options.ResolveFeatureValuesTableName(style).Should().Be(valuesTable);
         options.ResolveFeatureDefinitionsTableName(style).Should().Be(definitionsTable);
         options.ResolveFeatureGroupDefinitionsTableName(style).Should().Be(groupDefinitionsTable);
+        options.ResolveFeatureValueScopesTableName(style).Should().Be(scopesTable);
     }
 
     [Fact]
@@ -127,12 +142,14 @@ public sealed class FeaturesStorageOptionsTests
             FeatureValuesTableName = "MyValues",
             FeatureDefinitionsTableName = "MyDefinitions",
             FeatureGroupDefinitionsTableName = "MyGroups",
+            FeatureValueScopesTableName = "MyScopes",
         };
 
         // when / then
         options.ResolveFeatureValuesTableName(StorageNamingStyle.SnakeCase).Should().Be("MyValues");
         options.ResolveFeatureDefinitionsTableName(StorageNamingStyle.SnakeCase).Should().Be("MyDefinitions");
         options.ResolveFeatureGroupDefinitionsTableName(StorageNamingStyle.PascalCase).Should().Be("MyGroups");
+        options.ResolveFeatureValueScopesTableName(StorageNamingStyle.PascalCase).Should().Be("MyScopes");
     }
 
     [Fact]
@@ -188,6 +205,37 @@ public sealed class FeaturesStorageOptionsTests
         }
     }
 
+    // The scope table derives only pk_{scopes}, so its longest name that fits 63 bytes is 60 characters.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("feature_value_scopes", true)]
+    [InlineData("sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", false)]
+    public void should_validate_the_scope_table_name(string scopes, bool accepted)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessFeatures(setup =>
+        {
+            setup.ConfigureStorage(options => options.FeatureValueScopesTableName = scopes);
+            setup.UseEntityFramework<TestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<FeaturesStorageOptions>>().Value;
+
+        // then
+        if (accepted)
+        {
+            act.Should().NotThrow();
+        }
+        else
+        {
+            act.Should().Throw<OptionsValidationException>().WithMessage("*FeatureValueScopesTableName*");
+        }
+    }
+
     private static ServiceCollection _ServicesWithTableNames(string values, string definitions, string groups)
     {
         var services = new ServiceCollection();
@@ -215,6 +263,7 @@ public sealed class FeaturesStorageOptionsTests
             FeatureValuesTableName = "custom_feature_values",
             FeatureDefinitionsTableName = "custom_feature_definitions",
             FeatureGroupDefinitionsTableName = "custom_feature_groups",
+            FeatureValueScopesTableName = "custom_feature_value_scopes",
         };
         using var context = new ExistingFeaturesEntityDbContext(
             new DbContextOptionsBuilder<ExistingFeaturesEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
@@ -234,6 +283,10 @@ public sealed class FeaturesStorageOptionsTests
         featureDefinitionEntity!.GetTableName().Should().Be("custom_feature_definitions");
         groupDefinitionEntity.Should().NotBeNull();
         groupDefinitionEntity!.GetTableName().Should().Be("custom_feature_groups");
+        var scopeEntity = context.Model.FindEntityType(typeof(FeatureValueScope));
+        scopeEntity.Should().NotBeNull();
+        scopeEntity!.GetSchema().Should().Be("custom_features");
+        scopeEntity.GetTableName().Should().Be("custom_feature_value_scopes");
     }
 
     private sealed class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(options);

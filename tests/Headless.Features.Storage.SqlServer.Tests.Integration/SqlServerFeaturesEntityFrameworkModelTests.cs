@@ -21,6 +21,8 @@ public sealed class SqlServerFeaturesEntityFrameworkModelTests : TestBase
         var script = context.Database.GenerateCreateScript();
 
         script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL");
+        script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        script.Should().Contain("[PK_FeatureValueScopes] PRIMARY KEY NONCLUSTERED ([ProviderName], [ProviderKey])");
     }
 
     private sealed class FeaturesDbContext(DbContextOptions<FeaturesDbContext> options) : DbContext(options)

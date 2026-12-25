@@ -85,6 +85,10 @@ public static class SetupFeaturesEntityFramework
                 .IsValidCrossProviderIdentifier()
                 .FitsDerivedPostgreSqlNames(FeaturesStorageNames.GroupsIndexes)
                 .When(x => x.FeatureGroupDefinitionsTableName is not null);
+            RuleFor(x => x.FeatureValueScopesTableName)
+                .IsValidCrossProviderIdentifier()
+                .FitsDerivedPostgreSqlNames()
+                .When(x => x.FeatureValueScopesTableName is not null);
             this.AddColumnLengthRules();
         }
     }

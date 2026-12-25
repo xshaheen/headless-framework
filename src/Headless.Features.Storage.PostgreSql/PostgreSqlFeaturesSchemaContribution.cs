@@ -13,6 +13,7 @@ internal static class PostgreSqlFeaturesSchemaContribution
 {
     public const string TablesStepVersion = "1";
     public const string IndexesStepVersion = "2";
+    private const string _ScopesStepVersion = "3";
 
     private static readonly RelationalFeaturesTables _Defaults = new(
         PostgreSqlDialect.Instance,
@@ -79,12 +80,27 @@ internal static class PostgreSqlFeaturesSchemaContribution
             CREATE UNIQUE INDEX IF NOT EXISTS "ix_{valuesName}_name_provider_name_null_provider_key" ON {valuesTable} ("name", "provider_name") WHERE "provider_key" IS NULL;
             """;
 
+        // One lock row per scope: every write to a scope's values updates it first. The key columns match the values
+        // table's, so two keys that select the same values share one row, and a null key is stored as an empty string.
+        var scopesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            CREATE TABLE IF NOT EXISTS {tables.Scopes} (
+                "provider_name" character varying({lengths.FeatureValuesProviderNameMaxLength}) NOT NULL,
+                "provider_key" character varying({lengths.FeatureValuesProviderKeyMaxLength}) NOT NULL,
+                "revision" bigint NOT NULL,
+                CONSTRAINT "pk_{tables.ScopesName}" PRIMARY KEY ("provider_name", "provider_key")
+            );
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Features",
                 (valuesName, _Defaults.ValuesName),
                 (definitionsName, _Defaults.DefinitionsName),
-                (groupsName, _Defaults.GroupsName)
+                (groupsName, _Defaults.GroupsName),
+                (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
             createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
@@ -93,6 +109,7 @@ internal static class PostgreSqlFeaturesSchemaContribution
             [
                 new SchemaStep(TablesStepVersion, "Create the value, definition, and group tables.", tablesSql),
                 new SchemaStep(IndexesStepVersion, "Create the value, definition, and group indexes.", indexesSql),
+                new SchemaStep(_ScopesStepVersion, "Create the feature value scope lock table.", scopesSql),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:
@@ -100,6 +117,7 @@ internal static class PostgreSqlFeaturesSchemaContribution
                 SchemaObject.Table(groupsName),
                 SchemaObject.Table(definitionsName),
                 SchemaObject.Table(valuesName),
+                SchemaObject.Table(tables.ScopesName),
             ]
         );
     }
