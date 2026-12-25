@@ -208,16 +208,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         && job.AttemptStartedAt is { } started
         && JobContract.SafeAddOffset(started, TimeSpan.FromTicks(job.CompensationAttemptTimeoutTicks.Value)) <= now;
 
-    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount)
-    {
-        if (job.RetryDelays is not { Length: > 0 } delays)
-        {
-            return TimeSpan.Zero;
-        }
-
-        var index = Math.Clamp(nextRetryCount - 1, 0, delays.Length - 1);
-        return delays[index] > TimeSpan.Zero ? delays[index] : TimeSpan.Zero;
-    }
+    private static TimeSpan _GetRetryDelay(TTimeJob job, int nextRetryCount) =>
+        job.RetryDelays is { Length: > 0 } delays
+            ? JobRetryDelayRules.GetDelay(delays, nextRetryCount - 1)
+            : TimeSpan.Zero;
 
     // A descendant runs under its root's claim: the root's holder and expiry, with the descendant's own next
     // generation so each node fences its own writes. Counts a takeover as Grant would when it replaces an expired
@@ -3163,7 +3157,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 t.AttemptStartedAt = null;
                                 t.IncompatibleBackoffUntil = null;
                                 t.RetryCount = nextRetryCount;
-                                t.ExecutionTime = JobContract.SafeAddOffset(now, delay).UtcDateTime;
+                                t.ExecutionTime = now.UtcDateTime + delay;
                                 t.EligibleAt = _ComputeEligibleAt(t, now);
                                 t.ExceptionMessage = _CompensationAttemptTimedOutReason;
                                 t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;
@@ -4293,7 +4287,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 t.AttemptStartedAt = null;
                                 t.IncompatibleBackoffUntil = null;
                                 t.RetryCount = nextRetryCount;
-                                t.ExecutionTime = JobContract.SafeAddOffset(now, delay).UtcDateTime;
+                                t.ExecutionTime = now.UtcDateTime + delay;
                                 t.EligibleAt = _ComputeEligibleAt(t, now);
                                 t.ExceptionMessage = _CompensationAttemptTimedOutReason;
                                 t.FailureFingerprint = JobFailureFingerprints.CompensationAttemptTimedOut;

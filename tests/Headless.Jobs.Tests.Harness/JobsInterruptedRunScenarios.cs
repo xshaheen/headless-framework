@@ -274,8 +274,8 @@ public static class JobsInterruptedRunScenarios
         var root = _NewEndedRoot("undo-root");
         var retried = _NewUndo("undo-retried", root, retryCount: 0);
         var spent = _NewUndo("undo-spent", root, retryCount: 1);
-        var unbounded = _NewUndo("undo-unbounded", root, retryCount: 0);
-        unbounded.RetryDelays = [TimeSpan.MaxValue];
+        var oversized = _NewUndo("undo-oversized", root, retryCount: 0);
+        oversized.RetryDelays = [TimeSpan.MaxValue];
         await _AddWorkflowAsync(backend, root, cancellationToken);
 
         var counts = await _ReclaimAsync(backend, path, cancellationToken);
@@ -308,9 +308,11 @@ public static class JobsInterruptedRunScenarios
         storedSpent.FailureFingerprint.Should().Be(JobFailureFingerprints.CompensationAttemptTimedOut);
         storedSpent.Lease.State.Should().Be(expectedLease);
 
-        var storedUnbounded = await _ReadAsync(backend, unbounded.Id, cancellationToken);
-        storedUnbounded.Status.Should().Be(JobStatus.Idle);
-        storedUnbounded.ExecutionTime.Should().HaveYear(9999, "a delay no date can hold stops at the last one");
+        var storedOversized = await _ReadAsync(backend, oversized.Id, cancellationToken);
+        storedOversized.Status.Should().Be(JobStatus.Idle);
+        (storedOversized.ExecutionTime!.Value - storedOversized.UpdatedAt.UtcDateTime)
+            .Should()
+            .BeCloseTo(TimeSpan.FromHours(24), TimeSpan.FromSeconds(30), "a stored delay counts as at most 24 hours");
     }
 
     /// <summary>

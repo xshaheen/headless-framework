@@ -4546,17 +4546,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
             else
             {
-                var delay = TimeSpan.Zero;
-                if (candidate.RetryDelays is { Length: > 0 } delays)
-                {
-                    var index = Math.Clamp(nextRetryCount - 1, 0, delays.Length - 1);
-                    if (delays[index] > TimeSpan.Zero)
-                    {
-                        delay = delays[index];
-                    }
-                }
+                var delay = candidate.RetryDelays is { Length: > 0 } delays
+                    ? JobRetryDelayRules.GetDelay(delays, nextRetryCount - 1)
+                    : TimeSpan.Zero;
 
-                var nextDue = JobContract.SafeAddOffset(storeNow, delay);
+                var nextDue = storeNow.Add(delay);
                 var updated = await targetQuery
                     .ExecuteUpdateAsync(
                         setter =>

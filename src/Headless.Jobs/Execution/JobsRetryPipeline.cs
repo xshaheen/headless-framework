@@ -182,21 +182,9 @@ internal sealed class JobsRetryPipeline
     // or a deferred retry continues where the previous attempt stopped.
     private static TimeSpan _RetryDelay(ExecutionState execution, int retryIndex)
     {
-        if (execution.Job.RetryDelays is { Length: > 0 } delays)
-        {
-            // RetryDelays is an unvalidated public TimeSpan[] on the job entity, so a negative value (a plausible typo)
-            // would otherwise reach Polly and break the retry mechanism itself, and an
-            // oversized one would park the row far past any delay a failure policy may declare.
-            var delay = delays[Math.Min(retryIndex, delays.Length - 1)];
-            if (delay < TimeSpan.Zero)
-            {
-                return TimeSpan.Zero;
-            }
-
-            return delay > FailurePolicyDefinition.MaxDelayLimit ? FailurePolicyDefinition.MaxDelayLimit : delay;
-        }
-
-        return _PolicyDelay(execution.Policy, retryIndex);
+        return execution.Job.RetryDelays is { Length: > 0 } delays
+            ? JobRetryDelayRules.GetDelay(delays, retryIndex)
+            : _PolicyDelay(execution.Policy, retryIndex);
     }
 
     // A row that stores no delays (a manager-added row, or a call that set only a retry count) is paced by the
