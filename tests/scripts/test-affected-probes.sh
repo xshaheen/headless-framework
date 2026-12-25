@@ -29,6 +29,8 @@ write_project() {
 fence=tests/Headless.Fence.Tests.Unit/Headless.Fence.Tests.Unit.csproj
 other=tests/Headless.Other.Tests.Unit/Headless.Other.Tests.Unit.csproj
 scan=tests/Headless.Scan.Tests.Unit/Headless.Scan.Tests.Unit.csproj
+harness=tests/Headless.Shared.Tests.Harness/Headless.Shared.Tests.Harness.csproj
+harness_user=tests/Headless.HarnessUser.Tests.Unit/Headless.HarnessUser.Tests.Unit.csproj
 mkdir -p eng
 printf 'Headless.Queue\n' > eng/expected-packages.txt
 printf 'unrelated\n' > eng/other.txt
@@ -43,6 +45,8 @@ write_project "$scan" '  <PropertyGroup><RepositoryScans>
     src/**/*.ar*.res.json; src/**/*.props;
     tests/Headless.Q*.Tests.Unit/*.txt
   </RepositoryScans></PropertyGroup>'
+write_project "$harness" '  <PropertyGroup><RepositoryScans>src/Headless.Q*/ConfigurationSchema.json</RepositoryScans></PropertyGroup>'
+write_project "$harness_user" '  <ItemGroup><ProjectReference Include="..\Headless.Shared.Tests.Harness\Headless.Shared.Tests.Harness.csproj" /></ItemGroup>'
 cat > headless-framework.slnx <<XML
 <Solution>
   <Project Path="src/Headless.Queue/Headless.Queue.csproj" />
@@ -50,9 +54,12 @@ cat > headless-framework.slnx <<XML
   <Project Path="$fence" />
   <Project Path="$other" />
   <Project Path="$scan" />
+  <Project Path="$harness" />
+  <Project Path="$harness_user" />
 </Solution>
 XML
 echo '// v1' > src/Headless.Queue/Code.cs
+echo '{}' > src/Headless.Queue/ConfigurationSchema.json
 mkdir -p src/Headless.Queue/Resources
 echo '{}' > src/Headless.Queue/Resources/Queue.ar.res.json
 seq 1 40 | sed 's|^|// line |' > src/Headless.Other/Moved.cs
@@ -106,6 +113,11 @@ done
 # The scan changes what the tests see, not what they compile, so the project is not one to analyze.
 [ "$(changed src/Headless.Other/Other.ar.res.json)" = src/Headless.Other/Headless.Other.csproj ] \
   || fail "a scanned file should not count as a change to the project that scans it"
+# A harness cannot run on its own, so its scan selects the test suites that reference it without marking them changed.
+[ "$(units src/Headless.Queue/ConfigurationSchema.json)" = "$fence $harness_user " ] \
+  || fail "a harness scan should select test projects that reference the harness: $(units src/Headless.Queue/ConfigurationSchema.json)"
+[ "$(changed src/Headless.Queue/ConfigurationSchema.json)" = src/Headless.Queue/Headless.Queue.csproj ] \
+  || fail "a harness scan should not mark the harness or its suites as changed: $(changed src/Headless.Queue/ConfigurationSchema.json)"
 echo 'PASS: declared scan selects the project that scans the file'
 
 # A wildcard item is part of what the project builds, so unlike a scan it counts as a change to the project.
@@ -131,6 +143,8 @@ echo 'PASS: ci-scope selects the fence for the manifest and for a probe package'
 
 [ "$(ci_units src/Headless.Queue/Resources/Queue.ar.res.json catalog)" = "scope=affected unit_tests=2 $fence
 $scan" ] || fail "ci-scope should select the scan for a catalog: $(ci_units src/Headless.Queue/Resources/Queue.ar.res.json catalog)"
+[ "$(ci_units src/Headless.Queue/ConfigurationSchema.json harness-scan)" = "scope=affected unit_tests=2 $fence
+$harness_user" ] || fail "ci-scope should select test suites referencing a scanning harness: $(ci_units src/Headless.Queue/ConfigurationSchema.json harness-scan)"
 echo 'PASS: ci-scope selects the project that scans the file'
 
 # A file outside every project still runs everything in CI.

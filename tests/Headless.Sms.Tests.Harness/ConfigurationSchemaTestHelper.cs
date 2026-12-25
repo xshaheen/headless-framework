@@ -9,7 +9,7 @@ public static class ConfigurationSchemaTestHelper
 {
     public static async Task<string> ReadSchemaJsonAsync(string packageName, CancellationToken cancellationToken)
     {
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue($"expected generated schema at '{schemaPath}'");
 
         return await File.ReadAllTextAsync(schemaPath, cancellationToken);
@@ -58,22 +58,5 @@ public static class ConfigurationSchemaTestHelper
         {
             schema.Validate(invalidPayload).Should().NotBeEmpty();
         }
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

@@ -800,22 +800,7 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
 
     private (string DllPath, string[] ReferencePaths) _CompileAssembly(string assemblyName, string source)
     {
-        var attributePath = Path.Combine(
-            AppContext.BaseDirectory,
-            "..",
-            "..",
-            "..",
-            "..",
-            "..",
-            "eng",
-            "ConfigurationSchemaAttribute.cs"
-        );
-        if (!File.Exists(attributePath))
-        {
-            attributePath = _FindRepoFile("eng/ConfigurationSchemaAttribute.cs");
-        }
-
-        var attributeSource = File.ReadAllText(attributePath);
+        var attributeSource = File.ReadAllText(RepositoryFiles.FullPath("eng/ConfigurationSchemaAttribute.cs"));
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var syntaxTrees = new[]
         {
@@ -852,22 +837,5 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
             .BeTrue(string.Join(Environment.NewLine, emitResult.Diagnostics.Select(static d => d.ToString())));
 
         return (dllPath, trustedAssemblies);
-    }
-
-    private static string _FindRepoFile(string relativePath)
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            var candidate = Path.Combine(dir.FullName, relativePath);
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new FileNotFoundException($"Could not locate '{relativePath}' above '{AppContext.BaseDirectory}'.");
     }
 }
