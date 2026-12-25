@@ -12,7 +12,7 @@ internal static class JobsSqlDialects
 {
     internal const string PostgreSql = HeadlessStorageNaming.NpgsqlEfProviderName;
     internal const string Sqlite = "Microsoft.EntityFrameworkCore.Sqlite";
-    internal const string SqlServer = "Microsoft.EntityFrameworkCore.SqlServer";
+    private const string _SqlServer = "Microsoft.EntityFrameworkCore.SqlServer";
 
     internal static bool UsesReturning(DbContext context) => context.Database.ProviderName is PostgreSql or Sqlite;
 
@@ -52,7 +52,7 @@ internal static class JobsSqlDialects
     {
         var provider = context.Database.ProviderName;
 
-        if (provider is not (PostgreSql or SqlServer or Sqlite))
+        if (provider is not (PostgreSql or _SqlServer or Sqlite))
         {
             throw new NotSupportedException(
                 $"Jobs lease SQL supports PostgreSQL, SQL Server, and SQLite. The context uses '{provider ?? "unknown"}'."
