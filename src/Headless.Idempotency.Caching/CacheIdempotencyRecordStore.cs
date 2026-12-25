@@ -225,16 +225,29 @@ internal sealed class CacheIdempotencyRecordStore(
             RecoveryContract = null,
         };
 
-        // The index goes first, because nothing repairs it once the record is completed: a process that dies between the
-        // two writes leaves a pending record the next attempt completes, not a result its tags stop finding when the
-        // index entry of the earlier, shorter lifetime expires. A replacement by tag skips the pending record without
-        // pruning its entry, and an entry a refused completion leaves behind is pruned on use.
-        if (completed.Tags is { Length: > 0 } tags)
+        if (completed.Tags is not { Length: > 0 } tags)
         {
-            await _IndexTagsAsync(key, tags, completed, now, cancellationToken).ConfigureAwait(false);
+            await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
+
+            return;
         }
 
-        await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
+        // The index goes first, because nothing repairs it once the record is completed: a process that dies before the
+        // swap leaves a pending record the next attempt completes, not a result its tags stop finding when an index
+        // entry written with the admission's shorter lifetime expires. A replacement by tag skips the pending record
+        // without pruning its entry.
+        await _IndexTagsAsync(key, tags, completed, now, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            await _SwapAsync(unit, key, raw, completed, now, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IdempotencyRecordConflictException)
+        {
+            await _RestoreTagIndexAsync(key, cancellationToken).ConfigureAwait(false);
+
+            throw;
+        }
     }
 
     public async ValueTask SetRecoveryPointAsync(
@@ -656,6 +669,22 @@ internal sealed class CacheIdempotencyRecordStore(
             await cache
                 .SetAddAsync(_TagKey(key.TenantId, tag), [key.Key], lifetime, cancellationToken)
                 .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Gives the tag entries of a completed record its own lifetime back after a completion that lost the record wrote
+    /// them: adding a set member replaces its expiry, so the loser may have cut short the entries of a result kept longer.
+    /// </summary>
+    private async ValueTask _RestoreTagIndexAsync(IdempotencyRecordKey key, CancellationToken cancellationToken)
+    {
+        var (_, winner) = await _ReadAsync(key, cancellationToken).ConfigureAwait(false);
+
+        // A pending record is left alone: its completion writes the entries itself, and a write from here could cut
+        // those short.
+        if (winner is { Status: IdempotencyRecordStatus.Completed, Tags: { Length: > 0 } tags })
+        {
+            await _IndexTagsAsync(key, tags, winner, timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
         }
     }
 

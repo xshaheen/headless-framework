@@ -6,32 +6,32 @@ using Headless.Caching;
 namespace Tests;
 
 /// <summary>
-/// A real cache with one seam: a test runs an action between the two writes a tagged completion makes, the record's
-/// compare-and-swap and the tag entry, whichever order the store makes them in. An action that throws leaves what a
-/// process that died there leaves: the first write applied and the second never made.
+/// A real cache with one seam: a test runs an action before one of the two writes a tagged completion makes, the
+/// record's compare-and-swap and the tag entry, whichever order the store makes them in. An action that throws leaves
+/// what a process that died there leaves: the earlier write applied and this one never made.
 /// </summary>
 #pragma warning disable CA1852 // Cannot seal: DispatchProxy subclasses this type when the proxy is created.
-internal class SecondWriteCache : DispatchProxy
+internal class InterleavedCache : DispatchProxy
 #pragma warning restore CA1852
 {
     private ICache _inner = null!;
     private Func<Task>? _action;
-    private int _writes;
+    private int _writesLeft;
 
     /// <summary>Wraps <paramref name="inner" />; every call passes straight through until an action is set.</summary>
-    public static (ICache Cache, SecondWriteCache Control) Wrap(ICache inner)
+    public static (ICache Cache, InterleavedCache Control) Wrap(ICache inner)
     {
-        var proxy = Create<ICache, SecondWriteCache>();
-        var control = (SecondWriteCache)(object)proxy;
+        var proxy = Create<ICache, InterleavedCache>();
+        var control = (InterleavedCache)(object)proxy;
         control._inner = inner;
 
         return (proxy, control);
     }
 
-    /// <summary>Runs <paramref name="action" /> once, before the second write from now.</summary>
-    public void BeforeSecondWrite(Func<Task> action)
+    /// <summary>Runs <paramref name="action" /> once, before write number <paramref name="write" /> from now.</summary>
+    public void BeforeWrite(int write, Func<Task> action)
     {
-        _writes = 0;
+        _writesLeft = write;
         _action = action;
     }
 
@@ -42,7 +42,7 @@ internal class SecondWriteCache : DispatchProxy
         if (
             _action is not { } action
             || method.Name is not (nameof(ICache.SetAddAsync) or nameof(ICache.TryReplaceIfEqualAsync))
-            || ++_writes < 2
+            || --_writesLeft > 0
         )
         {
             return _Call(method, args);

@@ -427,7 +427,7 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         // given - a completion that keeps its result longer than the admission did, stopped after its first cache write
         var time = new FakeTimeProvider();
         await using var services = _CreateServices(time);
-        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        var (cache, control) = InterleavedCache.Wrap(services.GetRequiredService<ICache>());
         await using var dyingServices = _CreateServices(time, cache);
         var dying = dyingServices.GetRequiredService<IIdempotentOperations>();
         var operations = services.GetRequiredService<IIdempotentOperations>();
@@ -436,7 +436,7 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
 
         var first = await _AdmitAsync(dying, key);
         await dying.AddTagAsync(first, tag, AbortToken);
-        control.BeforeSecondWrite(static () => throw new IOException("The process died."));
+        control.BeforeWrite(2, static () => throw new IOException("The process died."));
 
         var death = async () => await _CompleteAsync(dying, first, "first");
         await death.Should().ThrowAsync<IOException>();
@@ -460,13 +460,17 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         retry.IsTakeover.Should().BeTrue("the dead attempt never stored a result");
     }
 
-    [Fact]
-    public async Task should_refuse_a_completion_and_keep_the_newer_result_when_a_takeover_completes_between_its_writes()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task should_refuse_a_completion_and_keep_the_newer_result_reachable_when_a_takeover_completes_before_its_write(
+        int write
+    )
     {
-        // given
+        // given - a completion that stalls past its lease before one of its writes, and keeps its result for less time
         var time = new FakeTimeProvider();
         await using var services = _CreateServices(time);
-        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        var (cache, control) = InterleavedCache.Wrap(services.GetRequiredService<ICache>());
         await using var slowServices = _CreateServices(time, cache);
         var slow = slowServices.GetRequiredService<IIdempotentOperations>();
         var operations = services.GetRequiredService<IIdempotentOperations>();
@@ -475,21 +479,25 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
 
         var first = await _AdmitAsync(slow, key);
         await slow.AddTagAsync(first, tag, AbortToken);
-        control.BeforeSecondWrite(async () =>
+        control.BeforeWrite(write, async () =>
         {
             time.Advance(_Lease + TimeSpan.FromSeconds(1));
             await _CompleteAsync(operations, await _AdmitAsync(operations, key), "second");
         });
 
         // when
-        var complete = async () => await _CompleteAsync(slow, first, "first");
+        var complete = async () =>
+            await slow.CompleteAsync(first, _Bytes("first"), _Contract, _Retention, cancellationToken: AbortToken);
 
         // then
         (await complete.Should().ThrowAsync<StaleAdmissionException>())
             .Which.Reason.Should()
             .Be(IdempotentLeaseStatus.Stale);
         (await _ReadResultAsync(operations, key)).Should().Be("second");
-        (await _ScrubAsync(operations, tag)).Should().Be(1, "the takeover kept the tag");
+
+        time.Advance(_Retention * 2);
+
+        (await _ScrubAsync(operations, tag)).Should().Be(1, "the refused completion must not cut the tag entry short");
     }
 
     [Fact]
@@ -498,7 +506,7 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
         // given
         var time = new FakeTimeProvider();
         await using var services = _CreateServices(time);
-        var (cache, control) = SecondWriteCache.Wrap(services.GetRequiredService<ICache>());
+        var (cache, control) = InterleavedCache.Wrap(services.GetRequiredService<ICache>());
         await using var completingServices = _CreateServices(time, cache);
         var completing = completingServices.GetRequiredService<IIdempotentOperations>();
         var operations = services.GetRequiredService<IIdempotentOperations>();
@@ -508,7 +516,7 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
 
         var admitted = await _AdmitAsync(completing, key);
         await completing.AddTagAsync(admitted, tag, AbortToken);
-        control.BeforeSecondWrite(async () => replacedBetween = await _ScrubAsync(operations, tag));
+        control.BeforeWrite(2, async () => replacedBetween = await _ScrubAsync(operations, tag));
 
         // when
         await _CompleteAsync(completing, admitted, "done");
