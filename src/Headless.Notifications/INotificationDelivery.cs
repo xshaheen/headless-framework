@@ -83,7 +83,10 @@ internal sealed class MessagingNotificationDelivery(IQueue? autonomousQueue = nu
 }
 
 /// <summary>Delivers through a one-shot Headless job; chosen by <c>UseJobsDelivery()</c>.</summary>
-internal sealed class JobsNotificationDelivery(IJobScheduler? autonomousScheduler = null) : INotificationDelivery
+internal sealed class JobsNotificationDelivery(
+    IJobScheduler? autonomousScheduler = null,
+    SchedulerOptionsBuilder? schedulerOptions = null
+) : INotificationDelivery
 {
     public void ValidateAutonomous() => _RequireScheduler();
 
@@ -99,20 +102,30 @@ internal sealed class JobsNotificationDelivery(IJobScheduler? autonomousSchedule
         if (message.TenantId is null)
         {
             // A host-scope send has no tenant on purpose, which RequireTenantOnEnqueue refuses unless the job says so.
-            // A system job captures no ambient culture, so stamp it: a send without a recorded locale renders in it.
+            // A system job captures no ambient culture, so capture it here the way an ordinary job would: a send without
+            // a recorded locale renders in it.
+            _ = CultureHelper.TryResolveTags(
+                explicitCulture: null,
+                explicitUICulture: null,
+                captureAmbient: schedulerOptions?.PropagateCulture ?? true,
+                JobContract.CultureMaxLength,
+                out var culture,
+                out var uiCulture,
+                out _,
+                out _
+            );
             options = options with
             {
                 IsSystemJob = true,
-                Culture = _NameOrNull(CultureInfo.CurrentCulture),
-                UICulture = _NameOrNull(CultureInfo.CurrentUICulture),
+                // Jobs applies a culture given alone to the UI culture too, which would then hide DefaultLocale.
+                Culture = uiCulture is null ? null : culture,
+                UICulture = uiCulture,
             };
         }
 
         var scheduler = unitOfWork is not null ? unitOfWork.Jobs : _RequireScheduler();
         await scheduler.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
     }
-
-    private static string? _NameOrNull(CultureInfo culture) => string.IsNullOrEmpty(culture.Name) ? null : culture.Name;
 
     private IJobScheduler _RequireScheduler() =>
         autonomousScheduler

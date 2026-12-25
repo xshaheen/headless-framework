@@ -112,6 +112,21 @@ internal sealed class NotificationSendExecutor(
             // Nothing has left the process, so a database or template-store outage is worth another attempt. The
             // ledger records the exception type only: application code may put an address in the message.
             logger.LogPreparationFailed(ex, message.SendId, send.Key.Channel, send.TemplateCode);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Drivers often report a cancelled call as their own exception. Settling with the cancelled token would
+                // leave the lease active, and the sweep would call a send that never happened Unknown.
+                await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, send.Key)
+                    .ConfigureAwait(false);
+
+                throw new OperationCanceledException(
+                    "The send was cancelled before the provider call.",
+                    ex,
+                    cancellationToken
+                );
+            }
+
             prepared = PreparedSend.Stop(
                 NotificationChannelSendResult.Retry(
                     "PreparationFailed",
@@ -129,7 +144,6 @@ internal sealed class NotificationSendExecutor(
         // INVARIANT: once sender.SendAsync starts, the request may have left the process. Any cancellation, timeout,
         // or unexpected exception from here on MUST become Unknown and MUST NEVER be auto-retried.
         NotificationChannelSendResult sendResult;
-        var cancelledDuringSend = false;
 
         try
         {
@@ -139,7 +153,6 @@ internal sealed class NotificationSendExecutor(
         }
         catch (OperationCanceledException ex)
         {
-            cancelledDuringSend = true;
             logger.LogSendAmbiguousOutcome(ex, message.SendId, send.Key.Channel, "CancelledInFlight");
             sendResult = NotificationChannelSendResult.Unknown(
                 "CancelledInFlight",
@@ -157,16 +170,7 @@ internal sealed class NotificationSendExecutor(
             sendResult = NotificationChannelSendResult.Unknown(ex.GetType().Name, $"{ex.GetType().Name}: {ex.Message}");
         }
 
-        if (!cancelledDuringSend && !cancellationToken.IsCancellationRequested)
-        {
-            await _SettleAsync(message.SendId, claim, send.Key, sendResult, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        // The attempt was cancelled mid-send: commit its outcome under a bounded non-cancelled token so the row does
-        // not remain Pending/Active until the abandonment sweep runs.
-        using var boundedCts = new CancellationTokenSource(_SettlementShutdownBudget);
-        await _SettleAsync(message.SendId, claim, send.Key, sendResult, boundedCts.Token).ConfigureAwait(false);
+        await _SettleAsync(message.SendId, claim, send.Key, sendResult, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -321,7 +325,20 @@ internal sealed class NotificationSendExecutor(
         var canRetry =
             result.Outcome == NotificationChannelSendOutcome.Retrying
             && claim.AttemptCount < resolver.CurrentOptions.MaxAttempts;
-        var writeResult = await _FinishAsync(sendId, claim.LeaseGeneration, key, result, canRetry, cancellationToken)
+
+        // A cancelled attempt still has an outcome: commit it under a bounded token of its own, so the row does not keep
+        // an active lease until the abandonment sweep runs.
+        using var shutdownCts = cancellationToken.IsCancellationRequested
+            ? new CancellationTokenSource(_SettlementShutdownBudget)
+            : null;
+        var writeResult = await _FinishAsync(
+                sendId,
+                claim.LeaseGeneration,
+                key,
+                result,
+                canRetry,
+                shutdownCts?.Token ?? cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (canRetry && writeResult.Applied)

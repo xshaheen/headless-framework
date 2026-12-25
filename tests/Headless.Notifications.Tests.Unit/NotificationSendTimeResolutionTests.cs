@@ -182,6 +182,44 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         (await _GetRecordAsync(provider, sendId)).SendStatus.Should().Be(NotificationSendStatus.Sent);
     }
 
+    [Fact]
+    public async Task should_evaluate_the_policy_in_the_tenant_the_request_names()
+    {
+        ServiceProvider? root = null;
+        string? policyTenant = null;
+        var policy = new RecordingPolicy(_ =>
+        {
+            policyTenant = root!.GetRequiredService<ICurrentTenant>().Id;
+
+            return [NotificationChannelDecision.Deny("email", "not_now")];
+        });
+        await using var provider = _BuildProvider(setup =>
+            setup.Services.AddSingleton<INotificationChannelPolicy>(policy)
+        );
+        root = provider;
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+
+        using (currentTenant.Change("globex"))
+        {
+            await provider
+                .GetRequiredService<INotificationDispatcher>()
+                .DispatchAsync(
+                    new NotificationRequest
+                    {
+                        EventId = "evt-tenant",
+                        NotificationType = "orders.shipped",
+                        TemplateCode = "order_shipped",
+                        TenantId = "acme",
+                        Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+                    },
+                    AbortToken
+                );
+            currentTenant.Id.Should().Be("globex");
+        }
+
+        policyTenant.Should().Be("acme");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

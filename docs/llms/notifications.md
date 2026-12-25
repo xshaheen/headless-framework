@@ -100,7 +100,7 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 }
 ```
 
-**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.sweep` recurring job and, for the delivery you chose, the `headless.notifications.dispatch` Messaging consumer or job. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
+**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.sweep` recurring job and the `headless.notifications.dispatch` job, which are registered under either delivery. With `UseMessagingDelivery()`, it also lists the `headless.notifications.dispatch` Messaging consumer. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
 
 ## Agent Rules
 
@@ -110,6 +110,7 @@ public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRend
 - **Load template data in the renderer, never at dispatch.** The request has no parameters. Put the identifier of the row the template needs in `EventId`, and read that row inside `INotificationRenderer.RenderAsync`. `NotificationRequest.Metadata` and `NotificationRecipient.Metadata` reach only the dispatch-time policy, locale resolver, and observer. They are not stored.
 - **Send a secret by reference.** For an OTP or a reset link, save the encrypted value in your own table in the same unit, with its expiry, and decrypt it in the renderer by `EventId`. Do not generate the secret in the renderer: a retried attempt renders again and would make a second one. Never put a secret in `EventId`, `RecipientId`, or `Metadata`.
 - **Choose exactly one delivery.** Call `UseMessagingDelivery()` or `UseJobsDelivery()`. Calling neither or both throws `InvalidOperationException` at registration.
+- **Read the tenant from `ICurrentTenant` or the context in your policy, resolvers, and renderer.** At dispatch and at send time, both are the notification's tenant, also when `NotificationRequest.TenantId` names another tenant than the caller's.
 - **Keep the channel policy free of side effects.** It runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again, and `RecheckPolicyBeforeSend` runs it once more before each send attempt.
 - **Name the channels.** `DefaultNotificationChannelPolicy` throws when `NotificationRequest.Channels` is empty. Leave it empty only with a custom `INotificationChannelPolicy` that chooses the channels.
 - **Treat `FailureError` as personal data.** It holds the provider's own message, which can repeat an address. The ledger stores no other address.

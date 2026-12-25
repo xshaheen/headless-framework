@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Data.Common;
 using Headless.Coordination;
 using Headless.Emails;
 using Headless.Hosting;
@@ -33,23 +35,27 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         Action<CoordinationOptions> configureCoordination
     );
 
-    [Fact]
-    public async Task should_send_a_committed_dispatch_and_leave_nothing_of_a_rolled_back_one()
+    // The host scope runs as a system job. Each send fails its first attempt, so Jobs has to run it again.
+    [Theory]
+    [InlineData("acme")]
+    [InlineData(null)]
+    public async Task should_send_a_committed_dispatch_and_leave_nothing_of_a_rolled_back_one(string? tenantId)
     {
         using var host = _BuildHost();
-        await _CreateJobsTablesAsync(host.Services);
+        await _EnsureJobsTablesAsync(host.Services);
+        var jobs = await _CountJobsAsync(host.Services);
         await host.StartAsync(AbortToken);
 
         try
         {
             var inspector = host.Services.GetRequiredService<INotificationLedgerInspector>();
 
-            var rolledBackId = await _DispatchAsync(host.Services, commit: false);
+            var rolledBackId = await _DispatchAsync(host.Services, tenantId, commit: false);
             (await inspector.GetByIdAsync(rolledBackId, AbortToken)).Should().BeNull();
-            (await _CountJobsAsync(host.Services)).Should().Be(0);
+            (await _CountJobsAsync(host.Services)).Should().Be(jobs);
 
-            var committedId = await _DispatchAsync(host.Services, commit: true);
-            (await _CountJobsAsync(host.Services)).Should().Be(1);
+            var committedId = await _DispatchAsync(host.Services, tenantId, commit: true);
+            (await _CountJobsAsync(host.Services)).Should().Be(jobs + 1);
 
             // The background scheduler runs the job on its own loop, so observe the row until the send settles.
             var record = await Eventually.UntilAsync(
@@ -60,7 +66,8 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
                 cancellationToken: AbortToken
             );
 
-            record!.TenantId.Should().Be("acme");
+            record!.TenantId.Should().Be(tenantId ?? string.Empty);
+            record.AttemptCount.Should().Be(2);
             record.ProviderMessageId.Should().Be("resolved:ada@example.com");
         }
         finally
@@ -94,9 +101,20 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         return builder.Build();
     }
 
-    // The container database already exists, which makes EnsureCreated a no-op.
-    private async Task _CreateJobsTablesAsync(IServiceProvider services)
+    // The container database already exists, which makes EnsureCreated a no-op, and every test here shares it.
+    private async Task _EnsureJobsTablesAsync(IServiceProvider services)
     {
+        try
+        {
+            await _CountJobsAsync(services);
+
+            return;
+        }
+        catch (DbException)
+        {
+            // No test has created them yet.
+        }
+
         await using var scope = services.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<NotificationJobsDbContext>();
         await context.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(AbortToken);
@@ -110,7 +128,7 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
         return await context.Set<TimeJobEntity>().CountAsync(AbortToken);
     }
 
-    private async Task<Guid> _DispatchAsync(IServiceProvider services, bool commit)
+    private async Task<Guid> _DispatchAsync(IServiceProvider services, string? tenantId, bool commit)
     {
         var (unit, connection) = await Fixture.BeginEnlistableUnitAsync(
             services.GetRequiredService<IUnitOfWorkFactory>(),
@@ -125,7 +143,7 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
                     EventId = $"evt-job-{Guid.NewGuid():N}",
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
-                    TenantId = "acme",
+                    TenantId = tenantId,
                     Channels = [NotificationChannels.Email],
                     Recipients = [new NotificationRecipient { Kind = "user", Id = "ada" }],
                 },
@@ -158,11 +176,19 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
 
     private sealed class StubRenderer : INotificationRenderer
     {
+        private static readonly ConcurrentDictionary<Guid, byte> _Attempted = new();
+
         public ValueTask<RenderedNotification> RenderAsync(
             NotificationRenderContext context,
             CancellationToken cancellationToken
-        ) =>
-            ValueTask.FromResult(
+        )
+        {
+            if (_Attempted.TryAdd(context.SendId, 0))
+            {
+                throw new InvalidOperationException("The template store is unavailable.");
+            }
+
+            return ValueTask.FromResult(
                 RenderedNotification.ForEmail(
                     new SendSingleEmailRequest
                     {
@@ -176,6 +202,7 @@ public abstract class NotificationJobsDeliveryConformanceTests<TFixture>(TFixtur
                     }
                 )
             );
+        }
     }
 
     private sealed class StubEmailSender : INotificationChannelSender

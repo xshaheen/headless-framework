@@ -46,6 +46,32 @@ public sealed class NotificationJobsDeliveryTests : TestBase
         options.UICulture.Should().Be("ar-EG");
     }
 
+    // Each of these would otherwise beat DefaultLocale at render time, or make Jobs refuse the send.
+    [Theory]
+    [InlineData("en-US", "", true)]
+    [InlineData("ar-EG", "ar-EG", false)]
+    public async Task should_stamp_no_culture_that_an_ordinary_job_would_leave_out(
+        string culture,
+        string uiCulture,
+        bool propagate
+    )
+    {
+        var (scheduler, enqueued) = _CreateScheduler();
+        await using var provider = _BuildProvider(
+            scheduler,
+            new SchedulerOptionsBuilder { PropagateCulture = propagate }
+        );
+
+        using (CultureHelper.Use(culture, uiCulture))
+        {
+            await _DispatchAsync(provider, tenantId: null);
+        }
+
+        var options = enqueued.Should().ContainSingle().Subject.Options!;
+        options.Culture.Should().BeNull();
+        options.UICulture.Should().BeNull();
+    }
+
     [Fact]
     public async Task should_write_no_row_when_no_scheduler_is_registered()
     {
@@ -82,7 +108,10 @@ public sealed class NotificationJobsDeliveryTests : TestBase
                 AbortToken
             );
 
-    private static ServiceProvider _BuildProvider(IJobScheduler? scheduler)
+    private static ServiceProvider _BuildProvider(
+        IJobScheduler? scheduler,
+        SchedulerOptionsBuilder? schedulerOptions = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -90,6 +119,11 @@ public sealed class NotificationJobsDeliveryTests : TestBase
         if (scheduler is not null)
         {
             services.AddSingleton(scheduler);
+        }
+
+        if (schedulerOptions is not null)
+        {
+            services.AddSingleton(schedulerOptions);
         }
 
         services.AddHeadlessNotifications(setup => setup.UseInMemory().UseJobsDelivery());

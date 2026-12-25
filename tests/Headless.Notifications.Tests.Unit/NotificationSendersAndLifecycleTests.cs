@@ -239,6 +239,31 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         }
     }
 
+    // A database driver reports a cancelled command as its own exception, not as OperationCanceledException.
+    [Fact]
+    public async Task should_release_a_send_whose_preparation_fails_because_the_host_stops()
+    {
+        using var shutdown = new CancellationTokenSource();
+        await using var provider = _BuildProvider(
+            renderer: new DelegateNotificationRenderer(
+                (_, _) =>
+                {
+                    shutdown.Cancel();
+
+                    throw new InvalidOperationException("The connection was closed.");
+                }
+            )
+        );
+        var (executor, inspector, message) = await _InsertAndCreateMessageAsync(provider);
+
+        var act = async () => await executor.ExecuteAsync(message, shutdown.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var record = await inspector.GetByIdAsync(message.SendId, AbortToken);
+        record!.SendStatus.Should().Be(NotificationSendStatus.Retrying);
+        record.FailureKind.Should().Be("CancelledBeforeSend");
+    }
+
     [Fact]
     public async Task should_sweep_abandoned_pending_and_retrying_rows_and_notify_harness()
     {

@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Context;
+using Headless.MultiTenancy;
 using Headless.Notifications.Internal;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -65,6 +66,7 @@ internal sealed class NotificationDispatchCore(
     INotificationDelivery delivery,
     IServiceScopeFactory scopeFactory,
     NotificationRequestResolver resolver,
+    ICurrentTenant currentTenant,
     IGuidGenerator guidGenerator,
     IEnumerable<INotificationSendObserver> observers,
     ILogger<NotificationDispatchCore> logger
@@ -83,12 +85,15 @@ internal sealed class NotificationDispatchCore(
             delivery.ValidateAutonomous();
         }
 
+        var tenantId = resolver.ResolveTenantId(request.TenantId, nameof(request.TenantId));
+        var publicTenantId = string.IsNullOrEmpty(tenantId) ? null : tenantId;
+
+        // The application's policy and locale resolver read the notification's tenant here, as they do at send time, also
+        // when the request names another tenant than the caller's.
+        using var tenantScope = currentTenant.Change(publicTenantId);
         await using var scope = scopeFactory.CreateAsyncScope();
         var channelPolicy = scope.ServiceProvider.GetRequiredService<INotificationChannelPolicy>();
         var recipientLocaleResolver = scope.ServiceProvider.GetService<IRecipientLocaleResolver>();
-
-        var tenantId = resolver.ResolveTenantId(request.TenantId, nameof(request.TenantId));
-        var publicTenantId = string.IsNullOrEmpty(tenantId) ? null : tenantId;
         var correlationId = string.IsNullOrWhiteSpace(request.CorrelationId) ? null : request.CorrelationId;
         var candidateChannels = request.Channels ?? [];
         var requestLocale = request.Locale is not null
