@@ -42,7 +42,7 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
     public void should_default_factory_timeouts_and_background_ceiling_to_infinite()
     {
         // when
-        var options = new CacheEntryOptions();
+        var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(1) };
 
         // then
         options.FactorySoftTimeout.Should().Be(Timeout.InfiniteTimeSpan);
