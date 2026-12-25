@@ -1289,15 +1289,22 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task should_surface_the_l2_failure_when_remove_all_also_cannot_notify_peers(bool callerCancels)
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task should_surface_the_l2_failure_when_a_bulk_removal_also_cannot_notify_peers(
+        bool byPrefix,
+        bool callerCancels
+    )
     {
         // given — the L2 bulk removal throws, then the caller leaves during the publish, or the backplane is down
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var l1 = CreateLocalCache();
         var l2 = Substitute.For<IRemoteCache>();
         l2.RemoveAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 batch failed"));
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns<int>(_ => throw new InvalidOperationException("L2 batch failed"));
         var delivered = new List<CacheInvalidationMessage>();
         var publisher = Substitute.For<IHybridCacheBackplane>();
@@ -1320,15 +1327,82 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         await l1.UpsertAsync("bulk-remove", 1, TimeSpan.FromMinutes(5), AbortToken);
 
         // when
-        var act = async () => await cache.RemoveAllAsync(["bulk-remove"], caller.Token);
+        var act = async () =>
+            byPrefix
+                ? await cache.RemoveByPrefixAsync("bulk-", caller.Token)
+                : await cache.RemoveAllAsync(["bulk-remove"], caller.Token);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("L2 batch failed");
         (await l1.GetAsync<int>("bulk-remove", AbortToken)).HasValue.Should().BeFalse();
         if (callerCancels)
         {
-            delivered.Should().ContainSingle().Which.Keys.Should().Equal("bulk-remove");
+            var message = delivered.Should().ContainSingle().Which;
+            (message.Prefix ?? message.Keys!.Single()).Should().Be(byPrefix ? "bulk-" : "bulk-remove");
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_clear_l1_and_notify_peers_when_remove_by_prefix_l2_fails_midway(bool resilienceConfigured)
+    {
+        // given: L2 fails partway through the sweep, with and without a circuit breaker and auto-recovery
+        var options = resilienceConfigured
+            ? new HybridCacheOptions
+            {
+                EnableAutoRecovery = true,
+                DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30),
+            }
+            : new HybridCacheOptions();
+        var l1 = CreateLocalCache();
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<int>(_ => throw new InvalidOperationException("L2 sweep failed"));
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(l1, l2, options, publisher);
+        await l1.UpsertAsync("orders:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+        await l1.UpsertAsync("customers:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("orders:", AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("L2 sweep failed");
+        (await l1.GetAsync<int>("orders:1", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<int>("customers:1", AbortToken)).HasValue.Should().BeTrue();
+
+        // L2 may have removed some keys before it failed, so the peers drop their copies of all of them
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(message => message.Prefix == "orders:"),
+                Arg.Any<CancellationToken>()
+            );
+        (cache.RecoveryQueue?.Count ?? 0).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_not_notify_peers_when_the_caller_cancels_remove_by_prefix()
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<int>(call =>
+            {
+                caller.Cancel();
+                throw new OperationCanceledException(call.Arg<CancellationToken>());
+            });
+        var publisher = CreateNoopBackplane();
+        var cache = CreateHybridCache(CreateLocalCache(), l2, new HybridCacheOptions(), publisher);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("orders:", caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

@@ -153,7 +153,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - `DistributedCacheSoftTimeout` bounds an L2 read that has a fallback. Inside `GetOrAddAsync`, a timed-out L2 read with an L1 stale reserve serves that reserve and skips the factory. A plain read degrades to a miss.
 - `DistributedCacheHardTimeout` bounds an L2 read with no local reserve.
 - `DistributedCacheCircuitBreakerDuration` skips L2 for a while after a failure other than cancellation. Reads degrade to L1 or a miss, and additive writes update L1 without waiting on L2.
-- When a non-replayable write fails against L2 (removes, `Try*` compare-and-swap, atomic numeric operations, set mutations, prefix sweeps), the hybrid removes the affected L1 entries, or logically expires them for `ExpireAsync`, and then rethrows. This node stops serving values whose L2 state is unknown. A failed `RemoveAllAsync` also tells the peers to drop the keys, because L2 may have removed some of them.
+- When a non-replayable write fails against L2 (removes, `Try*` compare-and-swap, atomic numeric operations, set mutations, prefix sweeps), the hybrid removes the affected L1 entries, or logically expires them for `ExpireAsync`, and then rethrows. This node stops serving values whose L2 state is unknown. A failed `RemoveAllAsync` or `RemoveByPrefixAsync` also tells the peers to drop the keys, because L2 may have removed some of them.
 
 ### Auto-recovery
 
