@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
+using System.Data.Common;
 using Headless.Jobs;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -215,6 +218,39 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             inserted.StartedAt.Should().BeNull("the store does not know when the lost attempt started");
             inserted.Outcome.Should().Be(JobAttemptOutcome.Failed);
         });
+
+    /// <summary>The read that finds no open attempt already answers the sweep, so no update follows it.</summary>
+    [Fact]
+    public virtual async Task a_sweep_of_several_runs_with_no_open_attempt_updates_no_attempt()
+    {
+        var ct = AbortToken;
+        const string dead = "attempts-none-open@1";
+        Guid[] runs = [Guid.NewGuid(), Guid.NewGuid()];
+        var statements = new AttemptStatements();
+        await using var host = await fixture.StartHostAsync(
+            "attempts-none-open",
+            interceptor: statements,
+            cancellationToken: ct
+        );
+
+        foreach (var run in runs)
+        {
+            await _SeedRunningTimeJobAsync(run, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+        }
+
+        statements.Sql.Clear();
+        (await host.Persistence.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(2);
+
+        statements.Sql.Should().Contain(sql => sql.Contains("INSERT", StringComparison.Ordinal));
+        statements.Sql.Should().NotContain(sql => sql.Contains("UPDATE", StringComparison.Ordinal));
+
+        foreach (var run in runs)
+        {
+            var inserted = await _OnlyClosedAttemptAsync(host.Persistence, run, ct);
+            inserted.Number.Should().Be(1);
+            inserted.Outcome.Should().Be(JobAttemptOutcome.Failed);
+        }
+    }
 
     [Fact]
     public virtual Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt() =>
@@ -549,4 +585,46 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
         };
 
     #endregion
+
+    /// <summary>Records every statement the Jobs context sends to the time-job attempts table.</summary>
+    private sealed class AttemptStatements : DbCommandInterceptor
+    {
+        public ConcurrentQueue<string> Sql { get; } = new();
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _Record(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _Record(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        private void _Record(DbCommand command)
+        {
+            // The table's name on SQL Server, then on PostgreSQL.
+            if (
+                command.CommandText.Contains("TimeJobAttempts", StringComparison.Ordinal)
+                || command.CommandText.Contains("time_job_attempts", StringComparison.Ordinal)
+            )
+            {
+                Sql.Enqueue(command.CommandText);
+            }
+        }
+    }
 }

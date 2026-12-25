@@ -74,10 +74,11 @@ internal static class JobsAttemptLedger
 
         var set = dbContext.Set<TAttempt>();
         var ids = runs.Select(static run => run.RunId).Distinct().ToList();
-        List<Guid> open = [];
+        List<Guid>? open = null;
 
         // Which runs had an open attempt matters only to insert for the others. One run needs no read for it: the
-        // update's row count answers.
+        // update's row count answers. Where it is read, that one read decides both which runs are closed and which get
+        // an attempt inserted.
         if (insertWhenMissing && ids.Count > 1)
         {
             open = await set.AsNoTracking()
@@ -88,24 +89,28 @@ internal static class JobsAttemptLedger
                 .ConfigureAwait(false);
         }
 
-        var closed = await set.Where(attempt => ids.Contains(attempt.RunId) && attempt.EndedAt == null)
-            .ExecuteUpdateAsync(
-                setter =>
-                    setter
-                        .SetProperty(attempt => attempt.EndedAt, (DateTime?)end.EndedAt)
-                        .SetProperty(attempt => attempt.Outcome, (JobAttemptOutcome?)end.Outcome)
-                        .SetProperty(attempt => attempt.ExceptionMessage, end.ExceptionMessage)
-                        .SetProperty(attempt => attempt.FailureFingerprint, end.FailureFingerprint),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var closing = open ?? ids;
+        var closed =
+            closing.Count == 0
+                ? 0
+                : await set.Where(attempt => closing.Contains(attempt.RunId) && attempt.EndedAt == null)
+                    .ExecuteUpdateAsync(
+                        setter =>
+                            setter
+                                .SetProperty(attempt => attempt.EndedAt, (DateTime?)end.EndedAt)
+                                .SetProperty(attempt => attempt.Outcome, (JobAttemptOutcome?)end.Outcome)
+                                .SetProperty(attempt => attempt.ExceptionMessage, end.ExceptionMessage)
+                                .SetProperty(attempt => attempt.FailureFingerprint, end.FailureFingerprint),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
         if (!insertWhenMissing || (ids.Count == 1 && closed != 0))
         {
             return;
         }
 
-        var missing = runs.Where(run => !open.Contains(run.RunId)).DistinctBy(static run => run.RunId).ToList();
+        var missing = runs.Where(run => open?.Contains(run.RunId) != true).DistinctBy(static run => run.RunId).ToList();
         if (missing.Count == 0)
         {
             return;
