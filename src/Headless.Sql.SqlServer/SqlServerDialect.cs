@@ -297,14 +297,15 @@ public sealed class SqlServerDialect : ISqlDialect
 
         // The existence check takes the key-range lock, so a concurrent insert of the same key waits here instead of
         // raising a duplicate-key error, which would doom a caller's transaction running with XACT_ABORT ON.
-        // The re-read is pinned to a seek: a plan compiled while the table was almost empty scans it and is kept as the
-        // table fills, and a scan waits on every row other transactions hold.
+        // Both reads are pinned to a seek: a plan compiled while the table was almost empty scans it and is kept as the
+        // table fills. A scanning check locks the ranges of unrelated keys, so concurrent inserts deadlock, and a scanning
+        // re-read waits on every row other transactions hold.
         return $"""
             {_Clock}
             INSERT INTO {statement.Table} ({string.Join(", ", columns)})
             SELECT {string.Join(", ", values)}
             WHERE NOT EXISTS (
-                SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK) WHERE {_Key(
+                SELECT 1 FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK) WHERE {_Key(
                 statement.Key,
                 alias: null
             )}{_And(statement.KeyPredicate)}

@@ -105,6 +105,56 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
         reader.GetInt64(2).Should().Be(7);
     }
 
+    [Fact]
+    public async Task should_insert_an_absent_key_while_an_uncommitted_insert_holds_another_key_range()
+    {
+        // given: a key index whose filter tests a column it does not carry, so confirming a match costs a lookup and,
+        // on a nearly empty table, scanning the clustered index costs the optimizer less
+        var name = $"Range{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        await _ExecuteAsync(
+            $"CREATE UNIQUE INDEX [Ux{name}] ON {table} ([Owner]) WHERE [Flag] = 1 AND [Stamp] IS NULL;"
+        );
+
+        // The stored key sits between the two inserted ones, so their key ranges do not touch.
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value], [Flag], [Owner]) VALUES ('stored', 1, 1, 'm')");
+
+        await using var first = new SqlConnection(ConnectionString);
+        await first.OpenAsync(AbortToken);
+        await using var transaction = (SqlTransaction)await first.BeginTransactionAsync(AbortToken);
+        (await insertAsync(first, transaction, key: "first", owner: "a")).Should().BeTrue();
+
+        // when
+        await using var second = new SqlConnection(ConnectionString);
+        await second.OpenAsync(AbortToken);
+        var applied = await insertAsync(second, transaction: null, key: "second", owner: "z");
+
+        // then
+        applied.Should().BeTrue();
+
+        async Task<bool> insertAsync(SqlConnection connection, SqlTransaction? transaction, string key, string owner)
+        {
+            await using var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandTimeout = 5;
+            insert.CommandText = Dialect.Render(
+                new SqlInsertIfAbsent(
+                    table,
+                    [new SqlKeyColumn("[Owner]", "o")],
+                    ["[Key]", "[Value]", "[Flag]"],
+                    ["@k", "7", "1"],
+                    [],
+                    "[Flag] = 1 AND [Stamp] IS NULL"
+                )
+            );
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), key);
+            Dialect.AddParameter(insert, "o", SqlColumnType.Text(64), owner);
+
+            return (bool)(await insert.ExecuteScalarAsync(AbortToken))!;
+        }
+    }
+
     private async Task _ExecuteAsync(string sql)
     {
         await using var connection = new SqlConnection(ConnectionString);
