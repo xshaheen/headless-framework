@@ -27,9 +27,11 @@ namespace Headless.Primitives;
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 [PublicAPI]
 public class ErrorException(Error error, string? message = null, Exception? innerException = null)
-    : Exception(message ?? _Describe(Argument.IsNotNull(error)), innerException),
+    : Exception(message, innerException),
         IHasError
 {
+    private string? _message = message;
+
     /// <summary>The error that was thrown.</summary>
     /// <remarks>
     /// Match on its type to read what a kind adds: <c>exception.Error is ConflictError { Errors: var errors }</c>.
@@ -37,6 +39,10 @@ public class ErrorException(Error error, string? message = null, Exception? inne
     // Declared as Error on every derived type too: a narrower override named Error would hide the Error class there, and
     // a derived exception could not call Error.Conflict(...) in its constructor.
     public Error Error { get; } = Argument.IsNotNull(error);
+
+    /// <summary>The text for the logs: the one the exception was given, else the code and message of its error.</summary>
+    // Built on the first read: most of these exceptions are caught and answered without anyone reading the text.
+    public override string Message => _message ??= _Describe(Error);
 
     // An error that lists several descriptors has a summary for a message, which would leave the log without the reasons.
     private static string _Describe(Error error)

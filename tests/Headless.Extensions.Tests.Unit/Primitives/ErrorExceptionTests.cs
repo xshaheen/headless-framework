@@ -140,6 +140,23 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
+    public void should_write_the_log_message_only_when_it_is_read()
+    {
+        // given
+        var error = new CountingError();
+        Action act = () => throw error;
+
+        // when
+        var exception = act.Should().Throw<ErrorException>().Which;
+
+        // then
+        error.Reads.Should().Be(0);
+        exception.Message.Should().Be("app:counting: Counting failure.");
+        exception.ToString().Should().Contain("app:counting: Counting failure.");
+        error.Reads.Should().Be(1);
+    }
+
+    [Fact]
     public void should_keep_the_log_message_and_the_cause_it_was_given()
     {
         // given
@@ -229,6 +246,23 @@ public sealed class ErrorExceptionTests
         public override string Code => "app:custom";
 
         public override string Message => "Custom failure.";
+    }
+
+    private sealed record CountingError : CustomError
+    {
+        public int Reads { get; private set; }
+
+        public override string Code => "app:counting";
+
+        public override string Message
+        {
+            get
+            {
+                Reads++;
+
+                return "Counting failure.";
+            }
+        }
     }
 
     private sealed record QuotaError : CustomError
