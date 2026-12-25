@@ -1655,26 +1655,35 @@ public abstract partial class DataStorageTestsBase : TestBase
 
         // given
         var storage = GetStorage();
-        var results = new ConcurrentBag<MediumMessage>();
+        var messageIds = Enumerable.Range(0, 20).Select(i => $"concurrent-{i}-{Guid.NewGuid():N}").ToList();
 
         // when
-        var tasks = Enumerable
-            .Range(0, 20)
-            .Select(async i =>
-            {
-                var result = await storage.StoreMessageAsync(
-                    $"concurrent-messageName-{i}",
-                    CreateMessage(),
-                    cancellationToken: AbortToken
-                );
-                results.Add(result);
-            });
-
-        await Task.WhenAll(tasks);
+        var stored = await Task.WhenAll(
+            messageIds.Select(
+                async (messageId, i) =>
+                    await storage.StoreMessageAsync(
+                        $"concurrent-messageName-{i}",
+                        CreateMessage(messageId),
+                        cancellationToken: AbortToken
+                    )
+            )
+        );
 
         // then
-        results.Should().HaveCount(20);
-        results.Should().AllSatisfy(r => r.StorageId.Should().NotBe(Guid.Empty));
+        stored.Should().OnlyHaveUniqueItems(message => message.StorageId);
+        stored.Should().NotContain(message => message.StorageId == Guid.Empty);
+
+        if (Capabilities.SupportsMonitoringApi)
+        {
+            // Read each row back: a store that lost or mixed up a racing write still returned an id for it.
+            var monitoring = storage.GetMonitoringApi();
+            for (var i = 0; i < stored.Length; i++)
+            {
+                var persisted = await monitoring.GetPublishedMessageAsync(stored[i].StorageId, AbortToken);
+                persisted.Should().NotBeNull();
+                persisted!.Origin.Id.Should().Be(messageIds[i]);
+            }
+        }
     }
 
     [Fact]
@@ -1689,6 +1698,14 @@ public abstract partial class DataStorageTestsBase : TestBase
         // given
         var storage = GetStorage();
         List<MediumMessage> scheduledMessages = [];
+        var now = _Now();
+        var due = await _StoreDelayedMessageAsync(storage, "delayed-schedule-due", now.AddSeconds(20));
+        var later = await _StoreDelayedMessageAsync(storage, "delayed-schedule-later", now.AddDays(1));
+        var immediate = await storage.StoreMessageAsync(
+            "delayed-schedule-immediate",
+            CreateMessage(),
+            cancellationToken: AbortToken
+        );
 
         // when
         await storage.ScheduleMessagesOfDelayedAsync(
@@ -1700,8 +1717,11 @@ public abstract partial class DataStorageTestsBase : TestBase
             AbortToken
         );
 
-        // then - should complete without exception
-        scheduledMessages.Should().NotBeNull();
+        // then - only the delayed row that is about to come due is handed over
+        scheduledMessages.Should().ContainSingle(message => message.StorageId == due.StorageId);
+        scheduledMessages
+            .Should()
+            .NotContain(message => message.StorageId == later.StorageId || message.StorageId == immediate.StorageId);
     }
 
     [Guarantee("MSG-RETRY-08")]

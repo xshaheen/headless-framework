@@ -39,10 +39,6 @@ public sealed class RabbitMqTransportTests(RabbitMqFixture fixture) : TransportT
     protected override TransportCapabilities Capabilities =>
         new()
         {
-            SupportsOrdering = true,
-            SupportsDeadLetter = true,
-            SupportsPriority = false,
-            SupportsDelayedDelivery = false,
             SupportsBusTransport = true,
             SupportsQueueTransport = true,
             SupportsHeaders = true,
