@@ -37,7 +37,7 @@ public interface IPermissionErrorsDescriptor
         DefaultPermissionErrorsDescriptor.CreateVersionMismatch(providerName);
 }
 
-public sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescriptor
+internal sealed class DefaultPermissionErrorsDescriptor : IPermissionErrorsDescriptor
 {
     public ErrorDescriptor SomePermissionsAreNotDefined(IReadOnlyCollection<string> permissionNames) =>
         PermissionErrors.PermissionSomeNotDefined().WithParam("permissionNames", permissionNames);

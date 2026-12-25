@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 namespace Headless.Settings;
 
 /// <summary>Default <see cref="ISettingValueStore"/> implementation that reads from and writes to the repository, with read-through caching via <see cref="ICache{T}"/>.</summary>
-public sealed class SettingValueStore(
+internal sealed class SettingValueStore(
     ISettingValueRecordRepository valueRepository,
     ISettingDefinitionManager definitionManager,
     IGuidGenerator guidGenerator,

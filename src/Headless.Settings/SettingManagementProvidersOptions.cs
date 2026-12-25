@@ -15,7 +15,7 @@ public sealed class SettingManagementProvidersOptions
 
     /// <summary>
     /// Gets the ordered list of <see cref="ISettingValueReadProvider"/> types used to resolve setting values,
-    /// lowest priority first — the last entry wins. <see cref="SettingValueProviderManager"/> reverses this
+    /// lowest priority first — the last entry wins. <see cref="ISettingValueProviderManager"/> reverses this
     /// list so readers consult providers highest priority first.
     /// </summary>
     /// <remarks>

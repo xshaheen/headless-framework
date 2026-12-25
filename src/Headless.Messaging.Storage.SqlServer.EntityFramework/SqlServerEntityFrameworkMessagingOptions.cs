@@ -5,7 +5,7 @@ using Headless.Messaging.Persistence;
 namespace Headless.Messaging.Storage.SqlServer.EntityFramework;
 
 [PublicAPI]
-public class SqlServerEntityFrameworkMessagingOptions
+public sealed class SqlServerEntityFrameworkMessagingOptions
 {
     /// <summary>
     /// Gets or sets the width of the lease holder column, in characters. Default is

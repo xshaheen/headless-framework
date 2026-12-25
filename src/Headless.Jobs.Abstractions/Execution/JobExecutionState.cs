@@ -15,7 +15,7 @@ namespace Headless.Jobs;
 /// <see cref="PropertiesToUpdate"/> and persists only those.
 /// </summary>
 [PublicAPI]
-public class JobExecutionState
+public sealed class JobExecutionState
 {
     /// <summary>
     /// Cached execution delegate for this function, resolved once from the function registry and reused for the

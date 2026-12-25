@@ -216,7 +216,7 @@ public sealed class RedisMessagingOptions
     /// a body, or whose headers are not a valid Messaging envelope, reports a <see cref="MessageDeserializationException"/>;
     /// its <see cref="Exception.InnerException"/>, when there is one, says what the envelope check refused.
     /// </summary>
-    public record ConsumeErrorContext(Exception Exception, StreamEntry? Entry);
+    public sealed record ConsumeErrorContext(Exception Exception, StreamEntry? Entry);
 }
 
 internal sealed class RedisMessagingOptionsValidator : AbstractValidator<RedisMessagingOptions>

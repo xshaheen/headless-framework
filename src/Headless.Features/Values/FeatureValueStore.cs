@@ -15,7 +15,7 @@ namespace Headless.Features;
 /// (populating all values for the provider in one shot) and delegates persistence to
 /// <see cref="IFeatureValueRecordRepository"/>.
 /// </summary>
-public sealed class FeatureValueStore(
+internal sealed class FeatureValueStore(
     IFeatureDefinitionManager featureDefinitionManager,
     IFeatureValueRecordRepository repository,
     IGuidGenerator guidGenerator,

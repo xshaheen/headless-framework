@@ -20,7 +20,7 @@ namespace Headless.Settings;
 /// registered provider stack. Also backs <c>unit.Settings</c> (<see cref="IUnitOfWorkSettings"/>), whose writes run
 /// inside the caller's unit of work.
 /// </summary>
-public sealed class SettingManager(
+internal sealed class SettingManager(
     ISettingDefinitionManager definitionManager,
     ISettingValueStore valueStore,
     ISettingValueProviderManager valueProviderManager,

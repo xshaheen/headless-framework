@@ -38,7 +38,7 @@ public interface ISettingValueProvider : ISettingValueReadProvider
 
     /// <summary>Stores or clears several values scoped to <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
-    /// <c>SettingManager</c> routes every write through this member. The default implementation calls
+    /// <c>ISettingManager</c> routes every write through this member. The default implementation calls
     /// <see cref="SetAsync"/> and <see cref="ClearAsync"/> once per entry, so a failure part-way leaves the earlier
     /// entries written; override it when the backing source can apply the whole batch atomically, as
     /// <see cref="StoreSettingValueProvider"/> does.
@@ -142,7 +142,7 @@ public interface ISettingValueReadProvider
     /// <summary>Returns the stored values for all <paramref name="settings"/>.</summary>
     /// <remarks>
     /// Must agree with <see cref="GetOrDefaultAsync"/>: a setting resolvable through the single-value read must
-    /// resolve identically through the batch, and vice versa. <c>SettingManager</c> routes by-provider bulk reads
+    /// resolve identically through the batch, and vice versa. <c>ISettingManager</c> routes by-provider bulk reads
     /// through this member, so a stubbed implementation silently drops those settings from bulk results.
     /// </remarks>
     /// <param name="settings">The setting definitions to look up.</param>

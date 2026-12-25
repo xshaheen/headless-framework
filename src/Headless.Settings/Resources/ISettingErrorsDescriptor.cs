@@ -56,7 +56,7 @@ public interface ISettingErrorsDescriptor
 }
 
 /// <summary>Default implementation of <see cref="ISettingErrorsDescriptor"/> using built-in message resources.</summary>
-public sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
+internal sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 {
     /// <inheritdoc/>
     public ErrorDescriptor NotDefined(string settingName) =>

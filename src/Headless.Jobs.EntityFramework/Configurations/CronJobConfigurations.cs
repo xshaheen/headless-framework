@@ -16,8 +16,11 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle style, string? contractCollation = null)
-    : IEntityTypeConfiguration<TCronJob>
+public sealed class CronJobConfigurations<TCronJob>(
+    string schema,
+    StorageNamingStyle style,
+    string? contractCollation = null
+) : IEntityTypeConfiguration<TCronJob>
     where TCronJob : CronJobEntity, new()
 {
     public void Configure(EntityTypeBuilder<TCronJob> builder)

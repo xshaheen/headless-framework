@@ -9,7 +9,7 @@ namespace Headless.Features;
 /// <see cref="IStaticFeatureDefinitionStore"/> implementation that builds its catalog once (lazily, thread-safely)
 /// by invoking all registered <see cref="IFeatureDefinitionProvider"/> instances and caching the result in memory.
 /// </summary>
-public sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionStore
+internal sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionStore
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly FeatureManagementProvidersOptions _options;

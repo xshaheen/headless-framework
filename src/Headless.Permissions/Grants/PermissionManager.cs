@@ -19,7 +19,7 @@ namespace Headless.Permissions;
 /// from any provider overrides all grants; the default is deny. Also backs <c>unit.Permissions</c>
 /// (<see cref="IUnitOfWorkPermissions"/>), whose writes run inside the caller's unit of work.
 /// </summary>
-public sealed class PermissionManager(
+internal sealed class PermissionManager(
     IPermissionDefinitionManager definitionManager,
     IPermissionGrantProviderManager grantProviderManager,
     IPermissionGrantStore grantStore,

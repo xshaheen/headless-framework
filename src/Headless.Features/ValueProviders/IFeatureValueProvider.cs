@@ -38,7 +38,7 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
-    /// <c>FeatureManager.SetAsync</c> routes every write through this member. The default implementation calls
+    /// <c>IFeatureManager.SetAsync</c> routes every write through this member. The default implementation calls
     /// <see cref="SetAsync"/> and <see cref="ClearAsync"/> once per entry, so a failure part-way leaves the earlier
     /// entries written; override it when the backing source can apply the whole batch atomically, as
     /// <see cref="StoreFeatureValueProvider"/> does.
@@ -146,7 +146,7 @@ public interface IFeatureValueReadProvider
     /// <summary>Returns the stored values for all <paramref name="features"/>.</summary>
     /// <remarks>
     /// Must agree with <see cref="GetOrDefaultAsync"/>: a feature resolvable through the single-value read must
-    /// resolve identically through the batch, and vice versa. <c>FeatureManager</c> routes every multi-name read
+    /// resolve identically through the batch, and vice versa. <c>IFeatureManager</c> routes every multi-name read
     /// through this member, so a stubbed implementation silently drops those features from bulk results.
     /// </remarks>
     /// <param name="features">The feature definitions to look up.</param>

@@ -20,7 +20,7 @@ namespace Headless.Features;
 /// mutate feature values. Also backs <c>unit.Features</c> (<see cref="IUnitOfWorkFeatures"/>), whose writes run inside
 /// the caller's unit of work.
 /// </summary>
-public sealed class FeatureManager(
+internal sealed class FeatureManager(
     IFeatureDefinitionManager definitionManager,
     IFeatureValueStore valueStore,
     IFeatureValueProviderManager valueProviderManager,

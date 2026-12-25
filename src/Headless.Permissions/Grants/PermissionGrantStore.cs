@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions;
 
-public sealed class PermissionGrantStore(
+internal sealed class PermissionGrantStore(
     IPermissionDefinitionManager permissionDefinitionManager,
     IPermissionGrantRepository repository,
     IGuidGenerator guidGenerator,

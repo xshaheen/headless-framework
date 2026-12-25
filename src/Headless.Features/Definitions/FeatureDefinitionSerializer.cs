@@ -13,7 +13,7 @@ namespace Headless.Features;
 /// column <see cref="FeaturesStorageOptions"/> configures for it, so an over-long definition fails here with the
 /// offending value instead of at the database.
 /// </summary>
-public sealed class FeatureDefinitionSerializer(
+internal sealed class FeatureDefinitionSerializer(
     IGuidGenerator guidGenerator,
     IOptions<FeaturesStorageOptions> storageOptions
 ) : IFeatureDefinitionSerializer

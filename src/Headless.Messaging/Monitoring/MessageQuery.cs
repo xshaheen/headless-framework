@@ -7,7 +7,7 @@ namespace Headless.Messaging;
 /// All filter properties are optional; omitting them returns all rows of the selected type.
 /// </summary>
 [PublicAPI]
-public class MessageQuery
+public sealed class MessageQuery
 {
     /// <summary>Gets or sets whether to query the published or received message table.</summary>
     public MessageType MessageType { get; set; }

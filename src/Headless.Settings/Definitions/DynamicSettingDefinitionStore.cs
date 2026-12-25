@@ -15,7 +15,7 @@ namespace Headless.Settings;
 /// definitions between a persistent repository and a local in-memory cache, coordinated across
 /// application instances via distributed locking and a shared cache stamp.
 /// </summary>
-public sealed class DynamicSettingDefinitionStore(
+internal sealed class DynamicSettingDefinitionStore(
     ISettingDefinitionRecordRepository definitionRepository,
     IStaticSettingDefinitionStore staticStore,
     ISettingDefinitionSerializer definitionSerializer,

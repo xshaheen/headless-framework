@@ -3,7 +3,7 @@
 namespace Headless.Features;
 
 /// <summary>
-/// Message published over <c>IBus</c> by <c>FeatureManager</c> after a write, so peer instances holding a
+/// Message published over <c>IBus</c> by <c>IFeatureManager</c> after a write, so peer instances holding a
 /// resolved feature value learn that it is stale. Consumers subscribe with
 /// <c>IConsume&lt;FeatureChangedMessage&gt;</c> and re-read the names they care about.
 /// </summary>

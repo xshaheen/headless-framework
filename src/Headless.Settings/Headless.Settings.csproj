@@ -9,6 +9,8 @@
     <InternalsVisibleTo Include="Headless.Settings.Storage.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Settings.Storage.SqlServer" />
     <InternalsVisibleTo Include="Headless.Settings.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Settings.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Settings.Tests.Integration" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
