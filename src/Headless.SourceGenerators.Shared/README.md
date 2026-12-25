@@ -1,6 +1,6 @@
 # Headless.SourceGenerators.Shared
 
-Internal infrastructure shared by the Headless incremental source generators (`Headless.Jobs.SourceGenerator`, `Headless.Messaging.SourceGenerator`, and `Headless.Generator.Primitives`). It is not a package and has no project file: each generator imports `Headless.SourceGenerators.Shared.props`, which
+Internal infrastructure shared by the Headless incremental source generators (`Headless.Jobs.SourceGenerator`, `Headless.Messaging.SourceGenerator`, `Headless.Api.MinimalApi.SourceGenerator`, and `Headless.Generator.Primitives`). It is not a package and has no project file: each generator imports `Headless.SourceGenerators.Shared.props`, which
 
 - sets the Roslyn-component and packaging properties every generator package needs, references the Roslyn packages, and packs the generator under `analyzers/dotnet/cs` with the `lib/netstandard2.0/_._` marker;
 - compiles these files into the generator as `internal` types in the `Headless.SourceGenerators` namespace, plus the netstandard2.0 language polyfills in `Polyfills.cs`.
@@ -26,6 +26,7 @@ The compiler does not resolve an analyzer's NuGet dependencies. A shared assembl
 ## Pipeline rules for a generator built on this
 
 - Discover declarations with `ForAttributeWithMetadataName`, never `CreateSyntaxProvider` over all attributed syntax.
+- A declaration that carries no attribute, such as a type found by the interface it implements, uses `CreateSyntaxProvider`. Its predicate must filter by the simple name in the syntax first, so the semantic model is read only for real candidates, and the transform then confirms the symbol.
 - Transforms return records of strings, primitives, `EquatableArray<T>`, `LocationInfo`, and `DiagnosticInfo` only. No `ISymbol`, `SyntaxNode`, `SemanticModel`, `Compilation`, or `Location` may cross a step boundary.
 - Keep locations and diagnostics out of the model that feeds source output, so an edit that only moves code does not re-emit source.
 - Name every step with `WithTrackingName` and cover it with a test that asserts the step is cached or unchanged after an unrelated edit.
