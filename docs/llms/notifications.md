@@ -150,11 +150,13 @@ The recurring sweep runs through Jobs under either delivery, so keep `AddHeadles
 Each attempt runs these steps with `ICurrentTenant` set to the tenant on the ledger row:
 
 1. With `NotificationsOptions.RecheckPolicyBeforeSend`, evaluate the policy again. Turn it on when a reason to send can end between dispatch and send, such as an appointment that was cancelled. The context has `SendId` set, `UnitOfWork` null, no `Metadata`, and the one channel being sent. A denial, or no decision for that channel, ends the send as `Denied`. An allowed answer changes nothing: the sender name recorded at dispatch stays.
-2. Call `INotificationRecipientResolver` when one is registered. `null` ends the send as `Denied` with `recipient_not_found`. A destination without the address its built-in channel needs (`Email`, `Phone`, `PushToken`) ends it as `Denied` with `missing_destination`. Without a resolver, `NotificationRenderContext.Destination` is null and the renderer supplies the address in its payload.
+2. Call `INotificationRecipientResolver` when one is registered. `null` ends the send as `Denied` with `recipient_not_found`. When a built-in sender serves the channel, a destination without the address it needs (`Email`, `Phone`) ends it as `Denied` with `missing_destination`. For push, that check runs after step 3 and only when `RenderedNotification.PushClientIdentifier` is blank too, so the renderer can get a destination without a `PushToken`. Your own `INotificationChannelSender` gets the destination unchecked. Without a resolver, `NotificationRenderContext.Destination` is null and the renderer supplies the address in its payload.
 3. Render inside the recipient's culture.
 4. Call the channel sender.
 
 An exception in steps 1 to 3 is retried up to `MaxAttempts`, because nothing was sent yet, and then ends as `Failed` with `FailureKind = "PreparationFailed"`. `FailureError` names the exception type only; the log has the message.
+
+When the database is down, writing the outcome can fail too. The worker tries that write again until `SendLeaseDuration` is over, or for up to 5 seconds once the host stops. If the database is still down then, the sweep records the send as `Unknown` and it is not retried, even when no provider call started. Raise `SendLeaseDuration` to ride out longer outages.
 
 ### Outcome states and failure classification
 

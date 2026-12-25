@@ -87,6 +87,11 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
                                     }
                                 )
                             ),
+                            NotificationChannels.Push => ValueTask.FromResult(
+                                RenderedNotification.ForPush(
+                                    new PushNotificationRequest { Title = "Shipped", Body = "Your order shipped" }
+                                )
+                            ),
                             _ => throw new InvalidOperationException($"Unexpected channel {ctx.Channel}"),
                         }
                 )

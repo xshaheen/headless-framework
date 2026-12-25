@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.MultiTenancy;
 using Headless.Notifications;
 using Headless.Notifications.Testing;
+using Headless.PushNotifications;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -92,15 +93,17 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
     [InlineData(true, "missing_destination")]
     public async Task should_deny_a_send_without_a_recipient_or_an_address(bool recipientExists, string reason)
     {
-        await using var provider = _BuildProvider(setup =>
-            setup.Services.AddSingleton<INotificationRecipientResolver>(
-                new DelegateNotificationRecipientResolver(
-                    (_, _) =>
-                        ValueTask.FromResult(
-                            recipientExists ? new NotificationDestination { DisplayName = "Ada" } : null
-                        )
-                )
-            )
+        await using var provider = _BuildProvider(
+            setup =>
+                setup.Services.AddSingleton<INotificationRecipientResolver>(
+                    new DelegateNotificationRecipientResolver(
+                        (_, _) =>
+                            ValueTask.FromResult(
+                                recipientExists ? new NotificationDestination { DisplayName = "Ada" } : null
+                            )
+                    )
+                ),
+            useBuiltInSender: true
         );
         var sendId = await _InsertAsync(provider);
 
@@ -110,7 +113,79 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         record.SendStatus.Should().Be(NotificationSendStatus.Denied);
         record.DenialReason.Should().Be(reason);
         _rendered.Should().BeEmpty();
-        await _ShouldNotHaveSentAsync();
+    }
+
+    // A custom sender may target by recipient id or read an address of its own, so only it knows what is missing.
+    [Fact]
+    public async Task should_leave_the_destination_check_to_a_custom_sender()
+    {
+        await using var provider = _BuildProvider(_ResolveEmptyDestination);
+        var sendId = await _InsertAsync(provider);
+
+        await _ExecuteAsync(provider, sendId);
+
+        (await _GetRecordAsync(provider, sendId)).SendStatus.Should().Be(NotificationSendStatus.Sent);
+    }
+
+    [Theory]
+    [InlineData("device-1", NotificationSendStatus.Sent, null)]
+    [InlineData(null, NotificationSendStatus.Denied, "missing_destination")]
+    public async Task should_deny_a_push_only_when_the_renderer_supplies_no_client_identifier_either(
+        string? clientIdentifier,
+        NotificationSendStatus status,
+        string? reason
+    )
+    {
+        await using var provider = _BuildProvider(
+            setup =>
+            {
+                _ResolveEmptyDestination(setup);
+                setup.Services.AddHeadlessPushNotifications(push => push.UseDevelopment());
+                setup.Services.AddSingleton<INotificationRenderer>(
+                    new DelegateNotificationRenderer(
+                        (_, _) =>
+                            ValueTask.FromResult(
+                                RenderedNotification.ForPush(
+                                    new PushNotificationRequest { Title = "Title", Body = "Body" },
+                                    clientIdentifier
+                                )
+                            )
+                    )
+                );
+            },
+            useBuiltInSender: true
+        );
+        var sendId = await _InsertAsync(provider, channel: NotificationChannels.Push);
+
+        await _ExecuteAsync(provider, sendId);
+
+        var record = await _GetRecordAsync(provider, sendId);
+        record.SendStatus.Should().Be(status);
+        record.DenialReason.Should().Be(reason);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_use_the_default_sender_when_the_policy_names_a_blank_one(string senderName)
+    {
+        var policy = new RecordingPolicy(_ => [NotificationChannelDecision.Allow("email", senderName)]);
+        await using var provider = _BuildProvider(setup =>
+            setup.Services.AddSingleton<INotificationChannelPolicy>(policy)
+        );
+        var request = new NotificationRequest
+        {
+            EventId = "evt-blank-sender",
+            NotificationType = "orders.shipped",
+            TemplateCode = "order_shipped",
+            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
+        };
+
+        var result = await provider.GetRequiredService<INotificationDispatcher>().DispatchAsync(request, AbortToken);
+
+        var record = await _GetRecordAsync(provider, result.Entries.Single().SendId!.Value);
+        record.SendStatus.Should().Be(NotificationSendStatus.Pending);
+        record.SenderName.Should().BeNull();
     }
 
     [Fact]
@@ -283,7 +358,18 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         await tooLong.Should().ThrowAsync<ArgumentException>();
     }
 
-    private ServiceProvider _BuildProvider(Action<HeadlessNotificationsSetupBuilder> configure, Action? onRender = null)
+    private static void _ResolveEmptyDestination(HeadlessNotificationsSetupBuilder setup) =>
+        setup.Services.AddSingleton<INotificationRecipientResolver>(
+            new DelegateNotificationRecipientResolver(
+                (_, _) => ValueTask.FromResult<NotificationDestination?>(new NotificationDestination())
+            )
+        );
+
+    private ServiceProvider _BuildProvider(
+        Action<HeadlessNotificationsSetupBuilder> configure,
+        Action? onRender = null,
+        bool useBuiltInSender = false
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -292,7 +378,12 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();
-            setup.Services.AddSingleton(_sender);
+
+            if (!useBuiltInSender)
+            {
+                setup.Services.AddSingleton(_sender);
+            }
+
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (context, _) =>
@@ -327,7 +418,8 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         ServiceProvider provider,
         string tenantId = "",
         string? senderName = null,
-        bool isCritical = false
+        bool isCritical = false,
+        string channel = NotificationChannels.Email
     )
     {
         var sendId = Guid.CreateVersion7();
@@ -341,7 +433,7 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
                     {
                         TenantId = tenantId,
                         EventId = $"evt-{sendId:N}",
-                        Channel = NotificationChannels.Email,
+                        Channel = channel,
                         RecipientKind = "user",
                         RecipientId = "u-1",
                     },

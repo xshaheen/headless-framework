@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Headless.Checks;
 using Headless.MultiTenancy;
 using Headless.Notifications.Internal;
+using Headless.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -42,6 +45,7 @@ internal sealed class NotificationSendExecutor(
         var leaseDuration = resolver.ResolveLeaseDuration();
         var holder = resolver.ResolveAttemptLeaseHolder(guidGenerator);
 
+        var lease = new LeaseWindow(Stopwatch.GetTimestamp(), leaseDuration);
         var claim = await store
             .ClaimForSendAsync(message.SendId, leaseDuration, holder, cancellationToken)
             .ConfigureAwait(false);
@@ -103,7 +107,13 @@ internal sealed class NotificationSendExecutor(
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, send.Key)
+            await _ReleasePreSendCancellationAsync(
+                    message.SendId,
+                    claim.LeaseGeneration,
+                    lease,
+                    send.Key,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             throw;
         }
@@ -117,7 +127,13 @@ internal sealed class NotificationSendExecutor(
             {
                 // Drivers often report a cancelled call as their own exception. Settling with the cancelled token would
                 // leave the lease active, and the sweep would call a send that never happened Unknown.
-                await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, send.Key)
+                await _ReleasePreSendCancellationAsync(
+                        message.SendId,
+                        claim.LeaseGeneration,
+                        lease,
+                        send.Key,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
 
                 throw new OperationCanceledException(
@@ -137,7 +153,8 @@ internal sealed class NotificationSendExecutor(
 
         if (prepared.Stopped is { } stopped)
         {
-            await _SettleAsync(message.SendId, claim, send.Key, stopped, cancellationToken).ConfigureAwait(false);
+            await _SettleAsync(message.SendId, claim, lease, send.Key, stopped, cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -170,7 +187,7 @@ internal sealed class NotificationSendExecutor(
             sendResult = NotificationChannelSendResult.Unknown(ex.GetType().Name, $"{ex.GetType().Name}: {ex.Message}");
         }
 
-        await _SettleAsync(message.SendId, claim, send.Key, sendResult, cancellationToken).ConfigureAwait(false);
+        await _SettleAsync(message.SendId, claim, lease, send.Key, sendResult, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -266,7 +283,7 @@ internal sealed class NotificationSendExecutor(
                 return PreparedSend.Stop(NotificationChannelSendResult.Deny(_RecipientNotFoundReason));
             }
 
-            if (!_HasBuiltInDestination(channel, destination))
+            if (_IsBuiltIn(sender) && !_HasBuiltInDestination(channel, destination))
             {
                 return PreparedSend.Stop(NotificationChannelSendResult.Deny(_MissingDestinationReason));
             }
@@ -300,6 +317,16 @@ internal sealed class NotificationSendExecutor(
         using var cultureScope = overrideLocale is not null ? CultureHelper.Use(overrideLocale) : null;
         var rendered = await renderer.RenderAsync(renderContext, cancellationToken).ConfigureAwait(false);
 
+        if (
+            sender is PushNotificationChannelSender
+            && destination is not null
+            && string.IsNullOrWhiteSpace(destination.PushToken)
+            && string.IsNullOrWhiteSpace(rendered.PushClientIdentifier)
+        )
+        {
+            return PreparedSend.Stop(NotificationChannelSendResult.Deny(_MissingDestinationReason));
+        }
+
         return new PreparedSend(sender, renderContext, rendered, Stopped: null);
     }
 
@@ -309,7 +336,7 @@ internal sealed class NotificationSendExecutor(
         {
             NotificationChannels.Email => !string.IsNullOrWhiteSpace(destination.Email),
             NotificationChannels.Sms => destination.Phone is not null,
-            NotificationChannels.Push => !string.IsNullOrWhiteSpace(destination.PushToken),
+            // Push is checked after rendering, because the renderer may supply the client identifier.
             _ => true,
         };
     }
@@ -317,6 +344,7 @@ internal sealed class NotificationSendExecutor(
     private async ValueTask _SettleAsync(
         Guid sendId,
         NotificationClaimResult claim,
+        LeaseWindow lease,
         NotificationLedgerKey key,
         NotificationChannelSendResult result,
         CancellationToken cancellationToken
@@ -325,45 +353,75 @@ internal sealed class NotificationSendExecutor(
         var canRetry =
             result.Outcome == NotificationChannelSendOutcome.Retrying
             && claim.AttemptCount < resolver.CurrentOptions.MaxAttempts;
-
-        // A cancelled attempt still has an outcome: commit it under a bounded token of its own, so the row does not keep
-        // an active lease until the abandonment sweep runs.
-        using var shutdownCts = cancellationToken.IsCancellationRequested
-            ? new CancellationTokenSource(_SettlementShutdownBudget)
-            : null;
-        var writeResult = await _FinishAsync(
+        var recorded = await _FinishAsync(
                 sendId,
                 claim.LeaseGeneration,
+                lease,
                 key,
                 result,
                 canRetry,
-                shutdownCts?.Token ?? cancellationToken
+                cancellationToken
             )
             .ConfigureAwait(false);
 
-        if (canRetry && writeResult.Applied)
+        if (canRetry && recorded)
         {
             throw new NotificationRetryableSendException(sendId, key.Channel, result.FailureKind);
         }
     }
 
-    private async ValueTask<NotificationOutcomeWriteResult> _FinishAsync(
+    /// <summary>
+    /// Writes the outcome, trying again while the lease lasts: an outage that also fails this write would otherwise
+    /// leave the lease active, and the sweep would call a send that never happened Unknown.
+    /// </summary>
+    /// <returns>
+    /// <see langword="false"/> only when the ledger refused the first write. A refusal after a failed write may mean
+    /// that write landed, so it counts as recorded: asking for a redelivery is safe, because the claim decides again.
+    /// </returns>
+    private async ValueTask<bool> _FinishAsync(
         Guid sendId,
         long leaseGeneration,
+        LeaseWindow lease,
         NotificationLedgerKey key,
         NotificationChannelSendResult result,
         bool canRetry,
         CancellationToken cancellationToken
     )
     {
-        var writeResult = await store
-            .CompleteSendAsync(sendId, leaseGeneration, result, canRetry, cancellationToken)
+        // A cancelled attempt still has an outcome, so settling outlives the caller's token by a bounded budget.
+        using var settlement = new CancellationTokenSource();
+        await using var budget = cancellationToken
+            .Register(() => settlement.CancelAfter(_SettlementShutdownBudget))
             .ConfigureAwait(false);
+        var backoff = new ReconnectBackoff();
+        var retried = false;
+        NotificationOutcomeWriteResult writeResult;
+
+        while (true)
+        {
+            try
+            {
+                writeResult = await store
+                    .CompleteSendAsync(sendId, leaseGeneration, result, canRetry, settlement.Token)
+                    .ConfigureAwait(false);
+                break;
+            }
+            catch (Exception ex) when (!settlement.IsCancellationRequested && lease.Outlasts(backoff.Delay))
+            {
+                logger.LogOutcomeWriteRetrying(ex, sendId, key.Channel, backoff.Delay);
+                retried = true;
+            }
+
+            // A host that stops during the wait gets its next try at once, while the budget lasts.
+            await backoff
+                .WaitAsync(cancellationToken.IsCancellationRequested ? settlement.Token : cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (!writeResult.Applied)
         {
             logger.LogOutcomeWriteRefused(sendId, key.Channel, writeResult.RefusalReason ?? "stale_lease");
-            return writeResult;
+            return retried;
         }
 
         var effectiveResult =
@@ -379,7 +437,7 @@ internal sealed class NotificationSendExecutor(
             try
             {
                 await observer
-                    .OnAttemptCompletedAsync(sendId, key, effectiveResult, cancellationToken)
+                    .OnAttemptCompletedAsync(sendId, key, effectiveResult, settlement.Token)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -392,22 +450,38 @@ internal sealed class NotificationSendExecutor(
             }
         }
 
-        return writeResult;
+        return true;
     }
 
     private async ValueTask _ReleasePreSendCancellationAsync(
         Guid sendId,
         long leaseGeneration,
-        NotificationLedgerKey ledgerKey
+        LeaseWindow lease,
+        NotificationLedgerKey ledgerKey,
+        CancellationToken cancellationToken
     )
     {
         var cancelledBeforeSend = NotificationChannelSendResult.Retry(
             "CancelledBeforeSend",
             "Send attempt was cancelled before calling the provider."
         );
-        using var shutdownCts = new CancellationTokenSource(_SettlementShutdownBudget);
-        await _FinishAsync(sendId, leaseGeneration, ledgerKey, cancelledBeforeSend, canRetry: true, shutdownCts.Token)
+        await _FinishAsync(
+                sendId,
+                leaseGeneration,
+                lease,
+                ledgerKey,
+                cancelledBeforeSend,
+                canRetry: true,
+                cancellationToken
+            )
             .ConfigureAwait(false);
+    }
+
+    /// <summary>The claimed lease, measured from before the claim, so it never outlives the one on the ledger.</summary>
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct LeaseWindow(long StartedAt, TimeSpan Duration)
+    {
+        public bool Outlasts(TimeSpan delay) => Stopwatch.GetElapsedTime(StartedAt) + delay < Duration;
     }
 
     /// <summary>What to send, or the result that ends the attempt when <paramref name="Stopped"/> is set.</summary>
@@ -422,6 +496,9 @@ internal sealed class NotificationSendExecutor(
             new(Sender: null, Context: null, Rendered: null, Stopped: result);
     }
 
+    private static bool _IsBuiltIn(INotificationChannelSender sender) =>
+        sender is EmailNotificationChannelSender or SmsNotificationChannelSender or PushNotificationChannelSender;
+
     private static Dictionary<string, INotificationChannelSender> _BuildSenderMap(
         IEnumerable<INotificationChannelSender> senders
     )
@@ -433,12 +510,7 @@ internal sealed class NotificationSendExecutor(
 
         foreach (var sender in senders)
         {
-            if (
-                sender
-                is EmailNotificationChannelSender
-                    or SmsNotificationChannelSender
-                    or PushNotificationChannelSender
-            )
+            if (_IsBuiltIn(sender))
             {
                 map[sender.Channel] = sender;
             }

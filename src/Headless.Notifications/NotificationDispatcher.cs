@@ -139,8 +139,10 @@ internal sealed class NotificationDispatchCore(
                     nameof(decision.Channel)
                 );
 
+                // A blank name, such as an unset setting, means the default sender, as it does to the built-in senders.
+                var senderName = string.IsNullOrWhiteSpace(decision.SenderName) ? null : decision.SenderName;
                 NotificationRequestResolver.ValidateOptionalKey(
-                    decision.SenderName,
+                    senderName,
                     NotificationFieldLimits.SenderNameMaxLength,
                     nameof(decision.SenderName)
                 );
@@ -173,7 +175,7 @@ internal sealed class NotificationDispatchCore(
                     NotificationType = request.NotificationType,
                     TemplateCode = request.TemplateCode,
                     Locale = resolvedLocale,
-                    SenderName = decision.SenderName,
+                    SenderName = senderName,
                     IsCritical = request.IsCritical,
                     SendStatus = decision.IsAllowed ? NotificationSendStatus.Pending : NotificationSendStatus.Denied,
                     DenialReason = denialReason,

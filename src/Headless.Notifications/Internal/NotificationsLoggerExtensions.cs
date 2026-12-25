@@ -121,4 +121,17 @@ internal static partial class NotificationsLoggerExtensions
         string observerType,
         string milestone
     );
+
+    [LoggerMessage(
+        EventId = 13,
+        Level = LogLevel.Warning,
+        Message = "Writing the outcome of notification send {SendId} on channel {Channel} failed; trying again in {Delay}."
+    )]
+    public static partial void LogOutcomeWriteRetrying(
+        this ILogger logger,
+        Exception exception,
+        Guid sendId,
+        string channel,
+        TimeSpan delay
+    );
 }
