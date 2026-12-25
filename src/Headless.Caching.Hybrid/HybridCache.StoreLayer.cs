@@ -336,10 +336,11 @@ public sealed partial class HybridCache
         var guardedTierIsL1 = expectedL1Stamp is not null;
         DateTime? physicalStamp = null;
 
-        // The caller's token reaches the first tier only: once that one holds the value, a caller that cancels must not
-        // keep it from the other tier and the peers. A restamp is the exception. It changes no value and publishes
-        // nothing, and the background refresh ceiling must be able to stop one whose L2 write hangs.
-        var l2Token = guardedTierIsL1 && !entry.IsRestamp ? CancellationToken.None : cancellationToken;
+        // The caller's token reaches the first tier that is written: once that one holds the value, a caller that
+        // cancels must not keep it from the other tier and the peers. A restamp is the exception. It changes no value
+        // and publishes nothing, and the background refresh ceiling must be able to stop one whose L2 write hangs.
+        var l1TakesNewValue = guardedTierIsL1 && !entry.SkipMemoryCacheWrite && !entry.IsRestamp;
+        var l2Token = l1TakesNewValue ? CancellationToken.None : cancellationToken;
 
         if (guardedTierIsL1 && !await _TryWriteLocalAsync(cancellationToken).ConfigureAwait(false))
         {

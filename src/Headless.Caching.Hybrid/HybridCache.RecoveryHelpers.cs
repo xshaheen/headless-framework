@@ -49,7 +49,6 @@ public sealed partial class HybridCache
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
-            when (!FactoryCacheCoordinator.IsCallerCancellation(exception, CancellationToken.None))
         {
             _logger.LogCacheStoreReadFailed(exception, key);
             return null;

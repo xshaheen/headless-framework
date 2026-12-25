@@ -20,35 +20,36 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     private static readonly TimeSpan _Ttl = TimeSpan.FromMinutes(5);
 
     [Theory]
-    [InlineData("upsert", 1, _Key)]
-    [InlineData("upsert", 0, _Key)]
-    [InlineData("upsert-entry", 1, _Key)]
-    [InlineData("upsert-all", 2, _BothKeys)]
-    [InlineData("upsert-all", 1, _BothKeys)]
-    [InlineData("try-insert", 1, _Key)]
-    [InlineData("try-insert-all", 2, _BothKeys)]
-    [InlineData("try-insert-all", 1, _BothKeys)]
-    [InlineData("try-replace", 1, _Key)]
-    [InlineData("try-replace", 0, _Key)]
-    [InlineData("try-replace-if-equal", 1, _Key)]
-    [InlineData("try-replace-if-equal", 0, _Key)]
-    [InlineData("increment", 1, _Key)]
-    [InlineData("set-add", 1, _Key)]
-    [InlineData("set-remove", 1, _Key)]
-    [InlineData("set-remove", 0, null)]
-    [InlineData("remove", 1, _Key)]
-    [InlineData("remove", 0, null)]
-    [InlineData("remove-if-equal", 1, _Key)]
-    [InlineData("remove-if-equal", 0, null)]
-    [InlineData("remove-all", 2, _BothKeys)]
-    [InlineData("remove-all", 0, null)]
-    [InlineData("remove-by-prefix", 2, _Prefix)]
-    [InlineData("remove-by-prefix", 0, null)]
-    [InlineData("expire", 1, _Key)]
-    [InlineData("expire", 0, null)]
+    [InlineData("upsert", 1, "new", _Key)]
+    [InlineData("upsert", 0, null, _Key)]
+    [InlineData("upsert-entry", 1, "new", _Key)]
+    [InlineData("upsert-all", 2, "new", _BothKeys)]
+    [InlineData("upsert-all", 1, null, _BothKeys)]
+    [InlineData("try-insert", 1, "new", _Key)]
+    [InlineData("try-insert-all", 2, "new", _BothKeys)]
+    [InlineData("try-insert-all", 1, null, _BothKeys)]
+    [InlineData("try-replace", 1, "new", _Key)]
+    [InlineData("try-replace", 0, null, _Key)]
+    [InlineData("try-replace-if-equal", 1, null, _Key)]
+    [InlineData("try-replace-if-equal", 0, null, _Key)]
+    [InlineData("increment", 1, null, _Key)]
+    [InlineData("set-add", 1, null, _Key)]
+    [InlineData("set-remove", 1, null, _Key)]
+    [InlineData("set-remove", 0, null, null)]
+    [InlineData("remove", 1, null, _Key)]
+    [InlineData("remove", 0, null, null)]
+    [InlineData("remove-if-equal", 1, null, _Key)]
+    [InlineData("remove-if-equal", 0, null, null)]
+    [InlineData("remove-all", 2, null, _BothKeys)]
+    [InlineData("remove-all", 0, null, null)]
+    [InlineData("remove-by-prefix", 2, null, _Prefix)]
+    [InlineData("remove-by-prefix", 0, null, null)]
+    [InlineData("expire", 1, null, _Key)]
+    [InlineData("expire", 0, null, null)]
     public async Task should_finish_the_write_when_the_caller_cancels_as_l2_answers(
         string operation,
         int changed,
+        string? local,
         string? announced
     )
     {
@@ -70,22 +71,26 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         // then
         caller.IsCancellationRequested.Should().BeTrue();
         result.Should().Be(changed);
-        (await l1.GetAsync<string>(_Key, AbortToken)).Value.Should().NotBe("old", "L2 has already answered");
+        (await l1.GetAsync<string>(_Key, AbortToken)).Value.Should().Be(local, "L2 has already answered");
         delivered.Should().Equal(announced is null ? [] : [announced]);
     }
 
-    [Fact]
-    public async Task should_return_the_factory_value_when_the_caller_cancels_as_l2_answers()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_return_the_factory_value_when_the_caller_cancels_as_l2_answers(bool l2StoresEntries)
     {
-        // given
+        // given - an L2 like Redis stores the entry with its metadata, a plain one only the value
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var delivered = new List<string>();
         var l1 = CreateLocalCache();
-        var l2 = _CreateRemote(() =>
-        {
-            caller.Cancel();
-            return 1;
-        });
+        var l2 = l2StoresEntries
+            ? CreateRemoteAdapter(options: _CancelInsideTheWrite(caller))
+            : _CreateRemote(() =>
+            {
+                caller.Cancel();
+                return 1;
+            });
         var cache = CreateHybridCache(l1, l2, backplane: _CreateBackplane(delivered));
 
         // when
@@ -104,8 +109,9 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         // given - L2 lost the key, so the refresh competes for the expired copy on this node and is written here first
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var delivered = new List<string>();
+        var l1 = CreateLocalCache(options: _CancelInsideTheWrite(caller));
         var l2 = CreateRemoteAdapter();
-        var cache = CreateHybridCache(_CreateLocalThatCancels(caller), l2, backplane: _CreateBackplane(delivered));
+        var cache = CreateHybridCache(l1, l2, backplane: _CreateBackplane(delivered));
         var options = CreateFailSafeOptions(duration: TimeSpan.FromMinutes(1));
         await cache.GetOrAddAsync(_Key, _ => new ValueTask<string?>("old"), options, AbortToken);
         await l2.RemoveAsync(_Key, AbortToken);
@@ -134,9 +140,10 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         // given - auto-recovery reads a single key back from L1 before the L2 write is detached
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var delivered = new List<string>();
+        var l1 = CreateLocalCache(options: _CancelInsideTheWrite(caller));
         var l2 = CreateRemoteAdapter();
         var cache = CreateHybridCache(
-            _CreateLocalThatCancels(caller),
+            l1,
             l2,
             new HybridCacheOptions { AllowBackgroundDistributedCacheOperations = true, EnableAutoRecovery = true },
             _CreateBackplane(delivered)
@@ -193,34 +200,38 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         l2.ReceivedCalls().Should().NotBeEmpty("a caller that leaves says nothing about the health of L2");
     }
 
-    [Fact]
-    public async Task should_stop_a_restamp_in_l2_when_its_token_is_cancelled()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_stop_the_l2_write_when_the_caller_cancels_and_l1_took_no_new_value(bool restamp)
     {
-        // given - L2 lost the key, so extending the expired copy on this node is written here first
+        // given - L2 lost the key, so the write competes for the expired copy on this node. A restamp only extends that
+        // copy, and the other write skips L1.
         var (cache, l1, l2, _) = CreateGatedCache();
         await PlantEntryAsync(l1, _Key, "old", TimeSpan.FromMinutes(-1), TimeSpan.FromMinutes(4));
         var store = (IFactoryCacheStore)cache;
         var stale = await store.TryGetEntryAsync<string>(_Key, cancellationToken: AbortToken);
         var now = FakeTime.GetUtcNow().UtcDateTime;
-        var restamp = new CacheStoreEntryWrite<string>
+        var write = new CacheStoreEntryWrite<string>
         {
-            Value = stale.Value,
+            Value = restamp ? stale.Value : "new",
             IsNull = false,
             LogicalExpiresAt = now.AddSeconds(30),
             PhysicalExpiresAt = now.AddMinutes(4),
-            IsRestamp = true,
+            IsRestamp = restamp,
+            SkipMemoryCacheWrite = !restamp,
             ExpectedConcurrencyStamp = stale.ConcurrencyStamp,
         };
         l2.WriteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var ceiling = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
-        var pending = store.SetEntryAsync(_Key, in restamp, ceiling.Token).AsTask();
+        var pending = store.SetEntryAsync(_Key, in write, caller.Token).AsTask();
         await l2.WriteStarted.Task.Bounded();
-        await ceiling.CancelAsync();
+        await caller.CancelAsync();
         var act = async () => await pending.Bounded();
 
-        // then - a background refresh holds the key's lock until this write returns
+        // then - a refresh holds the key's lock until this write returns
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
@@ -236,23 +247,21 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         return l2;
     }
 
-    // An L1 calls its size calculator inside the write, after it has checked the token.
-    private IInMemoryCache _CreateLocalThatCancels(CancellationTokenSource caller)
+    // An in-memory cache calls its size calculator inside the write, after it has checked the token.
+    private static InMemoryCacheOptions _CancelInsideTheWrite(CancellationTokenSource caller)
     {
-        return CreateLocalCache(
-            options: new InMemoryCacheOptions
+        return new InMemoryCacheOptions
+        {
+            SizeCalculator = value =>
             {
-                SizeCalculator = value =>
+                if (value is "new")
                 {
-                    if (value is "new")
-                    {
-                        caller.Cancel();
-                    }
+                    caller.Cancel();
+                }
 
-                    return 1;
-                },
-            }
-        );
+                return 1;
+            },
+        };
     }
 
     // Like the Redis and messaging backplanes, which send nothing for a caller that has already cancelled.
