@@ -508,6 +508,126 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     }
 
     [Fact]
+    public async Task waiting_commits_share_one_restamp_and_one_claim_and_each_job_keeps_its_own_wakeup()
+    {
+        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
+        var first = _ImmediateTimeJob();
+        var later = _FutureTimeJob();
+        var refused = _ImmediateTimeJob();
+        var last = _ImmediateTimeJob();
+        // The store returns claimed rows in its own order and leaves out the one it refused.
+        _AcquireImmediately(sut, id => id != refused.Id);
+        var dispatched = _DispatchedJobs(sut);
+
+        await _AddAndDrainAsync(sut, first, later, refused, last);
+
+        await sut
+            .Writer.Received(1)
+            .RestampChangesAsync(
+                JobChangeKind.TimeJob,
+                Arg.Is<Guid[]>(ids => ids.SequenceEqual(new[] { first.Id, later.Id, refused.Id, last.Id })),
+                Arg.Any<CancellationToken>()
+            );
+        await sut
+            .Admission.Received(1)
+            .QueueImmediateTimeJobsAsync(
+                Arg.Is<Guid[]>(ids => ids.SequenceEqual(new[] { first.Id, refused.Id, last.Id })),
+                Arg.Any<CancellationToken>()
+            );
+        dispatched.Should().Equal(first.Id, last.Id);
+        sut.Scheduler.Received(1).RestartIfNeeded(later.ScheduledAt!.Value);
+        // The refused row takes the path a lone commit takes: its own claim, then the scheduler.
+        await sut
+            .Admission.Received(1)
+            .QueueImmediateTimeJobsAsync(
+                Arg.Is<Guid[]>(ids => ids.SequenceEqual(new[] { refused.Id })),
+                Arg.Any<CancellationToken>()
+            );
+        sut.Scheduler.Received(1).Restart();
+        foreach (var job in new[] { first, later, refused, last })
+        {
+            await sut.Notification.Received(1).AddTimeJobNotifyAsync(job.Id);
+        }
+
+        sut.SignalsLogger.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("restamp")]
+    [InlineData("claim")]
+    [InlineData("dispatch")]
+    [InlineData("notify")]
+    public async Task one_job_whose_step_fails_costs_the_commits_waiting_beside_it_nothing(string step)
+    {
+        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
+        var before = _ImmediateTimeJob();
+        var failing = _ImmediateTimeJob();
+        var after = _ImmediateTimeJob();
+        var later = _FutureTimeJob();
+        var boom = new InvalidOperationException($"{step} boom");
+        var restamped = new HashSet<Guid>();
+        sut.Writer.RestampChangesAsync(default, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                var ids = call.Arg<Guid[]>();
+                if (step is "restamp" && ids.Contains(failing.Id))
+                {
+                    return Task.FromException(boom);
+                }
+
+                restamped.UnionWith(ids);
+                return Task.CompletedTask;
+            });
+        _AcquireImmediately(sut, _ => true, ids => step is "claim" && ids.Contains(failing.Id) ? boom : null);
+        var dispatched = _DispatchedJobs(sut, id => step is "dispatch" && id == failing.Id ? boom : null);
+        sut.Notification.AddTimeJobNotifyAsync(default)
+            .ReturnsForAnyArgs(call =>
+                step is "notify" && call.Arg<Guid>() == failing.Id ? Task.FromException(boom) : Task.CompletedTask
+            );
+
+        await _AddAndDrainAsync(sut, before, failing, after, later);
+
+        restamped.Should().Contain([before.Id, after.Id, later.Id]);
+        dispatched.Should().Contain([before.Id, after.Id]).And.OnlyHaveUniqueItems();
+        sut.Scheduler.Received(1).RestartIfNeeded(later.ScheduledAt!.Value);
+        foreach (var job in new[] { before, after, later })
+        {
+            await sut.Notification.Received(1).AddTimeJobNotifyAsync(job.Id);
+        }
+
+        // As after a lone commit, a failed re-stamp or notification does not withhold the job's own start.
+        dispatched.Contains(failing.Id).Should().Be(step is "restamp" or "notify");
+        // The failing job reports once for itself; a failed pass adds one entry for the pass.
+        sut.SignalsLogger.Entries.Should()
+            .HaveCount(step is "restamp" or "claim" ? 2 : 1)
+            .And.OnlyContain(e => e.Level == LogLevel.Warning && ReferenceEquals(e.Exception, boom));
+    }
+
+    [Fact]
+    public async Task a_schedule_change_between_two_jobs_keeps_them_out_of_one_shared_pass()
+    {
+        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
+        var before = _ImmediateTimeJob();
+        var after = _ImmediateTimeJob();
+        _AcquireImmediately(sut, _ => true);
+        var dispatched = _DispatchedJobs(sut);
+        sut.Writer.CancelKeyedTimeJobAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(
+                new JobScheduleResult(JobScheduleDisposition.Cancelled, Guid.NewGuid(), 2, JobStatus.Cancelled)
+            );
+
+        await sut.Time.AddAsync(before, AbortToken);
+        await sut.Time.CancelKeyedAsync(new JobKeyScope(_FunctionName), new JobKey("order-1"), 1, AbortToken);
+        await sut.Time.AddAsync(after, AbortToken);
+        await sut.Coordinator!.CommitAsync();
+        await _DrainAsync(sut);
+
+        await sut.Writer.ReceivedWithAnyArgs(3).RestampChangesAsync(default, default!, AbortToken);
+        await sut.Admission.ReceivedWithAnyArgs(2).QueueImmediateTimeJobsAsync(default!, AbortToken);
+        dispatched.Should().Equal(before.Id, after.Id);
+    }
+
+    [Fact]
     public async Task worker_arms_the_scheduler_restart_for_a_job_due_later()
     {
         var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
@@ -865,9 +985,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var due = _ImmediateTimeJob();
         var later = _FutureTimeJob();
         sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
-        // The batch path notifies FIRST and arms the restart LAST, so the restart is the completion hook here.
-        var restarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        sut.Scheduler.When(x => x.RestartIfNeeded(Arg.Any<DateTime?>())).Do(_ => restarted.TrySetResult());
+        var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.Notification.AddTimeJobsBatchNotifyAsync()
+            .Returns(_ =>
+            {
+                notified.TrySetResult();
+                return Task.CompletedTask;
+            });
 
         await sut.Time.AddBatchAsync([due, later], AbortToken);
         await sut.Coordinator!.CommitAsync();
@@ -876,7 +1000,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         sut.Signals.PendingCount.Should().Be(1);
 
         await _StartWorkerAsync(sut);
-        await restarted.Task.WaitAsync(_WaitTimeout, AbortToken);
+        await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
         await sut.Notification.Received(1).AddTimeJobsBatchNotifyAsync();
         await sut
@@ -1286,6 +1410,64 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await sut.Coordinator!.CommitAsync();
         await _StartWorkerAsync(sut);
         await completion.Task.WaitAsync(_WaitTimeout, AbortToken);
+    }
+
+    // Every write signals on the same commit, so all of them wait in the queue before the worker starts.
+    private static async Task _AddAndDrainAsync(Sut sut, params TimeJobEntity[] jobs)
+    {
+        foreach (var job in jobs)
+        {
+            await sut.Time.AddAsync(job, AbortToken);
+        }
+
+        await sut.Coordinator!.CommitAsync();
+        sut.Signals.PendingCount.Should().Be(jobs.Length);
+        await _DrainAsync(sut);
+    }
+
+    private static async Task _DrainAsync(Sut sut)
+    {
+        await _StartWorkerAsync(sut);
+        // A graceful stop returns once the queue is drained, which is what makes the recorded calls final.
+        await sut.Signals.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+        sut.Signals.PendingCount.Should().Be(0);
+    }
+
+    private static void _AcquireImmediately(Sut sut, Func<Guid, bool> accepts, Func<Guid[], Exception?>? failure = null)
+    {
+        sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                var ids = call.Arg<Guid[]>();
+
+                return failure?.Invoke(ids) is { } exception
+                    ? Task.FromException<TimeJobEntity[]>(exception)
+                    : Task.FromResult<TimeJobEntity[]>([
+                        .. ids.Where(accepts)
+                            .Reverse()
+                            .Select(id => new TimeJobEntity { Id = id, Function = _FunctionName }),
+                    ]);
+            });
+    }
+
+    private static List<Guid> _DispatchedJobs(Sut sut, Func<Guid, Exception?>? failure = null)
+    {
+        var dispatched = new List<Guid>();
+        sut.Dispatcher.DispatchAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                var ids = call.Arg<JobExecutionState[]>().Select(state => state.JobId).ToArray();
+
+                if (ids.Select(id => failure?.Invoke(id)).OfType<Exception>().FirstOrDefault() is { } exception)
+                {
+                    return Task.FromException(exception);
+                }
+
+                dispatched.AddRange(ids);
+                return Task.CompletedTask;
+            });
+
+        return dispatched;
     }
 
     private static async Task _AssertNoTimeJobWritesAsync(Sut sut, bool checkWriter = false)

@@ -30,6 +30,12 @@ namespace Headless.Jobs.BackgroundServices;
 /// queued when the worker exits (budget exhausted, or stopped before it ever ran) is reported the same way as a
 /// rejected one, so an accepted signal is never lost silently.
 /// </para>
+/// <para>
+/// Signals of one kind that wait next to each other first share one store pass, so concurrent commits do not queue
+/// behind one claim each. The pass only spares them work: every signal still runs on its own afterwards, with its own
+/// bound, log entry, and drop count, and redoes whatever the pass did not finish. A lone signal takes no pass, and the
+/// worker never waits for a second one.
+/// </para>
 /// </remarks>
 internal sealed partial class JobsPostCommitSignalService(
     JobsActivationBarrier activationBarrier,
@@ -51,6 +57,18 @@ internal sealed partial class JobsPostCommitSignalService(
     /// time the sweep would have found the row anyway has nothing left to accelerate.
     /// </summary>
     internal static readonly TimeSpan DefaultSignalDeadline = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The most rows one shared store pass covers: one native claim batch of the relational stores, far below SQL
+    /// Server's 2,100 parameters per statement. A signal that brings more runs on its own.
+    /// </summary>
+    internal const int MaxSharedRows = 100;
+
+    /// <summary>
+    /// Default bound of one shared store pass, which normally takes milliseconds. Shorter than
+    /// <see cref="DefaultSignalDeadline" /> because a pass that hangs on one row delays its other signals too.
+    /// </summary>
+    internal static readonly TimeSpan DefaultSharedPassDeadline = TimeSpan.FromSeconds(5);
 
     private readonly Channel<JobsPostCommitSignal> _channel = Channel.CreateBounded<JobsPostCommitSignal>(
         new BoundedChannelOptions(Capacity)
@@ -82,6 +100,12 @@ internal sealed partial class JobsPostCommitSignalService(
     /// worker that never takes another signal.
     /// </summary>
     internal TimeSpan SignalDeadline { get; init; } = DefaultSignalDeadline;
+
+    /// <summary>
+    /// Bound of one shared store pass, <see cref="DefaultSharedPassDeadline" /> unless a test changes it. It waits real
+    /// time for the same reason as <see cref="SignalDeadline" />.
+    /// </summary>
+    internal TimeSpan SharedPassDeadline { get; init; } = DefaultSharedPassDeadline;
 
     /// <summary>Signals queued and not yet picked up by the worker.</summary>
     internal int PendingCount => _channel.Reader.Count;
@@ -201,7 +225,24 @@ internal sealed partial class JobsPostCommitSignalService(
             {
                 while (!drainToken.IsCancellationRequested && reader.TryRead(out var signal))
                 {
-                    await _ProcessAsync(signal, drainToken).ConfigureAwait(false);
+                    var signals = _TakeNeighbors(signal);
+
+                    if (signals.Count > 1)
+                    {
+                        await _RunSharedPassAsync(signals, drainToken).ConfigureAwait(false);
+                    }
+
+                    foreach (var next in signals)
+                    {
+                        // Shutdown can end the pass or an earlier signal; the rest left the queue but never ran.
+                        if (drainToken.IsCancellationRequested)
+                        {
+                            _ReportAbandonedSignal(next);
+                            continue;
+                        }
+
+                        await _ProcessAsync(next, drainToken).ConfigureAwait(false);
+                    }
                 }
 
                 if (drainToken.IsCancellationRequested)
@@ -222,8 +263,73 @@ internal sealed partial class JobsPostCommitSignalService(
 
         while (reader.TryRead(out var signal))
         {
-            _metrics.PostCommitSignalDropped("stopping");
-            Log.PostCommitSignalDropped(_logger, signal.JobScope, "stopping", reader.Count);
+            _ReportAbandonedSignal(signal);
+        }
+    }
+
+    private void _ReportAbandonedSignal(JobsPostCommitSignal signal)
+    {
+        _metrics.PostCommitSignalDropped("stopping");
+        Log.PostCommitSignalDropped(_logger, signal.JobScope, "stopping", _channel.Reader.Count);
+    }
+
+    // The signal and those already waiting right behind it that can share its store pass. It takes only what is queued
+    // now, and stops at the first signal of another kind so that no signal overtakes one queued before it.
+    private List<JobsPostCommitSignal> _TakeNeighbors(JobsPostCommitSignal first)
+    {
+        List<JobsPostCommitSignal> signals = [first];
+        var rows = first.SharedRows;
+
+        if (rows == 0)
+        {
+            return signals;
+        }
+
+        var reader = _channel.Reader;
+
+        while (
+            reader.TryPeek(out var next)
+            && next.GetType() == first.GetType()
+            && next.SharedRows is > 0 and var nextRows
+            && rows + nextRows <= MaxSharedRows
+            && reader.TryRead(out next)
+        )
+        {
+            signals.Add(next);
+            rows += nextRows;
+        }
+
+        return signals;
+    }
+
+    private async Task _RunSharedPassAsync(List<JobsPostCommitSignal> signals, CancellationToken drainToken)
+    {
+        // Unlike a lone signal's work, a pass that outlives its bound is cancelled: its signals are about to repeat it.
+        using var pass = CancellationTokenSource.CreateLinkedTokenSource(drainToken);
+        pass.CancelAfter(SharedPassDeadline);
+        Task<IReadOnlySet<Guid>>? work = null;
+
+        try
+        {
+            work = signals[0].RunSharedPassAsync(signals, _timeProvider.GetUtcNow(), pass.Token);
+            var started = await work.WaitAsync(pass.Token).ConfigureAwait(false);
+
+            foreach (var signal in signals)
+            {
+                signal.StartedTogether = started;
+            }
+        }
+        catch (Exception e)
+        {
+            if (work is { IsCompleted: false })
+            {
+                LateFaultObserver.ObserveLateFault(work, _logger, signals[0].JobScope, Log.PostCommitSignalFailed);
+            }
+
+            if (!drainToken.IsCancellationRequested)
+            {
+                Log.SharedPassFailed(_logger, signals.Count, e);
+            }
         }
     }
 
@@ -325,5 +431,13 @@ internal sealed partial class JobsPostCommitSignalService(
                 + "by the scheduler's polling sweep once the host is healthy."
         )]
         internal static partial void StoppedOnActivationFailure(ILogger logger, Exception exception);
+
+        [LoggerMessage(
+            3265,
+            LogLevel.Warning,
+            "One store pass for {SignalCount} post-commit signals failed or ran out of time. Each signal now runs on "
+                + "its own, so one that fails again does not hold back the others."
+        )]
+        internal static partial void SharedPassFailed(ILogger logger, int signalCount, Exception exception);
     }
 }

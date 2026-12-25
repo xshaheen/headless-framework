@@ -14,6 +14,32 @@ namespace Headless.Jobs.BackgroundServices;
 /// <param name="JobScope">The job identity the worker logs a failure against (an id, or a batch description).</param>
 internal abstract record JobsPostCommitSignal(string JobScope)
 {
+    /// <summary>
+    /// The rows this signal brings to a store pass it can share with the signals queued right behind it, or 0 when it
+    /// always runs on its own.
+    /// </summary>
+    public virtual int SharedRows => 0;
+
+    /// <summary>
+    /// The jobs a shared store pass already started, or <see langword="null" /> when no pass covered this signal. The
+    /// worker sets it only after the whole pass succeeded; <see cref="RunAsync" /> then does what is left.
+    /// </summary>
+    public IReadOnlySet<Guid>? StartedTogether { get; set; }
+
+    /// <summary>
+    /// Does the store work of <paramref name="signals" /> (this one first, all of its type) in one pass and returns the
+    /// jobs it started. It replaces no signal: each one still runs afterwards, and does its own store work for every
+    /// job the pass did not start, so a pass that fails or stops halfway costs its signals nothing but the time.
+    /// </summary>
+    public virtual Task<IReadOnlySet<Guid>> RunSharedPassAsync(
+        IReadOnlyList<JobsPostCommitSignal> signals,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException($"{GetType().Name} always runs on its own.");
+    }
+
     /// <summary>Runs the side effects for this signal.</summary>
     /// <param name="now">
     /// The clock as read by the worker when it picked the signal up. A commit can land long after the enqueue, so

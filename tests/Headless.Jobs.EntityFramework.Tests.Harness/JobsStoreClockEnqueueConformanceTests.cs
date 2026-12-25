@@ -108,6 +108,51 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         await _WaitForImmediateSuccessAsync(job.Id, ct);
     }
 
+    /// <summary>
+    /// Run-now jobs that commit together queue one post-commit signal each, and the worker claims the waiting ones in one
+    /// store pass. Every one of them, a chain's untimed child included, must still start on the immediate path, and a
+    /// job due later must stay unclaimed.
+    /// </summary>
+    [Fact]
+    public virtual async Task run_now_jobs_waiting_for_one_claim_all_run_immediately_and_a_later_job_waits()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "run-now-together",
+            runBackgroundServices: true,
+            configureServices: fixture.ConfigureUnitOfWork,
+            cancellationToken: ct
+        );
+        TimeJobEntity[] runNow = [.. Enumerable.Range(0, 12).Select(_ => _RunNowJob())];
+        var child = _RunNowJob();
+        child.RunCondition = RunCondition.OnSuccess;
+        runNow[5].Children = [child];
+        var later = _RunNowJob();
+        later.ScheduledAt = FixedInstants.FarFutureUtc;
+
+        await fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, _, _, innerCt) =>
+            {
+                var jobs = unitOfWork.TimeJobs<TimeJobEntity>();
+
+                foreach (var job in runNow.Append(later))
+                {
+                    await jobs.AddAsync(job, innerCt);
+                }
+            },
+            ct
+        );
+
+        foreach (var job in runNow.Append(child))
+        {
+            await _WaitForImmediateSuccessAsync(job.Id, ct);
+            (await host.Persistence.GetTimeJobAttemptsAsync(job.Id, ct)).Should().ContainSingle();
+        }
+
+        ((JobStatus)(await fixture.ReadTimeJobAsync(later.Id, ct)).Status).Should().Be(JobStatus.Idle);
+    }
+
     [Fact]
     public virtual async Task run_now_batch_roots_share_one_store_instant_and_an_absolute_root_is_kept()
     {

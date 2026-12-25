@@ -3,6 +3,7 @@
 using System.Diagnostics.Metrics;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
+using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
@@ -371,20 +372,186 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         service.ExecuteTask!.IsCompleted.Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_share_one_pass_between_waiting_neighbors_and_still_run_each_in_order()
+    {
+        var (service, logger) = _CreateService(new FakeTimeProvider());
+        var log = new SharedPassLog();
+        IReadOnlySet<Guid> started = new HashSet<Guid> { Guid.NewGuid() };
+        log.OnPass = (_, _) => Task.FromResult(started);
+
+        // "other" cannot share a pass, so nothing behind it may join the pass in front of it, and nothing overtakes it.
+        service.TrySignal(log.Signal("a"));
+        service.TrySignal(log.Signal("b"));
+        service.TrySignal(log.Plain("other"));
+        service.TrySignal(log.Signal("c"));
+        service.TrySignal(log.Signal("d"));
+        service.TrySignal(log.Plain("last"));
+
+        await service.StartAsync(AbortToken);
+        await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+
+        log.Passes.Select(pass => string.Join(',', pass)).Should().Equal("a,b", "c,d");
+        log.Runs.Select(run => run.Scope).Should().Equal("a", "b", "other", "c", "d", "last");
+        log.Runs.Where(run => run.IsShared).Should().OnlyContain(run => ReferenceEquals(run.StartedTogether, started));
+        logger.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_run_a_lone_signal_without_a_shared_pass()
+    {
+        var (service, _) = _CreateService(new FakeTimeProvider());
+        var log = new SharedPassLog();
+        service.TrySignal(log.Signal("alone"));
+
+        await service.StartAsync(AbortToken);
+        await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+
+        log.Passes.Should().BeEmpty();
+        log.Runs.Should().ContainSingle().Which.StartedTogether.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_cap_a_shared_pass_by_rows_not_by_signals()
+    {
+        const int max = JobsPostCommitSignalService.MaxSharedRows;
+        var (service, _) = _CreateService(new FakeTimeProvider());
+        var log = new SharedPassLog();
+        service.TrySignal(log.Signal("most", max - 1));
+        service.TrySignal(log.Signal("fills", 1));
+        service.TrySignal(log.Signal("oversized", max + 1));
+        service.TrySignal(log.Signal("next", 1));
+
+        await service.StartAsync(AbortToken);
+        await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+
+        log.Passes.Select(pass => string.Join(',', pass)).Should().Equal("most,fills");
+        log.Runs.Select(run => run.Scope).Should().Equal("most", "fills", "oversized", "next");
+        // The claim limits one batch to this many rows; a larger pass would be split by the store anyway.
+        max.Should().BeLessThanOrEqualTo(JobsClaimStrategyDefaults.MaxClaimBatchSize);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_run_every_signal_on_its_own_after_its_shared_pass_failed(bool hangs)
+    {
+        // The hung pass ignores its cancellation, like a driver stuck on a dead connection.
+        var (service, logger) = _CreateService(new FakeTimeProvider(), sharedPassDeadline: _ShortDeadline);
+        var log = new SharedPassLog();
+        var boom = new InvalidOperationException("pass boom");
+        var neverCompletes = new TaskCompletionSource<IReadOnlySet<Guid>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var passToken = CancellationToken.None;
+        log.OnPass = (_, cancellationToken) =>
+        {
+            passToken = cancellationToken;
+            return hangs ? neverCompletes.Task : Task.FromException<IReadOnlySet<Guid>>(boom);
+        };
+        service.TrySignal(log.Signal("a"));
+        service.TrySignal(log.Signal("b"));
+
+        await service.StartAsync(AbortToken);
+        await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+
+        log.Runs.Select(run => run.Scope).Should().Equal("a", "b");
+        log.Runs.Should().OnlyContain(run => run.StartedTogether == null);
+        passToken.IsCancellationRequested.Should().Be(hangs);
+        var entry = logger.Entries.Should().ContainSingle().Which;
+        entry.Level.Should().Be(LogLevel.Warning);
+        if (!hangs)
+        {
+            entry.Exception.Should().BeSameAs(boom);
+        }
+
+        neverCompletes.TrySetResult(new HashSet<Guid>());
+    }
+
+    [Fact]
+    public async Task should_report_every_signal_of_a_shared_pass_that_shutdown_abandoned()
+    {
+        var (service, logger) = _CreateService(new FakeTimeProvider());
+        using var drops = new DroppedSignalCounter();
+        var log = new SharedPassLog();
+        var passStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        log.OnPass = async (_, cancellationToken) =>
+        {
+            passStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return new HashSet<Guid>();
+        };
+        service.TrySignal(log.Signal("a"));
+        service.TrySignal(log.Signal("b"));
+        service.TrySignal(log.Signal("c"));
+        await service.StartAsync(AbortToken);
+        await passStarted.Task.WaitAsync(_WaitTimeout, AbortToken);
+        using var shutdownBudget = new CancellationTokenSource();
+
+        var stop = service.StopAsync(shutdownBudget.Token);
+        await shutdownBudget.CancelAsync();
+        await stop.WaitAsync(_WaitTimeout, AbortToken);
+        await service.ExecuteTask!.WaitAsync(_WaitTimeout, AbortToken);
+
+        log.Runs.Should().BeEmpty();
+        drops.Measurements.Should().Equal((1L, "stopping"), (1L, "stopping"), (1L, "stopping"));
+        logger.Entries.Should().HaveCount(3).And.OnlyContain(e => e.Level == LogLevel.Warning && e.Exception == null);
+    }
+
     private (JobsPostCommitSignalService Service, CapturingLogger<JobsPostCommitSignalService> Logger) _CreateService(
         TimeProvider timeProvider,
         TimeSpan? signalDeadline = null,
-        JobsActivationBarrier? barrier = null
+        JobsActivationBarrier? barrier = null,
+        TimeSpan? sharedPassDeadline = null
     )
     {
         var logger = new CapturingLogger<JobsPostCommitSignalService>();
         var service = new JobsPostCommitSignalService(barrier ?? TestActivationBarrier.Opened(), timeProvider, logger)
         {
             SignalDeadline = signalDeadline ?? JobsPostCommitSignalService.DefaultSignalDeadline,
+            SharedPassDeadline = sharedPassDeadline ?? JobsPostCommitSignalService.DefaultSharedPassDeadline,
         };
         _services.Add(service);
 
         return (service, logger);
+    }
+
+    // What the worker's single loop did, in order. Read it only after the worker stopped.
+    private sealed class SharedPassLog
+    {
+        public Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlySet<Guid>>> OnPass { get; set; } =
+            (_, _) => Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
+
+        public List<IReadOnlyList<string>> Passes { get; } = [];
+
+        public List<(string Scope, bool IsShared, IReadOnlySet<Guid>? StartedTogether)> Runs { get; } = [];
+
+        public SharedTestPostCommitSignal Signal(string scope, int rows = 1)
+        {
+            return new(
+                scope,
+                rows,
+                (scopes, cancellationToken) =>
+                {
+                    Passes.Add(scopes);
+                    return OnPass(scopes, cancellationToken);
+                },
+                (signal, _) =>
+                {
+                    Runs.Add((scope, IsShared: true, signal.StartedTogether));
+                    return Task.CompletedTask;
+                }
+            );
+        }
+
+        public TestPostCommitSignal Plain(string scope)
+        {
+            return new(scope, (_, _) =>
+            {
+                Runs.Add((scope, IsShared: false, StartedTogether: null));
+                return Task.CompletedTask;
+            });
+        }
     }
 
     private sealed class DroppedSignalCounter : IDisposable

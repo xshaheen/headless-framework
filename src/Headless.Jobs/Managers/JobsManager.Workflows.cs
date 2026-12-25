@@ -562,7 +562,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Guid[] timeJobIds = [.. _WrittenTimeJobIds([root]), completionJob.Id];
                 _SignalOnCommit(
                     context,
-                    new TimeJobCommittedSignal(this, _CaptureDue(root, dueTimes, persistedDeadlineAt)),
+                    new TimeJobsCommittedSignal(this, [_CaptureDue(root, dueTimes, persistedDeadlineAt)]),
                     JobChangeKind.TimeJob,
                     timeJobIds,
                     workflowInstanceId: instance.Id
@@ -597,7 +597,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var directDeadlineAt = directSeedResult.WorkflowDeadlineAt ?? instance.DeadlineAt;
             await _RunTimeJobSideEffectsAsync(
-                    _CaptureDue(root, dueTimes, directDeadlineAt),
+                    [_CaptureDue(root, dueTimes, directDeadlineAt)],
                     nodeUtcNow: null,
                     cancellationToken
                 )
