@@ -58,7 +58,7 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
             );
 
         var conflict = (await run.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Description.Should().Be(winner.Id.ToString());
+        conflict.Error.Should().Be(Error.Conflict("members:email_taken", winner.Id.ToString()));
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
     }
 
@@ -95,7 +95,7 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
             );
 
         var conflict = (await run.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Description.Should().Be(winner.Email);
+        conflict.Error.Should().Be(Error.Conflict("members:id_taken", winner.Email));
     }
 
     [Fact]

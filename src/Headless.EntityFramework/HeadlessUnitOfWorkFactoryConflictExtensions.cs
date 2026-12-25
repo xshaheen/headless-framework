@@ -144,7 +144,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
 
                 if (await resolve(db, cancellationToken).ConfigureAwait(false) is { } conflict)
                 {
-                    throw new ConflictException(conflict, exception);
+                    throw Error.Conflict(conflict).ToException(exception);
                 }
 
                 throw;

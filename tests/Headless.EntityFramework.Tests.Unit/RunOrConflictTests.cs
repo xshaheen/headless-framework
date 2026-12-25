@@ -97,7 +97,7 @@ public sealed class RunOrConflictTests : TestBase
             );
 
         var conflict = (await run.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(_Taken);
+        conflict.Error.Should().Be(Error.Conflict(_Taken));
         conflict.InnerException.Should().BeSameAs(violation);
     }
 
@@ -129,7 +129,7 @@ public sealed class RunOrConflictTests : TestBase
     public async Task should_keep_the_conflict_the_block_already_described()
     {
         await using var db = _CreateContext();
-        var described = new ConflictException(new ErrorDescriptor("slots:own", "Own."), _Violation());
+        var described = Error.Conflict("slots:own", "Own.").ToException(_Violation());
 
         var run = async () => await _RunFailingAsync(db, described);
 
