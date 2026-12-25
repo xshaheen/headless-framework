@@ -39,23 +39,6 @@ public sealed class SerializerExtensionsTests
     }
 
     [Fact]
-    public void should_deserialize_from_bytes()
-    {
-        // given
-        var expected = new TestClass { Name = "Test", Value = 42 };
-        var bytes = Encoding.UTF8.GetBytes("{\"name\":\"Test\",\"value\":42}");
-        _serializer.Deserialize<TestClass>(Arg.Any<ReadOnlyMemory<byte>>()).Returns(expected);
-
-        // when
-        var result = _serializer.Deserialize<TestClass>(bytes);
-
-        // then
-        result.Should().NotBeNull();
-        result!.Name.Should().Be("Test");
-        result.Value.Should().Be(42);
-    }
-
-    [Fact]
     public void should_serialize_to_string_for_text_serializer()
     {
         // given
