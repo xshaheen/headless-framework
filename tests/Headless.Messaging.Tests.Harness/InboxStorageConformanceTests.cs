@@ -419,7 +419,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     }
 
     [Fact]
-    public async Task should_reject_a_put_back_whose_limit_or_delay_means_nothing()
+    public async Task should_reject_a_put_back_whose_arguments_mean_nothing()
     {
         // given
         await using var provider = _CreateProvider();
@@ -428,6 +428,8 @@ public abstract class InboxStorageConformanceTests : TestBase
         var claimed = await _ClaimAsync(storage, MessageLane.Bus, "live.consumer");
 
         // when
+        var withoutMessage = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(null!, _WaitLimit, delay: null, AbortToken);
         var withoutLimit = async () =>
             await storage.DeferReceivedMissingSubscriptionAsync(claimed, TimeSpan.Zero, delay: null, AbortToken);
         var negativeDelay = async () =>
@@ -439,6 +441,7 @@ public abstract class InboxStorageConformanceTests : TestBase
             );
 
         // then
+        await withoutMessage.Should().ThrowAsync<ArgumentNullException>();
         await withoutLimit.Should().ThrowAsync<ArgumentOutOfRangeException>();
         await negativeDelay.Should().ThrowAsync<ArgumentOutOfRangeException>();
         await _AssertStillClaimedAsync(storage, claimed, claimed.NextRetryAt);

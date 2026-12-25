@@ -308,7 +308,8 @@ public sealed class MissingSubscriptionTests : TestBase
     [Guarantee("MSG-RETRY-12")]
     public async Task should_not_spend_a_retry_when_the_subscription_detaches_between_immediate_retries(bool replaced)
     {
-        // given: a stored message whose first attempt fails once its subscription detached
+        // given: a stored message whose first attempt fails once its subscription detached. Its policy has one retry, so
+        // an attempt spent without a handler would leave none for the subscription that comes next
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = new PipelineProbe
@@ -322,7 +323,7 @@ public sealed class MissingSubscriptionTests : TestBase
         };
         var next = new PipelineProbe();
         await using var host = await PipelineHosts.StartAsync(first, AbortToken, static setup =>
-            setup.DefaultFailurePolicy(static policy => policy.Immediate(3))
+            setup.DefaultFailurePolicy(static policy => policy.Immediate(1))
         );
         var subscription = await _SubscribeAsync(host, first, _Identity);
         await _StoreAsync(host, "m-1", _Identity);
@@ -341,7 +342,7 @@ public sealed class MissingSubscriptionTests : TestBase
 
         held.SetResult();
 
-        // then: the immediate retries left run on the subscription that replaced it, or wait for one
+        // then: the immediate retry left runs on the subscription that replaced it, or waits for one
         if (!replaced)
         {
             var waiting = await host.WaitForRowAsync(static row => row.LockedUntil is null, AbortToken);
@@ -416,17 +417,53 @@ public sealed class MissingSubscriptionTests : TestBase
         circuit.GetState(MessageLane.Bus, _Identity).Should().Be(expected);
     }
 
+    [Fact]
+    public async Task should_end_an_expired_message_while_a_message_sharing_its_identity_keeps_the_consumer_busy()
+    {
+        // given: the host runs the identity for another message, and a retry of that one is still running
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new PipelineProbe
+        {
+            Behavior = async (_, _, cancellationToken) => await held.Task.WaitAsync(cancellationToken),
+        };
+        var limit = TimeSpan.FromHours(1);
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+            setup.Options.MissingSubscriptionTimeout = limit
+        );
+        await using var sameIdentity = await _SubscribeAsync(host, probe, _Identity, "tests.pipeline.other");
+        await _StoreAsync(host, "slow", _Identity, "tests.pipeline.other");
+        await host.RunRetryPickupAsync(_PastGrace, AbortToken, awaitHandedOffWork: false);
+        await host.WithinBoundAsync(probe.WhenAttemptsAsync("slow", 1), AbortToken);
+        await _StoreAsync(host, "m-1", _Identity);
+
+        // when: one pickup finds the message expired, then the consumer is free again
+        await host.RunRetryPickupAsync(limit + _PastGrace, AbortToken, awaitHandedOffWork: false);
+        held.SetResult();
+
+        // then: that pickup's claim ends the message, with no later poll to wait for
+        await host.WithinBoundAsync(probe.WhenExhaustedAsync(1), AbortToken);
+        probe.Attempts("m-1").Should().Be(0);
+        probe.Exhausted.Should().ContainSingle();
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_free_the_circuit_probe_of_a_delivery_no_subscription_runs(bool leaseLost)
+    [InlineData(false, false, 1, 1)] // it waited too long, so it ends
+    [InlineData(false, false, 60_000, 0)] // it may still wait, so it is put back
+    [InlineData(false, true, 1, 0)] // another host claimed the row before this one could
+    [InlineData(true, true, 1, 0)] // another host claimed the row after this one's claim ran out
+    public async Task should_free_the_circuit_probe_of_a_delivery_no_subscription_runs(
+        bool claimed,
+        bool takenByAnotherHost,
+        int limitMilliseconds,
+        int terminalCalls
+    )
     {
         // given: a delivery took the half-open circuit's probe, then its subscription detached; another message still
         // runs under the same identity
         var probe = new PipelineProbe();
-        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, static setup =>
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
         {
-            setup.Options.MissingSubscriptionTimeout = TimeSpan.FromMilliseconds(1);
+            setup.Options.MissingSubscriptionTimeout = TimeSpan.FromMilliseconds(limitMilliseconds);
             setup.Options.CircuitBreaker.OpenDuration = TimeSpan.FromMilliseconds(1);
         });
         await using var sameIdentity = await _SubscribeAsync(host, probe, _Identity, "tests.pipeline.other");
@@ -437,18 +474,22 @@ public sealed class MissingSubscriptionTests : TestBase
         host.Advance(TimeSpan.FromMilliseconds(2));
         circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
         queued.ProbeEpoch = circuit.TryAcquireHalfOpenProbe(circuitKey)!.Value;
-        if (leaseLost)
+        if (claimed)
+        {
+            await _LoseClaimAsync(host, queued);
+        }
+        else if (takenByAnotherHost)
         {
             (await host.Storage.LeaseReceiveAsync(_CopyOf(queued), TimeSpan.FromMinutes(5), AbortToken))
                 .Should()
                 .BeTrue();
         }
 
-        // when: its turn comes after its time to wait passed, or after another host took the row
+        // when
         await _ExecuteAsync(host, queued, descriptor: null);
 
         // then: the next message of the identity can probe the circuit, which nothing closed
-        probe.Exhausted.Should().HaveCount(leaseLost ? 0 : 1);
+        probe.Exhausted.Should().HaveCount(terminalCalls);
         circuit.GetState(circuitKey).Should().Be(CircuitBreakerState.HalfOpen);
         circuit.TryAcquireHalfOpenProbe(circuitKey).Should().NotBeNull();
     }
@@ -463,13 +504,7 @@ public sealed class MissingSubscriptionTests : TestBase
             services.AddSingleton<ILoggerProvider>(errors)
         );
         var stale = await _StoreAsync(host, "m-1", _Identity);
-        (await host.Storage.LeaseReceiveAsync(stale, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
-        var staleLease = stale.Lease;
-        (await host.Storage.DeferReceivedMissingSubscriptionAsync(stale, _WaitLimit, delay: null, AbortToken))
-            .Should()
-            .BeTrue();
-        (await host.Storage.LeaseReceiveAsync(_CopyOf(stale), TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
-        stale.Lease = staleLease;
+        await _LoseClaimAsync(host, stale);
 
         // when
         await _ExecuteAsync(host, stale, descriptor: null);
@@ -484,6 +519,18 @@ public sealed class MissingSubscriptionTests : TestBase
             .Be(StatusName.Scheduled);
     }
 
+    /// <summary>Claims <paramref name="message"/>'s row, then lets another host claim it, which the message does not know.</summary>
+    private static async Task _LoseClaimAsync(SimulationHost host, MediumMessage message)
+    {
+        (await host.Storage.LeaseReceiveAsync(message, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        var lostLease = message.Lease;
+        (await host.Storage.DeferReceivedMissingSubscriptionAsync(message, _WaitLimit, delay: null, AbortToken))
+            .Should()
+            .BeTrue();
+        (await host.Storage.LeaseReceiveAsync(_CopyOf(message), TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        message.Lease = lostLease;
+    }
+
     private static MediumMessage _CopyOf(MediumMessage message)
     {
         return new MediumMessage
@@ -496,17 +543,22 @@ public sealed class MissingSubscriptionTests : TestBase
         };
     }
 
-    private static async Task<MediumMessage> _StoreAsync(SimulationHost host, string id, string identity)
+    private static async Task<MediumMessage> _StoreAsync(
+        SimulationHost host,
+        string id,
+        string identity,
+        string messageName = PipelineOrder.Name
+    )
     {
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             [Headers.MessageId] = id,
-            [Headers.MessageName] = PipelineOrder.Name,
+            [Headers.MessageName] = messageName,
             [Headers.ConsumerIdentity] = identity,
         };
 
         return await host.Storage.StoreReceivedMessageAsync(
-            PipelineOrder.Name,
+            messageName,
             identity,
             new MediumMessage
             {
