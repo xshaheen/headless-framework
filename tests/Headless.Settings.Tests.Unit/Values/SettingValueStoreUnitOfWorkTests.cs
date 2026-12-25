@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless;
 using Headless.Caching;
 using Headless.Settings;
@@ -129,6 +130,46 @@ public sealed class SettingValueStoreUnitOfWorkTests : TestBase
         await _repository
             .Received(1)
             .GetListEnlistedAsync(_unit, Arg.Any<HashSet<string>>(), _Provider, _Key, AbortToken);
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_versioned_save_planned_from_rows_that_changed_and_changed_back()
+    {
+        // given a version read while A was "1", and another writer whose "2" is all the save's own read sees
+        var id = Guid.NewGuid();
+        HashSet<string> names = ["A"];
+        var version = SettingValueVersion.Compute(
+            _Provider,
+            _Key,
+            names,
+            [new SettingValueRecord(id, "A", "1", _Provider, _Key)]
+        );
+        _repository
+            .GetListEnlistedAsync(_unit, Arg.Any<HashSet<string>>(), _Provider, _Key, AbortToken)
+            .Returns([new SettingValueRecord(id, "A", "2", _Provider, _Key)]);
+
+        // the writer restores "1" before the repository holds the group, so the check it makes there passes
+        _repository
+            .SaveIfVersionEnlistedAsync(
+                _unit,
+                Arg.Any<HashSet<string>>(),
+                _Provider,
+                _Key,
+                version,
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                AbortToken
+            )
+            .Returns(version);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "2" };
+
+        // when
+        var act = () => _sut.SetAllVersionedEnlistedAsync(_unit, values, _Provider, _Key, version, AbortToken);
+
+        // then the save fails instead of reporting a "2" it never wrote
+        await act.Should().ThrowExactlyAsync<DBConcurrencyException>();
         _afterCommit.Should().BeEmpty();
     }
 

@@ -51,6 +51,14 @@ public sealed class SettingValueStore(
         }
     }
 
+    private static void _EnsureVersion(string currentVersion, string expectedVersion)
+    {
+        if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
+        {
+            throw new DBConcurrencyException("The setting values changed after the version was read.");
+        }
+    }
+
     /// <inheritdoc/>
     public async Task<string?> GetOrDefaultAsync(
         string name,
@@ -577,7 +585,7 @@ public sealed class SettingValueStore(
             .ConfigureAwait(false);
 
         // Checked here too, so a stale write fails before it opens a serializable transaction.
-        _EnsureVersion(SettingValueVersion.Compute(providerName, providerKey, names, existingRecords));
+        _EnsureVersion(SettingValueVersion.Compute(providerName, providerKey, names, existingRecords), expectedVersion);
 
         var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
 
@@ -600,14 +608,6 @@ public sealed class SettingValueStore(
             .ConfigureAwait(false);
 
         return committedVersion;
-
-        void _EnsureVersion(string currentVersion)
-        {
-            if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
-            {
-                throw new DBConcurrencyException("The setting values changed after the version was read.");
-            }
-        }
     }
 
     /// <inheritdoc/>
@@ -733,11 +733,18 @@ public sealed class SettingValueStore(
 
         try
         {
-            // One attempt, like SetAllEnlistedAsync. The repository checks the version again once it holds the group, so
-            // a plan made from rows that changed in between is never written.
+            // One attempt, like SetAllEnlistedAsync.
             var existingRecords = await _repository
                 .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
                 .ConfigureAwait(false);
+
+            // The repository checks the version again once it holds the group, but it cannot tell which rows the changes
+            // were planned from. Rows that differ here and are restored before the hold would pass that later check
+            // with a plan that no longer writes the requested values.
+            _EnsureVersion(
+                SettingValueVersion.Compute(providerName, providerKey, names, existingRecords),
+                expectedVersion
+            );
 
             var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
 
