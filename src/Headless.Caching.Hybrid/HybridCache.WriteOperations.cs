@@ -1048,9 +1048,9 @@ public sealed partial class HybridCache
             }
 
             _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
-            // A caller that cancels now must neither leave stale entries here nor hide the L2 failure.
+            // A caller that cancels now must neither leave stale entries here or on the peers nor hide the L2 failure.
             await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
-            await _PublishFailedBulkRemovalAsync(items, cancellationToken).ConfigureAwait(false);
+            await _PublishFailedBulkRemovalAsync(items).ConfigureAwait(false);
 
             throw;
         }
@@ -1076,7 +1076,7 @@ public sealed partial class HybridCache
     /// Tells the peers to drop <paramref name="keys" /> after a bulk removal failed: L2 may have removed some of them
     /// first, and the peers still hold those in L1. Never throws, so the caller rethrows the L2 failure itself.
     /// </summary>
-    private async ValueTask _PublishFailedBulkRemovalAsync(string[] keys, CancellationToken cancellationToken)
+    private async ValueTask _PublishFailedBulkRemovalAsync(string[] keys)
     {
         if (keys.Length == 0)
         {
@@ -1087,7 +1087,7 @@ public sealed partial class HybridCache
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Keys = keys },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
