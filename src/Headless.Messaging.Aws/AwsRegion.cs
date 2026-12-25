@@ -16,6 +16,24 @@ internal static class AwsRegion
         return RegionEndpoint.GetBySystemName(options.Region);
     }
 
+    /// <summary>
+    /// The region that signs requests to <paramref name="serviceUrl"/>, or <see langword="null"/> when the URL's host
+    /// names an AWS region and the SDK signs for that one.
+    /// </summary>
+    public static string? GetSigningRegion(string serviceUrl, AmazonSqsMessagingOptions options)
+    {
+        // For a host that names no region, the SDK signs for AWS_REGION, the shared config profile, or us-east-1, and
+        // never sees the configured region. It also takes any region-shaped text for a region, such as us-proxy-1 in
+        // bus-proxy-1.internal, so only a region it knows counts as named.
+        var hostNamesRegion =
+            Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri)
+            && RegionEndpoint.EnumerableAllRegions.Any(region =>
+                uri.Host.Contains(region.SystemName, StringComparison.OrdinalIgnoreCase) && IsKnown(region.SystemName)
+            );
+
+        return hostNamesRegion ? null : options.Region;
+    }
+
     public static bool IsKnown(string systemName)
     {
         try
