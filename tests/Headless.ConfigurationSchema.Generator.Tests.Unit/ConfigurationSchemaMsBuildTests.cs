@@ -9,7 +9,6 @@ namespace Tests;
 
 public sealed class ConfigurationSchemaMsBuildTests : IDisposable
 {
-    private readonly string _repoRoot = _FindRepoRoot();
     private readonly string _tempDir = Path.Combine(
         Path.GetTempPath(),
         $"headless-config-schema-msbuild-{Guid.NewGuid():N}"
@@ -34,12 +33,9 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         var projectDir = Path.Combine(_tempDir, "SamplePkg");
         Directory.CreateDirectory(projectDir);
 
-        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
-        var generatorProjectPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.ConfigurationSchema.Generator",
-            "Headless.ConfigurationSchema.Generator.csproj"
+        var targetsPath = RepositoryFiles.FullPath("eng/ConfigurationSchema.targets");
+        var generatorProjectPath = RepositoryFiles.FullPath(
+            "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
         );
 
         var csprojPath = Path.Combine(projectDir, "SamplePkg.csproj");
@@ -201,12 +197,9 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         var projectDir = Path.Combine(_tempDir, "UnchangedSchemaPkg");
         Directory.CreateDirectory(projectDir);
 
-        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
-        var generatorProjectPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.ConfigurationSchema.Generator",
-            "Headless.ConfigurationSchema.Generator.csproj"
+        var targetsPath = RepositoryFiles.FullPath("eng/ConfigurationSchema.targets");
+        var generatorProjectPath = RepositoryFiles.FullPath(
+            "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
         );
 
         var csprojPath = Path.Combine(projectDir, "UnchangedSchemaPkg.csproj");
@@ -277,7 +270,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
     [Fact]
     public async Task should_merge_multiple_json_schema_segments_in_consumer_build_and_honor_opt_out()
     {
-        var packageTargetsTemplate = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.Package.targets");
+        var packageTargetsTemplate = RepositoryFiles.FullPath("eng/ConfigurationSchema.Package.targets");
 
         // Simulate two extracted NuGet packages sharing the Headless root.
         var pkg1Root = Path.Combine(_tempDir, "pkg1");
@@ -464,12 +457,9 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         var projectDir = Path.Combine(_tempDir, "RemovedDeclPkg");
         Directory.CreateDirectory(projectDir);
 
-        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
-        var generatorProjectPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.ConfigurationSchema.Generator",
-            "Headless.ConfigurationSchema.Generator.csproj"
+        var targetsPath = RepositoryFiles.FullPath("eng/ConfigurationSchema.targets");
+        var generatorProjectPath = RepositoryFiles.FullPath(
+            "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
         );
 
         var csprojPath = Path.Combine(projectDir, "RemovedDeclPkg.csproj");
@@ -564,7 +554,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
     [Fact]
     public async Task should_merge_target_conditional_schema_segments_across_multi_target_builds()
     {
-        var packageTargetsTemplate = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.Package.targets");
+        var packageTargetsTemplate = RepositoryFiles.FullPath("eng/ConfigurationSchema.Package.targets");
 
         var pkg1Root = Path.Combine(_tempDir, "mt-pkg1");
         var pkg2Root = Path.Combine(_tempDir, "mt-pkg2");
@@ -723,12 +713,9 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         var projectDir = Path.Combine(_tempDir, "DisabledGenPkg");
         Directory.CreateDirectory(projectDir);
 
-        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
-        var generatorProjectPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.ConfigurationSchema.Generator",
-            "Headless.ConfigurationSchema.Generator.csproj"
+        var targetsPath = RepositoryFiles.FullPath("eng/ConfigurationSchema.targets");
+        var generatorProjectPath = RepositoryFiles.FullPath(
+            "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
         );
 
         var csprojPath = Path.Combine(projectDir, "DisabledGenPkg.csproj");
@@ -809,20 +796,4 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
     }
 
     private readonly record struct ProcessResult(int ExitCode, string CombinedOutput);
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
-    }
 }

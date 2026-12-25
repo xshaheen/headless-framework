@@ -18,12 +18,7 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
     {
         RabbitMqMessagingOptions.SectionPath.Should().Be("Headless:Messaging:RabbitMq");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.RabbitMq",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.RabbitMq/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -229,21 +224,5 @@ public sealed class RabbitMqConfigurationSchemaTests : TestBase
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:RabbitMq:partner:UserName*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

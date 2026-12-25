@@ -16,7 +16,7 @@ public sealed class HybridCacheConfigurationSchemaTests
     {
         HybridCacheOptions.SectionPath.Should().Be("Headless:Caching:Hybrid");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Caching.Hybrid", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Caching.Hybrid/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -193,21 +193,5 @@ public sealed class HybridCacheConfigurationSchemaTests
         var bareOptions = bareProvider.GetRequiredService<IOptions<HybridCacheOptions>>().Value;
         bareOptions.DefaultLocalExpiration.Should().Be(TimeSpan.FromMinutes(5));
         bareOptions.InstanceId.Should().BeNull();
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

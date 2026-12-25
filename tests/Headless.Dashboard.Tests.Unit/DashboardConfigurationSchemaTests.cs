@@ -11,8 +11,6 @@ namespace Tests;
 
 public sealed class DashboardConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_dashboard_schema_contents_defaults_exclusions_and_payloads()
     {
@@ -20,7 +18,7 @@ public sealed class DashboardConfigurationSchemaTests
         AuthConfig.SectionPath.Should().Be("Headless:Dashboard:Authentication");
         ContributionOverrides.SectionPath.Should().Be("Headless:Dashboard:Contributions");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Dashboard", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Dashboard/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -179,21 +177,5 @@ public sealed class DashboardConfigurationSchemaTests
         var forwardingAct = () =>
             invalidForwardingProvider.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value;
         forwardingAct.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Dashboard:Forwarding:Key*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

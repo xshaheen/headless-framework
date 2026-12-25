@@ -13,14 +13,12 @@ namespace Tests;
 
 public sealed class CacheIdempotencyConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_cache_idempotency_schema_and_reject_unknown_keys()
     {
         CacheIdempotencyOptions.SectionPath.Should().Be("Headless:Idempotency:Caching");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Idempotency.Caching", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Idempotency.Caching/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -119,21 +117,5 @@ public sealed class CacheIdempotencyConfigurationSchemaTests
             .Throw<OptionsValidationException>()
             .Which.Failures.Should()
             .Contain(static f => f.Contains("Headless:Idempotency:Caching:KeyPrefix", StringComparison.Ordinal));
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

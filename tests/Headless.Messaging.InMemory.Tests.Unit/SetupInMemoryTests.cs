@@ -123,11 +123,8 @@ public sealed class SetupInMemoryTests : TestBase
     public void should_reference_registered_capability_abstractions_directly()
     {
         // given
-        var projectPath = Path.Combine(
-            _FindRepositoryRoot(),
-            "src",
-            "Headless.Messaging.InMemory",
-            "Headless.Messaging.InMemory.csproj"
+        var projectPath = RepositoryFiles.FullPath(
+            "src/Headless.Messaging.InMemory/Headless.Messaging.InMemory.csproj"
         );
 
         // when
@@ -180,18 +177,5 @@ public sealed class SetupInMemoryTests : TestBase
 
         // then
         result.Should().BeSameAs(setup);
-    }
-
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }
