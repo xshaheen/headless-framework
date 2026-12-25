@@ -52,7 +52,7 @@ public class CredentialAuthenticationBenchmarks
             .AddApiKey<BenchUser, string, InMemoryApiKeyStore>(configureOptions: options =>
                 options.CredentialCacheDuration = cacheDuration
             )
-            .AddBasicSchema<BenchUser, string>(configureOptions: options =>
+            .AddBasicScheme<BenchUser, string>(configureOptions: options =>
                 options.CredentialCacheDuration = cacheDuration
             );
         services.AddSingleton(user);

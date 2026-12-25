@@ -272,7 +272,8 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
     public async Task should_retain_slot_beyond_ttl_when_auto_extend_mode()
     {
         // given — acquire with AutoExtend; each cadence tick renews the storage entry
-        var timeProvider = new CadenceTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var cadence = TimeSpan.FromSeconds(1);
         var provider = _CreateProvider(timeProvider: timeProvider);
         var semaphore = provider.CreateSemaphore(Faker.Random.AlphaNumeric(10), maxCount: 1);
         await using var slot = await semaphore.TryAcquireAsync(
@@ -288,10 +289,10 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
         // Wait for each scheduled tick so fake time cannot outrun the background renewal loop.
         for (var i = 0; i < 4; i++)
         {
-            await timeProvider.AdvanceCadenceAsync(cancellationToken: AbortToken);
+            await timeProvider.AdvanceCadenceAsync(cadence, AbortToken);
         }
 
-        await timeProvider.WaitForCadenceTickAsync(AbortToken);
+        await timeProvider.WaitForTimerAsync(cadence, AbortToken);
 
         // then
         slot!.RenewalCount.Should().Be(4);

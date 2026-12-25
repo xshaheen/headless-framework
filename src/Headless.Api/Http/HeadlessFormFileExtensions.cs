@@ -34,10 +34,10 @@ public static class HeadlessFormFileExtensions
     /// <param name="directoryPath">Absolute or relative directory path where the files are written.</param>
     /// <param name="token">Cancellation token propagated to each individual save.</param>
     /// <returns>
-    /// An array of <c>Result&lt;Exception&gt;</c> in the same order as <paramref name="files"/>,
-    /// where each entry is either a success or the exception thrown when saving that file.
+    /// An array in the same order as <paramref name="files"/>, where each entry is <see langword="null"/> when the file was
+    /// saved, or the exception thrown when saving it.
     /// </returns>
-    public static async ValueTask<Result<Exception>[]> SaveAsync(
+    public static async ValueTask<Exception?[]> SaveAsync(
         this IReadOnlyCollection<IFormFile> files,
         string directoryPath,
         CancellationToken token = default
@@ -46,7 +46,7 @@ public static class HeadlessFormFileExtensions
         Argument.IsNotNull(files);
 
         var indexedFiles = files.Select((formFile, index) => (formFile, index)).ToArray();
-        var results = new Result<Exception>[indexedFiles.Length];
+        var failures = new Exception?[indexedFiles.Length];
 
         await Parallel
             .ForEachAsync(
@@ -57,17 +57,16 @@ public static class HeadlessFormFileExtensions
                     try
                     {
                         await item.formFile.SaveAsync(directoryPath, token).ConfigureAwait(false);
-                        results[item.index] = Result<Exception>.Ok();
                     }
                     catch (Exception ex)
                     {
-                        results[item.index] = Result<Exception>.Fail(ex);
+                        failures[item.index] = ex;
                     }
                 }
             )
             .ConfigureAwait(false);
 
-        return results;
+        return failures;
     }
 
     /// <summary>Computes the MD5 hash of the uploaded file's content stream.</summary>

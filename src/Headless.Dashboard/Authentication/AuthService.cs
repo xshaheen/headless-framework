@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// Authenticates requests using one of four modes: None, Basic, ApiKey, or Host.
+/// Authenticates requests using one of four modes: Anonymous, Basic, ApiKey, or Host.
 /// </summary>
 /// <remarks>
 /// The service does not re-validate <paramref name="config"/>. Credential completeness is enforced

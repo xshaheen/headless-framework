@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Encryption;
+using Headless.Primitives;
 using Headless.Settings.Resources;
 using Microsoft.Extensions.Logging;
 
@@ -31,7 +32,7 @@ public interface ISettingEncryptionService
     /// <param name="providerKey">The provider key the value was read under, such as a tenant id, or <see langword="null"/> for the current one.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The decrypted plain-text value, or the original value when it is <see langword="null"/> or empty.</returns>
-    /// <exception cref="Headless.ConflictException">Decryption of the setting value fails.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">Decryption of the setting value fails.</exception>
     ValueTask<string?> DecryptAsync(
         SettingDefinition settingDefinition,
         string? encryptedValue,
@@ -90,7 +91,7 @@ public sealed class SettingEncryptionService(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="Headless.ConflictException">The stored value is not a valid frame or fails to decrypt.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The stored value is not a valid frame or fails to decrypt.</exception>
     /// <exception cref="InvalidOperationException">No <see cref="IFieldEncryptor"/> is registered.</exception>
     public async ValueTask<string?> DecryptAsync(
         SettingDefinition settingDefinition,
@@ -111,7 +112,7 @@ public sealed class SettingEncryptionService(
         {
             logger.LogMalformedEncryptedSettingValue(settingDefinition.Name);
 
-            throw new ConflictException(errorsDescriptor.DecryptionFailed(settingDefinition.Name));
+            throw Error.Conflict(errorsDescriptor.DecryptionFailed(settingDefinition.Name));
         }
 
         try
@@ -128,7 +129,7 @@ public sealed class SettingEncryptionService(
         {
             logger.LogFailedToDecryptSettingValue(e, settingDefinition.Name);
 
-            throw new ConflictException(errorsDescriptor.DecryptionFailed(settingDefinition.Name), e);
+            throw Error.Conflict(errorsDescriptor.DecryptionFailed(settingDefinition.Name)).ToException(e);
         }
     }
 

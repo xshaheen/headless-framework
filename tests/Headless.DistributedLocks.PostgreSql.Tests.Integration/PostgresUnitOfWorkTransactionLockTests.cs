@@ -358,6 +358,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         );
 
         // when
+        // wall-clock: the database server times the lock wait, so only real time shows that it waited
         var stopwatch = Stopwatch.StartNew();
         var handles = await contender.Locks.TryAcquireAllAsync([first, second], TimeSpan.FromSeconds(2), AbortToken);
         var elapsed = stopwatch.Elapsed;
@@ -431,6 +432,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         // when
         var single = locks.Acquire(first);
         var set = locks.AcquireAll([second, first], TimeSpan.FromSeconds(5));
+        // wall-clock: the database server times the lock wait, so only real time shows that it waited
         var stopwatch = Stopwatch.StartNew();
         var bounded = locks.TryAcquire(contended, TimeSpan.FromMilliseconds(300));
         var elapsed = stopwatch.Elapsed;

@@ -102,13 +102,19 @@ public sealed class InMemoryBlobStorage : IBlobStorage, IBlobContainerManager
     {
         IReadOnlyList<BlobBulkResult> results =
         [
-            .. paths.Select(path => new BlobBulkResult(
-                container,
-                path,
-                DeleteFault(path) is { } fault
-                    ? Result<bool, Exception>.Fail(fault)
-                    : Result<bool, Exception>.Ok(_blobs.TryRemove((container, path), out _))
-            )),
+            .. paths.Select(path =>
+            {
+                var location = new BlobLocation(container, path);
+
+                if (DeleteFault(path) is { } fault)
+                {
+                    return BlobBulkResult.Failed(location, fault);
+                }
+
+                return _blobs.TryRemove((container, path), out _)
+                    ? BlobBulkResult.Succeeded(location)
+                    : BlobBulkResult.NotFound(location);
+            }),
         ];
 
         _bulkDeleted.TrySetResult();

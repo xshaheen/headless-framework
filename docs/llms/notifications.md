@@ -122,6 +122,15 @@ Recipient locale resolves in the same dispatch-time seam through the shared `IRe
 
 `INotificationCallbackProcessor.ProcessAsync` looks up the `INotificationWebhookVerifier` for `(provider, channel)`, verifies the signature, correlates each event by `CallbackToken` (preferred, globally unique) or `(tenant_id, channel, provider_message_id)`, binds `provider_message_id` idempotently when absent (never failing on repeated binds), and advances `NotificationDeliveryStatus` strictly forward (`None < Queued < Sent < Delivered < Opened < Clicked < Failed < Bounced < Complained`). Repeated or out-of-order callbacks return `AlreadyAtOrBeyond` (HTTP 200).
 
+`NotificationsOptions.CallbackTokenQueryParameter` names the query parameter for the sender and the receiver: the sender appends the token to `CallbackBaseUrl` under that name, and the default processor reads it back. The processor takes the first non-blank token in this order and sets it as `NotificationCallbackRequest.CallbackToken` before it calls the verifier:
+
+1. The `CallbackToken` already on the request. The HTTP endpoints set it from the `callbackToken` argument (MVC only), then from the route value that `NotificationCallbackEndpointOptions.TokenRouteParameter` names.
+2. The `QueryParameters` entry with the configured name, ignoring case. The HTTP endpoints join the values of a repeated parameter with commas, also when the names differ only in case, so a callback URL must carry the parameter once. If you call `ProcessAsync` yourself with both spellings as separate entries, a non-blank exact match wins.
+
+When every source is blank, the verifier receives a `null` `CallbackToken`. The token is untrusted until your verifier decides that the signature covers it. If you register your own `INotificationCallbackProcessor`, it receives no query token in `CallbackToken` and must read `QueryParameters` itself.
+
+Links already sent keep the parameter name they were written with. After you change `CallbackTokenQueryParameter`, a callback to an older link no longer fills `CallbackToken`. A verifier that only copies that value then finds the send only through a `ProviderMessageId` that the send already stores.
+
 ### Ledger inspection
 
 Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
@@ -170,7 +179,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 
 Application hooks registered through `UseRenderer<T>()`, `UseChannelPolicy<T>()`, `UsePreferenceProvider<T>()`, `UseRecipientLocaleResolver<T>()`, `AddChannelSender<T>()`, and `AddWebhookVerifier<T>()` default to `Scoped` lifetime and are resolved per dispatch/send/callback scope, so they can inject a scoped `DbContext` safely under `ValidateScopes = true`.
 
-**Verify:** invalid `NotificationsOptions` (non-positive durations, `MaxAttempts` outside 1..20, invalid `CallbackBaseUrl`) fail host start with `OptionsValidationException`.
+**Verify:** invalid `NotificationsOptions` (non-positive durations, `MaxAttempts` outside 1..20, invalid `CallbackBaseUrl`, blank `CallbackTokenQueryParameter`) fail host start with `OptionsValidationException`.
 
 ### Configuration
 
@@ -182,7 +191,7 @@ Application hooks registered through `UseRenderer<T>()`, `UseChannelPolicy<T>()`
 | `SweepBatchSize` | `100` | `1..1000` |
 | `GenerateCallbackTokens` | `true` | Generates 192-bit URL-safe random token per enqueued send |
 | `CallbackBaseUrl` | `null` | Absolute HTTP/HTTPS URI with no userinfo or fragment |
-| `CallbackTokenQueryParameter` | `"token"` | Non-empty when `CallbackBaseUrl` is set |
+| `CallbackTokenQueryParameter` | `"token"` | Query parameter that carries the callback token, for the link and for the endpoint. Non-blank, max 64 chars, also without `CallbackBaseUrl` |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
 
@@ -286,7 +295,7 @@ public sealed class TwilioWebhookController : ControllerBase
 }
 ```
 
-Apply `[NotificationCallbackRawBody]` on MVC webhook actions so MVC's form value providers do not consume `Request.Body` ahead of `MaxBodyBytes` enforcement and raw-byte signature verification. Verifiers must explicitly set `CallbackToken` (and any authenticated `TenantId`) on each returned `NotificationCallbackEvent`; unsigned query tokens or headers are never copied automatically onto body-signed events.
+Apply `[NotificationCallbackRawBody]` on MVC webhook actions so MVC's form value providers do not consume `Request.Body` ahead of `MaxBodyBytes` enforcement and raw-byte signature verification. The endpoint has no option for the token's query parameter: set `NotificationsOptions.CallbackTokenQueryParameter`, which applies to every callback endpoint of the host. Verifiers must explicitly set `CallbackToken` (and any authenticated `TenantId`) on each returned `NotificationCallbackEvent`; unsigned query tokens or headers are never copied automatically onto body-signed events.
 
 Status mapping: `Applied` / `AlreadyAtOrBeyond` -> `200`, `InvalidSignature` -> `401`, `MalformedPayload` -> `400`, `UnknownProvider` -> `404`, `NotFound` -> `NotFoundStatusCode` (default `404`), oversized body -> `413`.
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using AwesomeAssertions.Specialized;
 using Headless;
 using Headless.Features;
 using Headless.Features.Resources;
@@ -12,6 +13,11 @@ namespace Tests.Values;
 public sealed class FeatureManagerExtensionsTests : TestBase
 {
     private readonly IFeatureManager _featureManager = Substitute.For<IFeatureManager>();
+
+    private static ErrorDescriptor _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
+    {
+        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which.Errors.Should().ContainSingle().Which;
+    }
 
     private void _SetupValues(params (string Name, string? Value)[] values)
     {
@@ -107,11 +113,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             .Returns((Dictionary<string, FeatureValue>)[with(StringComparer.Ordinal)]);
         _featureManager
             .GetAsync("Missing", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(
-                new ConflictException(
-                    new ErrorDescriptor(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined.")
-                )
-            );
+            .ThrowsAsync(Error.Conflict(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined."));
 
         // when
         var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, ["Missing"], AbortToken);
@@ -171,7 +173,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync("A", AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be(FeatureErrors.Codes.FeatureCurrentlyNotAvailable);
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Single");
         error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A" });
@@ -187,7 +189,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, ["A", "B"], AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Code.Should().Be("g:feature_currently_not_available");
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("And");
         error.Params!.Should().ContainKey("FeatureNames").WhoseValue.Should().BeEquivalentTo(new[] { "A", "B" });
@@ -203,7 +205,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
 
         // then
-        var error = (await act.Should().ThrowAsync<ConflictException>()).Which.Errors.Should().ContainSingle().Which;
+        var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
         error.Params!.Should().ContainKey("Type").WhoseValue.Should().Be("Or");
     }
 

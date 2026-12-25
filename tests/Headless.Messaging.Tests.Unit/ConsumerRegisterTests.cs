@@ -14,6 +14,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Tests.RequestReply;
 
@@ -1752,6 +1753,41 @@ public sealed class ConsumerRegisterTests : TestBase
         run.Client.CommitCount.Should().Be(1);
         run.Client.RejectCount.Should().Be(0);
         run.Storage.DispatchedOrigins.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task inbox_admission_leases_the_row_for_the_attempt_that_follows_it()
+    {
+        await using var run = await _RunReceiveDeliveryAsync("admission-lease");
+
+        var policy = run.Provider.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy;
+        run.Storage.Admissions.Should()
+            .ContainSingle()
+            .Which.Message.FirstAttemptLease!.Value.Duration.Should()
+            .Be(policy.InitialDispatchGrace);
+    }
+
+    public static TheoryData<string> ConsumersWhoseAttemptTakesItsOwnLease { get; } =
+    ["sequential", "rate-limited", "no immediate retry"];
+
+    [Theory]
+    [MemberData(nameof(ConsumersWhoseAttemptTakesItsOwnLease))]
+    public async Task inbox_admission_leaves_the_row_unleased_when_its_attempt_may_wait_or_has_no_spare(string consumer)
+    {
+        await using var run = await _RunReceiveDeliveryAsync("admission-no-lease", configureServices: services =>
+            services.ConfigureMessaging(messaging =>
+                messaging.Tune(BootstrapReadyConsumer.Identity, tuning =>
+                    _ = consumer switch
+                    {
+                        "sequential" => tuning.Sequential(),
+                        "rate-limited" => tuning.RateLimit(ConsumerRateLimit.FixedWindow(100, TimeSpan.FromSeconds(1))),
+                        _ => tuning.FailurePolicy(policy => policy.Immediate(0)),
+                    }
+                )
+            )
+        );
+
+        run.Storage.Admissions.Should().ContainSingle().Which.Message.FirstAttemptLease.Should().BeNull();
     }
 
     [Fact]

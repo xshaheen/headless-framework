@@ -17,7 +17,7 @@ public sealed class SettingsSnapshotTests : TestBase
     private readonly Dictionary<string, string?> _stored = [with(StringComparer.Ordinal)];
     private readonly ISettingManager _settingManager = Substitute.For<ISettingManager>();
     private readonly ISettingDefinitionManager _definitionManager = Substitute.For<ISettingDefinitionManager>();
-    private readonly TimerCountingTimeProvider _timeProvider = new();
+    private readonly TimerSignalingFakeTimeProvider _timeProvider = new();
     private readonly RecordingLoggerProvider _logs = new();
     private int _reads;
     private int _readsInFlight;
@@ -140,7 +140,7 @@ public sealed class SettingsSnapshotTests : TestBase
         using var gate = new SemaphoreSlim(0);
         _readGate = gate;
         var loads = Enumerable.Range(0, 8).Select(_ => sut.GetAsync(AbortToken).AsTask()).ToArray();
-        await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == 1, AbortToken);
+        await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == 1, cancellationToken: AbortToken);
 
         // when
         gate.Release();
@@ -376,7 +376,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // when
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 2, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 2, cancellationToken: AbortToken);
 
         // then
         _CurrentOf(sut).Should().Be(new Policy(20, 100));
@@ -400,7 +400,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // then - one startup read, one message read, one per settle delay, and no further delay scheduled
         var expected = 2 + SettingsSnapshot<Policy>.SettleDelays.Length;
-        await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == expected, AbortToken);
+        await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == expected, cancellationToken: AbortToken);
         _timeProvider.TimersCreated.Should().Be(SettingsSnapshot<Policy>.SettleDelays.Length);
         sut.Revision.Should().Be(1);
     }
@@ -448,7 +448,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // when
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 2, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 2, cancellationToken: AbortToken);
 
         // then
         _CurrentOf(sut).Should().Be(new Policy(10, 200));
@@ -467,7 +467,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // when
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 3, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 3, cancellationToken: AbortToken);
 
         // then
         _CurrentOf(sut).Should().Be(new Policy(20, 200));
@@ -486,7 +486,7 @@ public sealed class SettingsSnapshotTests : TestBase
         _timeProvider.TimersCreated.Should().Be(1);
         _stored[_UserLimit] = "200";
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 3, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 3, cancellationToken: AbortToken);
 
         _CurrentOf(sut).Should().Be(new Policy(20, 200));
     }
@@ -516,7 +516,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // then - one startup read, one read per announcement, and one shared read per settle delay
         var expected = 1 + burst + SettingsSnapshot<Policy>.SettleDelays.Length;
-        await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == expected, AbortToken);
+        await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == expected, cancellationToken: AbortToken);
         _timeProvider.TimersCreated.Should().Be(SettingsSnapshot<Policy>.SettleDelays.Length);
         sut.Revision.Should().Be(1);
     }
@@ -534,7 +534,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // when
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 2, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 2, cancellationToken: AbortToken);
 
         // then
         _CurrentOf(sut).Should().Be(new Policy(10, 200));
@@ -550,12 +550,12 @@ public sealed class SettingsSnapshotTests : TestBase
         await sut.ReloadAsync(SettingsSnapshotReloadReason.Message, [_UserLimit], AbortToken);
         _stored[_PublicLimit] = "20";
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 2, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 2, cancellationToken: AbortToken);
         _stored[_UserLimit] = "200";
 
         // when
         await _AdvanceSettleAsync(1);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 3, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 3, cancellationToken: AbortToken);
 
         // then
         _CurrentOf(sut).Should().Be(new Policy(20, 200));
@@ -574,7 +574,7 @@ public sealed class SettingsSnapshotTests : TestBase
 
         // when
         await _AdvanceSettleAsync(0);
-        await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == 4, AbortToken);
+        await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == 4, cancellationToken: AbortToken);
         _timeProvider.Advance(TimeSpan.FromMinutes(1));
 
         // then - no further delay was scheduled and nothing re-read
@@ -597,16 +597,16 @@ public sealed class SettingsSnapshotTests : TestBase
         }
 
         var settled = 2 + SettingsSnapshot<Policy>.SettleDelays.Length;
-        await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == settled, AbortToken);
+        await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == settled, cancellationToken: AbortToken);
 
         // when
         await sut.ReloadAsync(SettingsSnapshotReloadReason.Message, [_PublicLimit], AbortToken);
         _stored[_PublicLimit] = "20";
-        await _timeProvider.WaitForTimersAsync(SettingsSnapshot<Policy>.SettleDelays.Length + 1, AbortToken);
+        await _timeProvider.WhenTimersCreated(SettingsSnapshot<Policy>.SettleDelays.Length + 1).Bounded();
         _timeProvider.Advance(SettingsSnapshot<Policy>.SettleDelays[0]);
 
         // then
-        await TimerCountingTimeProvider.WaitUntilAsync(() => sut.Revision == 2, AbortToken);
+        await Eventually.UntilAsync(() => sut.Revision == 2, cancellationToken: AbortToken);
         _CurrentOf(sut).Should().Be(new Policy(20, 100));
     }
 
@@ -681,7 +681,7 @@ public sealed class SettingsSnapshotTests : TestBase
             using var gate = new SemaphoreSlim(0);
             _readGate = gate;
             var running = sut.EnsureLoadedAsync(AbortToken);
-            await TimerCountingTimeProvider.WaitUntilAsync(() => Volatile.Read(ref _reads) == 1, AbortToken);
+            await Eventually.UntilAsync(() => Volatile.Read(ref _reads) == 1, cancellationToken: AbortToken);
             var queued = sut.GetAsync(AbortToken).AsTask();
 
             // when
@@ -742,9 +742,9 @@ public sealed class SettingsSnapshotTests : TestBase
         {
             // Read i starts only after reload i - 1 released the lock, so it is the one read in flight.
             var expectedReads = 1 + i;
-            await TimerCountingTimeProvider.WaitUntilAsync(
+            await Eventually.UntilAsync(
                 () => Volatile.Read(ref _reads) == expectedReads,
-                AbortToken
+                cancellationToken: AbortToken
             );
             _stored[_PublicLimit] = (100 + i).ToString(CultureInfo.InvariantCulture);
             gate.Release();
@@ -819,7 +819,7 @@ public sealed class SettingsSnapshotTests : TestBase
     // A settle chain registers delay i before it waits on it; advancing time first would fire nothing.
     private async Task _AdvanceSettleAsync(int index)
     {
-        await _timeProvider.WaitForTimersAsync(index + 1, AbortToken);
+        await _timeProvider.WhenTimersCreated(index + 1).Bounded();
         _timeProvider.Advance(SettingsSnapshot<Policy>.SettleDelays[index]);
     }
 

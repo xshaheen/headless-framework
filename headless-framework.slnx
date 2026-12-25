@@ -25,6 +25,7 @@
         <Project Path="benchmarks/Headless.Api.Identity.Benchmarks/Headless.Api.Identity.Benchmarks.csproj" />
         <Project Path="benchmarks/Headless.Api.MinimalApi.Benchmarks/Headless.Api.MinimalApi.Benchmarks.csproj" />
         <Project Path="benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks.csproj" />
+        <Project Path="benchmarks/Headless.Request.Benchmarks/Headless.Request.Benchmarks.csproj" />
         <Project Path="tests/Headless.Api.Abstractions.Tests.Unit/Headless.Api.Abstractions.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.MinimalApi.Tests.Unit/Headless.Api.MinimalApi.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.Mvc.Tests.Unit/Headless.Api.Mvc.Tests.Unit.csproj" />
@@ -820,5 +821,8 @@
         <Project Path="tests/Headless.UnitOfWork.EntityFramework.Tests.Unit/Headless.UnitOfWork.EntityFramework.Tests.Unit.csproj" />
         <Project Path="tests/Headless.UnitOfWork.Tests.Harness/Headless.UnitOfWork.Tests.Harness.csproj" />
         <Project Path="tests/Headless.UnitOfWork.Tests.Unit/Headless.UnitOfWork.Tests.Unit.csproj" />
+    </Folder>
+    <Folder Name="/Workload/">
+        <Project Path="benchmarks/Headless.Workload.Benchmarks/Headless.Workload.Benchmarks.csproj" />
     </Folder>
 </Solution>

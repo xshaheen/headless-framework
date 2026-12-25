@@ -6,6 +6,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.Logging;
@@ -28,6 +29,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static readonly ResiliencePropertyKey<bool> _TreeDeleteCommitStartedKey = new(
         "headless.jobs.tree-delete.commit-started"
+    );
+
+    // Set once an attempt's transaction began, so a timed-out statement is told from a connection that never opened.
+    private static readonly ResiliencePropertyKey<bool> _TreeDeleteConnectionOpenedKey = new(
+        "headless.jobs.tree-delete.connection-opened"
     );
 
     private static readonly ResiliencePropertyKey<int> _TreeDeleteRootIdCountKey = new(
@@ -1073,9 +1079,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
 
             return await dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
-                    .Where(x => x.Id == occurrenceId && x.ChangedAt == marker && x.Status != JobStatus.InProgress)
-                    .ExecuteDeleteAsync(cancellationToken)
+                    .RunStatementAsync(
+                        ct =>
+                            dbContext
+                                .Set<CronJobOccurrenceEntity<TCronJob>>()
+                                .Where(x =>
+                                    x.Id == occurrenceId && x.ChangedAt == marker && x.Status != JobStatus.InProgress
+                                )
+                                .ExecuteDeleteAsync(ct),
+                        cancellationToken
+                    )
                     .ConfigureAwait(false) > 0;
         }
 
@@ -1153,6 +1166,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         resilienceContext.Properties.Set(_TreeDeleteCommitStartedKey, value: false);
+        resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: false);
         var cancellationToken = resilienceContext.CancellationToken;
 
         // The conflict retry above wraps the context's execution strategy: the strategy replays transient faults, and
@@ -1162,6 +1176,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DbContextFactory,
                 async (attempt, _) =>
                 {
+                    resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: true);
                     var dbContext = attempt.DbContext;
 
                     // Inspect requested rows for workflow membership BEFORE running rootGuard so workflow delete locks
@@ -1483,6 +1498,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     ShouldHandle = args => new ValueTask<bool>(
                         args.Outcome.Exception is { } exception
+                            && !(
+                                args.Context.Properties.GetValue(_TreeDeleteConnectionOpenedKey, defaultValue: false)
+                                && CommandTimeoutFaults.IsDriverTimeout(exception)
+                            )
                             && JobsTreeDeleteConflicts.IsRetryableTreeDeleteFailure(
                                 exception,
                                 args.Context.Properties.GetValue(_TreeDeleteCommitStartedKey, defaultValue: false),
@@ -2119,24 +2138,48 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<int> UpdateCronJobsAsync(TCronJob[] cronJobs, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await DbContextFactory
+        // Open until the last attempt ends, because the intent restores through its entries.
+        await using var intentContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
+        var intent = intentContext.Database.CreateExecutionStrategy().RetriesOnFailure
+            ? JobsInsertIntent.Capture(intentContext, cronJobs)
+            : null;
+        var isReplay = false;
 
-        dbContext.Set<TCronJob>().UpdateRange(cronJobs);
+        var result = await JobsStoreTransaction
+            .ExecuteAsync<TDbContext, int>(
+                DbContextFactory,
+                async (attempt, ct) =>
+                {
+                    if (isReplay)
+                    {
+                        intent?.Restore();
+                    }
 
-        // Dashboard forms omit lineage; preserve the original scheduling cause for future occurrences. They omit the
-        // seed marker too, which belongs to the seed: writing it would strip a seeded row's ownership, and the next
-        // seed would then refuse the row at its own id.
-        foreach (var entry in dbContext.ChangeTracker.Entries<TCronJob>())
-        {
-            entry.Property(nameof(BaseJobEntity.CorrelationId)).IsModified = false;
-            entry.Property(nameof(BaseJobEntity.CausationId)).IsModified = false;
-            entry.Property(nameof(BaseJobEntity.InitIdentifier)).IsModified = false;
-        }
+                    isReplay = true;
+                    var dbContext = attempt.DbContext;
+                    dbContext.Set<TCronJob>().UpdateRange(cronJobs);
 
-        var result = await dbContext
-            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
+                    // Dashboard forms omit lineage; preserve the original scheduling cause for future occurrences. They
+                    // omit the seed marker too, which belongs to the seed: writing it would strip a seeded row's
+                    // ownership, and the next seed would then refuse the row at its own id.
+                    foreach (var entry in dbContext.ChangeTracker.Entries<TCronJob>())
+                    {
+                        entry.Property(nameof(BaseJobEntity.CorrelationId)).IsModified = false;
+                        entry.Property(nameof(BaseJobEntity.CausationId)).IsModified = false;
+                        entry.Property(nameof(BaseJobEntity.InitIdentifier)).IsModified = false;
+                    }
+
+                    var updated = await dbContext
+                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
+                        .ConfigureAwait(false);
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return updated;
+                },
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
@@ -2158,9 +2201,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .CreateDbContextAsync(cancellationToken)
                 .ConfigureAwait(false);
             result = await dbContext
-                .Set<TCronJob>()
-                .Where(x => ((IEnumerable<Guid>)cronJobIds).Contains(x.Id))
-                .ExecuteDeleteAsync(cancellationToken)
+                .RunStatementAsync(
+                    ct =>
+                        dbContext
+                            .Set<TCronJob>()
+                            .Where(x => ((IEnumerable<Guid>)cronJobIds).Contains(x.Id))
+                            .ExecuteDeleteAsync(ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
         else
@@ -2617,9 +2665,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .CreateDbContextAsync(cancellationToken)
                 .ConfigureAwait(false);
             return await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
-                .Where(x => ((IEnumerable<Guid>)cronJobOccurrences).Contains(x.Id))
-                .ExecuteDeleteAsync(cancellationToken)
+                .RunStatementAsync(
+                    ct =>
+                        dbContext
+                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .Where(x => ((IEnumerable<Guid>)cronJobOccurrences).Contains(x.Id))
+                            .ExecuteDeleteAsync(ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -2701,14 +2754,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token it was read at, so an occurrence edited or claimed since is left alone.
-        var candidates = await occurrences
-            .AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)occurrenceIds).Contains(x.Id))
-            .WhereRunnable(RunFilter)
-            .WhereNotClusterLimited(ClusterConcurrency)
-            .WhereCanAcquireUsingDatabaseClock(owner)
-            .Select(x => new { x.Id, x.UpdatedAt })
-            .ToArrayAsync(cancellationToken)
+        var candidates = await dbContext
+            .RunStatementAsync(
+                ct =>
+                    occurrences
+                        .AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)occurrenceIds).Contains(x.Id))
+                        .WhereRunnable(RunFilter)
+                        .WhereNotClusterLimited(ClusterConcurrency)
+                        .WhereCanAcquireUsingDatabaseClock(owner)
+                        .Select(x => new { x.Id, x.UpdatedAt })
+                        .ToArrayAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (candidates.Length == 0)
@@ -2767,9 +2825,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .RunAsync(
                 JobsClaimRetry.LoadImmediateCronOccurrences,
                 DbContextFactory,
-                async (_, ct) =>
+                async (attempt, ct) =>
                 {
                     await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
 
                     return await loadContext
                         .Set<CronJobOccurrenceEntity<TCronJob>>()

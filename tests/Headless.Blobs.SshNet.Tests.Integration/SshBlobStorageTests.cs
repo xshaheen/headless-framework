@@ -296,9 +296,7 @@ public sealed partial class SshBlobStorageTests(SshBlobStorageFixture fixture) :
         (await storage.ExistsAsync(nested, AbortToken)).Should().BeTrue();
 
         var results = await storage.BulkDeleteAsync(ContainerName, ["docs"], AbortToken);
-        var result = results.Should().ContainSingle().Subject.Result;
-        result.IsSuccess.Should().BeTrue();
-        result.Value.Should().BeFalse();
+        results.Should().ContainSingle().Which.Outcome.Should().Be(BlobBulkOutcome.NotFound);
     }
 
     [Theory]

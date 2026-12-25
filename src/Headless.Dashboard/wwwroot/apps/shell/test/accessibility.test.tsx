@@ -101,7 +101,7 @@ describe('shell accessibility', () => {
     expect(await axeViolations()).toEqual([])
   })
 
-  it.each<AuthMode>(['basic', 'apiKey', 'host'])('the %s sign-in page breaks no rule', async (mode) => {
+  it.each<AuthMode>(['anonymous', 'basic', 'apiKey', 'host'])('the %s sign-in page breaks no rule', async (mode) => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 401 }))
     render(
       <SignInPage

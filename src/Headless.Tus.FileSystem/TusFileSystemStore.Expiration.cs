@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Tus.Internal;
-using tusdotnet.Stores;
 
 namespace Headless.Tus;
 
@@ -17,14 +16,14 @@ public sealed partial class TusFileSystemStore
     /// <remarks>A finished upload has no expiration: only its retention deadline removes it.</remarks>
     public async Task<DateTimeOffset?> GetExpirationAsync(string fileId, CancellationToken cancellationToken)
     {
-        var store = _Current();
+        var folder = _CurrentFolder(create: false);
 
-        if (await _IsFinishedAsync(store, fileId, cancellationToken).ConfigureAwait(false))
+        if (await _IsFinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
         {
             return null;
         }
 
-        return await store.GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
+        return await _StoreFor(folder).GetExpirationAsync(fileId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -56,12 +55,15 @@ public sealed partial class TusFileSystemStore
     /// <inheritdoc />
     /// <remarks>
     /// Covers the current call's folder. Each upload is checked again under the upload lock before it is deleted,
-    /// and one a request is writing is skipped.
+    /// and one a request is writing is skipped. A delete or a consumer's removal that stopped part-way is finished too,
+    /// and not counted.
     /// </remarks>
     public async Task<int> RemoveExpiredFilesAsync(CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
         var removed = 0;
+
+        _DeleteLeftovers(folder, cancellationToken);
 
         foreach (var fileId in TusFileSystemPaths.EnumerateFileIds(folder).ToList())
         {
@@ -70,7 +72,11 @@ public sealed partial class TusFileSystemStore
                 break;
             }
 
-            if (
+            if (await _IsConsumedAsync(folder, fileId, cancellationToken).ConfigureAwait(false))
+            {
+                await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+            }
+            else if (
                 await _IsExpiredUnfinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
                 && await _RemoveUnfinishedAsync(folder, fileId, beforeRemove: null, cancellationToken)
                     .ConfigureAwait(false)
@@ -83,15 +89,19 @@ public sealed partial class TusFileSystemStore
         return removed;
     }
 
-    /// <summary>Every byte of the declared length is stored.</summary>
-    private static async Task<bool> _IsFinishedAsync(
-        TusDiskStore store,
-        string fileId,
-        CancellationToken cancellationToken
-    )
+    /// <summary>Every byte of the declared length is received, and none of them still awaits its checksum.</summary>
+    private async Task<bool> _IsFinishedAsync(string folder, string fileId, CancellationToken cancellationToken)
     {
-        return await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false) is { } length
-            && length == await store.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var store = _StoreFor(folder);
+
+        if (await store.GetUploadLengthAsync(fileId, cancellationToken).ConfigureAwait(false) is not { } length)
+        {
+            return false;
+        }
+
+        var stored = await store.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+
+        return length == await _ReadOffsetAsync(folder, fileId, stored, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -118,7 +128,10 @@ public sealed partial class TusFileSystemStore
             )
             .ConfigureAwait(false);
 
-        if (long.TryParse(length, CultureInfo.InvariantCulture, out var declared) && declared == data.Length)
+        if (
+            long.TryParse(length, CultureInfo.InvariantCulture, out var declared)
+            && declared == await _ReadOffsetAsync(folder, fileId, data.Length, cancellationToken).ConfigureAwait(false)
+        )
         {
             return false;
         }

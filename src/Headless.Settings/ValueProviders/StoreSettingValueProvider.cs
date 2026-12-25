@@ -201,6 +201,32 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
         );
     }
 
+    /// <inheritdoc/>
+    public Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<SettingDefinition, string?>> values,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
+
+        foreach (var (setting, value) in values)
+        {
+            valuesByName[setting.Name] = value;
+        }
+
+        return Store.SetAllVersionedEnlistedAsync(
+            unitOfWork,
+            valuesByName,
+            Name,
+            NormalizeProviderKey(providerKey),
+            expectedVersion,
+            cancellationToken
+        );
+    }
+
     /// <summary>The key <see cref="GetOrDefaultAsync"/> reads the store with for <paramref name="providerKey"/>.</summary>
     internal string? ResolveProviderKey(string? providerKey)
     {

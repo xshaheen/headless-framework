@@ -14,7 +14,46 @@ internal static class MessageContractRules
     public static void ValidateMessageName(string messageName)
     {
         Argument.IsNotNullOrWhiteSpace(messageName);
-        _ValidateMessageNameFormat(messageName);
+
+        if (FindMessageNameError(messageName) is { } error)
+        {
+            throw new ArgumentException(error, nameof(messageName));
+        }
+    }
+
+    /// <summary>
+    /// Returns the format rule that <paramref name="messageName"/> breaks, or <see langword="null"/> when it breaks none.
+    /// </summary>
+    public static string? FindMessageNameError(string messageName)
+    {
+        const int maxMessageNameLength = 255;
+
+        if (messageName.Length > maxMessageNameLength)
+        {
+            return $"Message name '{messageName}' exceeds maximum length of {maxMessageNameLength} characters.";
+        }
+
+        if (
+            messageName.StartsWith('.', StringComparison.Ordinal) || messageName.EndsWith('.', StringComparison.Ordinal)
+        )
+        {
+            return $"Message name '{messageName}' cannot start or end with a dot.";
+        }
+
+        if (messageName.Contains("..", StringComparison.Ordinal))
+        {
+            return $"Message name '{messageName}' cannot contain consecutive dots.";
+        }
+
+        foreach (var c in messageName)
+        {
+            if (!char.IsLetterOrDigit(c) && c != '.' && c != '-' && c != '_')
+            {
+                return $"Message name '{messageName}' contains invalid character '{c}'. Only alphanumeric characters, dots, hyphens, and underscores are allowed.";
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Validates a contract schema version: non-blank, bounded, with no whitespace or control characters.</summary>
@@ -42,50 +81,5 @@ internal static class MessageContractRules
         }
 
         return contractVersion;
-    }
-
-    /// <summary>
-    /// Validates message-name format and constraints.
-    /// </summary>
-    private static void _ValidateMessageNameFormat(string messageName)
-    {
-        const int maxMessageNameLength = 255;
-
-        if (messageName.Length > maxMessageNameLength)
-        {
-            throw new ArgumentException(
-                $"Message name '{messageName}' exceeds maximum length of {maxMessageNameLength} characters.",
-                nameof(messageName)
-            );
-        }
-
-        if (
-            messageName.StartsWith('.', StringComparison.Ordinal) || messageName.EndsWith('.', StringComparison.Ordinal)
-        )
-        {
-            throw new ArgumentException(
-                $"Message name '{messageName}' cannot start or end with a dot.",
-                nameof(messageName)
-            );
-        }
-
-        if (messageName.Contains("..", StringComparison.Ordinal))
-        {
-            throw new ArgumentException(
-                $"Message name '{messageName}' cannot contain consecutive dots.",
-                nameof(messageName)
-            );
-        }
-
-        foreach (var c in messageName)
-        {
-            if (!char.IsLetterOrDigit(c) && c != '.' && c != '-' && c != '_')
-            {
-                throw new ArgumentException(
-                    $"Message name '{messageName}' contains invalid character '{c}'. Only alphanumeric characters, dots, hyphens, and underscores are allowed.",
-                    nameof(messageName)
-                );
-            }
-        }
     }
 }

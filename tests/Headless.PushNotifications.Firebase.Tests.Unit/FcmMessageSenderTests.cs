@@ -4,6 +4,7 @@ using System.Net;
 using Headless.PushNotifications;
 using Headless.PushNotifications.Firebase;
 using Headless.PushNotifications.Firebase.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Tests.Fakes;
 
@@ -12,7 +13,7 @@ namespace Tests;
 /// <summary>
 /// Drives <see cref="FcmMessageSender"/> through the real FirebaseAdmin SDK over a fake HTTP transport, so the SDK's
 /// own error mapping, its built-in 503 and transport retries, and its multicast fan-out all run as in production.
-/// Every retry delay of ours is a <see cref="RecordingTimeProvider"/> timer, so no test waits on it in real time.
+/// Every retry delay of ours is a <see cref="TimerSignalingFakeTimeProvider"/> timer, so no test waits on it in real time.
 /// </summary>
 public sealed class FcmMessageSenderTests : TestBase
 {
@@ -22,7 +23,7 @@ public sealed class FcmMessageSenderTests : TestBase
     };
 
     private readonly FcmTestRig _rig = new();
-    private readonly RecordingTimeProvider _time;
+    private readonly TimerSignalingFakeTimeProvider _time;
     private readonly FakeFcmHttpHandler _http;
 
     public FcmMessageSenderTests()
@@ -104,7 +105,7 @@ public sealed class FcmMessageSenderTests : TestBase
         result.IsFailed().Should().BeTrue();
         result.FailureError.Should().StartWith("InvalidArgument: ");
         _http.Requests.Should().ContainSingle();
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -137,7 +138,7 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendAsync(sender, "fid-1", AbortToken);
-        var delay = await _time.WaitForTimerAsync(1, AbortToken);
+        var delay = await _time.WaitForTimerAsync(AbortToken);
 
         // then
         delay
@@ -167,7 +168,7 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendAsync(sender, "fid-1", AbortToken);
-        var delay = await _time.WaitForTimerAsync(1, AbortToken);
+        var delay = await _time.WaitForTimerAsync(AbortToken);
 
         // then
         delay.Should().Be(TimeSpan.FromSeconds(120));
@@ -201,7 +202,7 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendAsync(sender, "fid-1", AbortToken);
-        var delay = await _time.WaitForTimerAsync(1, AbortToken);
+        var delay = await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(delay);
         var result = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
@@ -225,7 +226,7 @@ public sealed class FcmMessageSenderTests : TestBase
         result.IsFailed().Should().BeTrue();
         result.FailureError.Should().StartWith("QuotaExceeded: ");
         _http.Requests.Should().ContainSingle();
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -237,16 +238,17 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendAsync(sender, "fid-1", AbortToken);
-        _time.Advance(await _time.WaitForTimerAsync(1, AbortToken));
-        _time.Advance(await _time.WaitForTimerAsync(2, AbortToken));
+        _time.Advance(await _time.WaitForTimerAsync(AbortToken));
+        var secondDelay = await _time.WaitForTimerAsync(AbortToken);
+        _time.Advance(secondDelay);
         var result = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then
         result.IsFailed().Should().BeTrue();
         result.FailureError.Should().StartWith("Internal: ");
         _http.Requests.Should().HaveCount(3);
-        _time.Timers.Should().HaveCount(2);
-        _time.Timers[1].Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(20), "the backoff doubles each retry");
+        _time.TimersCreated.Should().Be(2);
+        secondDelay.Should().BeGreaterThanOrEqualTo(TimeSpan.FromSeconds(20), "the backoff doubles each retry");
     }
 
     [Fact]
@@ -264,7 +266,7 @@ public sealed class FcmMessageSenderTests : TestBase
         single.IsFailed().Should().BeTrue();
         batch.Should().OnlyContain(r => r.IsFailed());
         _http.Requests.Should().HaveCount(3);
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -283,7 +285,7 @@ public sealed class FcmMessageSenderTests : TestBase
         result.IsFailed().Should().BeTrue();
         result.FailureError.Should().StartWith("Unavailable: ");
         _http.Requests.Should().HaveCount(5);
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -302,7 +304,7 @@ public sealed class FcmMessageSenderTests : TestBase
         // then
         result.IsSucceeded().Should().BeTrue();
         _http.Requests.Should().HaveCount(2);
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -320,7 +322,7 @@ public sealed class FcmMessageSenderTests : TestBase
         result.IsFailed().Should().BeTrue();
         result.FailureError.Should().StartWith("TaskCanceledException: ");
         _http.Requests.Should().ContainSingle();
-        _time.Timers.Should().BeEmpty();
+        _time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -382,7 +384,7 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendBatchAsync(sender, fids, AbortToken);
-        var delay = await _time.WaitForTimerAsync(1, AbortToken);
+        var delay = await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(delay);
         var results = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
@@ -404,7 +406,7 @@ public sealed class FcmMessageSenderTests : TestBase
         _http.RequestsFor("fid-invalid").Should().ContainSingle();
         _http.RequestsFor("fid-internal").Should().HaveCount(2);
         _http.RequestsFor("fid-quota").Should().HaveCount(2);
-        _time.Timers.Should().ContainSingle();
+        _time.TimersCreated.Should().Be(1);
     }
 
     [Fact]
@@ -449,9 +451,9 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendBatchAsync(sender, fids, AbortToken);
-        var first = await _time.WaitForTimerAsync(1, AbortToken);
+        var first = await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(first);
-        var second = await _time.WaitForTimerAsync(2, AbortToken);
+        var second = await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(second);
         var results = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
@@ -470,7 +472,7 @@ public sealed class FcmMessageSenderTests : TestBase
         _http.RequestsFor("fid-twice").Should().HaveCount(3);
         _http.RequestsFor("fid-ok").Should().ContainSingle();
         _http.RequestsFor("fid-gone").Should().HaveCount(2);
-        _time.Timers.Should().HaveCount(2);
+        _time.TimersCreated.Should().Be(2);
     }
 
     [Fact]
@@ -494,7 +496,7 @@ public sealed class FcmMessageSenderTests : TestBase
 
         // when
         var send = _SendAsync(sender, "fid-1", AbortToken);
-        var delay = await _time.WaitForTimerAsync(1, AbortToken);
+        var delay = await _time.WaitForTimerAsync(AbortToken);
         _time.Advance(delay);
         var result = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 

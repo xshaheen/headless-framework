@@ -6,6 +6,7 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Serializer;
 using Headless.Settings.Resources;
 using Headless.UnitOfWork;
@@ -43,7 +44,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
     public Task<SettingValue> GetAsync(
         string settingName,
         string? providerName = null,
@@ -416,7 +417,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The setting named <paramref name="settingName"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
     public Task SetAsync(
         string settingName,
         string? value,
@@ -435,7 +436,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
@@ -568,11 +569,11 @@ public sealed class SettingManager(
         Argument.IsNotNull(settingName);
 
         var setting = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
+            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
 
         if (!_AllowsProvider(setting, providerName))
         {
-            throw new ConflictException(errorsDescriptor.ProviderNotAllowed(settingName, providerName));
+            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(settingName, providerName));
         }
 
         return setting;
@@ -585,9 +586,7 @@ public sealed class SettingManager(
             .Providers.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0
-            ? throw new ConflictException(errorsDescriptor.ProviderNotFound(providerName))
-            : providers;
+        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -603,7 +602,7 @@ public sealed class SettingManager(
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
                 provider as ISettingValueProvider
-                    ?? throw new ConflictException(errorsDescriptor.ProviderIsReadonly(providerName))
+                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
             );
         }
 
@@ -657,6 +656,32 @@ public sealed class SettingManager(
         );
     }
 
+    /// <inheritdoc/>
+    public Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        bool forceToSet = false,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
+
+        return _SetCoreAsync(
+            unitOfWork,
+            values,
+            providerName,
+            providerKey,
+            forceToSet,
+            expectedVersion,
+            cancellationToken
+        );
+    }
+
     /// <summary>
     /// Validates every setting and the provider, resolves the values to store, and writes them through each provider
     /// registered under <paramref name="providerName"/>. With a unit, the fallback comparison and the writes run inside
@@ -699,22 +724,40 @@ public sealed class SettingManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
-        var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
-        if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
-        {
-            var stored = await writeProviders[0]
-                .GetAllVersionedAsync(requested.ConvertAll(item => item.Key), providerKey, cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var item in stored.Values)
-            {
-                currentEncrypted[item.Name] = item.Value;
-            }
-        }
-
         if (unitOfWork is not null)
         {
             // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
             writeProviders.ForEach(static provider => _Enlistable(provider));
+        }
+
+        var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
+        {
+            IReadOnlyList<SettingValue> stored;
+
+            if (unitOfWork is null)
+            {
+                var group = await writeProviders[0]
+                    .GetAllVersionedAsync(requested.ConvertAll(item => item.Key), providerKey, cancellationToken)
+                    .ConfigureAwait(false);
+                stored = group.Values;
+            }
+            else
+            {
+                stored = await writeProviders[0]
+                    .GetAllEnlistedAsync(
+                        unitOfWork,
+                        [.. requested.Select(item => item.Key)],
+                        providerKey,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            foreach (var item in stored)
+            {
+                currentEncrypted[item.Name] = item.Value;
+            }
         }
 
         var writes = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
@@ -787,13 +830,26 @@ public sealed class SettingManager(
             {
                 try
                 {
-                    committedVersion = await provider
-                        .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
-                        .ConfigureAwait(false);
+                    committedVersion = unitOfWork is null
+                        ? await provider
+                            .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
+                            .ConfigureAwait(false)
+                        : await _Enlistable(provider)
+                            .SetAllVersionedEnlistedAsync(
+                                unitOfWork,
+                                writes,
+                                providerKey,
+                                expectedVersion,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(
+                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        innerException: exception
+                    );
                 }
             }
             else if (unitOfWork is null)
@@ -1124,7 +1180,7 @@ public sealed class SettingManager(
         }
 
         var definition = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
+            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
 
         return await _CoreGetOrDefaultAsync(
                 definition,
@@ -1208,7 +1264,8 @@ public sealed class SettingManager(
 
     /// <summary>
     /// Reads the cached entry of every store-backed provider in <paramref name="chain"/> in one cache call, indexed
-    /// like the chain; <see langword="null"/> when fewer than two providers read the default store's cache.
+    /// like the chain; <see langword="null"/> when fewer than two providers read the default store's cache, or that
+    /// cache is known to have an in-process tier.
     /// </summary>
     /// <remarks>
     /// With a distributed cache each provider read is a network round trip, and the walk would otherwise make one per
@@ -1233,6 +1290,14 @@ public sealed class SettingManager(
             if (chain[i] is not StoreSettingValueProvider { Store: SettingValueStore store } storeProvider)
             {
                 continue;
+            }
+
+            // An in-process tier answers a warm read for free, and the walk stops at the first provider with a value. The
+            // batch would also ask for the providers after it, whose entries nobody loads, and so go to the remote tier on
+            // every read.
+            if (store.HasInProcessCache)
+            {
+                return null;
             }
 
             if (sharedStore is not null && !ReferenceEquals(sharedStore, store))
@@ -1276,7 +1341,8 @@ public sealed class SettingManager(
     /// <summary>
     /// Reads the cached entries of every store-backed provider in <paramref name="chain"/> for
     /// <paramref name="settings"/> in one cache call, indexed like the chain and keyed by setting name;
-    /// <see langword="null"/> when fewer than two providers read the default store's cache.
+    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
+    /// to have an in-process tier.
     /// </summary>
     private static async Task<PrefetchedProvider?[]?> _ReadCachedChainAsync(
         IReadOnlyList<ISettingValueReadProvider> chain,
@@ -1302,6 +1368,12 @@ public sealed class SettingManager(
             if (chain[i] is not StoreSettingValueProvider { Store: SettingValueStore store } storeProvider)
             {
                 continue;
+            }
+
+            // An in-process tier makes the batch the dearer read, as in the single-setting overload.
+            if (store.HasInProcessCache)
+            {
+                return null;
             }
 
             if (sharedStore is not null && !ReferenceEquals(sharedStore, store))

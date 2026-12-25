@@ -134,7 +134,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             var codes = _Codes(operation);
 
             codes.Should().Contain((409, NoteErrorCodes.Locked), path);
-            codes.Should().Contain((412, ApiResultErrorCodes.PreconditionFailed), path);
+            codes.Should().Contain((412, CommonErrorCodes.PreconditionFailed), path);
             ((string?)operation["responses"]!["409"]!["content"]!["application/problem+json"]!["schema"]!["$ref"])
                 .Should()
                 .Be("#/components/schemas/ConflictProblemDetails", path);
@@ -159,7 +159,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .ToList();
 
         framework.Should().Contain((400, GeneralErrors.Codes.IfMatchInvalid));
-        framework.Should().Contain((412, ApiResultErrorCodes.PreconditionFailed));
+        framework.Should().Contain((412, CommonErrorCodes.PreconditionFailed));
         framework.Should().Contain((428, GeneralErrors.Codes.IfMatchRequired));
         framework.Should().Contain((422, HttpIdempotencyErrors.Codes.IdempotencyKeyReused));
     }
@@ -251,10 +251,10 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Should()
             .Contain([
                 HttpIdempotencyErrors.Codes.IdempotencyKeyReused,
-                ApiResultErrorCodes.ValidationFailed,
-                ApiResultErrorCodes.Unauthorized,
-                ApiResultErrorCodes.Forbidden,
-                ApiResultErrorCodes.Conflict,
+                CommonErrorCodes.ValidationFailed,
+                CommonErrorCodes.Unauthorized,
+                CommonErrorCodes.Forbidden,
+                CommonErrorCodes.Conflict,
             ])
             .And.NotContain(["g:error", SqlErrorCodes.PostgreSql.UniqueViolation]);
 

@@ -42,7 +42,8 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 "ix_time_jobs_active_lease",
                 "ix_time_jobs_retention",
                 "ix_time_jobs_status_execution_time",
-                "ix_time_jobs_tenant_id_status_execution_time",
+                "ix_time_jobs_execution_time_id",
+                "ix_time_jobs_function_failure_fingerprint_status",
                 "ux_time_jobs_key_generation_tenant",
                 "ux_time_jobs_current_key_system",
             ]);
@@ -215,6 +216,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         filterOf("uq_cron_job_occurrences_cron_job_id_execution_time")
             .Should()
             .Be("occurrence_status IN ('Idle', 'Queued', 'InProgress')");
+        filterOf("ix_cron_job_occurrences_status_execution_time").Should().Be("occurrence_status <> 'Succeeded'");
     }
 
     [Fact]

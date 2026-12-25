@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
 using Headless.Dashboard;
 using Headless.Messaging.Dashboard;
 
@@ -9,28 +8,22 @@ namespace Tests.Forwarding;
 /// <summary>A discovery provider that lists the entries a test sets.</summary>
 internal sealed class StaticDiscovery : INodeDiscoveryProvider
 {
-    private readonly ConcurrentQueue<TaskCompletionSource> _readWaiters = new();
-    private IList<Node> _nodes = [];
+    private Listing _listing = new([]);
 
-    public void Set(params Node[] nodes) => Volatile.Write(ref _nodes, nodes);
+    public void Set(params Node[] nodes) => Volatile.Write(ref _listing, new Listing(nodes));
 
-    /// <summary>Completes on the next <see cref="GetNodesAsync"/> call made after this call.</summary>
-    public Task NextReadAsync()
-    {
-        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _readWaiters.Enqueue(signal);
-
-        return signal.Task;
-    }
+    /// <summary>
+    /// Completes when <see cref="GetNodesAsync"/> returns the entries set last. A read that returned them before this
+    /// call counts, and a read that returned earlier entries does not.
+    /// </summary>
+    public Task WhenReadAsync() => Volatile.Read(ref _listing).Read.Task;
 
     public Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
     {
-        while (_readWaiters.TryDequeue(out var waiter))
-        {
-            waiter.TrySetResult();
-        }
+        var listing = Volatile.Read(ref _listing);
+        listing.Read.TrySetResult();
 
-        return Task.FromResult(Volatile.Read(ref _nodes));
+        return Task.FromResult(listing.Nodes);
     }
 
     public Task<Node?> GetNodeAsync(
@@ -40,7 +33,15 @@ internal sealed class StaticDiscovery : INodeDiscoveryProvider
     ) =>
         Task.FromResult(
             Volatile
-                .Read(ref _nodes)
-                .FirstOrDefault(node => string.Equals(node.Name, nodeName, StringComparison.Ordinal))
+                .Read(ref _listing)
+                .Nodes.FirstOrDefault(node => string.Equals(node.Name, nodeName, StringComparison.Ordinal))
         );
+
+    // One object holds the entries and their signal, so a read cannot see the one without completing the other.
+    private sealed class Listing(IList<Node> nodes)
+    {
+        public IList<Node> Nodes { get; } = nodes;
+
+        public TaskCompletionSource Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 }

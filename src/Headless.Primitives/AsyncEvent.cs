@@ -41,6 +41,7 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <param name="callback">The handler to add.</param>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
+    [OverloadResolutionPriority(2)] // A method passed by name can also have a one-parameter form; keep its token.
     IDisposable AddHandler(Func<TEvent, CancellationToken, ValueTask> callback);
 
     /// <summary>Adds an asynchronous handler that receives the event args.</summary>
@@ -94,6 +95,7 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <param name="callback">The handler to add.</param>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
+    [OverloadResolutionPriority(2)] // A method passed by name can also have a one-parameter form; keep its token.
     IDisposable AddHandler(AsyncEventHandler<TEvent> callback);
 
     /// <summary>
@@ -161,6 +163,7 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
     ) => _SafeInvokeAsync((Subscription[])handlerSnapshot, sender, eventArgs, onHandlerError, cancellationToken);
 
     /// <inheritdoc />
+    [OverloadResolutionPriority(2)] // The compiler reads the priority from the type the call goes through.
     public IDisposable AddHandler(AsyncEventHandler<TEvent> callback)
     {
         Argument.IsNotNull(callback);
@@ -180,6 +183,7 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
     }
 
     /// <inheritdoc />
+    [OverloadResolutionPriority(2)] // The compiler reads the priority from the type the call goes through.
     public IDisposable AddHandler(Func<TEvent, CancellationToken, ValueTask> callback)
     {
         Argument.IsNotNull(callback);

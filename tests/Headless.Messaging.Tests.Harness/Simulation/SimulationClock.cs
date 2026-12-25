@@ -38,6 +38,7 @@ public readonly record struct PendingTimer(object? State, DateTimeOffset DueAt, 
 /// </remarks>
 /// <param name="start">The simulated instant the clock starts at.</param>
 [PublicAPI]
+// create-timer: the simulator's own clock, which also tracks its pending waits
 public sealed class SimulationClock(DateTimeOffset start) : TimeProvider
 {
     private readonly Lock _gate = new();

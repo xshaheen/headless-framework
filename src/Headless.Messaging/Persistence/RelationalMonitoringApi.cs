@@ -153,7 +153,8 @@ internal sealed class RelationalMonitoringApi(
     private async ValueTask<BacklogView> _GetBacklogAsync(bool includeReceived, CancellationToken cancellationToken)
     {
         // The pending predicate names each non-terminal status instead of negating the terminal ones, so both engines
-        // can seek the (status, added) index rather than scan the succeeded rows that make up most of a table. A
+        // can seek the (status, added) index rather than scan the succeeded rows that make up most of a table. SQL
+        // Server does not derive that index's own filter from those names, so the statement repeats it. A
         // delayed or queued row holds its publish time in ExpiresAt: it counts only once that time has come, and
         // waits from then. The clock is the database's, read once for the whole statement.
         var published = _BacklogSubquery(_publishedTable);
@@ -208,9 +209,10 @@ internal sealed class RelationalMonitoringApi(
         const string delayed = nameof(StatusName.Delayed);
         const string queued = nameof(StatusName.Queued);
         const string failed = nameof(StatusName.Failed);
+        const string succeeded = nameof(StatusName.Succeeded);
         const string now = SqlDialectTokens.Now;
 
-        return $"(SELECT COUNT(*) AS backlog_count, MIN(CASE WHEN {_t.StatusName} IN ('{delayed}','{queued}') AND {_t.ExpiresAt} IS NOT NULL THEN {_t.ExpiresAt} ELSE {_t.Added} END) AS oldest_at FROM {_dialect.ReadWithoutWaiting(table)} WHERE {_t.IntentType} IN (0, 1) AND ({_t.StatusName} = '{scheduled}' OR ({_t.StatusName} IN ('{delayed}','{queued}') AND ({_t.ExpiresAt} IS NULL OR {_t.ExpiresAt} <= {now})) OR ({_t.StatusName} = '{failed}' AND {_t.NextRetryAt} IS NOT NULL)))";
+        return $"(SELECT COUNT(*) AS backlog_count, MIN(CASE WHEN {_t.StatusName} IN ('{delayed}','{queued}') AND {_t.ExpiresAt} IS NOT NULL THEN {_t.ExpiresAt} ELSE {_t.Added} END) AS oldest_at FROM {_dialect.ReadWithoutWaiting(table)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} <> '{succeeded}' AND ({_t.StatusName} = '{scheduled}' OR ({_t.StatusName} IN ('{delayed}','{queued}') AND ({_t.ExpiresAt} IS NULL OR {_t.ExpiresAt} <= {now})) OR ({_t.StatusName} = '{failed}' AND {_t.NextRetryAt} IS NOT NULL)))";
     }
 
     // A row stamped a little after the clock read (the engine's precision, or a commit racing the read) is not older
@@ -237,9 +239,9 @@ internal sealed class RelationalMonitoringApi(
             $"{_t.Id},{_t.MessageId},{_t.Version},{_t.Name},{consumerIdentity},{_t.Content},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil}";
         var where = $"{_t.IntentType} IN (0, 1)";
 
-        if (query.StatusName is not null)
+        if (query.StatusName is { } statusName)
         {
-            where += $" AND {_t.StatusName} = @StatusName";
+            where += $" AND {RelationalMessageFilter.StatusIs(_t, statusName)}";
         }
 
         if (!string.IsNullOrEmpty(query.Name))
@@ -268,7 +270,6 @@ internal sealed class RelationalMonitoringApi(
 
         void bind(DbCommand command)
         {
-            _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), query.StatusName?.ToString("G"));
             _dialect.AddParameter(command, "ConsumerIdentity", SqlColumnType.KeyText(200), query.ConsumerIdentity);
             _dialect.AddParameter(command, "Name", SqlColumnType.Text(200), query.Name);
             // Escaped so a literal %, _, [ or \\ in the user's search term matches literally instead of as a wildcard.
@@ -841,25 +842,25 @@ internal sealed class RelationalMonitoringApi(
     /// <summary>Returns the total count of published messages in the <c>Failed</c> state.</summary>
     public ValueTask<long> GetPublishedFailedCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_publishedTable, nameof(StatusName.Failed), cancellationToken);
+        return _GetNumberOfMessageAsync(_publishedTable, StatusName.Failed, cancellationToken);
     }
 
     /// <summary>Returns the total count of published messages in the <c>Succeeded</c> state.</summary>
     public ValueTask<long> GetPublishedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_publishedTable, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetNumberOfMessageAsync(_publishedTable, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>Returns the total count of received messages in the <c>Failed</c> state.</summary>
     public ValueTask<long> GetReceivedFailedCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, nameof(StatusName.Failed), cancellationToken);
+        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Failed, cancellationToken);
     }
 
     /// <summary>Returns the total count of received messages in the <c>Succeeded</c> state.</summary>
     public ValueTask<long> GetReceivedSucceededCountAsync(CancellationToken cancellationToken = default)
     {
-        return _GetNumberOfMessageAsync(_receivedTable, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetNumberOfMessageAsync(_receivedTable, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -872,7 +873,7 @@ internal sealed class RelationalMonitoringApi(
     )
     {
         var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, nameof(StatusName.Succeeded), cancellationToken);
+        return _GetHourlyTimelineAsync(tableName, StatusName.Succeeded, cancellationToken);
     }
 
     /// <summary>
@@ -885,21 +886,21 @@ internal sealed class RelationalMonitoringApi(
     )
     {
         var tableName = type == MessageType.Publish ? _publishedTable : _receivedTable;
-        return _GetHourlyTimelineAsync(tableName, nameof(StatusName.Failed), cancellationToken);
+        return _GetHourlyTimelineAsync(tableName, StatusName.Failed, cancellationToken);
     }
 
     private async ValueTask<long> _GetNumberOfMessageAsync(
         string tableName,
-        string statusName,
+        StatusName statusName,
         CancellationToken cancellationToken
     )
     {
         return await _storage
             .CountAsync(
                 "messaging.count_messages",
-                $"SELECT COUNT(*) FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} = @StatusName;",
+                $"SELECT COUNT(*) FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {RelationalMessageFilter.StatusIs(_t, statusName)};",
                 CommandTimeoutSeconds,
-                command => _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), statusName),
+                bind: null,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -912,7 +913,7 @@ internal sealed class RelationalMonitoringApi(
     /// </summary>
     private async ValueTask<IReadOnlyDictionary<DateTimeOffset, int>> _GetHourlyTimelineAsync(
         string tableName,
-        string statusName,
+        StatusName statusName,
         CancellationToken cancellationToken
     )
     {
@@ -936,7 +937,7 @@ internal sealed class RelationalMonitoringApi(
                 )
         );
         var sql =
-            $"SELECT {counts} FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {_t.StatusName} = @StatusName AND {_t.Added} >= @B0 AND {_t.Added} < @B{_HourlyBuckets.ToString(CultureInfo.InvariantCulture)};";
+            $"SELECT {counts} FROM {_dialect.ReadWithoutWaiting(tableName)} WHERE {_t.IntentType} IN (0, 1) AND {RelationalMessageFilter.StatusIs(_t, statusName)} AND {_t.Added} >= @B0 AND {_t.Added} < @B{_HourlyBuckets.ToString(CultureInfo.InvariantCulture)};";
 
         var values = await _storage
             .ReadAsync(
@@ -945,7 +946,6 @@ internal sealed class RelationalMonitoringApi(
                 CommandTimeoutSeconds,
                 command =>
                 {
-                    _dialect.AddParameter(command, "StatusName", SqlColumnType.Text(50), statusName);
                     for (var i = 0; i <= _HourlyBuckets; i++)
                     {
                         _dialect.AddParameter(

@@ -57,9 +57,10 @@ internal static class RedisMessage
     /// Whether the entry may omit the <c>headers</c> field, as an entry a foreign producer wrote to a raw route does.
     /// An absent field then reads as no headers; a present one must still be a JSON object of strings.
     /// </param>
-    /// <exception cref="RedisConsumeMissingHeadersException">The headers field is required and absent or empty.</exception>
-    /// <exception cref="RedisConsumeMissingBodyException">The entry has no body field.</exception>
-    /// <exception cref="RedisConsumeInvalidHeadersException">The headers field is not a JSON object of strings.</exception>
+    /// <exception cref="MessageDeserializationException">
+    /// The headers field is required and absent or empty, or is not a JSON object of strings, or the entry has no body
+    /// field.
+    /// </exception>
     public static TransportMessage Create(StreamEntry streamEntry, bool headersOptional = false)
     {
         Dictionary<string, string?> headers;
@@ -85,12 +86,12 @@ internal static class RedisMessage
 
         if (headersRaw.IsNullOrEmpty && !headersOptional)
         {
-            throw new RedisConsumeMissingHeadersException(entryId);
+            throw new MessageDeserializationException($"Redis entry [{entryId}] is missing message headers.");
         }
 
         if (bodyRaw.IsNull)
         {
-            throw new RedisConsumeMissingBodyException(entryId);
+            throw new MessageDeserializationException($"Redis entry [{entryId}] is missing message body.");
         }
 
         if (headersRaw.IsNullOrEmpty)
@@ -109,12 +110,16 @@ internal static class RedisMessage
             }
             catch (Exception ex)
             {
-                throw new RedisConsumeInvalidHeadersException(entryId, ex);
+                throw InvalidHeaders(entryId, ex);
             }
         }
 
         return new TransportMessage(headers, (ReadOnlyMemory<byte>)bodyRaw);
     }
+
+    /// <summary>The failure for an entry whose headers do not parse or do not form a valid Messaging envelope.</summary>
+    public static MessageDeserializationException InvalidHeaders(string entryId, Exception reason) =>
+        new($"Redis entry [{entryId}] has headers that are not a valid Messaging envelope.", reason);
 
     /// <summary>
     /// Reads the time the server stored an entry from its id, <c>&lt;milliseconds&gt;-&lt;sequence&gt;</c>, or

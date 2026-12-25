@@ -220,11 +220,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // the lease lapses. The reload only reads, so a transient fault runs it again.
             var roots = await _ExecuteWithRetryAsync(
                     JobsClaimRetry.ClaimTimedOutTimeJobs,
-                    async (_, ct) =>
+                    async (attempt, ct) =>
                     {
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
+                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                        attempt.MarkConnectionOpened();
 
                         // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
                         // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
@@ -526,11 +529,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             // the lease lapses. The reload only reads, so a transient fault runs it again.
             claimed = await _ExecuteWithRetryAsync(
                     JobsClaimRetry.ClaimTimedOutCronJobOccurrences,
-                    async (_, ct) =>
+                    async (attempt, ct) =>
                     {
                         await using var dbContext = await dbContextFactory
                             .CreateDbContextAsync(ct)
                             .ConfigureAwait(false);
+                        // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                        await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                        attempt.MarkConnectionOpened();
 
                         return await dbContext
                             .Set<CronJobOccurrenceEntity<TCronJob>>()
@@ -775,13 +781,18 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // otherwise be leased once per lease period only for the start transition to refuse it. READPAST keeps the
         // claim from waiting on a definition another transaction is writing; that definition's occurrences wait for
         // the next sweep.
+        //
+        // The top-level Status IN repeats the claimable index's filter, which SQL Server does not derive from the OR inside
+        // the fallback predicate. Without it, a backlog of due occurrences makes the claim walk the finished history in
+        // time order, with a lookup per row.
 #pragma warning disable CA2100
         command.CommandText = dialect.Render(
             new SqlClaimNext(
                 mapping.Table,
                 [mapping.Id],
                 $"""
-                {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
+                {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')
+                  AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}
                   AND {mapping.CronJobId} IN (
                       SELECT {definitionMapping.Id}

@@ -16,7 +16,7 @@ builder.Services.AddOpenApi(options => options.AddHeadlessTransformers());
 
 builder
     .Services.AddAuthentication()
-    .AddJwtBearer(AuthenticationConstants.Schemas.Bearer, options =>
+    .AddJwtBearer(AuthenticationConstants.Schemes.Bearer, options =>
     {
         if (builder.Environment.IsDevelopmentOrTest())
         {

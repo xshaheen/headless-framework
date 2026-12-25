@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -34,12 +35,7 @@ internal class EfAuditLogRetention<TContext>(
         // unit that opens its own. A retry after a commit whose acknowledgement was lost deletes the next batch and
         // returns only that batch's count; the purge is repeated until nothing is left either way.
         return await context
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(
-                (retention: this, context, cutoff, limit),
-                static (state, ct) => state.retention._PurgeAsync(state.context, state.cutoff, state.limit, ct),
-                cancellationToken
-            )
+            .RunStatementAsync(ct => _PurgeAsync(context, cutoff, limit, ct), cancellationToken)
             .ConfigureAwait(false);
     }
 

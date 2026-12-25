@@ -312,7 +312,8 @@ public sealed class AzureServiceBusFixture : IAsyncLifetime
 
     /// <summary>
     /// Takes every message the dead-letter subqueue of <paramref name="queueName"/> holds and returns their message ids,
-    /// so one message dead-lettered twice shows twice.
+    /// so two dead-lettered messages with one message id show twice. A message the broker hands out twice, under one
+    /// sequence number, shows once across every read of the queue.
     /// </summary>
     /// <remarks>
     /// The drain reads in peek-lock mode, not <see cref="ServiceBusReceiveMode.ReceiveAndDelete"/>: a receive-and-delete
@@ -348,9 +349,11 @@ public sealed class AzureServiceBusFixture : IAsyncLifetime
 
             foreach (var message in messages)
             {
-                if (await _TryCompleteAsync(receiver, message, cancellationToken))
+                if (
+                    await _TryCompleteAsync(receiver, message, cancellationToken)
+                    && AzureServiceBusDeliveryJournal.RecordDeadLetterTaken(queueName, message)
+                )
                 {
-                    AzureServiceBusDeliveryJournal.RecordDeadLetterTaken(queueName, message);
                     taken.Add(message.MessageId);
                 }
             }

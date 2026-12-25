@@ -7,8 +7,8 @@ namespace Headless.Messaging.Storage.PostgreSql;
 
 /// <summary>
 /// The Messaging feature's schema contribution for PostgreSQL: the published and received message tables, the inbox
-/// operation receipt and audit history tables, their indexes, and the optional trigram content indexes, as idempotent
-/// steps the Headless schema runner applies.
+/// operation receipt and audit history tables, and their indexes, as idempotent steps the Headless schema runner
+/// applies.
 /// </summary>
 internal static class PostgreSqlMessagingSchemaContribution
 {
@@ -19,6 +19,12 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string ContentSearchStepVersion = "3";
     public const string CorrelationStepVersion = "4";
     public const string SequenceIndexStepVersion = "5";
+    public const string TrimIndexesStepVersion = "6";
+    public const string ContentSearchRemovalStepVersion = "7";
+
+    // The additional outbox has no sequence-index step, so its later steps are one number behind.
+    public const string OutboxTrimIndexesStepVersion = "5";
+    public const string OutboxContentSearchRemovalStepVersion = "6";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(PostgreSqlOptions options, MessagingStorageOptions storageOptions)
@@ -113,6 +119,22 @@ internal static class PostgreSqlMessagingSchemaContribution
             );
         }
 
+        steps.Add(
+            new SchemaStep(
+                inbox ? TrimIndexesStepVersion : OutboxTrimIndexesStepVersion,
+                "Replace the status, added, and expiry indexes with ones a finished message writes less to, and drop the indexes no query needs.",
+                _TrimIndexesSql(schema, inbox)
+            )
+        );
+
+        steps.Add(
+            new SchemaStep(
+                inbox ? ContentSearchRemovalStepVersion : OutboxContentSearchRemovalStepVersion,
+                "Drop the dashboard content trigram indexes.",
+                _ContentSearchRemovalSql(schema, inbox)
+            )
+        );
+
         return new SchemaContribution(
             feature: inbox ? Feature : OutboxFeature,
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -122,6 +144,48 @@ internal static class PostgreSqlMessagingSchemaContribution
             exportOnly: exportOnly,
             objects: objects
         );
+    }
+
+    private static string _TrimIndexesSql(string schema, bool inbox)
+    {
+        // Every state change of a message writes a new row version, which adds an entry to each index it belongs to, so
+        // an index that holds only the rows its readers want costs a finished message nothing.
+        // The replacements have their own names and are built before the old ones are dropped: the build only blocks
+        // writes, while dropping first would hold the drop's exclusive lock, which also blocks reads, for the whole
+        // build. The received table goes first: a transactional consumer locks its received row before it publishes, so
+        // the other order could deadlock with one.
+        return (inbox ? _TrimTableIndexesSql(schema, received: true) : "")
+            + _TrimTableIndexesSql(schema, received: false);
+    }
+
+    private static string _TrimTableIndexesSql(string schema, bool received)
+    {
+        var pascalName = received ? "MessagingReceived" : "MessagingPublished";
+        var table = _Table(schema, pascalName);
+        var prefix = $"idx_{_TableName(pascalName)}";
+        string old(string suffix) => PostgreSqlDialect.Instance.Qualify(schema, $"{prefix}_{suffix}");
+
+        // An inbox row has its own retention index, on the expiry that holds and replays move.
+        var expiredScope = received ? """ AND "is_inbox_record" = FALSE""" : "";
+        // Nothing writes the Delayed status to a received row; the delayed scheduler reads the published table alone.
+        var dropDelayed = received ? $"DROP INDEX IF EXISTS {old("delayed")};\n" : "";
+
+        return $"""
+            -- The backlog, the failure counts, and the lists by status. The succeeded rows, most of a table, stay out:
+            -- the dashboard reads those through the index below, newest first.
+            CREATE INDEX IF NOT EXISTS "{prefix}_unsucceeded" ON {table} ("status_name","added","id")
+                INCLUDE ("intent_type","expires_at","next_retry_at") WHERE "status_name" <> 'Succeeded';
+            -- The unfiltered list, the succeeded list, and the hourly and total counts of succeeded messages.
+            CREATE INDEX IF NOT EXISTS "{prefix}_added_status" ON {table} ("added","id") INCLUDE ("intent_type","status_name");
+            -- The retention sweep deletes the rows that ended for good, oldest expiry first.
+            CREATE INDEX IF NOT EXISTS "{prefix}_expired" ON {table} ("expires_at","id")
+                WHERE "status_name" IN ('Succeeded','Failed') AND "next_retry_at" IS NULL{expiredScope};
+            DROP INDEX IF EXISTS {old("status_name_added")};
+            DROP INDEX IF EXISTS {old("added_id")};
+            DROP INDEX IF EXISTS {old("expires_at_status_name")};
+            DROP INDEX IF EXISTS {old("version_expires_at_status_name")};
+            {dropDelayed}
+            """;
     }
 
     private static string _SequenceIndexSql(string schema)
@@ -536,14 +600,14 @@ internal static class PostgreSqlMessagingSchemaContribution
             ? $"""CREATE INDEX IF NOT EXISTS "idx_messaging_received_content_trgm" ON {received} USING gin ("content" gin_trgm_ops);"""
             : "";
 
+        // The removal step drops these indexes again; this step stays because released databases recorded it.
         // #507 — CREATE EXTENSION needs superuser or an elevated role that managed PostgreSQL (RDS, Azure, Neon,
         // Supabase) withholds, and a self-hosted server may not ship the pg_trgm contrib package at all. The
         // extension only powers the dashboard trigram (ILIKE) content search, never a write or retry-pickup path, so
         // its failure must not fail the step: the exception block runs it in a subtransaction, which rolls back only
         // the CREATE EXTENSION and leaves the step transaction usable. The index block then checks pg_extension,
         // because a DBA may have pre-installed pg_trgm even when this role cannot create it. When it is absent the
-        // trigram indexes are skipped and dashboard content search stays off; this step is recorded either way, so
-        // installing pg_trgm afterwards means creating the two indexes by hand.
+        // trigram indexes are skipped, and this step is recorded either way.
         return $"""
             DO $headless_trgm$
             BEGIN
@@ -564,5 +628,18 @@ internal static class PostgreSqlMessagingSchemaContribution
             END
             $headless_trgm_indexes$;
             """;
+    }
+
+    private static string _ContentSearchRemovalSql(string schema, bool inbox)
+    {
+        var receivedIndex = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_received_content_trgm");
+        var publishedIndex = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_published_content_trgm");
+
+        // Every state change of a message writes a new row version, and each one paid for the trigrams of the whole
+        // content again: more than half of the pages a message touched, for a search an operator runs now and then and
+        // that scans within the dashboard's search timeout. The pg_trgm extension stays, because the application may
+        // use it. The received index goes first: a transactional consumer locks its received row before it publishes,
+        // so dropping in the other order could deadlock with one.
+        return (inbox ? $"DROP INDEX IF EXISTS {receivedIndex};\n" : "") + $"DROP INDEX IF EXISTS {publishedIndex};";
     }
 }

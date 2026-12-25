@@ -782,14 +782,29 @@ internal sealed partial class InMemoryDataStorage(
                 InboxRetention = retention,
                 SequenceKey = message.SequenceKey,
             };
+            if (message.FirstAttemptLease is { } firstLease)
+            {
+                stored.Lease = _GrantFirstAttempt(now, firstLease.Duration);
+                stored.InlineAttempts = 1;
+                stored.InboxAttemptFence = new InboxAttemptFence(
+                    stored.StorageId,
+                    stored.Lane,
+                    key.Generation,
+                    incarnationId,
+                    guidGenerator.Create(),
+                    stored.Lease.Generation
+                );
+            }
+
             _StampChange(stored);
 
             ReceivedMessages[stored.StorageId] = stored;
             _inboxIdentityIndex[key] = stored.StorageId;
 
-            return ValueTask.FromResult(
-                new InboxAdmissionResult(InboxAdmissionDisposition.Winner, _ToSnapshot(stored))
-            );
+            var admitted = _ToSnapshot(stored);
+            admitted.FirstAttemptLease = message.FirstAttemptLease;
+
+            return ValueTask.FromResult(new InboxAdmissionResult(InboxAdmissionDisposition.Winner, admitted));
         }
     }
 
@@ -1013,6 +1028,13 @@ internal sealed partial class InMemoryDataStorage(
             Retries = 0,
             InlineAttempts = 0,
         };
+        // A row that waits for its publish time is dispatched by whichever host claims it then.
+        if (publishAt is null && message.FirstAttemptLease is { } firstLease)
+        {
+            stored.Lease = _GrantFirstAttempt(added, firstLease.Duration);
+            stored.InlineAttempts = 1;
+            stored.FirstAttemptLease = firstLease;
+        }
 
         var row = new MemoryMessage
         {
@@ -1024,6 +1046,7 @@ internal sealed partial class InMemoryDataStorage(
             TransportName = stored.TransportName,
             Retries = stored.Retries,
             InlineAttempts = stored.InlineAttempts,
+            Lease = stored.Lease,
             Added = stored.Added,
             ExpiresAt = stored.ExpiresAt,
             NextRetryAt = stored.NextRetryAt,
@@ -1213,34 +1236,16 @@ internal sealed partial class InMemoryDataStorage(
 
         var indexKey = (version, messageId!, consumerIdentity, message.Lane);
 
-        // Extend the same lock + check-then-insert/update pattern from
-        // StoreReceivedExceptionMessageAsync to the non-exception path. Without it, two concurrent
-        // StoreReceivedMessageAsync calls with the same (Version, MessageId, ConsumerIdentity) tuple both
-        // allocated distinct StorageIds, both wrote into ReceivedMessages, and both overwrote the
-        // index slot last-writer-wins. _ClaimMessagesOfNeedRetry then returned BOTH rows, running
-        // the consume executor twice. SQL providers enforce uniqueness via the DB constraint;
-        // InMemory must enforce it explicitly under the same lock the exception path uses.
-        MemoryMessage? existing = null;
-        if (
-            _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
-            && ReceivedMessages.TryGetValue(existingId, out var found)
-        )
-        {
-            existing = found;
-        }
-
+        // The SQL providers keep one row per identity through a unique constraint; this lock does it here. The lookup
+        // runs inside it for two reasons. Two concurrent deliveries converge to one row, where two rows would run the
+        // consumer twice. And a row deleted while this delivery waited is stored again, where refreshing the removed
+        // row would hand out a storage id that no claim can find and lose the delivery.
         lock (_receivedUpsertLock)
         {
             if (
-                existing is null
-                && _receivedIdentityIndex.TryGetValue(indexKey, out existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var foundUnderLock)
+                _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
+                && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
-            {
-                existing = foundUnderLock;
-            }
-
-            if (existing is not null)
             {
                 // Mirror the exception path's terminal-row guard: a Succeeded/Failed entry with no
                 // scheduled retry is left alone so a redelivery cannot overwrite a previously-
@@ -1774,6 +1779,14 @@ internal sealed partial class InMemoryDataStorage(
 
         current.Lease = granted.Next;
         return true;
+    }
+
+    /// <summary>The lease a new row starts with when its insert takes it for the row's first attempt.</summary>
+    private RowLeaseSnapshot _GrantFirstAttempt(DateTimeOffset now, TimeSpan duration)
+    {
+        return RowLeaseRules
+            .Grant(default, now, duration, new LeaseGrantOptions { Holder = nodeMembership.GetLeaseHolder() })
+            .Next;
     }
 
     private List<MediumMessage> _ClaimMessagesOfNeedRetry(

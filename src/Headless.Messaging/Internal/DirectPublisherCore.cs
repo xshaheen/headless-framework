@@ -64,7 +64,7 @@ internal static class DirectPublisherCore
 
             if (!result.Succeeded)
             {
-                var ex = new PublisherSentFailedException(result.ToString(), result.Exception);
+                var ex = new MessageSendFailedException(result.ToString(), result.Exception);
                 _TracingErrorSend(traceHandle, transportMsg, lane, brokerAddress, ex, nowMs, telemetry);
                 throw ex;
             }
@@ -89,7 +89,7 @@ internal static class DirectPublisherCore
             cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
-        catch (Exception e) when (e is not PublisherSentFailedException)
+        catch (Exception e) when (e is not MessageSendFailedException)
         {
             try
             {

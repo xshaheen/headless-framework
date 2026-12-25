@@ -7,7 +7,7 @@ namespace Headless.Api;
 
 /// <summary>
 /// Builds the precondition problems, so a filter that answers before the handler runs and the exception handler that
-/// answers a thrown <see cref="IfMatchRequiredException"/> or <see cref="PreconditionFailedException"/> write the same
+/// answers a thrown <see cref="IfMatchRequiredException"/> or <see cref="Headless.Primitives.PreconditionFailedException"/> write the same
 /// body.
 /// </summary>
 internal static class PreconditionProblems

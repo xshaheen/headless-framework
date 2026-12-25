@@ -173,7 +173,7 @@ public sealed class PeerChangeReaderTests : TestBase
 
         // when: node B comes back, and its feed starts again at its latest change
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.NextReadAsync());
+        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.WhenReadAsync());
         await Task.WhenAll(reset, restarted).WaitAsync(_WaitTimeout, AbortToken);
 
         // then: node B's views refetch, because changes made while it was gone are not in the new feed
@@ -321,7 +321,7 @@ public sealed class PeerChangeReaderTests : TestBase
 
         // when: node B joins discovery, and time passes with no other call reading discovery
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.NextReadAsync());
+        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.WhenReadAsync());
         await started.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
@@ -403,10 +403,11 @@ public sealed class PeerChangeReaderTests : TestBase
         }
     }
 
-    // Steps the clock across back-off ticks until discovery is read again, stopping before any forwarded call is signed
-    // so simulated time never outruns ForwardingAuthenticationHandler's clock-skew window. One advance is not enough: a
-    // read already in flight can cache the old entries at the advanced time, and nothing would move the clock past that
-    // entry's lifetime. Take the signal after changing the entries, or that same read completes it with the old ones.
+    // Steps the clock across back-off ticks until discovery returns the new entries, stopping before any forwarded call
+    // is signed so simulated time never outruns ForwardingAuthenticationHandler's clock-skew window. One advance is not
+    // enough: a read already in flight can cache the old entries at the advanced time, and nothing would move the clock
+    // past that entry's lifetime. The signal must belong to the entries: a tick queued earlier can read the new ones
+    // before this method runs, and a wait for a later read would step the clock while the call to that node is on its way.
     private async Task _AdvanceUntilDiscoveryReadAsync(Task discoveryRead)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);

@@ -9,6 +9,7 @@ using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Api.ServiceDefaults;
 using Headless.Http;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Diagnostics;
@@ -552,6 +553,52 @@ public sealed class HeadlessApiDefaultsTests : TestBase
         // then
         response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
         response.Content.Headers.ContentType!.MediaType.Should().Be(ContentTypes.Applications.ProblemJson);
+    }
+
+    // The status rewriter wraps the exception handler here. A body it built from the bare status would describe another
+    // failure, such as a missing endpoint for a missing order.
+    [Theory]
+    [InlineData("not_found", 404)]
+    [InlineData("forbidden", 403)]
+    [InlineData("conflict", 409)]
+    [InlineData("rate_limited", 429)]
+    [InlineData("unavailable", 503)]
+    public async Task should_answer_a_thrown_error_without_a_body_for_a_client_that_takes_no_json(
+        string kind,
+        int status
+    )
+    {
+        // given
+        await using var app = await _CreateAppAsync(application =>
+            application.MapGet(
+                "/throw",
+                (Action)(
+                    () =>
+                        throw kind switch
+                        {
+                            "not_found" => Error.NotFound("Order", 7),
+                            "forbidden" => Error.Forbidden("Only owners can edit"),
+                            "conflict" => Error.Conflict("order:closed", "The order is closed."),
+                            "rate_limited" => Error.TooManyRequests(TimeSpan.FromSeconds(30)),
+                            "unavailable" => Error.ServiceUnavailable(),
+                            _ => new InvalidOperationException($"unknown kind {kind}"),
+                        }
+                )
+            )
+        );
+        using var client = _CreateClient(app);
+        client.DefaultRequestHeaders.Accept.ParseAdd("text/html");
+
+        // when
+        using var response = await client.GetAsync("/throw", AbortToken);
+
+        // then
+        ((int)response.StatusCode).Should().Be(status);
+        response.Content.Headers.ContentType.Should().BeNull();
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().BeEmpty();
+        (response.Headers.RetryAfter?.Delta)
+            .Should()
+            .Be(status == StatusCodes.Status429TooManyRequests ? TimeSpan.FromSeconds(30) : null);
     }
 
     [Theory]

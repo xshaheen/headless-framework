@@ -241,7 +241,7 @@ public sealed class ShellDocumentTests : TestBase
 
         document.State!.Value.GetProperty("session").GetProperty("authenticated").GetBoolean().Should().BeFalse();
         document.State.Value.GetProperty("modules").GetArrayLength().Should().Be(0);
-        document.State.Value.GetProperty("authMode").GetString().Should().Be("none");
+        document.State.Value.GetProperty("authMode").GetString().Should().Be("anonymous");
     }
 
     [Theory]

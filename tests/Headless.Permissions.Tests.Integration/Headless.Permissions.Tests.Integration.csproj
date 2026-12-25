@@ -27,4 +27,7 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\CommandTimeoutInterceptor.cs" Link="CommandTimeoutInterceptor.cs" />
+  </ItemGroup>
 </Project>

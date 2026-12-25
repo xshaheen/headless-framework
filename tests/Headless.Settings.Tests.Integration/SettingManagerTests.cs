@@ -1,6 +1,7 @@
 using Headless;
 using Headless.Encryption;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Microsoft.Extensions.DependencyInjection;
@@ -119,8 +120,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         // then
         var assertions = await act.Should().ThrowAsync<ConflictException>();
         var exception = assertions.Which;
-        exception.Errors.Should().ContainSingle();
-        exception.Errors[0].Should().BeEquivalentTo(error);
+        exception.Error.Should().Be(Error.Conflict(error));
     }
 
     [Fact]
@@ -253,11 +253,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         tenantKeys.Should().ContainSingle(k => k.Kind == DataKeyKind.Data);
         hostKeys.Should().BeEmpty();
         var assertions = await afterShred.Should().ThrowAsync<ConflictException>();
-        assertions
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which.Should()
-            .BeEquivalentTo(errorsDescriptor.DecryptionFailed(settingName));
+        assertions.Which.Error.Should().Be(Error.Conflict(errorsDescriptor.DecryptionFailed(settingName)));
     }
 
     [Fact]
@@ -489,10 +485,8 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
-            .Errors.Should()
-            .ContainSingle()
-            .Which.Should()
-            .BeEquivalentTo(errorsDescriptor.VersionMismatch(TenantSettingValueProvider.ProviderName));
+            .Error.Should()
+            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(TenantSettingValueProvider.ProviderName)));
         var current = await settingManager.GetVersionedAsync(
             names,
             TenantSettingValueProvider.ProviderName,

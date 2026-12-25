@@ -5,6 +5,7 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
 using Headless.Idempotency;
+using Headless.Primitives;
 using Headless.Security;
 using HeaderUtilities = Microsoft.Net.Http.Headers.HeaderUtilities;
 using MediaTypeHeaderValue = Microsoft.Net.Http.Headers.MediaTypeHeaderValue;
@@ -235,7 +236,7 @@ public static class ProblemEndpoints
         problems
             .MapPost("/conflict", () =>
             {
-                throw new ConflictException(GeneralErrors.ConcurrencyFailure());
+                throw Error.Conflict(GeneralErrors.ConcurrencyFailure());
             })
             .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
 

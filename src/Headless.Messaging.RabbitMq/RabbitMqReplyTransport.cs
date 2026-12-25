@@ -60,7 +60,7 @@ internal sealed class RabbitMqReplyTransport(
         // The caller's client would close the connection its reply listener shares on a body over its inbound limit.
         if ((uint)reply.Body.Length > connectionChannelPool.MaxMessageBodySize)
         {
-            throw new PublisherSentFailedException(
+            throw new MessageSendFailedException(
                 string.Create(
                     CultureInfo.InvariantCulture,
                     $"The {reply.Body.Length}-byte reply body exceeds the {connectionChannelPool.MaxMessageBodySize}-byte limit a RabbitMQ consumer can receive (ConnectionFactory.MaxInboundMessageBodySize)."

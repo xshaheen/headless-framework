@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Testing.Testcontainers;
@@ -26,6 +28,21 @@ public sealed class SqlServerChaosFixture : ChaosStackFixture
         }.ConnectionString;
 
     protected override IAsyncLifetime StorageComponent => _sqlServer;
+
+    protected override IContainer StorageContainer => _sqlServer.Container;
+
+    protected override PublishedPortCheck StoragePortCheck => _sqlServer.PortCheck;
+
+    public override string CreateEffectsTableSql => """
+        IF OBJECT_ID(N'chaos_effects') IS NULL
+            CREATE TABLE chaos_effects (run_id varchar(64) NOT NULL, message_key varchar(128) NOT NULL)
+        """;
+
+    public override DbConnection CreateStorageConnection() =>
+        new SqlConnection(new SqlConnectionStringBuilder(StorageConnectionString) { Pooling = false }.ConnectionString);
+
+    public override string NameApplication(string connectionString, string application) =>
+        new SqlConnectionStringBuilder(connectionString) { ApplicationName = application }.ConnectionString;
 
     protected override int StorageHostPort =>
         int.Parse(

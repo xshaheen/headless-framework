@@ -9,8 +9,8 @@ namespace Headless.Jobs.Infrastructure;
 /// <summary>
 /// Owns the provider-neutral EF transaction lifecycle for native claim strategies. Provider packages retain
 /// responsibility for SQL generation and command execution; this scope guarantees consistent commit and disposal
-/// semantics around those operations, and marks the retry attempt's commit as started so a commit fault is never
-/// retried.
+/// semantics around those operations, and marks the retry attempt's connection as open and its commit as started, so
+/// neither a claim statement that ran past its timeout nor a commit fault is ever retried.
 /// </summary>
 internal sealed class JobsClaimTransaction<TDbContext> : IAsyncDisposable
     where TDbContext : DbContext
@@ -38,6 +38,7 @@ internal sealed class JobsClaimTransaction<TDbContext> : IAsyncDisposable
         try
         {
             var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            attempt.MarkConnectionOpened();
             return new JobsClaimTransaction<TDbContext>(dbContext, transaction, attempt);
         }
         catch

@@ -47,17 +47,24 @@ public static class IdentityResultExtensions
     }
 
     /// <summary>
-    /// Converts an <see cref="IdentityResult"/> to a <see cref="Result{T}"/> of error descriptors.
+    /// Converts an <see cref="IdentityResult"/> to a <see cref="Result{T}"/> with no value.
     /// </summary>
     /// <param name="result">The identity result to convert.</param>
     /// <returns>
-    /// <see cref="Result{T}.Ok()"/> when <see cref="IdentityResult.Succeeded"/> is <see langword="true"/>;
-    /// otherwise a failed result containing the converted <see cref="ErrorDescriptor"/> list.
+    /// <see cref="Result.Success"/> when <see cref="IdentityResult.Succeeded"/> is <see langword="true"/>;
+    /// otherwise a <see cref="ConflictError"/> that carries every converted <see cref="ErrorDescriptor"/>, or the
+    /// unknown-error descriptor when Identity reports a failure without any error.
     /// </returns>
-    public static Result<IReadOnlyList<ErrorDescriptor>> ToResult(this IdentityResult result)
+    public static Result<Success> ToResult(this IdentityResult result)
     {
-        return result.Succeeded
-            ? Result<IReadOnlyList<ErrorDescriptor>>.Ok()
-            : result.Errors.Select(error => error.ToErrorDescriptor()).ToList();
+        if (result.Succeeded)
+        {
+            return Result.Success;
+        }
+
+        ErrorDescriptor[] errors = [.. result.Errors.Select(error => error.ToErrorDescriptor())];
+
+        // IdentityResult.Failed() with no argument is a failure that says nothing about its cause.
+        return errors.Length > 0 ? Error.Conflict(errors) : Error.Conflict(GeneralErrors.UnknownError());
     }
 }

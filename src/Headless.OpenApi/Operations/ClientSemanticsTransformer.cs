@@ -44,7 +44,7 @@ internal sealed class ClientSemanticsTransformer : IOpenApiOperationTransformer
 
     private static readonly ProblemCode _PreconditionFailed = new(
         StatusCodes.Status412PreconditionFailed,
-        ApiResultErrorCodes.PreconditionFailed
+        CommonErrorCodes.PreconditionFailed
     );
 
     public Task TransformAsync(

@@ -230,7 +230,7 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
         try
         {
             // A claimed upload has no working set the store still needs, so nothing is listed.
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: [], CancellationToken.None).ConfigureAwait(false);
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: []).ConfigureAwait(false);
             await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
         }
         catch (Exception e)

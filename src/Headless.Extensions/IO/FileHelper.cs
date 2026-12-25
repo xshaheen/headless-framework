@@ -1,9 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.Primitives;
 using Headless.Threading;
-using File = System.IO.File;
 
 namespace Headless.IO;
 
@@ -20,21 +18,21 @@ public static class FileHelper
 
     /// <summary>
     /// Saves each blob in <paramref name="blobs"/> as a file under <paramref name="directoryPath"/>, creating the
-    /// directory if needed. Each save is attempted independently; a per-blob failure is captured as a failed
-    /// <see cref="Result{T}"/> rather than thrown, so the returned array always has one entry per input blob.
+    /// directory if needed. Each save is attempted independently; a per-blob failure is captured in the
+    /// returned array rather than thrown, so the array always has one entry per input blob.
     /// </summary>
     /// <param name="blobs">The blobs to save, each pairing a source stream with the file name to write it under.</param>
     /// <param name="directoryPath">The target directory; created if it does not already exist.</param>
     /// <param name="token">A token to observe while saving.</param>
     /// <returns>
-    /// An array with one <see cref="Result{T}"/> per input blob: a success result, or a failure result carrying the
-    /// <see cref="Exception"/> that the corresponding save raised.
+    /// An array with one entry per input blob, in input order: <see langword="null"/> when the blob was saved, or the
+    /// exception that its save raised.
     /// </returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="blobs"/> or <paramref name="directoryPath"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="blobs"/> or <paramref name="directoryPath"/> is empty.</exception>
     /// <exception cref="IOException">Thrown when <paramref name="directoryPath"/> cannot be created.</exception>
     /// <exception cref="UnauthorizedAccessException">Thrown when the caller lacks permission to create <paramref name="directoryPath"/>.</exception>
-    public static async ValueTask<Result<Exception>[]> SaveToLocalFileAsync(
+    public static async ValueTask<Exception?[]> SaveToLocalFileAsync(
         this IEnumerable<(Stream BlobStream, string BlobName)> blobs,
         string directoryPath,
         CancellationToken token = default
@@ -46,11 +44,11 @@ public static class FileHelper
         Directory.CreateDirectory(directoryPath);
 
         var items = blobs.AsIReadOnlyList();
-        var results = new Result<Exception>[items.Count];
+        var failures = new Exception?[items.Count];
 
         // Bound concurrency so a large batch does not open unbounded FileStreams at once (amplified by the
-        // per-file retry pipeline). Each blob's outcome is captured independently into its slot, preserving the
-        // one-result-per-input contract and the input ordering.
+        // per-file retry pipeline). Each blob's failure is captured independently into its slot, preserving the
+        // one-entry-per-input contract and the input ordering.
         await Parallel
             .ForAsync(
                 0,
@@ -63,17 +61,16 @@ public static class FileHelper
                     try
                     {
                         await _BaseSaveFileAsync(blobStream, blobName, directoryPath, token).ConfigureAwait(false);
-                        results[index] = Result<Exception>.Ok();
                     }
                     catch (Exception e)
                     {
-                        results[index] = Result<Exception>.Fail(e);
+                        failures[index] = e;
                     }
                 }
             )
             .ConfigureAwait(false);
 
-        return results;
+        return failures;
     }
 
     /// <summary>

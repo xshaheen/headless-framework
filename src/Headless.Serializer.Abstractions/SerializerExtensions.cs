@@ -18,15 +18,6 @@ public static class SerializerExtensions
 {
     extension(ISerializer serializer)
     {
-        /// <summary>Deserializes <paramref name="data"/> into an instance of <typeparamref name="T"/>.</summary>
-        /// <typeparam name="T">The target type.</typeparam>
-        /// <param name="data">The raw serialized bytes.</param>
-        /// <returns>The deserialized value, or <see langword="null"/> for a null/absent payload.</returns>
-        public T? Deserialize<T>(byte[] data)
-        {
-            return serializer.Deserialize<T>(data.AsMemory());
-        }
-
         /// <summary>
         /// Deserializes a string representation into an instance of <typeparamref name="T"/>.
         /// </summary>

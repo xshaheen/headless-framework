@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Claims;
-using System.Threading.Channels;
 using Headless.Api;
 using Headless.Context;
 using Headless.Hosting;
@@ -17,7 +16,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -328,55 +326,47 @@ internal static class IdempotencyTestApp
             return signal.WaitAsync(timeout);
         }
     }
+}
 
-    /// <summary>
-    /// The app's clock for a test that observes the WaitAndReplay loser: it reports each poll delay the loser arms, so
-    /// the test advances the clock only after that delay exists and the loser cannot finish between advances.
-    /// </summary>
-    public sealed class PollClock : FakeTimeProvider
+/// <summary>
+/// Steps the app's clock for a test that observes the WaitAndReplay loser: the test advances only after the loser has
+/// armed a poll delay, so the loser cannot finish between advances.
+/// </summary>
+public static class PollDelayExtensions
+{
+    // The loser's poll delay doubles from 50 ms up to this cap; the winner's lease renewal timer is a third of the
+    // lease, far above it, so the cap tells the two apart.
+    private static readonly TimeSpan _MaxPollDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>Waits for the loser to arm its next poll delay and returns that delay.</summary>
+    public static Task<TimeSpan> WaitForPollDelayAsync(
+        this TimerSignalingFakeTimeProvider clock,
+        CancellationToken cancellationToken
+    )
     {
-        // The loser's poll delay doubles from 50 ms up to this cap; the winner's lease renewal timer is a third of the
-        // lease, far above it, so the cap tells the two apart.
-        private static readonly TimeSpan _MaxPollDelay = TimeSpan.FromSeconds(1);
+        return clock.WaitForTimerAsync(dueTime => dueTime <= _MaxPollDelay, cancellationToken);
+    }
 
-        private readonly Channel<TimeSpan> _armed = Channel.CreateUnbounded<TimeSpan>();
+    /// <summary>Advances through each poll delay the loser arms until <paramref name="completion"/> finishes.</summary>
+    public static async Task AdvanceUntilCompletedAsync(
+        this TimerSignalingFakeTimeProvider clock,
+        Task completion,
+        CancellationToken cancellationToken
+    )
+    {
+        using var lastWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        while (true)
         {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            _armed.Writer.TryWrite(dueTime);
+            var poll = clock.WaitForPollDelayAsync(lastWait.Token);
 
-            return timer;
-        }
-
-        /// <summary>Waits for the loser to arm its next poll delay and returns that delay.</summary>
-        public async Task<TimeSpan> WaitForPollDelayAsync(CancellationToken cancellationToken)
-        {
-            while (true)
+            if (await Task.WhenAny(completion, poll).Bounded() == completion)
             {
-                var dueTime = await _armed.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-
-                if (dueTime <= _MaxPollDelay)
-                {
-                    return dueTime;
-                }
+                await lastWait.CancelAsync();
+                return;
             }
-        }
 
-        /// <summary>Advances through each poll delay the loser arms until <paramref name="completion"/> finishes.</summary>
-        public async Task AdvanceUntilCompletedAsync(Task completion, CancellationToken cancellationToken)
-        {
-            while (true)
-            {
-                var poll = WaitForPollDelayAsync(cancellationToken);
-
-                if (await Task.WhenAny(completion, poll).Bounded() == completion)
-                {
-                    return;
-                }
-
-                Advance(await poll);
-            }
+            clock.Advance(await poll);
         }
     }
 }

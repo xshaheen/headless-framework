@@ -57,6 +57,16 @@ internal sealed class RedisCacheOptionsValidator : AbstractValidator<RedisCacheO
             .NotNull()
             .Must(prefix => !prefix.Contains('\0', StringComparison.Ordinal))
             .WithMessage("Redis cache key prefixes must not contain NUL characters.");
+        // The configuration binder ignores `required`, so an entry bound without a Duration arrives here with zero.
+        RuleFor(x => x.DefaultEntryOptions!.Value.Duration)
+            .GreaterThan(TimeSpan.Zero)
+            .When(x => x.DefaultEntryOptions.HasValue)
+            .OverridePropertyName(
+                $"{nameof(RedisCacheOptions.DefaultEntryOptions)}.{nameof(CacheEntryOptions.Duration)}"
+            )
+            .WithMessage(
+                "DefaultEntryOptions needs a Duration greater than zero. Without one, every entry written with it expires at once."
+            );
         RuleFor(x => x.ConnectionMultiplexer)
             .NotNull()
             .WithMessage("Set ConnectionMultiplexer or register an IConnectionMultiplexer in the service collection.");

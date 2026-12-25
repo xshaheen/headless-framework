@@ -35,7 +35,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var (derivedStatus, derivedBody, derivedRaw) = await _SendAsync(() =>
             throw new OrderAlreadyShippedException(error)
         );
-        var (baseStatus, baseBody, _) = await _SendAsync(() => throw new ConflictException(error));
+        var (baseStatus, baseBody, _) = await _SendAsync(() => throw Error.Conflict(error));
 
         // then
         derivedStatus.Should().Be(HttpStatusCode.Conflict);
@@ -50,6 +50,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     [InlineData("unauthorized", HttpStatusCode.Unauthorized)]
     [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
     [InlineData("not_found", HttpStatusCode.NotFound)]
+    [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
+    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
+    [InlineData("custom", HttpStatusCode.Conflict)]
+    [InlineData("other_base", HttpStatusCode.ServiceUnavailable)]
     public async Task should_map_an_app_defined_failure_to_the_same_body_as_its_framework_exception(
         string kind,
         HttpStatusCode expectedStatus
@@ -59,18 +64,30 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         var error = new ErrorDescriptor($"app_{kind}", "Refused by the application.");
         (Action Derived, Action Framework) endpoints = kind switch
         {
-            "forbidden" => (() => throw new AppForbiddenException(error), () => throw new ForbiddenException(error)),
-            "unauthorized" => (
-                () => throw new AppUnauthorizedException(error),
-                () => throw new UnauthorizedException(error)
-            ),
+            "forbidden" => (() => throw new AppForbiddenException(error), () => throw Error.Forbidden(error)),
+            "unauthorized" => (() => throw new AppUnauthorizedException(error), () => throw Error.Unauthorized(error)),
             "too_many_requests" => (
                 () => throw new AppTooManyRequestsException(error),
-                () => throw new TooManyRequestsException(TimeSpan.FromSeconds(30), error)
+                () => throw Error.TooManyRequests(TimeSpan.FromSeconds(30), error)
             ),
-            "not_found" => (
-                () => throw new AppEntityNotFoundException(),
-                () => throw new EntityNotFoundException("Account", "42")
+            "not_found" => (() => throw new AppNotFoundException(), () => throw Error.NotFound("Account", "42")),
+            "precondition_failed" => (
+                () => throw new AppPreconditionFailedException(error),
+                () => throw Error.PreconditionFailed(error)
+            ),
+            "service_unavailable" => (
+                () => throw new AppServiceUnavailableException(error),
+                () => throw Error.ServiceUnavailable(error)
+            ),
+            "validation" => (
+                () => throw new AppValidationFailedException(),
+                () => throw Error.Validation(("email", "Email is required."))
+            ),
+            "custom" => (() => throw new AppOrderLockedException(), () => throw new OrderLockedError()),
+            // A type that already has a base class of its own joins through the interface.
+            "other_base" => (
+                () => throw new AppStoreTimeoutException(error),
+                () => throw Error.ServiceUnavailable(error)
             ),
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
@@ -87,51 +104,54 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     }
 
     [Theory]
+    [InlineData("not_found", HttpStatusCode.NotFound)]
+    [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
+    [InlineData("conflict", HttpStatusCode.Conflict)]
+    [InlineData("forbidden", HttpStatusCode.Forbidden)]
+    [InlineData("unauthorized", HttpStatusCode.Unauthorized)]
     [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
     [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
     [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
-    public async Task should_write_the_same_status_body_and_headers_for_api_result_and_exception_on_mvc_and_minimal_api(
+    [InlineData("service_unavailable_retry", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("app_mapped", HttpStatusCode.PaymentRequired)]
+    [InlineData("app_mapped_gateway", HttpStatusCode.BadGateway)]
+    [InlineData("app_unmapped", HttpStatusCode.Conflict)]
+    public async Task should_answer_an_error_the_same_way_when_it_is_returned_or_thrown_from_its_result(
         string kind,
         HttpStatusCode expectedStatus
     )
     {
         // given
+        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"mvc/{kind}"];
         await using var app = await _CreateParityAppAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        JsonNode? expectedBody = null;
+        TimeSpan? expectedRetryAfter = null;
 
-        // when
-        using var thrownResponse = await client.GetAsync($"/parity/throw/{kind}", AbortToken);
-        using var minimalResponse = await client.GetAsync($"/parity/minimal/{kind}", AbortToken);
-        using var mvcResponse = await client.GetAsync($"/parity/mvc/{kind}", AbortToken);
-
-        // then
-        var thrownBody = await _NormalizedJsonAsync(thrownResponse);
-        var minimalBody = await _NormalizedJsonAsync(minimalResponse);
-        var mvcBody = await _NormalizedJsonAsync(mvcResponse);
-
-        thrownResponse.StatusCode.Should().Be(expectedStatus);
-        minimalResponse.StatusCode.Should().Be(expectedStatus);
-        mvcResponse.StatusCode.Should().Be(expectedStatus);
-
-        JsonNode.DeepEquals(minimalBody, thrownBody).Should().BeTrue($"{minimalBody} should equal {thrownBody}");
-        JsonNode.DeepEquals(mvcBody, thrownBody).Should().BeTrue($"{mvcBody} should equal {thrownBody}");
-
-        var thrownRetryAfter = thrownResponse.Headers.RetryAfter?.Delta;
-        var minimalRetryAfter = minimalResponse.Headers.RetryAfter?.Delta;
-        var mvcRetryAfter = mvcResponse.Headers.RetryAfter?.Delta;
-
-        minimalRetryAfter.Should().Be(thrownRetryAfter);
-        mvcRetryAfter.Should().Be(thrownRetryAfter);
-
-        if (expectedStatus == HttpStatusCode.ServiceUnavailable)
+        foreach (var route in routes)
         {
-            var minimalNoStore = minimalResponse.Headers.CacheControl?.NoStore;
-            var mvcNoStore = mvcResponse.Headers.CacheControl?.NoStore;
-            var thrownNoStore = thrownResponse.Headers.CacheControl?.NoStore;
+            // when
+            using var response = await client.GetAsync($"/parity/{route}", AbortToken);
 
-            minimalNoStore.Should().BeTrue();
-            mvcNoStore.Should().BeTrue();
-            thrownNoStore.Should().BeTrue();
+            // then
+            var body = await _NormalizedJsonAsync(response);
+            var retryAfter = response.Headers.RetryAfter?.Delta;
+            if (string.Equals(route, routes[0], StringComparison.Ordinal))
+            {
+                expectedBody = body;
+                expectedRetryAfter = retryAfter;
+            }
+
+            response.StatusCode.Should().Be(expectedStatus, route);
+            JsonNode.DeepEquals(body, expectedBody).Should().BeTrue($"{route}: {body} should equal {expectedBody}");
+            retryAfter.Should().Be(expectedRetryAfter, route);
+
+            // ASP.NET Core's exception middleware marks every thrown error no-store; a returned one leaves caching to the
+            // endpoint, except a 503, which must never be cached.
+            if (expectedStatus is HttpStatusCode.ServiceUnavailable)
+            {
+                response.Headers.CacheControl!.NoStore.Should().BeTrue(route);
+            }
         }
     }
 
@@ -155,31 +175,21 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         builder.Services.AddHttpContextAccessor();
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.TryAddSingleton<IBuildInformationAccessor, BuildInformationAccessor>();
-        builder.Services.AddHeadlessProblemDetails();
-        builder.Services.AddControllers().AddApplicationPart(typeof(ApiResultParityController).Assembly);
+        builder.Services.AddHeadlessProblemDetails(problems =>
+        {
+            problems.MapError<CardDeclinedError>(StatusCodes.Status402PaymentRequired);
+            problems.MapError<CarrierFailedError>(StatusCodes.Status502BadGateway);
+        });
+        builder.Services.AddControllers().AddApplicationPart(typeof(ResultParityController).Assembly);
 
         var app = builder.Build();
         app.UseExceptionHandler();
         app.MapControllers();
-        app.MapGet("/parity/throw/{kind}", (string kind) =>
+        app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
+        app.MapGet("/parity/unwrap/{kind}", (string kind) =>
         {
-            throw kind switch
-            {
-                "precondition_failed" => new PreconditionFailedException(),
-                "too_many_requests" => new TooManyRequestsException(
-                    TimeSpan.FromSeconds(15),
-                    new ErrorDescriptor("app:rate_limit", "Slow down.")
-                ),
-                "service_unavailable" => new ServiceUnavailableException(
-                    "Store down.",
-                    new ErrorDescriptor("app:store_down", "Try later.")
-                ),
-                _ => new InvalidOperationException(kind),
-            };
+            ResultParityController.BuildResult(kind).GetValueOrThrow();
         });
-        app.MapGet("/parity/minimal/{kind}", (string kind) =>
-            ApiResultParityController.BuildResult(kind).ToHttpResult()
-        );
 
         await app.StartAsync(AbortToken);
         return app;
@@ -227,38 +237,88 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 
     // An application's own conflict family, caught by type in its code and answered as a 409 by the framework.
     private abstract class OrderRefusedException(ErrorDescriptor error, string message)
-        : ConflictException(message, [error]);
+        : ConflictException(Error.Conflict(error), message);
 
     private sealed class OrderAlreadyShippedException(ErrorDescriptor error)
         : OrderRefusedException(error, _LogOnlyMessage);
 
-    private sealed class AppForbiddenException(ErrorDescriptor error) : ForbiddenException(_LogOnlyMessage, error);
+    private sealed class AppForbiddenException(ErrorDescriptor error)
+        : ForbiddenException(Error.Forbidden(error), _LogOnlyMessage);
 
     private sealed class AppUnauthorizedException(ErrorDescriptor error)
-        : UnauthorizedException(_LogOnlyMessage, error);
+        : UnauthorizedException(Error.Unauthorized(error), _LogOnlyMessage);
 
     private sealed class AppTooManyRequestsException(ErrorDescriptor error)
-        : TooManyRequestsException(_LogOnlyMessage, TimeSpan.FromSeconds(30), error);
+        : TooManyRequestsException(Error.TooManyRequests(TimeSpan.FromSeconds(30), error), _LogOnlyMessage);
 
-    private sealed class AppEntityNotFoundException() : EntityNotFoundException(_LogOnlyMessage, "Account", "42");
+    private sealed class AppNotFoundException() : NotFoundException(Error.NotFound("Account", "42"), _LogOnlyMessage);
+
+    private sealed class AppPreconditionFailedException(ErrorDescriptor error)
+        : PreconditionFailedException(Error.PreconditionFailed(error), _LogOnlyMessage);
+
+    private sealed class AppServiceUnavailableException(ErrorDescriptor error)
+        : ServiceUnavailableException(Error.ServiceUnavailable(error), _LogOnlyMessage);
+
+    private sealed class AppValidationFailedException()
+        : ValidationFailedException(Error.Validation(("email", "Email is required.")), _LogOnlyMessage);
+
+    private sealed class AppOrderLockedException() : ErrorException(new OrderLockedError(), _LogOnlyMessage);
+
+    private sealed class AppStoreTimeoutException(ErrorDescriptor error) : TimeoutException(_LogOnlyMessage), IHasError
+    {
+        public Error Error { get; } = Error.ServiceUnavailable(error);
+    }
 }
 
 [ApiController]
 [Route("parity/mvc")]
-public sealed class ApiResultParityController(IProblemDetailsCreator creator) : ControllerBase
+public sealed class ResultParityController(IProblemDetailsCreator creator) : ControllerBase
 {
     [HttpGet("{kind}")]
-    public ApiActionResult Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
+    public ApiActionResult<Success> Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
 
-    internal static ApiResult BuildResult(string kind) =>
+    internal static Result<Success> BuildResult(string kind) =>
         kind switch
         {
-            "precondition_failed" => ApiResult.PreconditionFailed(),
-            "too_many_requests" => ApiResult.TooManyRequests(
+            "not_found" => Error.NotFound("Order", 7),
+            "validation" => ValidationError.FromFields(("email", "Email is required.")),
+            "conflict" => Error.Conflict("order:closed", "The order is closed."),
+            "forbidden" => Error.Forbidden(new ErrorDescriptor("order:not_owner", "Only the owner can do this.")),
+            "unauthorized" => Error.Unauthorized("Your session expired.", "app:session_expired"),
+            "precondition_failed" => Error.PreconditionFailed(),
+            "too_many_requests" => Error.TooManyRequests(
                 TimeSpan.FromSeconds(15),
                 new ErrorDescriptor("app:rate_limit", "Slow down.")
             ),
-            "service_unavailable" => ApiResult.ServiceUnavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            "service_unavailable" => Error.ServiceUnavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            "service_unavailable_retry" => Error.ServiceUnavailable(
+                new ErrorDescriptor("app:store_down", "Try later."),
+                TimeSpan.FromSeconds(20)
+            ),
+            "app_mapped" => new CardDeclinedError(),
+            "app_mapped_gateway" => new CarrierFailedError(),
+            "app_unmapped" => new OrderLockedError(),
             _ => throw new InvalidOperationException(kind),
         };
+}
+
+internal sealed record CardDeclinedError : CustomError
+{
+    public override string Code => "billing:card_declined";
+
+    public override string Message => "The card was declined.";
+}
+
+internal sealed record CarrierFailedError : CustomError
+{
+    public override string Code => "shipping:carrier_failed";
+
+    public override string Message => "The carrier did not answer.";
+}
+
+internal sealed record OrderLockedError : CustomError
+{
+    public override string Code => "order:locked";
+
+    public override string Message => "Another user is editing the order.";
 }

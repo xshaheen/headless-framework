@@ -118,7 +118,7 @@ public static class HeadlessEntityConventionExtensions
     public static void ConfigureCreateAudit<TEntity>(this EntityTypeBuilder<TEntity> b)
         where TEntity : class, ICreateAudit
     {
-        b.Cast<EntityTypeBuilder>().TryConfigureCreateAudit();
+        b.TryConfigureCreateAudit();
     }
 
     #endregion
@@ -179,7 +179,7 @@ public static class HeadlessEntityConventionExtensions
     public static void ConfigureUpdateAudit<TEntity>(this EntityTypeBuilder<TEntity> b)
         where TEntity : class, IUpdateAudit
     {
-        b.Cast<EntityTypeBuilder>().TryConfigureUpdateAudit();
+        b.TryConfigureUpdateAudit();
     }
 
     /// <summary>
@@ -285,7 +285,7 @@ public static class HeadlessEntityConventionExtensions
     public static void ConfigureDeleteAudit<TEntity>(this EntityTypeBuilder<TEntity> b)
         where TEntity : class, IDeleteAudit
     {
-        b.Cast<EntityTypeBuilder>().TryConfigureDeleteAudit();
+        b.TryConfigureDeleteAudit();
     }
 
     /// <summary>
@@ -331,7 +331,7 @@ public static class HeadlessEntityConventionExtensions
     public static void ConfigureConcurrencyStamp<T>(this EntityTypeBuilder<T> b)
         where T : class, IHasConcurrencyStamp
     {
-        b.Cast<EntityTypeBuilder>().TryConfigureConcurrencyStamp();
+        b.TryConfigureConcurrencyStamp();
     }
 
     #endregion
@@ -357,7 +357,7 @@ public static class HeadlessEntityConventionExtensions
     public static void ConfigureExtraProperties<T>(this EntityTypeBuilder<T> b)
         where T : class, IHasExtraProperties
     {
-        b.Cast<EntityTypeBuilder>().TryConfigureExtraProperties();
+        b.TryConfigureExtraProperties();
     }
 
     #endregion

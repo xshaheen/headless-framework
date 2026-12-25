@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Azure;
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Interfaces;
@@ -24,6 +26,7 @@ public sealed partial class TusAzureStore : ITusCreationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new upload</returns>
+    /// <exception cref="RequestFailedException">An upload with the generated id already exists (409).</exception>
     public async Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         var fileId = await _fileIdProvider.CreateId(metadata).ConfigureAwait(false);
@@ -40,6 +43,16 @@ public sealed partial class TusAzureStore : ITusCreationStore
             // too-much-data guard would reject every PATCH sent before the length is declared.
             blobMetadata.UploadLength = uploadLength >= 0 ? uploadLength : null;
 
+            // tusdotnet sets the expiration in a write of its own. A process that stops before it would leave an upload
+            // whose id no client knows and no cleanup removes.
+            if (_lifetimeScope?.Current is { } lifetime)
+            {
+                blobMetadata.ExpiresAt = TusUploadLifetime.After(blobMetadata.CreatedAt.Value, lifetime.Expiration);
+            }
+
+            // An empty upload is finished by this write.
+            _DecideFinishedDeadline(blobMetadata, committedLength: 0);
+
             // Create empty blob with metadata and content type
             // This ensures the blob exists and has the correct metadata from the start
             // The actual data (blocks) will be uploaded in subsequent requests
@@ -52,6 +65,7 @@ public sealed partial class TusAzureStore : ITusCreationStore
                     content: Stream.Null,
                     httpHeaders: httpHeaders,
                     metadata: blobMetadata.ToAzure(),
+                    conditions: _IfAbsent(),
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);

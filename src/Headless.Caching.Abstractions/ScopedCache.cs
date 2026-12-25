@@ -211,26 +211,23 @@ public sealed class ScopedCache<T> : ICache<T>
     {
         Argument.IsNotNull(cacheKeys);
 
-        // Build a scoped->original mapping to reliably restore keys. The scope is read once for the whole call:
-        // every key of one call belongs to the same scope, and a role check can pass hundreds of keys.
+        // The scope is read once for the whole call: every key of one call belongs to the same scope, and a role check
+        // can pass hundreds of keys.
         var scopePrefix = _Prefix();
-        var keyMap = new Dictionary<string, string>(StringComparer.Ordinal);
-        var scopedKeys = new List<string>();
-
-        foreach (var key in cacheKeys)
-        {
-            var scoped = string.Concat(scopePrefix, key);
-            keyMap[scoped] = key;
-            scopedKeys.Add(scoped);
-        }
+        string[] keys = [.. cacheKeys];
+        var scopedKeys = Array.ConvertAll(keys, key => string.Concat(scopePrefix, key));
 
         var result = await _cache.GetAllAsync<T>(scopedKeys, cancellationToken).ConfigureAwait(false);
 
+        // Each value goes back under the key the caller passed, found by position rather than parsed from the scoped key.
         var unscoped = new Dictionary<string, CacheValue<T>>(result.Count, StringComparer.Ordinal);
 
-        foreach (var (key, value) in result)
+        for (var i = 0; i < keys.Length; i++)
         {
-            unscoped[keyMap[key]] = value;
+            if (result.TryGetValue(scopedKeys[i], out var value))
+            {
+                unscoped[keys[i]] = value;
+            }
         }
 
         return unscoped;

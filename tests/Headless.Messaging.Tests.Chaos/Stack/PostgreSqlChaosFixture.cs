@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Messaging;
+using Headless.Testing.Testcontainers;
 using Npgsql;
 using Testcontainers.PostgreSql;
 using Tests.Fixtures;
@@ -32,6 +35,21 @@ public sealed class PostgreSqlChaosFixture : ChaosStackFixture
 
     protected override IAsyncLifetime StorageComponent => _postgreSql;
 
+    protected override IContainer StorageContainer => _postgreSql.Container;
+
+    protected override PublishedPortCheck StoragePortCheck => _postgreSql.PortCheck;
+
+    public override string CreateEffectsTableSql =>
+        "CREATE TABLE IF NOT EXISTS chaos_effects (run_id varchar(64) NOT NULL, message_key varchar(128) NOT NULL)";
+
+    public override DbConnection CreateStorageConnection() =>
+        new NpgsqlConnection(
+            new NpgsqlConnectionStringBuilder(StorageConnectionString) { Pooling = false }.ConnectionString
+        );
+
+    public override string NameApplication(string connectionString, string application) =>
+        new NpgsqlConnectionStringBuilder(connectionString) { ApplicationName = application }.ConnectionString;
+
     protected override int StorageHostPort =>
         _postgreSql.Container.GetMappedPublicPort(PostgreSqlBuilder.PostgreSqlPort);
 
@@ -54,6 +72,10 @@ public sealed class PostgreSqlChaosFixture : ChaosStackFixture
     {
         // A chaos run measures recovery under load, so its store keeps a server no other run shares.
         protected override bool ShareContainer => false;
+
+        // The crash scenarios kill this server, and every commit it acknowledged must outlive it.
+        protected override PostgreSqlBuilder ConfigureContainer(PostgreSqlBuilder builder) =>
+            builder.WithCommand([.. DatabaseServerCrash.PostgreSqlArguments]);
     }
 }
 

@@ -714,7 +714,7 @@ internal sealed class RedisConsumerClient(
         }
         catch (InvalidDataException ex)
         {
-            throw new RedisConsumeInvalidHeadersException(entryId, ex);
+            throw RedisMessage.InvalidHeaders(entryId, ex);
         }
 
         return message;
@@ -728,21 +728,21 @@ internal sealed class RedisConsumerClient(
         var entryId = entry.Id.ToString();
         Exception safeException = exception switch
         {
-            RedisConsumeMissingHeadersException => new RedisConsumeMissingHeadersException(entryId),
-            RedisConsumeMissingBodyException => new RedisConsumeMissingBodyException(entryId),
             // Only the envelope gate wraps an InvalidDataException. Its reason tells a missing id from a conflicting
             // name or an over-long id, and quotes no header value except a sanitized, bounded message name, so it is
             // kept; it is sanitized again here because it reaches logs. A JSON parse failure keeps the generic text
             // because the serializer's message can quote the raw headers field.
-            RedisConsumeInvalidHeadersException { InnerException: InvalidDataException rejection } =>
-                new RedisConsumeInvalidHeadersException(
+            MessageDeserializationException { InnerException: InvalidDataException rejection } =>
+                RedisMessage.InvalidHeaders(
                     entryId,
                     new InvalidDataException(LogSanitizer.Sanitize(rejection.Message, _MaxLoggedReasonLength))
                 ),
-            RedisConsumeInvalidHeadersException => new RedisConsumeInvalidHeadersException(
+            MessageDeserializationException { InnerException: not null } => RedisMessage.InvalidHeaders(
                 entryId,
                 new InvalidDataException("The Redis message headers could not be parsed.")
             ),
+            // A missing headers or body field: the message names only the entry id.
+            MessageDeserializationException => exception,
             _ => new InvalidDataException($"Redis entry [{entryId}] contains a malformed Messaging envelope."),
         };
 

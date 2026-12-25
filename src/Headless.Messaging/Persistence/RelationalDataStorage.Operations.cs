@@ -123,9 +123,9 @@ internal sealed partial class RelationalDataStorage
             where += $" AND {_t.IntentType}=@IntentType";
         }
 
-        if (query.Status is not null)
+        if (query.Status is { } status)
         {
-            where += $" AND {_t.StatusName}=@StatusName";
+            where += $" AND {RelationalMessageFilter.StatusIs(_t, status)}";
         }
 
         if (query.IsOrphaned is not null)
@@ -161,7 +161,6 @@ internal sealed partial class RelationalDataStorage
                 SqlColumnType.Int16,
                 query.Lane is null ? null : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value)
             );
-            _dialect.AddParameter(command, "StatusName", _StatusType, query.Status?.ToString());
             _dialect.AddParameter(command, "IsOrphaned", SqlColumnType.Boolean, query.IsOrphaned);
             _dialect.AddParameter(command, "IsHeld", SqlColumnType.Boolean, query.IsHeld);
         }

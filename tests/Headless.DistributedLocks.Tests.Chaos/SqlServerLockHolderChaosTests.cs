@@ -7,10 +7,11 @@ using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Tests.Oracle;
 using Tests.Scenarios;
+using Tests.Toxiproxy;
 
 namespace Tests;
 
-/// <summary>A private SQL Server for the lock chaos scenario, which kills sessions on it.</summary>
+/// <summary>A private SQL Server for the lock chaos scenarios, which kill sessions on it and kill it.</summary>
 [UsedImplicitly]
 [CollectionDefinition(DisableParallelization = true)]
 public sealed class SqlServerLockChaosFixture : HeadlessSqlServerFixture, ICollectionFixture<SqlServerLockChaosFixture>
@@ -36,18 +37,7 @@ public sealed class SqlServerLockHolderChaosTests(SqlServerLockChaosFixture fixt
         {
             ApplicationName = application,
         }.ConnectionString;
-        await using var nodes = await LockNodes.StartAsync(
-            ChaosRunSettings.Current.Pick(2, 4),
-            setup =>
-                setup.UseSqlServer(options =>
-                {
-                    options.ConnectionString = connectionString;
-                    options.KeyPrefix = application + ":";
-                    options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
-                }),
-            null,
-            AbortToken
-        );
+        await using var nodes = await _StartNodesAsync(application, connectionString);
         var killer = new SessionKiller(fixture.ConnectionString, application);
         TestContext.Current.TestOutputHelper?.WriteLine(
             $"S7 SQL Server: {ChaosRunSettings.Current}, scenario seed {seed}"
@@ -75,6 +65,59 @@ public sealed class SqlServerLockHolderChaosTests(SqlServerLockChaosFixture fixt
         killer.Killed.Should().BePositive("the scenario must actually kill lock-holding sessions");
         violations.Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task should_grant_every_lock_again_with_a_higher_token_when_the_server_is_killed_and_restarted()
+    {
+        // given — nodes reach the server through a route, because the restarted server has another host port
+        var seed = ChaosRunSettings.Current.SeedFor("S8 SQL Server server kills");
+        TestContext.Current.TestOutputHelper?.WriteLine(
+            $"S8 SQL Server: {ChaosRunSettings.Current}, scenario seed {seed}"
+        );
+        await using var route = await ToxiproxyDatabaseRoute.StartAsync(_HostPort(), AbortToken);
+        var application = "s8-" + Guid.NewGuid().ToString("N")[..12];
+        var routed = new SqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            DataSource = string.Create(CultureInfo.InvariantCulture, $"{route.Proxy.Host},{route.Proxy.Port}"),
+            ApplicationName = application,
+            ConnectTimeout = 5,
+        }.ConnectionString;
+        await using var nodes = await _StartNodesAsync(application, routed);
+
+        // when
+        var violations = await LockChaosScenario.RunServerCrashesAsync(
+            "SQL Server",
+            nodes.Locks,
+            seed,
+            () =>
+                DatabaseServerCrash.KillAndRestartAsync(
+                    fixture.Container,
+                    container => fixture.PortCheck.StartAsync(container),
+                    _HostPort,
+                    [route.Proxy]
+                ),
+            AbortToken
+        );
+
+        // then
+        violations.Should().BeEmpty();
+    }
+
+    private int _HostPort() => fixture.Container.GetMappedPublicPort(1433);
+
+    private Task<LockNodes> _StartNodesAsync(string application, string connectionString) =>
+        LockNodes.StartAsync(
+            ChaosRunSettings.Current.Pick(2, 4),
+            setup =>
+                setup.UseSqlServer(options =>
+                {
+                    options.ConnectionString = connectionString;
+                    options.KeyPrefix = application + ":";
+                    options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
+                }),
+            null,
+            AbortToken
+        );
 
     /// <summary>Kills the sessions of this run's nodes that hold an application lock in the fixture's database.</summary>
     private sealed class SessionKiller(string adminConnectionString, string application)

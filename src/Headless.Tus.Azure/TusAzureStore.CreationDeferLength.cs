@@ -68,6 +68,8 @@ public sealed partial class TusAzureStore : ITusCreationDeferLengthStore
             }
 
             blobInfo.Metadata.UploadLength = uploadLength;
+            // A length equal to the bytes the upload already holds finishes it.
+            _DecideFinishedDeadline(blobInfo.Metadata, blobInfo.CurrentContentLength);
             await _UpdateMetadataAsync(blobClient, blobInfo, cancellationToken).ConfigureAwait(false);
 
             _logger.UploadLengthSet(fileId, uploadLength);

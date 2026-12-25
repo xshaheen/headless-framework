@@ -62,7 +62,7 @@ internal static partial class JobCultureValidation
         {
             var propertyName = invalidIsUICulture ? nameof(BaseJobEntity.UICulture) : nameof(BaseJobEntity.Culture);
             var safeTag = LogSanitizer.Sanitize(invalidTag!, JobContract.CultureMaxLength);
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 $"{propertyName} '{safeTag}' is not a valid culture name (must be a recognized BCP-47 culture tag of at most {JobContract.CultureMaxLength} characters)."
             );
         }
@@ -75,7 +75,7 @@ internal static partial class JobCultureValidation
         if (tag.Length > JobContract.CultureMaxLength || !CultureHelper.TryGetCultureInfo(tag, out var culture))
         {
             var safeTag = LogSanitizer.Sanitize(tag, JobContract.CultureMaxLength);
-            throw new JobValidatorException(
+            throw new JobValidationException(
                 $"{propertyName} '{safeTag}' is not a valid culture name (must be a recognized BCP-47 culture tag of at most {JobContract.CultureMaxLength} characters)."
             );
         }

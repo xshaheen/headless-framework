@@ -11,4 +11,7 @@
     <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\CommandTimeoutInterceptor.cs" Link="CommandTimeoutInterceptor.cs" />
+  </ItemGroup>
 </Project>

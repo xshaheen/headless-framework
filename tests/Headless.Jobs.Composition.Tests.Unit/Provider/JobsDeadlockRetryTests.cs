@@ -853,6 +853,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         public string ReadWithoutWaiting(string table) => inner.ReadWithoutWaiting(table);
 
+        public string ReadWithoutHoldingLock(string table) => inner.ReadWithoutHoldingLock(table);
+
         public string ShiftByDuration(string instant, string parameter, bool subtract = false) =>
             inner.ShiftByDuration(instant, parameter, subtract);
 

@@ -5,6 +5,7 @@ using Headless;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Headless.Testing.Tests;
@@ -52,7 +53,7 @@ public sealed class SettingManagerVersionedTests : TestBase
 
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:setting_version_mismatch");
+        exception.Error.Code.Should().Be("g:setting_version_mismatch");
         await _bus.DidNotReceive()
             .PublishAsync(Arg.Any<SettingChangedMessage>(), Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>());
     }

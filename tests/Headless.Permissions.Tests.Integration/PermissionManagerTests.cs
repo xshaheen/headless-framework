@@ -497,10 +497,8 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         read.Grants.Should().BeEquivalentTo(new Dictionary<string, bool?> { [first] = null, [second] = null });
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
-            .Errors.Should()
-            .ContainSingle()
-            .Which.Should()
-            .BeEquivalentTo(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName));
+            .Error.Should()
+            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName)));
         var current = await permissionManager.GetVersionedAsync(
             names,
             RolePermissionGrantProvider.ProviderName,

@@ -2,16 +2,12 @@
 
 using Headless.Fencing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.Jobs.Infrastructure;
 
 #pragma warning disable MA0048 // A topic file: its types are peers with no main type, so the file is named for the topic.
 // Only the columns the native claim strategies actually name in raw SQL belong here. The schedule-position columns
-// are deliberately absent: the advance goes through EF's ExecuteUpdate, not this helper, and resolving a column here
-// costs an EF metadata lookup on every cron claim batch. Add one back when a native-SQL consumer needs it.
+// are deliberately absent, because the advance goes through EF's ExecuteUpdate. Add one when native SQL needs it.
 internal sealed record CronDefinitionRelationalMapping(
     string Table,
     string Id,
@@ -24,29 +20,17 @@ internal sealed record CronDefinitionRelationalMapping(
         where TDbContext : DbContext
         where TCronJob : CronJobEntity
     {
-        var entityType = typeof(TCronJob);
-        var entity = dbContext.Model.FindEntityType(entityType)
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<TCronJob>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
-            return sql.DelimitIdentifier(column);
-        }
-
+    private static CronDefinitionRelationalMapping _Create(JobsEntityTable table)
+    {
         return new CronDefinitionRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(CronJobEntity.Id)),
-            Column(nameof(CronJobEntity.IsPaused)),
-            Column(nameof(CronJobEntity.ScheduleRevision)),
-            Column(nameof(CronJobEntity.Function))
+            table.Name,
+            table.Column(nameof(CronJobEntity.Id)),
+            table.Column(nameof(CronJobEntity.IsPaused)),
+            table.Column(nameof(CronJobEntity.ScheduleRevision)),
+            table.Column(nameof(CronJobEntity.Function))
         );
     }
 }
@@ -99,48 +83,36 @@ internal sealed record CronOccurrenceRelationalMapping(
         where TDbContext : DbContext
         where TCronJob : CronJobEntity
     {
-        var entityType = typeof(CronJobOccurrenceEntity<TCronJob>);
-        var entity = dbContext.Model.FindEntityType(entityType)
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<CronJobOccurrenceEntity<TCronJob>>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
-            return sql.DelimitIdentifier(column);
-        }
-
+    private static CronOccurrenceRelationalMapping _Create(JobsEntityTable table)
+    {
         return new CronOccurrenceRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(CronJobOccurrenceEntity<>.Id)),
-            Column(nameof(CronJobOccurrenceEntity<>.Status)),
-            Column(nameof(CronJobOccurrenceEntity<>.ExecutionTime)),
-            Column(nameof(CronJobOccurrenceEntity<>.CronJobId)),
-            JobsLeaseColumns.Create(entity, store, sql),
-            Column(nameof(CronJobOccurrenceEntity<>.OnNodeDeath)),
-            Column(nameof(CronJobOccurrenceEntity<>.ElapsedTime)),
-            Column(nameof(CronJobOccurrenceEntity<>.RetryCount)),
-            Column(nameof(CronJobOccurrenceEntity<>.CreatedAt)),
-            Column(nameof(CronJobOccurrenceEntity<>.UpdatedAt)),
+            table.Name,
+            table.Column(nameof(CronJobOccurrenceEntity<>.Id)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.Status)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.ExecutionTime)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.CronJobId)),
+            JobsLeaseColumns.For(table),
+            table.Column(nameof(CronJobOccurrenceEntity<>.OnNodeDeath)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.ElapsedTime)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.RetryCount)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.CreatedAt)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.UpdatedAt)),
             // The native claim RETURNs/OUTPUTs this so a claimed row carries its recovery stamp out of the store
             // rather than trusting the caller to have supplied it.
-            Column(nameof(CronJobOccurrenceEntity<>.RecoveredFromUtc)),
-            Column(nameof(CronJobOccurrenceEntity<>.Disposition)),
-            Column(nameof(CronJobOccurrenceEntity<>.Function)),
-            Column(nameof(CronJobOccurrenceEntity<>.ContractVersion)),
-            Column(nameof(CronJobOccurrenceEntity<>.Request)),
-            Column(nameof(CronJobOccurrenceEntity<>.CorrelationId)),
-            Column(nameof(CronJobOccurrenceEntity<>.CausationId)),
-            Column(nameof(CronJobOccurrenceEntity<>.Culture)),
-            Column(nameof(CronJobOccurrenceEntity<>.UICulture)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.RecoveredFromUtc)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.Disposition)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.Function)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.ContractVersion)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.Request)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.CorrelationId)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.CausationId)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.Culture)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.UICulture)),
             // Every native claim stamps the change marker beside the claim, so a change read on any node sees it.
-            Column(nameof(CronJobOccurrenceEntity<>.ChangedAt))
+            table.Column(nameof(CronJobOccurrenceEntity<>.ChangedAt))
         );
     }
 }
@@ -185,122 +157,51 @@ internal sealed record TimeJobRelationalMapping(
         where TDbContext : DbContext
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        var entityType = typeof(TTimeJob);
-        var entity = dbContext.Model.FindEntityType(entityType)
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<TTimeJob>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} is not mapped.");
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException($"{entityType.Name}.{propertyName} has no column mapping.");
-            return sql.DelimitIdentifier(column);
-        }
-
-        var statusColumn = Column(nameof(TimeJobEntity.Status));
+    private static TimeJobRelationalMapping _Create(JobsEntityTable table)
+    {
+        var statusColumn = table.Column(nameof(TimeJobEntity.Status));
         return new TimeJobRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(TimeJobEntity.Id)),
-            JobsIndexNames.PrimaryKey(entity, store, sql),
-            JobsIndexNames.Claimable(entity, statusColumn, store, sql),
+            table.Name,
+            table.Column(nameof(TimeJobEntity.Id)),
+            table.KeyIndex,
+            // The filtered claimable index over Idle and Queued rows, absent when the model omits it.
+            table.CompositeIndex(
+                [nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id)],
+                $"{statusColumn} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')"
+            ),
             statusColumn,
-            JobsLeaseColumns.Create(entity, store, sql),
-            Column(nameof(TimeJobEntity.OnNodeDeath)),
-            Column(nameof(TimeJobEntity.UpdatedAt)),
-            Column(nameof(TimeJobEntity.ExecutionTime)),
-            Column(nameof(TimeJobEntity.AuthoredExecutionTime)),
-            Column(nameof(TimeJobEntity.ParentId)),
-            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.ParentId), store, sql),
-            Column(nameof(TimeJobEntity.RunCondition)),
-            Column(nameof(TimeJobEntity.DecisionPath)),
-            Column(nameof(TimeJobEntity.SelectedDecisionPath)),
-            Column(nameof(TimeJobEntity.Function)),
-            Column(nameof(TimeJobEntity.ChangedAt)),
-            Column(nameof(TimeJobEntity.JoinId)),
-            Column(nameof(TimeJobEntity.JoinPolicy)),
-            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.JoinId), store, sql),
-            Column(nameof(TimeJobEntity.WorkflowId)),
-            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.WorkflowId), store, sql),
-            Column(nameof(TimeJobEntity.CancelRequested)),
-            Column(nameof(TimeJobEntity.CancelRequestedAt)),
-            Column(nameof(TimeJobEntity.EligibleAt)),
-            Column(nameof(TimeJobEntity.IncompatibleBackoffUntil)),
-            Column(nameof(TimeJobEntity.AttemptStartedAt)),
-            Column(nameof(TimeJobEntity.CompensationForStepId)),
-            Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
-            Column(nameof(TimeJobEntity.RetryCount)),
-            Column(nameof(TimeJobEntity.SkippedReason)),
-            Column(nameof(TimeJobEntity.FailureFingerprint)),
-            Column(nameof(TimeJobEntity.WaitArmedAt))
+            JobsLeaseColumns.For(table),
+            table.Column(nameof(TimeJobEntity.OnNodeDeath)),
+            table.Column(nameof(TimeJobEntity.UpdatedAt)),
+            table.Column(nameof(TimeJobEntity.ExecutionTime)),
+            table.Column(nameof(TimeJobEntity.AuthoredExecutionTime)),
+            table.Column(nameof(TimeJobEntity.ParentId)),
+            table.Index(nameof(TimeJobEntity.ParentId)),
+            table.Column(nameof(TimeJobEntity.RunCondition)),
+            table.Column(nameof(TimeJobEntity.DecisionPath)),
+            table.Column(nameof(TimeJobEntity.SelectedDecisionPath)),
+            table.Column(nameof(TimeJobEntity.Function)),
+            table.Column(nameof(TimeJobEntity.ChangedAt)),
+            table.Column(nameof(TimeJobEntity.JoinId)),
+            table.Column(nameof(TimeJobEntity.JoinPolicy)),
+            table.Index(nameof(TimeJobEntity.JoinId)),
+            table.Column(nameof(TimeJobEntity.WorkflowId)),
+            table.Index(nameof(TimeJobEntity.WorkflowId)),
+            table.Column(nameof(TimeJobEntity.CancelRequested)),
+            table.Column(nameof(TimeJobEntity.CancelRequestedAt)),
+            table.Column(nameof(TimeJobEntity.EligibleAt)),
+            table.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil)),
+            table.Column(nameof(TimeJobEntity.AttemptStartedAt)),
+            table.Column(nameof(TimeJobEntity.CompensationForStepId)),
+            table.Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
+            table.Column(nameof(TimeJobEntity.RetryCount)),
+            table.Column(nameof(TimeJobEntity.SkippedReason)),
+            table.Column(nameof(TimeJobEntity.FailureFingerprint)),
+            table.Column(nameof(TimeJobEntity.WaitArmedAt))
         );
-    }
-}
-
-/// <summary>The delimited index names a dialect pins its lookups to.</summary>
-internal static class JobsIndexNames
-{
-    /// <summary>The primary key's index, or <see langword="null"/> when the key has no name in the store.</summary>
-    public static string? PrimaryKey(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
-    {
-        return entity.FindPrimaryKey()?.GetName(store) is { } name ? sql.DelimitIdentifier(name) : null;
-    }
-
-    /// <summary>
-    /// The unnamed index on <paramref name="propertyName"/> alone, or <see langword="null"/> when the model has none, so
-    /// the lookup runs unhinted rather than naming an index the database does not have.
-    /// </summary>
-    /// <remarks>
-    /// <c>ParentId</c> also has a named index over the idle rows, which a lookup that passes the status as a parameter
-    /// cannot use.
-    /// </remarks>
-    public static string? SingleColumn(
-        IEntityType entity,
-        string propertyName,
-        StoreObjectIdentifier store,
-        ISqlGenerationHelper sql
-    )
-    {
-        return
-            entity.FindProperty(propertyName) is { } property
-            && entity.FindIndex(property)?.GetDatabaseName(store) is { } name
-            ? sql.DelimitIdentifier(name)
-            : null;
-    }
-
-    /// <summary>
-    /// The filtered <c>(ExecutionTime, Id)</c> claimable index over <c>Idle</c> and <c>Queued</c> rows, or
-    /// <see langword="null"/> when the model omits it.
-    /// </summary>
-    public static string? Claimable(
-        IEntityType entity,
-        string delimitedStatusColumn,
-        StoreObjectIdentifier store,
-        ISqlGenerationHelper sql
-    )
-    {
-        var executionTime = entity.FindProperty(nameof(TimeJobEntity.ExecutionTime));
-        var id = entity.FindProperty(nameof(TimeJobEntity.Id));
-        var expectedFilter = $"{delimitedStatusColumn} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')";
-        foreach (var index in entity.GetIndexes())
-        {
-            if (
-                index.Properties.Count == 2
-                && index.Properties[0] == executionTime
-                && index.Properties[1] == id
-                && string.Equals(index.GetFilter(), expectedFilter, StringComparison.Ordinal)
-                && index.GetDatabaseName(store) is { } name
-            )
-            {
-                return sql.DelimitIdentifier(name);
-            }
-        }
-
-        return null;
     }
 }
 
@@ -327,76 +228,34 @@ internal sealed record WorkflowInstanceRelationalMapping(
 {
     public static WorkflowInstanceRelationalMapping? TryCreate(DbContext dbContext)
     {
-        return dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity)) is null ? null : Create(dbContext);
+        return JobsEntityTable.TryFor<JobWorkflowInstanceEntity>(dbContext)?.Map(_Create);
     }
 
     public static WorkflowInstanceRelationalMapping Create(DbContext dbContext)
     {
-        var entity = dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity))
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobWorkflowInstanceEntity)} is not mapped by the Jobs DbContext."
-            );
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobWorkflowInstanceEntity)} is not mapped to a relational table."
-            );
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<JobWorkflowInstanceEntity>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobWorkflowInstanceEntity)}.{propertyName} is not mapped."
-                );
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobWorkflowInstanceEntity)}.{propertyName} has no column mapping."
-                );
-            return sql.DelimitIdentifier(column);
-        }
-
-        string? deadlineAtIndex = null;
-        foreach (var index in entity.GetIndexes())
-        {
-            if (
-                index.Properties.Count == 2
-                && string.Equals(
-                    index.Properties[0].Name,
-                    nameof(JobWorkflowInstanceEntity.DeadlineAt),
-                    StringComparison.Ordinal
-                )
-                && string.Equals(
-                    index.Properties[1].Name,
-                    nameof(JobWorkflowInstanceEntity.Id),
-                    StringComparison.Ordinal
-                )
-                && index.GetDatabaseName(store) is { } indexName
-            )
-            {
-                deadlineAtIndex = sql.DelimitIdentifier(indexName);
-                break;
-            }
-        }
-
+    private static WorkflowInstanceRelationalMapping _Create(JobsEntityTable table)
+    {
         return new WorkflowInstanceRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(JobWorkflowInstanceEntity.Id)),
-            Column(nameof(JobWorkflowInstanceEntity.Name)),
-            Column(nameof(JobWorkflowInstanceEntity.RootFunction)),
-            Column(nameof(JobWorkflowInstanceEntity.Status)),
-            Column(nameof(JobWorkflowInstanceEntity.TenantId)),
-            Column(nameof(JobWorkflowInstanceEntity.CorrelationId)),
-            Column(nameof(JobWorkflowInstanceEntity.Revision)),
-            Column(nameof(JobWorkflowInstanceEntity.EndReason)),
-            Column(nameof(JobWorkflowInstanceEntity.DeadlineAt)),
-            Column(nameof(JobWorkflowInstanceEntity.CurrentCompensationRound)),
-            Column(nameof(JobWorkflowInstanceEntity.RetentionSeconds)),
-            Column(nameof(JobWorkflowInstanceEntity.PurgeAfter)),
-            Column(nameof(JobWorkflowInstanceEntity.CreatedAt)),
-            Column(nameof(JobWorkflowInstanceEntity.CompletedAt)),
-            Column(nameof(JobWorkflowInstanceEntity.ChangedAt)),
-            deadlineAtIndex
+            table.Name,
+            table.Column(nameof(JobWorkflowInstanceEntity.Id)),
+            table.Column(nameof(JobWorkflowInstanceEntity.Name)),
+            table.Column(nameof(JobWorkflowInstanceEntity.RootFunction)),
+            table.Column(nameof(JobWorkflowInstanceEntity.Status)),
+            table.Column(nameof(JobWorkflowInstanceEntity.TenantId)),
+            table.Column(nameof(JobWorkflowInstanceEntity.CorrelationId)),
+            table.Column(nameof(JobWorkflowInstanceEntity.Revision)),
+            table.Column(nameof(JobWorkflowInstanceEntity.EndReason)),
+            table.Column(nameof(JobWorkflowInstanceEntity.DeadlineAt)),
+            table.Column(nameof(JobWorkflowInstanceEntity.CurrentCompensationRound)),
+            table.Column(nameof(JobWorkflowInstanceEntity.RetentionSeconds)),
+            table.Column(nameof(JobWorkflowInstanceEntity.PurgeAfter)),
+            table.Column(nameof(JobWorkflowInstanceEntity.CreatedAt)),
+            table.Column(nameof(JobWorkflowInstanceEntity.CompletedAt)),
+            table.Column(nameof(JobWorkflowInstanceEntity.ChangedAt)),
+            table.CompositeIndex([nameof(JobWorkflowInstanceEntity.DeadlineAt), nameof(JobWorkflowInstanceEntity.Id)])
         );
     }
 }
@@ -425,47 +284,30 @@ internal sealed record JobSignalKeyRelationalMapping(
 {
     public static JobSignalKeyRelationalMapping Create(DbContext dbContext)
     {
-        var entity = dbContext.Model.FindEntityType(typeof(JobSignalKeyEntity))
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobSignalKeyEntity)} is not mapped by the Jobs DbContext."
-            );
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobSignalKeyEntity)} is not mapped to a relational table."
-            );
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<JobSignalKeyEntity>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException($"{nameof(JobSignalKeyEntity)}.{propertyName} is not mapped.");
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobSignalKeyEntity)}.{propertyName} has no column mapping."
-                );
-            return sql.DelimitIdentifier(column);
-        }
-
+    private static JobSignalKeyRelationalMapping _Create(JobsEntityTable table)
+    {
         return new JobSignalKeyRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(JobSignalKeyEntity.ScopeKey)),
-            Column(nameof(JobSignalKeyEntity.SignalName)),
-            Column(nameof(JobSignalKeyEntity.Occurrence)),
-            Column(nameof(JobSignalKeyEntity.TenantId)),
-            Column(nameof(JobSignalKeyEntity.OwnerJobId)),
-            Column(nameof(JobSignalKeyEntity.WorkflowId)),
-            JobsIndexNames.SingleColumn(entity, nameof(JobSignalKeyEntity.WorkflowId), store, sql),
-            Column(nameof(JobSignalKeyEntity.ExpectedVersion)),
-            Column(nameof(JobSignalKeyEntity.State)),
-            Column(nameof(JobSignalKeyEntity.PayloadVersion)),
-            Column(nameof(JobSignalKeyEntity.PayloadDigest)),
-            Column(nameof(JobSignalKeyEntity.PendingPayload)),
-            Column(nameof(JobSignalKeyEntity.ReceivedAt)),
-            Column(nameof(JobSignalKeyEntity.EarlyReplyExpiresAt)),
-            Column(nameof(JobSignalKeyEntity.ClosedAt)),
-            Column(nameof(JobSignalKeyEntity.WorkflowDeletedAt)),
-            Column(nameof(JobSignalKeyEntity.TombstoneExpiresAt))
+            table.Name,
+            table.Column(nameof(JobSignalKeyEntity.ScopeKey)),
+            table.Column(nameof(JobSignalKeyEntity.SignalName)),
+            table.Column(nameof(JobSignalKeyEntity.Occurrence)),
+            table.Column(nameof(JobSignalKeyEntity.TenantId)),
+            table.Column(nameof(JobSignalKeyEntity.OwnerJobId)),
+            table.Column(nameof(JobSignalKeyEntity.WorkflowId)),
+            table.Index(nameof(JobSignalKeyEntity.WorkflowId)),
+            table.Column(nameof(JobSignalKeyEntity.ExpectedVersion)),
+            table.Column(nameof(JobSignalKeyEntity.State)),
+            table.Column(nameof(JobSignalKeyEntity.PayloadVersion)),
+            table.Column(nameof(JobSignalKeyEntity.PayloadDigest)),
+            table.Column(nameof(JobSignalKeyEntity.PendingPayload)),
+            table.Column(nameof(JobSignalKeyEntity.ReceivedAt)),
+            table.Column(nameof(JobSignalKeyEntity.EarlyReplyExpiresAt)),
+            table.Column(nameof(JobSignalKeyEntity.ClosedAt)),
+            table.Column(nameof(JobSignalKeyEntity.WorkflowDeletedAt)),
+            table.Column(nameof(JobSignalKeyEntity.TombstoneExpiresAt))
         );
     }
 }
@@ -480,33 +322,16 @@ internal sealed record JobSignalQuotaBucketRelationalMapping(
 {
     public static JobSignalQuotaBucketRelationalMapping? TryCreate(DbContext dbContext)
     {
-        var entity = dbContext.Model.FindEntityType(typeof(JobSignalQuotaBucketEntity));
-        if (entity?.GetTableName() is not { } tableName)
-        {
-            return null;
-        }
+        return JobsEntityTable.TryFor<JobSignalQuotaBucketEntity>(dbContext)?.Map(_Create);
+    }
 
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
-
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} is not mapped."
-                );
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} has no column mapping."
-                );
-            return sql.DelimitIdentifier(column);
-        }
-
+    private static JobSignalQuotaBucketRelationalMapping _Create(JobsEntityTable table)
+    {
         return new JobSignalQuotaBucketRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(JobSignalQuotaBucketEntity.ScopeKey)),
-            Column(nameof(JobSignalQuotaBucketEntity.SignalName)),
-            Column(nameof(JobSignalQuotaBucketEntity.Revision))
+            table.Name,
+            table.Column(nameof(JobSignalQuotaBucketEntity.ScopeKey)),
+            table.Column(nameof(JobSignalQuotaBucketEntity.SignalName)),
+            table.Column(nameof(JobSignalQuotaBucketEntity.Revision))
         );
     }
 }
@@ -524,66 +349,23 @@ internal sealed record JobCompensationDescriptorRelationalMapping(
 {
     public static JobCompensationDescriptorRelationalMapping Create(DbContext dbContext)
     {
-        var entity = dbContext.Model.FindEntityType(typeof(JobCompensationDescriptorEntity))
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobCompensationDescriptorEntity)} is not mapped by the Jobs DbContext."
-            );
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException(
-                $"{nameof(JobCompensationDescriptorEntity)} is not mapped to a relational table."
-            );
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = dbContext.GetService<ISqlGenerationHelper>();
+        return JobsEntityTable.For<JobCompensationDescriptorEntity>(dbContext).Map(_Create);
+    }
 
-        string Column(string propertyName)
-        {
-            var property = entity.FindProperty(propertyName)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobCompensationDescriptorEntity)}.{propertyName} is not mapped."
-                );
-            var column = property.GetColumnName(store)
-                ?? throw new InvalidOperationException(
-                    $"{nameof(JobCompensationDescriptorEntity)}.{propertyName} has no column mapping."
-                );
-            return sql.DelimitIdentifier(column);
-        }
-
-        string? workflowIndex = null;
-        foreach (var index in entity.GetIndexes())
-        {
-            if (
-                index.Properties.Count == 3
-                && string.Equals(
-                    index.Properties[0].Name,
-                    nameof(JobCompensationDescriptorEntity.WorkflowId),
-                    StringComparison.Ordinal
-                )
-                && string.Equals(
-                    index.Properties[1].Name,
-                    nameof(JobCompensationDescriptorEntity.StepId),
-                    StringComparison.Ordinal
-                )
-                && string.Equals(
-                    index.Properties[2].Name,
-                    nameof(JobCompensationDescriptorEntity.Ordinal),
-                    StringComparison.Ordinal
-                )
-                && index.GetDatabaseName(store) is { } indexName
-            )
-            {
-                workflowIndex = sql.DelimitIdentifier(indexName);
-                break;
-            }
-        }
-
+    private static JobCompensationDescriptorRelationalMapping _Create(JobsEntityTable table)
+    {
         return new JobCompensationDescriptorRelationalMapping(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            Column(nameof(JobCompensationDescriptorEntity.WorkflowId)),
-            Column(nameof(JobCompensationDescriptorEntity.StepId)),
-            Column(nameof(JobCompensationDescriptorEntity.Ordinal)),
-            Column(nameof(JobCompensationDescriptorEntity.IsArmed)),
-            Column(nameof(JobCompensationDescriptorEntity.State)),
-            workflowIndex
+            table.Name,
+            table.Column(nameof(JobCompensationDescriptorEntity.WorkflowId)),
+            table.Column(nameof(JobCompensationDescriptorEntity.StepId)),
+            table.Column(nameof(JobCompensationDescriptorEntity.Ordinal)),
+            table.Column(nameof(JobCompensationDescriptorEntity.IsArmed)),
+            table.Column(nameof(JobCompensationDescriptorEntity.State)),
+            table.CompositeIndex([
+                nameof(JobCompensationDescriptorEntity.WorkflowId),
+                nameof(JobCompensationDescriptorEntity.StepId),
+                nameof(JobCompensationDescriptorEntity.Ordinal),
+            ])
         );
     }
 }
@@ -597,26 +379,16 @@ internal sealed record JobsLeaseColumns(
     string TakeoverCount
 )
 {
-    public static JobsLeaseColumns Create(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
+    public static JobsLeaseColumns For(JobsEntityTable table) => table.Map(_Create);
+
+    private static JobsLeaseColumns _Create(JobsEntityTable table)
     {
-        var lease = entity.FindComplexProperty(nameof(TimeJobEntity.Lease))
-            ?? throw new InvalidOperationException($"{entity.ClrType.Name}.Lease is not mapped.");
-
-        string Column(string propertyName)
-        {
-            var column = lease.ComplexType.FindProperty(propertyName)?.GetColumnName(store)
-                ?? throw new InvalidOperationException(
-                    $"{entity.ClrType.Name}.Lease.{propertyName} has no column mapping."
-                );
-            return sql.DelimitIdentifier(column);
-        }
-
         return new JobsLeaseColumns(
-            Column(nameof(RowLeaseSnapshot.Generation)),
-            Column(nameof(RowLeaseSnapshot.State)),
-            Column(nameof(RowLeaseSnapshot.ExpiresAt)),
-            Column(nameof(RowLeaseSnapshot.Holder)),
-            Column(nameof(RowLeaseSnapshot.TakeoverCount))
+            table.LeaseProperty(nameof(RowLeaseSnapshot.Generation)).Name,
+            table.LeaseProperty(nameof(RowLeaseSnapshot.State)).Name,
+            table.LeaseProperty(nameof(RowLeaseSnapshot.ExpiresAt)).Name,
+            table.LeaseProperty(nameof(RowLeaseSnapshot.Holder)).Name,
+            table.LeaseProperty(nameof(RowLeaseSnapshot.TakeoverCount)).Name
         );
     }
 }

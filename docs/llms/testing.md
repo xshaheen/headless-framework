@@ -106,7 +106,7 @@ public sealed class OrderServiceTests : TestBase
 | `TelemetryRecorder.ForMeterFactory(meterFactory, meterName)` | `Headless.Testing` | Records only the measurements of the meter named `meterName` that `meterFactory` created, such as one host's `IMeterFactory`. It records no spans. See [Counting one host's measurements](#counting-one-hosts-measurements). |
 | `RecordingLoggerProvider` | `Headless.Testing` | Thread-safe in-memory `ILoggerProvider` capturing `RecordedLogEntry` items (structured `Properties`, `OriginalFormat`, `Rendered` text, and async-local `Scopes` tracked across categories and shared hosts), with `CreateLogger<T>()` for direct unit tests. `Dispose()` is a no-op so shared hosts keep recording; `Clear()` resets entries. `WaitForEntryAsync(predicate, timeout, cancellationToken)` returns the first entry that matches. See [Waiting for a log entry](#waiting-for-a-log-entry). |
 | `StubHttpMessageHandler` / `RecordedHttpRequest` | `Headless.Testing` | Thread-safe `HttpMessageHandler` that eagerly captures every request (method, URI, case-insensitive request/content headers, and buffered text body before disposal without consuming the stream for the handler) and answers via a sync/async delegate, canned status/body, `FromException(...)`, or `FromSequence(...)`. Exposes `CallCount`, `Requests`, and `Clear()`. |
-| `ThrowConflictExceptionAsync()`, `ThrowEntityNotFoundExceptionAsync()` | `AwesomeAssertions.Specialized` | Assert an async call throws `ConflictException` or `EntityNotFoundException`. |
+| `ThrowErrorAsync(error)` | `AwesomeAssertions.Specialized` | Asserts an async call throws an exception that carries an equal `Error`: `await act.Should().ThrowErrorAsync(Error.NotFound("Order", id))`. Errors compare by kind, codes, and messages, never by a descriptor's params. Assert a returned error with `error.Should().Be(...)`. |
 | `AllBeSecretHashes(algorithmId)` | `AwesomeAssertions.Collections` | Asserts a string collection, such as a queried hash column, holds only PHC-encoded secret hashes of one algorithm. A failure names the index and the reason, never the value. See [hashing.md](hashing.md). |
 | `faker.NullableBool()` | `Bogus` | A random `bool?`. |
 | `ProblemDetailsHttpAssertions.ShouldBeProblemAsync(response, statusCode, errorCode, field?, cancellationToken)` | `Headless.Testing` | Asserts a response is a framework problem with that status and error code, on that field when given. See [Asserting a problem response](#asserting-a-problem-response). |
@@ -185,7 +185,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 
 - The response must answer `statusCode` with content type `application/problem+json`.
 - The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
-- `field` names a key of the 422 `errors` map. A FluentValidation failure is keyed by its camelCase property path, such as `name` or `address.street`. A failure returned through `ApiResult.ValidationFailed` is keyed by the field name the application wrote. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
+- `field` names a key of the 422 `errors` map. Every validation failure is keyed by its camelCase property path, such as `name` or `address.street`. That includes an `Error.Validation(...)`, returned or thrown: a field written as `nameof(request.Name)` answers under `name`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.
 - The body stays readable after the call, so you can assert more of it, such as an error's `params`.
@@ -705,7 +705,7 @@ Other types:
 - `HeadlessRabbitMqFixture` creates a virtual host per fixture. Pass `VirtualHost` to the client options and `-p` to any `rabbitmqctl` command.
 - For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync` (empty) or `CreateDatabaseFromTemplateAsync` (cloned from the fixture's `TemplateKey` template, throwing `InvalidOperationException` when `TemplateKey` is `null`), so it carries the owner's id and is cleaned up with it.
 - A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
-- A RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the virtual host delete and removes the container. Each `rabbitmqctl` command the fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
+- A PostgreSQL, SQL Server, or RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the drop and removes the container, so a test may leave that server stopped. Each `rabbitmqctl` command the RabbitMQ fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
 
 ### PostgreSQL test clock
 
@@ -893,6 +893,8 @@ finally
 - Shared containers stay running after the run. Private containers are removed when the tests complete, or by Ryuk when the test process dies first.
 - A process that uses a shared container starts Ryuk if nothing started it yet, because Ryuk owns the process's lease volumes.
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
+- When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
+- `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 
 ## Tenant isolation
 

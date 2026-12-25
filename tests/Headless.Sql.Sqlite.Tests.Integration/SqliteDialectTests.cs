@@ -127,6 +127,7 @@ public sealed class SqliteDialectTests : TestBase
 
         await using var writer = new SqliteConnection(_database.ConnectionString + ";Default Timeout=1");
         await writer.OpenAsync(AbortToken);
+        // wall-clock: SQLite enforces its busy timeout in real time
         var waited = Stopwatch.StartNew();
         var act = () => writer.BeginTransactionAsync(AbortToken).AsTask();
 

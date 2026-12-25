@@ -94,6 +94,10 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
         {
             setup.UseInMemory();
             UseStorage(setup);
+
+            // Too short for the insert to lease the row to this host's own first attempt. Another host's relay sees the
+            // row only after that lease has ended, and these tests send it as that relay would.
+            setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(1);
         });
         services.ConfigureMessaging(messaging => messaging.Message<DeliverWithinProbe>(messageName, MessageLanes.Bus));
 

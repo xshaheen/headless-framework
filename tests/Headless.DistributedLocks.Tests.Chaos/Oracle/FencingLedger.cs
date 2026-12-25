@@ -24,6 +24,12 @@ public enum FencingEventKind
 
     /// <summary>The failover finished: clients reach the promoted primary.</summary>
     FailoverEnded,
+
+    /// <summary>The harness is about to kill the server, with nothing promoted in its place.</summary>
+    ServerKilled,
+
+    /// <summary>The killed server runs again on the same data, and clients reach it.</summary>
+    ServerRestarted,
 }
 
 /// <summary>
@@ -113,7 +119,7 @@ public sealed class FencingLedger(TimeProvider clock)
         }
     }
 
-    /// <summary>The resource name failover entries carry, since a failover hits every resource.</summary>
+    /// <summary>The resource name failover entries carry, since a failover or a server crash hits every resource.</summary>
     public const string AllResources = "*";
 
     /// <summary>Records that the harness is about to fail the backend over.</summary>
@@ -131,6 +137,24 @@ public sealed class FencingLedger(TimeProvider clock)
         lock (_lock)
         {
             _Append("harness", AllResources, FencingEventKind.FailoverEnded, token: 0, highWaterMark: 0);
+        }
+    }
+
+    /// <summary>Records that the harness is about to kill the server.</summary>
+    public void ServerKilled()
+    {
+        lock (_lock)
+        {
+            _Append("harness", AllResources, FencingEventKind.ServerKilled, token: 0, highWaterMark: 0);
+        }
+    }
+
+    /// <summary>Records that clients reach the restarted server.</summary>
+    public void ServerRestarted()
+    {
+        lock (_lock)
+        {
+            _Append("harness", AllResources, FencingEventKind.ServerRestarted, token: 0, highWaterMark: 0);
         }
     }
 

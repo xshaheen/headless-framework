@@ -15,6 +15,7 @@ internal sealed class TusAzureMetadata
     public const string CreatedDateKey = "tus_created";
     public const string ConcatTypeKey = "tus_concat_type";
     public const string PartialUploadsKey = "tus_partial_uploads";
+    public const string DeletePartialsKey = "tus_delete_partials";
     public const string LastChunkBlocksKey = "tus_last_chunk_blocks";
     public const string LastChunkChecksumKey = "tus_last_chunk_checksum";
     public const string LastChunkOffsetKey = "tus_last_chunk_offset";
@@ -327,6 +328,26 @@ internal sealed class TusAzureMetadata
             else
             {
                 _decodedMetadata[PartialUploadsKey] = string.Join(',', value);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the <see cref="PartialUploads"/> of this final upload still have to be deleted. Written with the final
+    /// blob and cleared once they are gone, so a process that stops in between leaves the mark for a cleanup pass.
+    /// </summary>
+    public bool DeletesPartials
+    {
+        get => _decodedMetadata.ContainsKey(DeletePartialsKey);
+        set
+        {
+            if (value)
+            {
+                _decodedMetadata[DeletePartialsKey] = "1";
+            }
+            else
+            {
+                _decodedMetadata.Remove(DeletePartialsKey);
             }
         }
     }

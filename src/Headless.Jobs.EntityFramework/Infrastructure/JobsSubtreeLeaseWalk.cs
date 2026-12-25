@@ -3,6 +3,7 @@
 using System.Data;
 using Headless.Fencing;
 using Headless.Sql;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -101,9 +102,11 @@ internal static class JobsSubtreeLeaseWalk
                     .Select(x => x.child);
             }
 
-            var children = await childrenQuery
-                .Select(x => new { x.Id, x.ParentId })
-                .ToArrayAsync(cancellationToken)
+            var children = await context
+                .RunStatementAsync(
+                    ct => childrenQuery.Select(x => new { x.Id, x.ParentId }).ToArrayAsync(ct),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             if (children.Length == 0)

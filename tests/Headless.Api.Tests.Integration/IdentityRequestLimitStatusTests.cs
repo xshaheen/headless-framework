@@ -54,9 +54,7 @@ public sealed class IdentityRequestLimitStatusTests : TestBase
         var field = _ErrorCodeField(constant);
 
         // when
-        await using var app = await _CreateAppAsync(() =>
-            throw new TooManyRequestsException(TimeSpan.FromSeconds(30), error)
-        );
+        await using var app = await _CreateAppAsync(() => throw Error.TooManyRequests(TimeSpan.FromSeconds(30), error));
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var response = await client.GetAsync("/throw", AbortToken);
         var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(AbortToken))!;

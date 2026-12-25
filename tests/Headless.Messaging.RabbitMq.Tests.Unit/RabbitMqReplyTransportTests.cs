@@ -114,7 +114,7 @@ public sealed class RabbitMqReplyTransportTests : TestBase
         var act = async () => await transport.SendAsync(ReplyAddresses.Create(), _Reply(), AbortToken);
 
         // then — the "{}" body is two bytes
-        await act.Should().ThrowAsync<PublisherSentFailedException>();
+        await act.Should().ThrowAsync<MessageSendFailedException>();
         await _pool.DidNotReceive().Rent(Arg.Any<CancellationToken>());
     }
 
