@@ -64,7 +64,8 @@ public sealed class LockAcquisitionTimeoutException : DistributedLockException, 
     /// The error a response carries. It never names the resource, and has no wait: nothing knows when the holder will
     /// finish.
     /// </summary>
-    public Error Error { get; } = Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy());
+    /// <remarks>Built on each read, so its text follows the culture of whoever reads it.</remarks>
+    public Error Error => Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy());
 
     /// <summary>
     /// Throw shape for the <c>acquireTimeout: TimeSpan.Zero</c> fast-path. The single storage

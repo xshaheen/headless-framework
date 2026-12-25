@@ -130,6 +130,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
         body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
+        body.GetRawText().Should().NotContain("already exists", "the text given to ToException is for the logs");
     }
 
     [Theory]
@@ -577,7 +578,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
             .RequireIfMatch(allowCreateOnly: true);
         app.MapPut("/create-only-existing/{id}", (string id, IIfMatchContext ifMatch) =>
                 ifMatch.IsCreateOnly
-                    ? throw Error.PreconditionFailed($"Order {id} already exists.")
+                    ? throw Error.PreconditionFailed().ToException(message: $"Order {id} already exists.")
                     : ifMatch.GetRequiredEntityTag().OpaqueValue
             )
             .RequireIfMatch(allowCreateOnly: true);
@@ -754,7 +755,7 @@ public sealed class EntityTagConcurrencyController : ControllerBase
     [RequireIfMatch(AllowCreateOnly = true)]
     public string CreateExisting([FromServices] IIfMatchContext ifMatch) =>
         ifMatch.IsCreateOnly
-            ? throw Error.PreconditionFailed("Order 42 already exists.")
+            ? throw Error.PreconditionFailed().ToException(message: "Order 42 already exists.")
             : ifMatch.GetRequiredEntityTag().OpaqueValue;
 }
 

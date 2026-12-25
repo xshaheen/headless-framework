@@ -466,6 +466,28 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         CultureInfo.CurrentUICulture.Should().Be(english, "the request culture applies only while the handler runs");
     }
 
+    [Fact]
+    public async Task should_describe_a_lock_timeout_in_the_request_culture_when_it_was_thrown_in_another()
+    {
+        // given - the timeout surfaced from work that runs in the server's culture
+        var harness = _CreateHarness();
+        var arabic = CultureInfo.GetCultureInfo("ar");
+        var httpContext = new DefaultHttpContext();
+        httpContext.Features.Set<IRequestCultureFeature>(
+            new RequestCultureFeature(new RequestCulture(arabic), provider: null)
+        );
+        using var serverCulture = CultureHelper.Use(CultureInfo.GetCultureInfo("en"));
+        var exception = new LockAcquisitionTimeoutException("wallet");
+
+        // when
+        await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
+
+        // then
+        var arabicDescription = DistributedLockErrors.ResourceBusy(arabic).Description;
+        harness.Written.Should().ContainSingle().Which.Detail.Should().Be(arabicDescription);
+        exception.Error.Message.Should().NotBe(arabicDescription, "the server's culture applies outside the handler");
+    }
+
     [Theory]
     [InlineData(1500, 2)]
     [InlineData(0, 1)]

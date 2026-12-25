@@ -55,7 +55,7 @@ public closed record Error
     }
 
     /// <summary>Creates a conflict with the standard <c>g:conflict</c> code.</summary>
-    /// <param name="message">What conflicts, for the reader.</param>
+    /// <param name="message">What conflicts. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 409.</returns>
     public static ConflictError Conflict([LocalizationRequired] string message)
     {
@@ -64,7 +64,7 @@ public closed record Error
 
     /// <summary>Creates a conflict.</summary>
     /// <param name="code">The machine-readable code of the broken rule.</param>
-    /// <param name="message">What conflicts, for the reader.</param>
+    /// <param name="message">What conflicts. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 409.</returns>
     public static ConflictError Conflict(string code, [LocalizationRequired] string message)
     {
@@ -101,7 +101,7 @@ public closed record Error
     }
 
     /// <summary>Creates the error for a caller who may not do this, with the standard <c>g:forbidden</c> code.</summary>
-    /// <param name="message">Why it is not permitted, for the reader.</param>
+    /// <param name="message">Why it is not permitted. The response shows it to the client.</param>
     /// <returns>The error, which answers HTTP 403.</returns>
     public static ForbiddenError Forbidden([LocalizationRequired] string message)
     {
@@ -118,7 +118,7 @@ public closed record Error
     public static UnauthorizedError Unauthorized() => UnauthorizedError.Instance;
 
     /// <summary>Creates the error for a caller who is not signed in, with a reason.</summary>
-    /// <param name="message">The reason, for the reader.</param>
+    /// <param name="message">The reason. The response shows it to the client.</param>
     /// <param name="code">The machine-readable code.</param>
     /// <returns>The error, which answers HTTP 401.</returns>
     public static UnauthorizedError Unauthorized(
@@ -139,7 +139,7 @@ public closed record Error
     public static PreconditionFailedError PreconditionFailed() => PreconditionFailedError.Instance;
 
     /// <summary>Creates the error for a precondition of the request that did not hold, with a reason.</summary>
-    /// <param name="message">The reason, for the reader.</param>
+    /// <param name="message">The reason. The response shows it to the client.</param>
     /// <param name="code">The machine-readable code.</param>
     /// <returns>The error, which answers HTTP 412.</returns>
     public static PreconditionFailedError PreconditionFailed(
