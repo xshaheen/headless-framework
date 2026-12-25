@@ -45,6 +45,13 @@ running under BenchmarkDotNet.
 - **`outbox-save`** (`OutboxSaveScenario`) — an EF Core save carrying 1 / 10 / 100 integration events into the
   enlisted outbox, on PostgreSQL and SQL Server: save latency (mean, p50, p95) and the commands the client sent per
   save. On an ARM host SQL Server runs under emulation, so compare its rows only with each other.
+- **`storage-lifecycle [seconds] [rounds] [relaxed]`** (`StorageLifecycleScenario`) — one message's five storage
+  commits (store published, succeed, store received, lease, succeed) on PostgreSQL and SQL Server, at 1 / 16 / 64
+  workers: messages per second, mean latency per call, and each engine's waits and costliest statements. `relaxed`
+  commits without waiting for the log flush, which removes the disk from the comparison; it is a measurement mode, not a
+  setting to run. Compare the engines only on x86-64. Set `HEADLESS_BENCH_POSTGRES` and `HEADLESS_BENCH_SQLSERVER` to
+  use running servers instead of containers. The scenario clears those servers' statistics and plan cache and changes
+  PostgreSQL's server-wide `synchronous_commit` while it runs, so never point it at a shared server.
 
 ```bash
 dotnet run -c Release --project benchmarks/Headless.Messaging.Benchmarks -- outbox-save
