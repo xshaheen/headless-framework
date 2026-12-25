@@ -20,7 +20,7 @@ internal sealed class NoOpJobsHostScheduler : IJobsHostScheduler
         return Task.CompletedTask;
     }
 
-    public void RestartIfNeeded(DateTime? dueAtStore)
+    public void RestartIfNeeded(DateTimeOffset? dueAtStore)
     {
         // No-op: scheduler not running
     }

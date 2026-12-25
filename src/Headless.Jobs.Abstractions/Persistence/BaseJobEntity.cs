@@ -81,7 +81,7 @@ public class BaseJobEntity
     /// The row's change marker: a UTC instant the store stamps on every write that changes what an operator sees of
     /// the row, and that only ever moves forward for one row. Change reads
     /// (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ReadChangesAsync"/>) order rows by it, and
-    /// <see cref="DateTime.Ticks"/> of it is the row's version.
+    /// <see cref="DateTimeOffset.UtcTicks"/> of it is the row's version.
     /// </summary>
     /// <remarks>
     /// Each write sets the marker to the later of the store's statement clock and the row's previous marker plus one
@@ -90,5 +90,5 @@ public class BaseJobEntity
     /// it under its lock. The store owns the value: a caller's value is ignored on insert and update. The setter is
     /// public so a third-party persistence provider can stamp it.
     /// </remarks>
-    public virtual DateTime ChangedAt { get; set; }
+    public virtual DateTimeOffset ChangedAt { get; set; }
 }

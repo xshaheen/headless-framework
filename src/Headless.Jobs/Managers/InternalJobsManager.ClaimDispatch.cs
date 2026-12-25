@@ -51,7 +51,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
     }
 
     private async Task<JobExecutionState[]> _QueueNextCronJobsAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) minCronJob,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) minCronJob,
         CancellationToken cancellationToken = default
     )
     {

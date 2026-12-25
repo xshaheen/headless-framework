@@ -234,7 +234,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             await committed[0]
                 .Manager._StartDueTogetherAsync(
                     committed.SelectMany(write => write.Jobs),
-                    now.UtcDateTime,
+                    now,
                     started,
                     cancellationToken
                 )
@@ -285,7 +285,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     {
         public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
-            return Manager._RunTimeJobSideEffectsAsync(Jobs, now.UtcDateTime, cancellationToken, StartedTogether);
+            return Manager._RunTimeJobSideEffectsAsync(Jobs, now, cancellationToken, StartedTogether);
         }
     }
 
@@ -293,7 +293,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         JobsManager<TTimeJob, TCronJob> Manager,
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
         TCronJob[] Entities,
-        DateTime? PersistedEarliestNextDueAt,
+        DateTimeOffset? PersistedEarliestNextDueAt,
         string Scope
     ) : JobsPostCommitSignal(Scope)
     {
@@ -316,7 +316,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private async Task _RunCommittedCronJobsSideEffectsAsync(
         ICoordinatedJobWriter<TTimeJob, TCronJob> writer,
         TCronJob[] entities,
-        DateTime? persistedEarliestNextDueAt,
+        DateTimeOffset? persistedEarliestNextDueAt,
         string jobScope,
         CancellationToken cancellationToken
     )

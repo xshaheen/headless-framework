@@ -197,7 +197,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             Request = _Request(),
             CreatedAt = now,
             UpdatedAt = now,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
         };
         var completion = new TimeJobEntity
         {
@@ -208,7 +208,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
         };
         var instance = new JobWorkflowInstanceEntity
         {
@@ -217,7 +217,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             RootFunction = "orders.reserve",
             Status = JobWorkflowStatus.Running,
             CreatedAt = now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
         var staticComp = new JobCompensationDescriptorEntity
         {
@@ -511,7 +511,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobWorkflowStatus.CompensationFailed,
                 Revision = 2,
                 CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -521,7 +521,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Failed,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
             },
             new TimeJobEntity
             {
@@ -531,7 +531,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Succeeded,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
             },
             [],
             deadlineDuration: null,
@@ -582,7 +582,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 CreatedAt = now,
                 CompletedAt = now,
                 PurgeAfter = now.AddDays(7),
-                ChangedAt = now.UtcDateTime,
+                ChangedAt = now,
             },
             new TimeJobEntity
             {
@@ -593,8 +593,8 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Request = _Request(),
                 CreatedAt = now,
                 UpdatedAt = now,
-                ScheduledAt = now.UtcDateTime,
-                AuthoredScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
+                AuthoredScheduledAt = now,
             },
             new TimeJobEntity
             {
@@ -604,7 +604,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 Status = JobStatus.Succeeded,
                 CreatedAt = now,
                 UpdatedAt = now,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
             },
             [],
             deadlineDuration: null,

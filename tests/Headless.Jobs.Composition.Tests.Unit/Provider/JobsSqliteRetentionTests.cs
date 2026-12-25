@@ -279,7 +279,7 @@ public sealed class JobsSqliteRetentionTests : TestBase
                     CreatedAt = backend.Now.AddHours(-3),
                     CompletedAt = backend.Now.AddHours(-3),
                     PurgeAfter = backend.Now.AddMinutes(-(count - i) * 10),
-                    ChangedAt = backend.Now.UtcDateTime,
+                    ChangedAt = backend.Now,
                 },
                 root,
                 completion,
@@ -492,8 +492,8 @@ public sealed class JobsSqliteRetentionTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "report.build",
                 Expression = "0 0 * * * *",
-                ReconciledThrough = (Now - reconciledThroughAge).UtcDateTime,
-                NextDueAt = Now.UtcDateTime.AddHours(1),
+                ReconciledThrough = Now - reconciledThroughAge,
+                NextDueAt = Now.AddHours(1),
             };
             await store.InsertCronJobsAsync([cronJob], cancellationToken);
 

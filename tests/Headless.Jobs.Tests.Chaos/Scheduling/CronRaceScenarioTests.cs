@@ -151,7 +151,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
         }
     }
 
-    private static void _AssertOracleCatchesSabotage(IReadOnlyList<DateTime> owed, IReadOnlyList<CronFire> fires)
+    private static void _AssertOracleCatchesSabotage(IReadOnlyList<DateTimeOffset> owed, IReadOnlyList<CronFire> fires)
     {
         var ordinary = fires.Where(x => !x.IsRecoveryRun).OrderBy(x => x.ScheduledFor).ToList();
 
@@ -193,12 +193,12 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
         verdict.Missing.Should().Contain(dropped!.ScheduledFor);
     }
 
-    private static bool _IsOnSchedule(DateTime instant) => instant.Ticks % _Cadence.Ticks == 0;
+    private static bool _IsOnSchedule(DateTimeOffset instant) => instant.UtcTicks % _Cadence.Ticks == 0;
 
-    private static List<DateTime> _Owed(DateTime anchor, DateTime windowEnd)
+    private static List<DateTimeOffset> _Owed(DateTimeOffset anchor, DateTimeOffset windowEnd)
     {
-        List<DateTime> owed = [];
-        var first = new DateTime(((anchor.Ticks / _Cadence.Ticks) + 1) * _Cadence.Ticks, DateTimeKind.Utc);
+        List<DateTimeOffset> owed = [];
+        var first = new DateTimeOffset(((anchor.UtcTicks / _Cadence.Ticks) + 1) * _Cadence.Ticks, TimeSpan.Zero);
 
         for (var instant = first; instant <= windowEnd; instant += _Cadence)
         {
@@ -209,7 +209,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
     }
 
     // Null once the definition's projection is past the window end and every occurrence up to it has finished.
-    private static async Task<string?> _SettleAsync(IHost host, Guid id, DateTime windowEnd, CancellationToken ct)
+    private static async Task<string?> _SettleAsync(IHost host, Guid id, DateTimeOffset windowEnd, CancellationToken ct)
     {
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var pending = string.Empty;
@@ -237,7 +237,7 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
         return pending;
     }
 
-    private async Task<DateTime> _StoreUtcNowAsync(CancellationToken ct)
+    private async Task<DateTimeOffset> _StoreUtcNowAsync(CancellationToken ct)
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(ct);
@@ -247,8 +247,8 @@ public abstract class CronRaceScenarioTests<TFixture>(TFixture fixture) : TestBa
 
         return value switch
         {
-            DateTimeOffset offset => offset.UtcDateTime,
-            DateTime dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
+            DateTimeOffset offset => offset,
+            DateTime dateTime => new DateTimeOffset(DateTime.SpecifyKind(dateTime, DateTimeKind.Utc), TimeSpan.Zero),
             _ => throw new InvalidOperationException($"The store clock read returned {value?.GetType().Name}."),
         };
     }

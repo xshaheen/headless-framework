@@ -35,8 +35,8 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
 
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 8, 15, 9, 0, 0, TimeSpan.Zero);
-    private static readonly DateTime _Watermark = _Now.UtcDateTime.AddMinutes(-5);
-    private static readonly DateTime _Projection = _Now.UtcDateTime.AddMinutes(-1);
+    private static readonly DateTimeOffset _Watermark = _Now.AddMinutes(-5);
+    private static readonly DateTimeOffset _Projection = _Now.AddMinutes(-1);
 
     private enum RecoveryEffect
     {
@@ -368,7 +368,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         FakeCronJob definition,
         JobStatus status,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         DateTimeOffset createdAt
     ) =>
         new()

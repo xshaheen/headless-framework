@@ -33,7 +33,7 @@ internal static class JobsChangeMarkerModelConfiguration
     private static readonly MethodInfo _NextMethod = typeof(JobsChangeMarker).GetMethod(
         nameof(JobsChangeMarker.Next),
         BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly,
-        [typeof(DateTime)]
+        [typeof(DateTimeOffset)]
     )!;
 
     private static readonly BoolTypeMapping _SqlServerBoolMapping = new("bit");
@@ -55,8 +55,8 @@ internal static class JobsChangeMarkerModelConfiguration
         var store = _StoreOf(model);
 
         var property = builder
-            .Property<DateTime>(nameof(BaseJobEntity.ChangedAt))
-            .HasConversion(new NormalizeDateTimeValueConverter())
+            .Property<DateTimeOffset>(nameof(BaseJobEntity.ChangedAt))
+            .HasConversion(new JobsInstantConverter())
             // A raw-SQL insert that never names the column takes the default too.
             .HasDefaultValueSql(_InsertClockSql(store));
 
@@ -131,13 +131,13 @@ internal static class JobsChangeMarkerModelConfiguration
             case Store.PostgreSql:
             {
                 // clock_timestamp() is the statement clock; now() would be the transaction-start clock.
-                var clock = new SqlFragmentExpression("clock_timestamp()", typeof(DateTime), mapping);
+                var clock = new SqlFragmentExpression("clock_timestamp()", typeof(DateTimeOffset), mapping);
                 // PostgreSQL timestamps count microseconds, its smallest step.
                 var nextTick = new SqlBinaryExpression(
                     ExpressionType.Add,
                     previous,
                     new SqlFragmentExpression("INTERVAL '1 microsecond'", typeof(TimeSpan), typeMapping: null),
-                    typeof(DateTime),
+                    typeof(DateTimeOffset),
                     mapping
                 );
 
@@ -146,14 +146,18 @@ internal static class JobsChangeMarkerModelConfiguration
                     [clock, nextTick],
                     nullable: true,
                     argumentsPropagateNullability: [false, false],
-                    typeof(DateTime),
+                    typeof(DateTimeOffset),
                     mapping
                 );
             }
             case Store.SqlServer:
             {
-                // datetime2 counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.
-                var clock = new SqlFragmentExpression("SYSUTCDATETIME()", typeof(DateTime), mapping);
+                // datetimeoffset(7) counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.
+                var clock = new SqlFragmentExpression(
+                    "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)",
+                    typeof(DateTimeOffset),
+                    mapping
+                );
                 var nextTick = new SqlFunctionExpression(
                     "DATEADD",
                     [
@@ -163,7 +167,7 @@ internal static class JobsChangeMarkerModelConfiguration
                     ],
                     nullable: true,
                     argumentsPropagateNullability: [false, false, true],
-                    typeof(DateTime),
+                    typeof(DateTimeOffset),
                     mapping
                 );
 
@@ -186,7 +190,7 @@ internal static class JobsChangeMarkerModelConfiguration
                 );
             }
             default:
-                return new SqlFragmentExpression("CURRENT_TIMESTAMP", typeof(DateTime), mapping);
+                return new SqlFragmentExpression("CURRENT_TIMESTAMP", typeof(DateTimeOffset), mapping);
         }
     }
 }

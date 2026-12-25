@@ -37,12 +37,12 @@ public sealed class RunNowCronOccurrenceProviderTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = cron.Id,
-            ScheduledAt = _BuiltAt.UtcDateTime,
+            ScheduledAt = _BuiltAt,
         };
 
         // The store clock moves on between building the occurrence and the insert, as it does across a slow request.
         clock.Advance(TimeSpan.FromMinutes(5));
-        var storeNow = clock.GetUtcNow().UtcDateTime;
+        var storeNow = clock.GetUtcNow();
 
         var returned = await provider.InsertRunNowCronJobOccurrenceAsync(occurrence, AbortToken);
 

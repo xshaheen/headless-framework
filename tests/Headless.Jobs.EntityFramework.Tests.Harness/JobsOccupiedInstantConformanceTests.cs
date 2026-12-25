@@ -408,7 +408,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         Guid cronJobId,
         Guid occurrenceId,
         MatrixCase testCase,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken
     ) =>
         // A live row is seeded WITHOUT a lease so the claim path's acquire predicate is not the thing under test;
@@ -437,14 +437,14 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         );
 
     /// <summary>
-    /// PostgreSQL materializes <c>DateTime</c> at microsecond granularity, so a tick-precision instant would miss
+    /// PostgreSQL materializes <c>DateTimeOffset</c> at microsecond granularity, so a tick-precision instant would miss
     /// every equality predicate under test and the scenario would pass for a reason unrelated to accounting.
     /// </summary>
-    private async Task<DateTime> _ReadWholeSecondStoreNowAsync(CancellationToken cancellationToken)
+    private async Task<DateTimeOffset> _ReadWholeSecondStoreNowAsync(CancellationToken cancellationToken)
     {
         var now = await fixture.ReadStoreUtcNowAsync(cancellationToken);
 
-        return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Utc);
+        return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, TimeSpan.Zero);
     }
 
     private static CronScheduleMaterialization _Materialization(Guid cronJobId, CronSchedulePosition position) =>

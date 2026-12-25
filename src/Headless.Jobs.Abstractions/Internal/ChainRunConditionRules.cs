@@ -161,7 +161,7 @@ internal static class ChainRunConditionRules
         string? signalOccurrence = null,
         long? waitTimeoutTicks = null,
         DateTimeOffset? waitArmedAt = null,
-        DateTime? scheduledAt = null,
+        DateTimeOffset? scheduledAt = null,
         Guid? joinId = null,
         JoinPolicy? joinPolicy = null
     )

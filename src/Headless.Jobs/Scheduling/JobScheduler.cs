@@ -438,7 +438,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync(
             _GetDescriptor<TArgs>(),
             request,
-            scheduledAt.UtcDateTime,
+            scheduledAt.ToUniversalTime(),
             delay: null,
             options,
             cancellationToken
@@ -458,7 +458,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return _ScheduleTimeAsync<object?>(
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            scheduledAt.UtcDateTime,
+            scheduledAt.ToUniversalTime(),
             delay: null,
             options,
             cancellationToken
@@ -558,7 +558,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private async Task<Guid> _ScheduleTimeAsync<TArgs>(
         JobFunctionDescriptor descriptor,
         TArgs request,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         TimeSpan? delay,
         JobOptions? options,
         CancellationToken cancellationToken
@@ -700,8 +700,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                         _serializationOptions,
                         _serializationOptions.MaxDecompressedRequestBytes
                     ),
-                ScheduledAt = node.ScheduledAt?.UtcDateTime,
-                AuthoredScheduledAt = node.ScheduledAt?.UtcDateTime,
+                ScheduledAt = node.ScheduledAt?.ToUniversalTime(),
+                AuthoredScheduledAt = node.ScheduledAt?.ToUniversalTime(),
                 Description = options.Description,
                 Retries = options.Retries ?? 0,
                 RetryDelays = options.RetryDelays,

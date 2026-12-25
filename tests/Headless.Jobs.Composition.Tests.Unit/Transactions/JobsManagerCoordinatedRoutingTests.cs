@@ -40,7 +40,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     private static readonly TimeSpan _WaitTimeout = TimeSpan.FromSeconds(30);
 
     // A store anchor far from any plausible node clock, so a store-anchored seed is unmistakable in an assertion.
-    private static readonly DateTime _StoreAnchorUtc = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _StoreAnchorUtc = new(2031, 3, 4, 5, 6, 7, TimeSpan.Zero);
 
     private readonly List<JobsPostCommitSignalService> _workers = [];
     private readonly List<UnitOfWorkProbe> _scopes = [];
@@ -92,7 +92,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             await sut
                 .Persistence.Received(1)
                 .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>());
-            sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
+            sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTimeOffset>());
             await sut.Notification.Received(1).AddTimeJobNotifyAsync(Arg.Any<Guid>());
         }
     }
@@ -158,7 +158,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var job = new TimeJobEntity
         {
             Function = _FunctionName,
-            ScheduledAt = now.UtcDateTime.AddHours(1),
+            ScheduledAt = now.AddHours(1),
             CreatedAt = stale,
             UpdatedAt = stale.AddDays(1),
             Children =
@@ -230,7 +230,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [Fact]
     public async Task Time_batch_schedule_middleware_runs_before_manager_normalizes_the_entity()
     {
-        DateTime? scheduledAtSeenByMiddleware = DateTime.MaxValue;
+        DateTimeOffset? scheduledAtSeenByMiddleware = DateTimeOffset.MaxValue;
         using (
             _ReplaceScheduleDispatch(
                 (context, next, token) =>
@@ -768,7 +768,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         int nodeOffsetDays
     )
     {
-        var nodeClock = new FakeTimeProvider(new DateTimeOffset(_StoreAnchorUtc).AddDays(nodeOffsetDays));
+        var nodeClock = new FakeTimeProvider(_StoreAnchorUtc.AddDays(nodeOffsetDays));
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, dispatcherEnabled: true, timeProvider: nodeClock);
         sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
         var job = _RunNowTimeJob();
@@ -788,7 +788,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         var nodeClock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 13, 12, 0, 0, TimeSpan.Zero));
         var sut = _CreateSut(CoordinatorMode.None, withWriter: false, dispatcherEnabled: true, timeProvider: nodeClock);
         sut.Admission.QueueImmediateTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs([]);
-        var absoluteTime = nodeClock.GetUtcNow().UtcDateTime.AddHours(1);
+        var absoluteTime = nodeClock.GetUtcNow().AddHours(1);
         TimeJobEntity[] runNow = [_RunNowTimeJob(), _RunNowTimeJob(), _RunNowTimeJob()];
         var absolute = _CreateTimeJob(absoluteTime);
 
@@ -809,7 +809,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     [Fact]
     public async Task coordinated_run_now_enqueue_is_stamped_from_the_store_and_acquired_after_a_slow_commit()
     {
-        var nodeClock = new FakeTimeProvider(new DateTimeOffset(_StoreAnchorUtc).AddDays(-1825));
+        var nodeClock = new FakeTimeProvider(_StoreAnchorUtc.AddDays(-1825));
         var sut = _CreateSut(
             CoordinatorMode.LiveRelational,
             withWriter: true,
@@ -853,7 +853,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                     AbortToken
                 );
             });
-        var entered = clock.GetUtcNow().UtcDateTime;
+        var entered = clock.GetUtcNow();
 
         var result = await sut.Time.AddAsync(_RunNowTimeJob(), AbortToken);
 
@@ -912,7 +912,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         // The registered clock never advances; the bound still fires because it waits real time.
         await sut.SignalsLogger.WaitForAsync(e => e.Level == LogLevel.Warning && e.Exception == null, AbortToken);
-        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
+        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTimeOffset>());
         await sut.Notification.DidNotReceiveWithAnyArgs().AddCronJobNotifyAsync(default!);
         neverCompletes.SetResult();
     }
@@ -958,7 +958,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         sut.Logger.Entries.Should()
             .ContainSingle(e => e.Level == LogLevel.Warning && ReferenceEquals(e.Exception, boom));
-        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
+        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTimeOffset>());
     }
 
     [Theory]
@@ -1247,7 +1247,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
         await sut.Writer.Received(1).InvalidateCronExpressionsCacheAsync();
-        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTime>());
+        sut.Scheduler.Received(1).RestartIfNeeded(Arg.Any<DateTimeOffset>());
         foreach (var cron in crons)
         {
             await sut.Notification.Received(1).AddCronJobNotifyAsync(cron);
@@ -1399,9 +1399,9 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         // Expression is "0 0 0 * * *" (midnight daily), so the first occurrence after the 2031-03-04T05:06:07 anchor
         // is 2031-03-05T00:00:00 — a value unreachable from the node clock.
         cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
-        cron.NextDueAt.Should().Be(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
+        cron.NextDueAt.Should().Be(new DateTimeOffset(2031, 3, 5, 0, 0, 0, TimeSpan.Zero));
         cron.EvaluationFingerprint.Should().NotBeNullOrEmpty();
-        sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
+        sut.Scheduler.Received(1).RestartIfNeeded(new DateTimeOffset(2031, 3, 5, 0, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
@@ -1418,7 +1418,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         hourly.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         daily.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         // The hourly definition fires first, so it — not the batch's first element — decides the wake.
-        sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 4, 6, 0, 0, DateTimeKind.Utc));
+        sut.Scheduler.Received(1).RestartIfNeeded(new DateTimeOffset(2031, 3, 4, 6, 0, 0, TimeSpan.Zero));
     }
 
     [Fact]
@@ -1437,7 +1437,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await _CommitAndWaitAsync(sut, notified);
 
         cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
-        sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
+        sut.Scheduler.Received(1).RestartIfNeeded(new DateTimeOffset(2031, 3, 5, 0, 0, 0, TimeSpan.Zero));
     }
 
     private static ServiceCollection _BuildJobsOnlyServices()
@@ -1448,7 +1448,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         return services;
     }
 
-    private static TimeJobEntity _CreateTimeJob(DateTime? scheduledAt) =>
+    private static TimeJobEntity _CreateTimeJob(DateTimeOffset? scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -1458,12 +1458,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             ScheduledAt = scheduledAt,
         };
 
-    private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime.AddHours(1));
+    private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(_NodeNow.AddHours(1));
 
     // No ScheduledAt: the job runs now and the store stamps it inside the write.
     private static TimeJobEntity _RunNowTimeJob() => _CreateTimeJob(scheduledAt: null);
 
-    private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime);
+    private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(_NodeNow);
 
     private static CronJobEntity _CronJob() =>
         new()
@@ -1889,7 +1889,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
     private static CronSchedulePositionSeedResult _ApplySeed(CronJobEntity[] jobs, CronSchedulePositionSeeder seeder)
     {
-        DateTime? earliest = null;
+        DateTimeOffset? earliest = null;
 
         foreach (var job in jobs)
         {

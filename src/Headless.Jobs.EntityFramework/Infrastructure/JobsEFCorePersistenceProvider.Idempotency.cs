@@ -6,6 +6,7 @@ using Headless.Jobs.Internal;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
+#pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock before the DateTimeOffset comparison.
 namespace Headless.Jobs.Infrastructure;
 
 // Idempotent enqueue for the relational provider: the same kernel as keyed scheduling — transaction-owned

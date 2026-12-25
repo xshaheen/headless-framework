@@ -14,6 +14,6 @@ namespace Headless.Jobs;
 public sealed record CronJobAtomicUpdate<TCronJob>(
     TCronJob Definition,
     long ExpectedScheduleRevision,
-    Func<DateTime, CronJobOccurrenceEntity<TCronJob>?>? NextOccurrenceFactory
+    Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? NextOccurrenceFactory
 )
     where TCronJob : CronJobEntity, new();

@@ -20,8 +20,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
 {
     private const string _Function = "attempts-job";
     private const string _Fingerprint = "v1:0123456789abcdef";
-    private static readonly DateTime _StartedAt = new(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
-    private static readonly DateTime _EndedAt = new(2026, 11, 5, 12, 0, 5, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _StartedAt = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _EndedAt = new(2026, 11, 5, 12, 0, 5, TimeSpan.Zero);
 
     [Fact]
     public virtual Task retry_writes_and_the_success_write_close_three_attempts_in_order() =>
@@ -517,8 +517,8 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
     }
 
     // Wide margins, so database-clock drift between seed and sweep cannot flip a row between lapsed and live.
-    private static DateTime _LeaseExpiry(bool lapsed) =>
-        lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc;
+    private static DateTimeOffset _LeaseExpiry(bool lapsed) =>
+        lapsed ? FixedInstants.LongPast : FixedInstants.FarFuture;
 
     private Task _SeedRunningTimeJobAsync(
         Guid id,
@@ -554,7 +554,7 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             owner,
             policy,
             _LeaseExpiry(lapsed),
-            FixedInstants.LongPastUtc,
+            FixedInstants.LongPast,
             cancellationToken
         );
 

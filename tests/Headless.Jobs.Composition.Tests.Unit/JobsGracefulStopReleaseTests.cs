@@ -30,7 +30,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     // Short enough to keep the suite fast: a job that waits for cancellation is cancelled when this runs out.
     private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromSeconds(2);
 
-    private static readonly DateTime _OverdueAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _OverdueAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // Far past the bound on every stop awaited with Bounded, so a stop that only the host's deadline ends fails there.
     private static readonly TimeSpan _HostDeadlineOutOfReach = TimeSpan.FromMinutes(10);
@@ -447,7 +447,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored!.Status.Should().Be(JobStatus.Idle);
         stored.RetryCount.Should().Be(0);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.ScheduledAt.Should().Be(_Now.UtcDateTime, "the next owner claims it as soon as it polls");
+        stored.ScheduledAt.Should().Be(_Now, "the next owner claims it as soon as it polls");
     }
 
     private static IHost _BuildHost(

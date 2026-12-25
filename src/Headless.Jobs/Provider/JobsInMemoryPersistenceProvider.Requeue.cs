@@ -21,7 +21,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // An Operation passes the marker its scope read returned, so a row changed since then is not requeued again.
     private Task<JobRequeueOutcome> _RequeueTimeJobAsync(
         Guid jobId,
-        DateTime? expectedChangedAt,
+        DateTimeOffset? expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken
     )
@@ -69,7 +69,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.ProgressMessage = null;
             updated.ProgressUpdatedAt = null;
             updated.CancelRequested = false;
-            updated.ScheduledAt = now.UtcDateTime;
+            updated.ScheduledAt = now;
             updated.TraceParent = traceParent;
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
@@ -95,7 +95,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private Task<JobRequeueOutcome> _RequeueCronJobOccurrenceAsync(
         Guid occurrenceId,
-        DateTime? expectedChangedAt,
+        DateTimeOffset? expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken
     )

@@ -40,10 +40,10 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
         try
         {
             var filtered = _Store(filteredHost);
-            var overdueRunnable = _TimeJob(_Runnable, FixedInstants.LongPastUtc);
-            var overdueFiltered = _TimeJob(_Filtered, FixedInstants.LongPastUtc);
-            var dueRunnable = _TimeJob(_Runnable, FixedInstants.FarFutureUtc.AddMinutes(10));
-            var dueFiltered = _TimeJob(_Filtered, FixedInstants.FarFutureUtc.AddMinutes(5));
+            var overdueRunnable = _TimeJob(_Runnable, FixedInstants.LongPast);
+            var overdueFiltered = _TimeJob(_Filtered, FixedInstants.LongPast);
+            var dueRunnable = _TimeJob(_Runnable, FixedInstants.FarFuture.AddMinutes(10));
+            var dueFiltered = _TimeJob(_Filtered, FixedInstants.FarFuture.AddMinutes(5));
             await filtered.AddTimeJobsAsync([overdueRunnable, overdueFiltered, dueRunnable, dueFiltered], ct);
 
             // The peek skips the earlier filtered row, so the direct claim never sees it as a candidate.
@@ -125,7 +125,7 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
             var runnableDefinition = _CronDefinition(_Runnable);
             var filteredDefinition = _CronDefinition(_Filtered);
             await store.InsertCronJobsAsync([runnableDefinition, filteredDefinition], ct);
-            var overdue = FixedInstants.LongPastUtc;
+            var overdue = FixedInstants.LongPast;
             var runnableOccurrence = _Occurrence(runnableDefinition.Id, overdue);
             var filteredOccurrence = _Occurrence(filteredDefinition.Id, overdue);
             await store.InsertCronJobOccurrencesAsync([runnableOccurrence, filteredOccurrence], ct);
@@ -134,7 +134,7 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
             swept.Select(x => x.Id).Should().Equal(runnableOccurrence.Id);
 
             // A dispatch wave naming both definitions leases only the runnable one's next occurrence.
-            var instant = FixedInstants.FarFutureUtc;
+            var instant = FixedInstants.FarFuture;
             var claimed = await store
                 .QueueCronJobOccurrencesAsync(
                     (instant, [_Dispatch(runnableDefinition), _Dispatch(filteredDefinition)]),
@@ -160,7 +160,7 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
     private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
         host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
-    private static TimeJobEntity _TimeJob(string function, DateTime scheduledAt) =>
+    private static TimeJobEntity _TimeJob(string function, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -176,7 +176,7 @@ public abstract class JobsRunOnlyConformanceTests<TFixture>(TFixture fixture) : 
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTime scheduledAt) =>
+    private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

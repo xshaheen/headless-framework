@@ -41,7 +41,7 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
         };
         await provider.InsertCronJobsAsync([paused, active], AbortToken);
         var pausedIdle = _Occurrence(paused, JobStatus.Idle, owner: null, lockedUntil: null);
-        var pausedLapsed = _Occurrence(paused, JobStatus.Queued, "node-b", _Now.UtcDateTime.AddMinutes(-1));
+        var pausedLapsed = _Occurrence(paused, JobStatus.Queued, "node-b", _Now.AddMinutes(-1));
         var activeIdle = _Occurrence(active, JobStatus.Idle, owner: null, lockedUntil: null);
         await provider.InsertCronJobOccurrencesAsync([pausedIdle, pausedLapsed, activeIdle], AbortToken);
 
@@ -72,7 +72,7 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
         FakeCronJob definition,
         JobStatus status,
         string? owner,
-        DateTime? lockedUntil
+        DateTimeOffset? lockedUntil
     )
     {
         return new CronJobOccurrenceEntity<FakeCronJob>
@@ -82,7 +82,7 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
             CronJobId = definition.Id,
             CronJob = definition,
         };

@@ -13,7 +13,7 @@ namespace Tests;
 [Collection<PostgreSqlRetryingStrategyFixture>]
 public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixture fixture) : TestBase
 {
-    private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _PastDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private sealed record SeededRows(TimeJobEntity TimeJob, CronJobEntity CronJob, Guid OccurrenceId);
 

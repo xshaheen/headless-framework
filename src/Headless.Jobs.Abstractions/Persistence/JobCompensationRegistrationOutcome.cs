@@ -233,7 +233,7 @@ public sealed record JobWorkflowListItem
     public DateTimeOffset? CompletedAt { get; init; }
 
     /// <summary>Store-owned monotonic change marker.</summary>
-    public required DateTime ChangedAt { get; init; }
+    public required DateTimeOffset ChangedAt { get; init; }
 
     /// <summary>Current compensation round number, or <c>0</c> if rollback has not started.</summary>
     public int CurrentCompensationRound { get; init; }

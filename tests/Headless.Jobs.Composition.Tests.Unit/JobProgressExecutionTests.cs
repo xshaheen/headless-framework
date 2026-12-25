@@ -151,7 +151,7 @@ public sealed class JobProgressExecutionTests : TestBase
             {
                 Id = Guid.NewGuid(),
                 Function = _Function,
-                ScheduledAt = time.GetUtcNow().UtcDateTime,
+                ScheduledAt = time.GetUtcNow(),
                 Retries = retries,
                 RetryDelays = [TimeSpan.Zero],
             };

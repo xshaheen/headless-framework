@@ -66,8 +66,8 @@ public static class JobsWorkflowInstanceScenarios
 
         var changes = await store.ReadChangedRowsAsync(
             JobChangeKind.TimeJob,
-            DateTime.UnixEpoch,
-            new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            DateTimeOffset.UnixEpoch,
+            new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero),
             resumeAfter: null,
             maxCount: 200,
             ct
@@ -291,7 +291,7 @@ public static class JobsWorkflowInstanceScenarios
             Id = Guid.NewGuid(),
             Function = WorkflowInstanceTestModule.StepFunction,
             RunCondition = RunCondition.OnSuccess,
-            ScheduledAt = farFuture.UtcDateTime,
+            ScheduledAt = farFuture,
         };
         typeof(TimeJobEntity).GetProperty(nameof(TimeJobEntity.ParentId))!.SetValue(attach, root.Id);
         var attachAct = () => store.AddTimeJobsAsync([attach], ct);
@@ -303,7 +303,7 @@ public static class JobsWorkflowInstanceScenarios
             {
                 Function = WorkflowInstanceTestModule.StepFunction,
                 RunCondition = RunCondition.OnSuccess,
-                ScheduledAt = farFuture.UtcDateTime,
+                ScheduledAt = farFuture,
             }
         );
         (await manager.UpdateAsync(rootWithNewChild, ct)).IsSucceeded.Should().BeFalse();
@@ -323,7 +323,7 @@ public static class JobsWorkflowInstanceScenarios
         var callerWorkflowId = new TimeJobEntity
         {
             Function = WorkflowInstanceTestModule.StepFunction,
-            ScheduledAt = farFuture.UtcDateTime,
+            ScheduledAt = farFuture,
         };
         typeof(TimeJobEntity).GetProperty(nameof(TimeJobEntity.WorkflowId))!.SetValue(callerWorkflowId, Guid.NewGuid());
         var callerWfAct = () => manager.AddAsync(callerWorkflowId, ct);
@@ -333,7 +333,7 @@ public static class JobsWorkflowInstanceScenarios
         var callerCompletion = new TimeJobEntity
         {
             Function = JobContract.WorkflowCompletionFunction,
-            ScheduledAt = farFuture.UtcDateTime,
+            ScheduledAt = farFuture,
         };
         var callerCompAct = () => manager.AddAsync(callerCompletion, ct);
         await callerCompAct.Should().ThrowAsync<Exception>();

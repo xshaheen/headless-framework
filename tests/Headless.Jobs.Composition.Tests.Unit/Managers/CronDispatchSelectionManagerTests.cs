@@ -30,7 +30,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     public sealed class FakeCronJob : CronJobEntity;
 
     private const string _NodeA = "node-a";
-    private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     [Fact]
     public async Task should_stamp_this_nodes_fingerprint_when_dispatch_advances_a_row_another_node_positioned()
@@ -161,8 +161,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
                     Function = "time-dispatch",
                     Status = JobStatus.Idle,
                     ScheduledAt = _Now.AddMilliseconds(-600),
-                    CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
-                    UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
+                    CreatedAt = _Now.AddMinutes(-5),
+                    UpdatedAt = _Now.AddMinutes(-5),
                     Request = [],
                 },
             ],
@@ -198,7 +198,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         var completed = _Occurrence(due.Id, _Now);
         completed.Status = JobStatus.Succeeded;
-        completed.ExecutedAt = new DateTimeOffset(_Now.AddSeconds(-1), TimeSpan.Zero);
+        completed.ExecutedAt = _Now.AddSeconds(-1);
         await provider.InsertCronJobOccurrencesAsync([completed], AbortToken);
 
         var (_, functions) = await manager.GetNextJobs(AbortToken);
@@ -249,8 +249,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     [Fact]
     public async Task should_return_zero_delay_after_the_store_materializes_a_due_occurrence_when_node_clock_lags()
     {
-        var storeTime = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
-        var nodeTime = new FakeTimeProvider(new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero));
+        var storeTime = new FakeTimeProvider(_Now);
+        var nodeTime = new FakeTimeProvider(_Now.AddHours(-1));
         var (manager, provider) = _Create(storeTime, nodeTime);
         var due = _Definition(nextDue: _Now);
         await provider.InsertCronJobsAsync([due], AbortToken);
@@ -268,8 +268,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     [InlineData(60)]
     public async Task should_calculate_a_future_cron_wake_from_the_store_clock(int nodeOffsetMinutes)
     {
-        var storeTime = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
-        var nodeTime = new FakeTimeProvider(new DateTimeOffset(_Now.AddMinutes(nodeOffsetMinutes), TimeSpan.Zero));
+        var storeTime = new FakeTimeProvider(_Now);
+        var nodeTime = new FakeTimeProvider(_Now.AddMinutes(nodeOffsetMinutes));
         var (manager, provider) = _Create(storeTime, nodeTime);
         var future = _Definition(nextDue: _Now.AddMinutes(10));
         await provider.InsertCronJobsAsync([future], AbortToken);
@@ -456,9 +456,9 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     [InlineData(30)]
     public async Task should_claim_a_stored_occurrence_only_once_the_store_clock_reaches_it(int projectionMinutes)
     {
-        var storeTime = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var storeTime = new FakeTimeProvider(_Now);
         // The node runs an hour ahead, so a decision made on its clock would see the row as due.
-        var nodeTime = new FakeTimeProvider(new DateTimeOffset(_Now.AddHours(1), TimeSpan.Zero));
+        var nodeTime = new FakeTimeProvider(_Now.AddHours(1));
         var (manager, provider) = _Create(storeTime, nodeTime);
         var definition = _Definition(nextDue: _Now.AddMinutes(projectionMinutes));
         // Minute 20 of each hour, so reaching the occurrence leaves no missed tick behind it.
@@ -591,7 +591,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
     ) _Create(TimeProvider? storeTime = null, TimeProvider? nodeTime = null)
     {
-        storeTime ??= new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        storeTime ??= new FakeTimeProvider(_Now);
         nodeTime ??= storeTime;
         var services = new ServiceCollection();
         services.AddSingleton(storeTime);
@@ -625,7 +625,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider
     )
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
@@ -647,19 +647,19 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         );
     }
 
-    private static FakeTimeJob _TimeJob(DateTime scheduledAt) =>
+    private static FakeTimeJob _TimeJob(DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = "time-dispatch",
             Status = JobStatus.Idle,
             ScheduledAt = scheduledAt,
-            CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
+            CreatedAt = _Now.AddMinutes(-5),
+            UpdatedAt = _Now.AddMinutes(-5),
             Request = [],
         };
 
-    private static FakeCronJob _Definition(DateTime nextDue, bool isPaused = false) =>
+    private static FakeCronJob _Definition(DateTimeOffset nextDue, bool isPaused = false) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -671,18 +671,18 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             // Exactly one pending instant, dispatched on time: these scenarios exercise NORMAL dispatch, not recovery.
             ReconciledThrough = _Now.AddSeconds(-30),
             NextDueAt = nextDue,
-            CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),
+            CreatedAt = _Now.AddHours(-1),
+            UpdatedAt = _Now.AddMinutes(-1),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTime scheduledAt) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(Guid definitionId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
             Status = JobStatus.Idle,
             ScheduledAt = scheduledAt,
-            CreatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-5), TimeSpan.Zero),
+            CreatedAt = _Now.AddMinutes(-5),
+            UpdatedAt = _Now.AddMinutes(-5),
         };
 }

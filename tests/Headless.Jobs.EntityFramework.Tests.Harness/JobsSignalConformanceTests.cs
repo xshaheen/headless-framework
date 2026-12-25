@@ -388,14 +388,12 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("sig-gates", ct);
         var nowOffset = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
-        var now = nowOffset.UtcDateTime;
+        var now = nowOffset;
 
         // 1. Subtree lease walk MUST stop at a wait child: claiming a due parent must NEVER pre-lease the wait or its child.
         var corr = Guid.NewGuid().ToString("N");
         var occ = $"walk-stop-{corr}";
-        var builder = JobWorkflow
-            .Named("walk-stop")
-            .Start(new SignalStepArgs(corr, "start"), new DateTimeOffset(now.AddSeconds(-5), TimeSpan.Zero));
+        var builder = JobWorkflow.Named("walk-stop").Start(new SignalStepArgs(corr, "start"), now.AddSeconds(-5));
         builder
             .Root.Named("start")
             .WaitFor(JobsSignalScenarios.PaymentKeyV1, occ, TimeSpan.FromMinutes(10))
@@ -425,7 +423,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         (await host.Persistence.QueueTimeJobsAsync([unarmedCandidate], ct).ToArrayAsync(ct)).Should().BeEmpty();
         (await host.Persistence.AcquireImmediateTimeJobsAsync([unarmedWaitId], ct)).Should().BeEmpty();
 
-        var farFuture = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var farFuture = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var futureWaitId = Guid.NewGuid();
         var controlJobId = Guid.NewGuid();
         await using (
@@ -558,7 +556,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         );
 
         var pastDueOffset = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddSeconds(-5);
-        var pastDue = pastDueOffset.UtcDateTime;
+        var pastDue = pastDueOffset;
         var waitId1 = Guid.NewGuid();
         var waitId2 = Guid.NewGuid();
         var waitId3 = Guid.NewGuid();
@@ -630,9 +628,11 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         await using var host = await _StartStoppedHostAsync("sig-skew", ct);
         var timeProvider = host.Services.GetRequiredService<TimeProvider>();
 
-        async Task<(DateTimeOffset WaitArmedAt, DateTime ScheduledAt, DateTimeOffset DbNow)> armWithSkewedWorkerAsync(
-            TimeSpan workerSkew
-        )
+        async Task<(
+            DateTimeOffset WaitArmedAt,
+            DateTimeOffset ScheduledAt,
+            DateTimeOffset DbNow
+        )> armWithSkewedWorkerAsync(TimeSpan workerSkew)
         {
             var corr = Guid.NewGuid().ToString("N");
             var occ = $"skew-{corr}";
@@ -673,12 +673,12 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         // Behind worker (-60s): 30s wait must NOT expire immediately and must arm near database clock.
         var (behindArmedAt, behindScheduledAt, behindDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(-60));
         behindArmedAt.Should().BeCloseTo(behindDbNow, TimeSpan.FromSeconds(15));
-        behindScheduledAt.Should().Be(behindArmedAt.UtcDateTime.AddSeconds(30));
+        behindScheduledAt.Should().Be(behindArmedAt.AddSeconds(30));
 
         // Ahead worker (+60s): 30s wait must NOT stretch to 90s; it must arm near database clock.
         var (aheadArmedAt, aheadScheduledAt, aheadDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(60));
         aheadArmedAt.Should().BeCloseTo(aheadDbNow, TimeSpan.FromSeconds(15));
-        aheadScheduledAt.Should().Be(aheadArmedAt.UtcDateTime.AddSeconds(30));
+        aheadScheduledAt.Should().Be(aheadArmedAt.AddSeconds(30));
     }
 
     [Fact]

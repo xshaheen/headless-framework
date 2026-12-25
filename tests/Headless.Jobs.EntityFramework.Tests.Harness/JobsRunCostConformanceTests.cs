@@ -61,7 +61,7 @@ public abstract class JobsRunCostConformanceTests<TFixture>(TFixture fixture) : 
         );
         var job = claim.Result.Should().ContainSingle().Subject;
         var owner = job.Lease.Holder!;
-        var startedAt = FixedInstants.LongPastUtc;
+        var startedAt = FixedInstants.LongPast;
 
         var row = JobsLeaseTables.TimeJob(job.Id, job.Lease.Generation);
 

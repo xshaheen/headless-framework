@@ -393,7 +393,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     }
 
     // A fixed past time is due on any database clock.
-    private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _PastDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // The peek returns the earliest row however far away it is, so a fixed future time needs no database clock.
     private static readonly DateTime _FarFuture = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -602,7 +602,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ScheduledAt = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPast,
         };
         await host.Persistence.AddTimeJobsAsync([job], ct);
         fault.Arm();

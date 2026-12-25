@@ -47,13 +47,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 async (dbContext, ct) =>
                 {
                     var storeNow = seeder is null
-                        ? (DateTime?)null
+                        ? (DateTimeOffset?)null
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
                             .ConfigureAwait(false);
 
-                    var now = storeNow is { } seeded
-                        ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
-                        : await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    var now = storeNow ?? await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
                     var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(
                         deadlineDuration,
@@ -150,13 +148,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         async Task<TimeJobDueTimeSeedResult> writeAsync()
         {
             var storeNow = seeder is null
-                ? (DateTime?)null
+                ? (DateTimeOffset?)null
                 : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
                     .ConfigureAwait(false);
 
-            var now = storeNow is { } seeded
-                ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
-                : await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+            var now = storeNow ?? await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
             var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(deadlineDuration, instance.DeadlineAt, now);
             instance.DeadlineAt = persistedDeadlineAt;
@@ -252,15 +248,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    private static DateTimeOffset _ComputeEligibleAt(DateTime? scheduledAt, DateTimeOffset now)
+    private static DateTimeOffset _ComputeEligibleAt(DateTimeOffset? scheduledAt, DateTimeOffset now)
     {
-        if (scheduledAt is { } due)
-        {
-            var dueOffset = new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc));
-            return dueOffset > now ? dueOffset : now;
-        }
-
-        return now;
+        // The caller may write the time with any offset, and Npgsql accepts only offset zero for a timestamptz column.
+        return scheduledAt is { } due && due > now ? due.ToUniversalTime() : now;
     }
 
     private static void _ValidateWorkflowGraphMetadata(TTimeJob root, TTimeJob completionJob)
@@ -1053,7 +1044,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .For<TTimeJob>(dbContext)
                                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                                 .Value(nameof(TimeJobEntity.RetryCount), 0)
-                                .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
+                                .Value(nameof(TimeJobEntity.ScheduledAt), now)
                                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                             var released = await FencedRows
                                 .ReleaseAsync(table, connection, transaction, addressed, releaseSet.ToWrite(), ct)
@@ -1429,7 +1420,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .For<TTimeJob>(dbContext)
                             .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                             .Value(nameof(TimeJobEntity.RetryCount), 0)
-                            .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
+                            .Value(nameof(TimeJobEntity.ScheduledAt), now)
                             .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                         var releasedNext = await FencedRows
                             .ReleaseAsync(table, connection, transaction, addressed, releaseNextSet.ToWrite(), ct)
@@ -1532,7 +1523,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    public async Task<DateTime?> ReleaseWorkflowCompletionAsync(
+    public async Task<DateTimeOffset?> ReleaseWorkflowCompletionAsync(
         Guid workflowId,
         CancellationToken cancellationToken = default
     )
@@ -1546,7 +1537,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var sqliteNow = isSqlite
             ? await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false)
             : default;
-        var sqliteNowUtc = sqliteNow.UtcDateTime;
 
         // Re-stamps a ready Idle completion row to the store's now regardless of whether its current due time is in
         // the past or the future, so a cancelled future workflow completes immediately instead of waiting until its
@@ -1567,7 +1557,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             setters =>
                                 setters
                                     .SetChangedAt()
-                                    .SetProperty(x => x.ScheduledAt, _ => sqliteNowUtc)
+                                    .SetProperty(x => x.ScheduledAt, _ => sqliteNow)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.UpdatedAt, _ => sqliteNow),
                             ct
@@ -1970,15 +1960,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             command.CommandText = $"""
                 DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
-                DECLARE @nowUtc datetime2(7) = CAST(@now AS datetime2(7));
                 UPDATE {mapping.Table}
                 SET {mapping.Status} = @status,
                     {mapping.EndReason} = @endReason,
                     {mapping.CurrentCompensationRound} = @round,
                     {mapping.Revision} = @revision,
                     {completedClause}
-                    {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > @nowUtc
-                                               THEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) ELSE @nowUtc END
+                    {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > @now
+                                               THEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) ELSE @now END
                 WHERE {mapping.Id} = @id AND {mapping.Status} = @expectedStatus{revisionFilter};
                 """;
 #pragma warning restore CA2100

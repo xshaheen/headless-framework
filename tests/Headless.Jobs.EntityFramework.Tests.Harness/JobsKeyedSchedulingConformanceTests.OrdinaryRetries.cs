@@ -188,6 +188,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
 }

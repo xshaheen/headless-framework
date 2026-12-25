@@ -31,10 +31,10 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
     public async Task release_all_releases_only_this_owners_queued_time_jobs()
     {
         var (provider, _) = _Create();
-        var mineQueued = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.Add(_Lease));
-        var mineInProgress = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.Add(_Lease));
-        var mineIdleDescendant = _TimeJob(JobStatus.Idle, _NodeA, _Now.UtcDateTime.Add(_Lease));
-        var foreignQueued = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.Add(_Lease));
+        var mineQueued = _TimeJob(JobStatus.Queued, _NodeA, _Now.Add(_Lease));
+        var mineInProgress = _TimeJob(JobStatus.InProgress, _NodeA, _Now.Add(_Lease));
+        var mineIdleDescendant = _TimeJob(JobStatus.Idle, _NodeA, _Now.Add(_Lease));
+        var foreignQueued = _TimeJob(JobStatus.Queued, _NodeB, _Now.Add(_Lease));
         var unownedIdle = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
         await provider.AddTimeJobsAsync(
             [mineQueued, mineInProgress, mineIdleDescendant, foreignQueued, unownedIdle],
@@ -66,9 +66,9 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
     public async Task release_with_ids_releases_only_listed_queued_rows_of_this_owner()
     {
         var (provider, _) = _Create();
-        var listedMine = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.Add(_Lease));
-        var unlistedMine = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.Add(_Lease));
-        var listedForeign = _TimeJob(JobStatus.Queued, _NodeB, _Now.UtcDateTime.Add(_Lease));
+        var listedMine = _TimeJob(JobStatus.Queued, _NodeA, _Now.Add(_Lease));
+        var unlistedMine = _TimeJob(JobStatus.Queued, _NodeA, _Now.Add(_Lease));
+        var listedForeign = _TimeJob(JobStatus.Queued, _NodeB, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([listedMine, unlistedMine, listedForeign], AbortToken);
 
         await provider.ReleaseAcquiredTimeJobsAsync(
@@ -123,9 +123,9 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
     public async Task get_active_owner_ids_returns_distinct_owners_of_non_terminal_rows_only()
     {
         var (provider, _) = _Create();
-        var mineQueued = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.AddMinutes(5));
-        var mineInProgress = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.AddMinutes(5));
-        var otherIdle = _TimeJob(JobStatus.Idle, _NodeB, _Now.UtcDateTime.AddMinutes(5));
+        var mineQueued = _TimeJob(JobStatus.Queued, _NodeA, _Now.AddMinutes(5));
+        var mineInProgress = _TimeJob(JobStatus.InProgress, _NodeA, _Now.AddMinutes(5));
+        var otherIdle = _TimeJob(JobStatus.Idle, _NodeB, _Now.AddMinutes(5));
         var terminalOwned = _TimeJob(JobStatus.Failed, "gone@1", lockedUntil: null);
         // A finished run settles its lease, which keeps the holder it ended under.
         terminalOwned.Lease = terminalOwned.Lease with { State = RowLeaseState.Settled };
@@ -190,7 +190,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
         return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTime? lockedUntil)
+    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
         return new FakeTimeJob
         {
@@ -199,7 +199,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
@@ -211,7 +211,7 @@ public sealed class ReleaseAcquiredResourcesProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, _Now.Add(_Lease)),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = Guid.NewGuid(),
             CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
         };

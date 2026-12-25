@@ -65,7 +65,7 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
             Function = "fn",
             Status = JobStatus.Queued,
             Lease = TestLeases.Held(owner, _Now.AddMinutes(5)),
-            ScheduledAt = _Now.UtcDateTime,
+            ScheduledAt = _Now,
         };
         await store.AddTimeJobsAsync([job], AbortToken);
         var claim = new JobExecutionState

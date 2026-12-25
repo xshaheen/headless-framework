@@ -134,10 +134,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(deadlineDuration, instance.DeadlineAt, now);
             instance.DeadlineAt = persistedDeadlineAt;
 
-            DateTime? storeNow = null;
+            DateTimeOffset? storeNow = null;
             if (seeder is not null)
             {
-                storeNow = now.UtcDateTime;
+                storeNow = now;
                 TimeJobDueTimeSeeding.Apply([root, completionJob], seeder, storeNow.Value);
             }
 
@@ -725,7 +725,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     var rearmedCompletion = _CloneTicker(completionJob);
                     rearmedCompletion.Lease = released.Next;
                     rearmedCompletion.Status = JobStatus.Idle;
-                    rearmedCompletion.ScheduledAt = now.UtcDateTime;
+                    rearmedCompletion.ScheduledAt = now;
                     rearmedCompletion.RetryCount = 0;
                     rearmedCompletion.UpdatedAt = now;
                     rearmedCompletion.ChangedAt = _NextChangeMarker();
@@ -1013,7 +1013,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var rearmed = _CloneTicker(completionJob);
                 rearmed.Lease = releasedNext.Next;
                 rearmed.Status = JobStatus.Idle;
-                rearmed.ScheduledAt = now.UtcDateTime;
+                rearmed.ScheduledAt = now;
                 rearmed.RetryCount = 0;
                 rearmed.UpdatedAt = now;
                 rearmed.ChangedAt = _NextChangeMarker();
@@ -1083,14 +1083,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _timeJobAttempts,
             completionJob.Id,
             completionJob.Lease.Holder,
-            new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.UtcDateTime },
+            new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now },
             insertWhenMissing: true
         );
         _SyncReconcileCandidate(settledRow);
         return true;
     }
 
-    public Task<DateTime?> ReleaseWorkflowCompletionAsync(
+    public Task<DateTimeOffset?> ReleaseWorkflowCompletionAsync(
         Guid workflowId,
         CancellationToken cancellationToken = default
     )
@@ -1101,7 +1101,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
             {
-                return Task.FromResult<DateTime?>(null);
+                return Task.FromResult<DateTimeOffset?>(null);
             }
 
             TTimeJob? completionJob = null;
@@ -1123,22 +1123,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 || !_WorkflowCompletionAllowsClaim(completionJob)
             )
             {
-                return Task.FromResult<DateTime?>(null);
+                return Task.FromResult<DateTimeOffset?>(null);
             }
 
             var now = _timeProvider.GetUtcNow();
             var updated = _CloneTicker(completionJob);
-            updated.ScheduledAt = now.UtcDateTime;
+            updated.ScheduledAt = now;
             updated.UpdatedAt = now;
             updated.ChangedAt = _NextChangeMarker();
 
             if (_TryUpdateTimeJob(completionJob.Id, updated, completionJob))
             {
                 _SyncReconcileCandidate(updated);
-                return Task.FromResult<DateTime?>(now.UtcDateTime);
+                return Task.FromResult<DateTimeOffset?>(now);
             }
 
-            return Task.FromResult<DateTime?>(null);
+            return Task.FromResult<DateTimeOffset?>(null);
         }
     }
 
@@ -1161,7 +1161,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             )
             {
                 var updated = _CloneTicker(member);
-                updated.ScheduledAt = now.UtcDateTime;
+                updated.ScheduledAt = now;
                 updated.Lease = _Revoked(member.Lease);
                 updated.UpdatedAt = now;
                 updated.ChangedAt = _NextChangeMarker();
@@ -1191,11 +1191,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && JobContract.IsWorkflowCompletionFunction(member.Function)
                 && member.Status == JobStatus.Idle
                 && member.ScheduledAt is { } due
-                && due > now.UtcDateTime
+                && due > now
             )
             {
                 var updated = _CloneTicker(member);
-                updated.ScheduledAt = now.UtcDateTime;
+                updated.ScheduledAt = now;
                 updated.UpdatedAt = now;
                 updated.ChangedAt = _NextChangeMarker();
                 if (_TryUpdateTimeJob(member.Id, updated, member))
@@ -1208,7 +1208,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    private bool _IsFinishedWorkflowWithinHighWater(Guid workflowId, DateTime highWaterMark)
+    private bool _IsFinishedWorkflowWithinHighWater(Guid workflowId, DateTimeOffset highWaterMark)
     {
         return _workflowInstances.TryGetValue(workflowId, out var instance)
             && instance.Status.IsFinal()
@@ -1247,10 +1247,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var now = _timeProvider.GetUtcNow();
             if (_deadlineByDeadlineAt.Count == 0)
             {
-                return Task.FromResult(new WorkflowDeadlinePeek { StoreNow = now.UtcDateTime });
+                return Task.FromResult(new WorkflowDeadlinePeek { StoreNow = now });
             }
 
-            DateTime? earliestWakeAt = null;
+            DateTimeOffset? earliestWakeAt = null;
             var futureScanned = 0;
 
             // Scan all past-due entries (deadlineAt <= now) so backed-off or active-leased past-due peers never
@@ -1264,7 +1264,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 // Since _deadlineByDeadlineAt is ordered ascending by DeadlineAt, once DeadlineAt >= earliestWakeAt
                 // no later workflow can have max(DeadlineAt, ScheduledAt) < earliestWakeAt.
-                if (earliestWakeAt is { } currentBest && deadlineAt.UtcDateTime >= currentBest)
+                if (earliestWakeAt is { } currentBest && deadlineAt >= currentBest)
                 {
                     break;
                 }
@@ -1285,8 +1285,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue;
                 }
 
-                var backedOff =
-                    completion.RetryCount > 0 && completion.ScheduledAt is { } retryDue && retryDue > now.UtcDateTime;
+                var backedOff = completion.RetryCount > 0 && completion.ScheduledAt is { } retryDue && retryDue > now;
 
                 if (!backedOff)
                 {
@@ -1295,14 +1294,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(
                             new WorkflowDeadlinePeek
                             {
-                                StoreNow = now.UtcDateTime,
-                                NextWakeAt = now.UtcDateTime,
+                                StoreNow = now,
+                                NextWakeAt = now,
                                 HasDueExpired = true,
                             }
                         );
                     }
 
-                    var candidateAt = deadlineAt.UtcDateTime;
+                    var candidateAt = deadlineAt;
                     if (earliestWakeAt is null || candidateAt < earliestWakeAt.Value)
                     {
                         earliestWakeAt = candidateAt;
@@ -1313,9 +1312,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
 
                 var effectiveAt =
-                    completion.ScheduledAt!.Value > deadlineAt.UtcDateTime
-                        ? completion.ScheduledAt.Value
-                        : deadlineAt.UtcDateTime;
+                    completion.ScheduledAt!.Value > deadlineAt ? completion.ScheduledAt.Value : deadlineAt;
 
                 if (earliestWakeAt is null || effectiveAt < earliestWakeAt.Value)
                 {
@@ -1326,7 +1323,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return Task.FromResult(
                 new WorkflowDeadlinePeek
                 {
-                    StoreNow = now.UtcDateTime,
+                    StoreNow = now,
                     NextWakeAt = earliestWakeAt,
                     HasDueExpired = false,
                 }
@@ -1374,11 +1371,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     }
 
                     // Respect stored store-error retry backoff so backed-off rows neither spin nor starve peers.
-                    if (
-                        completion.RetryCount > 0
-                        && completion.ScheduledAt is { } retryDue
-                        && retryDue > now.UtcDateTime
-                    )
+                    if (completion.RetryCount > 0 && completion.ScheduledAt is { } retryDue && retryDue > now)
                     {
                         continue;
                     }

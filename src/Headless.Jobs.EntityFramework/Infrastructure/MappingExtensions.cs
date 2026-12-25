@@ -159,7 +159,7 @@ internal static class MappingExtensions
     )
         where TCronJob : CronJobEntity
     {
-        // Plain locals, so the setter expressions capture DateTime and string values rather than property accesses on
+        // Plain locals, so the setter expressions capture DateTimeOffset and string values rather than property accesses on
         // the record that EF would have to translate.
         var reconciledThrough = advance.ReconciledThrough;
         var nextDueAt = advance.NextDueAt;
@@ -189,7 +189,7 @@ internal static class MappingExtensions
         setters
             .SetProperty(x => x.EvaluationFingerprint, fingerprint)
             .SetProperty(x => x.FingerprintFailureCount, 0)
-            .SetProperty(x => x.FingerprintRetryAfter, (DateTime?)null);
+            .SetProperty(x => x.FingerprintRetryAfter, (DateTimeOffset?)null);
     }
 
     /// <summary>
@@ -261,7 +261,7 @@ internal static class MappingExtensions
                     || x.RunCondition == RunCondition.OnAnyCompletedStatus
                     || x.RunCondition == RunCondition.OnDecision
                 )
-                    ? (DateTime?)DateTime.UtcNow
+                    ? (DateTimeOffset?)DateTime.UtcNow
                     : x.ScheduledAt
         );
     }

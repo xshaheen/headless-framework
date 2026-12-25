@@ -20,7 +20,7 @@ public sealed class UnreadableJobRequestTests : TestBase
 {
     private const string _Function = "typed-function";
     private const int _Retries = 3;
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly JobFunctionRegistry _Registry = JobFunctionRegistryBuilder.Build([], [], []);
 
     private readonly IJobPersistenceProvider<FakeTimeJob, FakeCronJob> _store = Substitute.For<

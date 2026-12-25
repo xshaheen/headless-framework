@@ -164,7 +164,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             Request = descriptor.RequestType is null
                 ? null
                 : JobsHelper.CreateJobRequest(request, _serializationOptions),
-            ScheduledAt = scheduledAt.UtcDateTime,
+            ScheduledAt = scheduledAt,
             Description = options?.Description,
             Retries = options?.Retries ?? 0,
             RetryDelays = options?.RetryDelays,

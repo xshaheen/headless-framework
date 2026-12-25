@@ -17,10 +17,10 @@ internal readonly record struct CronPendingEvaluation
     /// First occurrence after the watermark, or <see langword="null"/> when nothing is pending. Always exact, even when
     /// the count saturated, because it is the first instant the walk visits.
     /// </summary>
-    public DateTime? EarliestPendingAt { get; init; }
+    public DateTimeOffset? EarliestPendingAt { get; init; }
 
     /// <summary>Last pending instant the walk reached. Equals the earliest when exactly one is pending.</summary>
-    public DateTime? LatestPendingAt { get; init; }
+    public DateTimeOffset? LatestPendingAt { get; init; }
 
     /// <summary>Pending occurrences counted. A lower bound when <see cref="CountSaturated"/> is set.</summary>
     public int PendingCount { get; init; }
@@ -33,7 +33,7 @@ internal readonly record struct CronPendingEvaluation
     /// <see cref="EarliestPendingAt"/>. Bounded by the evaluation ceiling. Coalesce recovery walks this list to
     /// find the earliest instant not already accounted for by an executing or terminal occurrence.
     /// </summary>
-    public IReadOnlyList<DateTime> PendingInstants { get; init; }
+    public IReadOnlyList<DateTimeOffset> PendingInstants { get; init; }
 
     /// <summary>
     /// Whether this backlog is a misfire: more than one pending instant, or a single one older than the definition's
@@ -52,7 +52,7 @@ internal readonly record struct CronPendingEvaluation
     /// interchangeable with that call when <see cref="LatestPendingAt"/> is the instant the caller would have passed,
     /// which the caller checks — same function, same input, same answer.
     /// </remarks>
-    public DateTime? NextAfterPendingAt { get; init; }
+    public DateTimeOffset? NextAfterPendingAt { get; init; }
 
     /// <summary>Nothing pending — the schedule is fully reconciled as of the evaluated instant.</summary>
     public static CronPendingEvaluation None => new() { PendingInstants = [] };

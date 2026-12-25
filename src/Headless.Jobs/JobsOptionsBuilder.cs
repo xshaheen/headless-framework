@@ -963,8 +963,8 @@ public sealed class SchedulerOptionsBuilder
     public TimeSpan FallbackIntervalChecker { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// The timezone used when evaluating cron expressions that name no zone of their own and when interpreting
-    /// <c>Kind=Unspecified</c> scheduled times. Defaults to UTC. Must be an IANA time zone (or
+    /// The timezone used when evaluating cron expressions that name no zone of their own. A job's scheduled time carries
+    /// its own offset and never uses it. Defaults to UTC. Must be an IANA time zone (or
     /// <see cref="TimeZoneInfo.Utc"/>): <c>AddHeadlessJobs</c> throws <see cref="InvalidOperationException"/> for a
     /// Windows id, a custom zone, or a non-IANA <see cref="TimeZoneInfo.Local"/>, because only an IANA id names the
     /// same rules on every node.

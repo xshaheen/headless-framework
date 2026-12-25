@@ -683,6 +683,7 @@ Operational limits:
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.
 - **What an update may change.** `ITimeJobManager.UpdateAsync` edits only a job no node has started: one that is `Idle` and unowned, or `Queued`. Editing a `Queued` row releases its claim in the same write. A running, finished, owned `Idle`, or missing row returns a failed `JobResult` and changes nothing. A batch update is all-or-nothing. Status, owner, lease, retry count, and outcome are never taken from your entity. `IJobScheduler.RequeueAsync` is the way back from `Failed` ([failures.md](failures.md#requeue-a-failed-job)).
 - **Stamps.** New entities keep `Id`, `CreatedAt`, and `UpdatedAt` unset until the manager stamps them on add. Managers assign ids through the registered `IGuidGenerator` and times through the registered `TimeProvider`.
+- **Entity times are `DateTimeOffset`, and the store keeps the instant in UTC.** An entity property also accepts a `DateTime`, because C# converts one without a cast: a `DateTime` with no `Kind`, such as `new DateTime(2027, 1, 10, 9, 0, 0)`, is then read in the zone of the machine that runs the code. Write `new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2))`, or take the offset from the zone you mean. `SchedulerTimeZone` never applies to an entity time.
 - **Entity types.** `TimeJobEntity` and `TimeJobEntity<TTicker>` (parent-child chains), `CronJobEntity`, `CronJobOccurrenceEntity`, and their base `BaseJobEntity` (`Id`, `Function`, `Description`, `CreatedAt`, `UpdatedAt`, `TenantId`). Time jobs and cron jobs carry `Retries`, `RetryDelays`, and `OnNodeDeath`.
 - **Cron on a non-PostgreSQL, non-SQL Server EF backend.** `ICronJobManager.AddAsync` and `AddBatchAsync` throw `NotSupportedException` there ([storage.md](storage.md#backend-support)).
 
@@ -693,7 +694,7 @@ await timeJobManager.AddAsync(
     new TimeJobEntity
     {
         Function = "orders.process",
-        ScheduledAt = DateTime.UtcNow,
+        ScheduledAt = timeProvider.GetUtcNow(),
         // requestSerialization is the host's JobsRequestSerializationOptions singleton (resolve from DI)
         Request = JobsHelper.CreateJobRequest(new OrderRequest("pay_123"), requestSerialization),
         Retries = 3,

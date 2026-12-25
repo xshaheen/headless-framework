@@ -115,7 +115,7 @@ public sealed class DemoJobSeeder(IServiceScopeFactory scopeFactory, ILogger<Dem
                         CultureInfo.InvariantCulture,
                         $"{function["demo.".Length..]} job #{_counter}"
                     ),
-                    ScheduledAt = DateTime.UtcNow.Add(delay),
+                    ScheduledAt = DateTimeOffset.UtcNow.Add(delay),
                 },
                 ct
             );

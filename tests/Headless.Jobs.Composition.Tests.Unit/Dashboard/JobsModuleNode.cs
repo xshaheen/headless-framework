@@ -81,7 +81,7 @@ internal sealed class JobsModuleNode : IAsyncDisposable
             Id = Guid.NewGuid(),
             Function = function,
             Status = JobStatus.Failed,
-            ScheduledAt = now.UtcDateTime.AddMinutes(-10),
+            ScheduledAt = now.AddMinutes(-10),
             ExecutedAt = now.AddMinutes(-5),
             ExceptionMessage = "Card declined",
             FailureFingerprint = fingerprint,
@@ -95,7 +95,7 @@ internal sealed class JobsModuleNode : IAsyncDisposable
             Id = Guid.NewGuid(),
             Function = function,
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = now.AddMinutes(-1),
             CreatedAt = now.AddMinutes(-2),
             UpdatedAt = now.AddMinutes(-2),
         };

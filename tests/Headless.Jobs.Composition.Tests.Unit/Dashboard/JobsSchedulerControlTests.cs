@@ -594,7 +594,7 @@ public sealed class JobsSchedulerControlTests : TestBase
             return Task.CompletedTask;
         }
 
-        public void RestartIfNeeded(DateTime? dueAtStore) { }
+        public void RestartIfNeeded(DateTimeOffset? dueAtStore) { }
 
         public void Restart() { }
     }

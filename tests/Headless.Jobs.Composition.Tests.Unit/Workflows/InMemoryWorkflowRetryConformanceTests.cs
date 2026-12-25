@@ -43,7 +43,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     {
                         var store = _Store(services);
                         store.SetWorkflowDeadlineAtForTest(wfId, deadlineAt);
-                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt.UtcDateTime);
+                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt);
                         return Task.CompletedTask;
                     },
                     ct
@@ -95,12 +95,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
             async (services, ct) =>
             {
                 var store = _Store(services);
-                var now = new DateTimeOffset(
-                    DateTime.SpecifyKind(
-                        (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value,
-                        DateTimeKind.Utc
-                    )
-                );
+                var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
                 // Explicitly pick childId < parentId so ascending-Id publication would publish child before parent.
                 var childId = Guid.Parse("00000000-0000-0000-0000-000000000001");
@@ -115,8 +110,8 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     WorkflowId = parentId,
                     Function = WorkflowRetryTestModule.StepFunction,
                     RunCondition = RunCondition.OnSuccess,
-                    ScheduledAt = now.UtcDateTime.AddHours(2),
-                    AuthoredScheduledAt = now.UtcDateTime.AddHours(2),
+                    ScheduledAt = now.AddHours(2),
+                    AuthoredScheduledAt = now.AddHours(2),
                     Status = JobStatus.Skipped,
                     SkippedReason = ChainRunConditionRules.RunConditionMismatchReason,
                     CreatedAt = now,
@@ -128,8 +123,8 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     Id = parentId,
                     WorkflowId = parentId,
                     Function = WorkflowRetryTestModule.StepFunction,
-                    ScheduledAt = now.UtcDateTime,
-                    AuthoredScheduledAt = now.UtcDateTime,
+                    ScheduledAt = now,
+                    AuthoredScheduledAt = now,
                     Status = JobStatus.Failed,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -141,7 +136,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     Id = completionId,
                     WorkflowId = parentId,
                     Function = JobContract.WorkflowCompletionFunction,
-                    ScheduledAt = now.UtcDateTime,
+                    ScheduledAt = now,
                     Status = JobStatus.Succeeded,
                     OnNodeDeath = NodeDeathPolicy.Retry,
                     CreatedAt = now,
@@ -158,7 +153,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                     Revision = 2,
                     CreatedAt = now,
                     CompletedAt = now,
-                    ChangedAt = now.UtcDateTime,
+                    ChangedAt = now,
                 };
 
                 await store.AddWorkflowAsync(instance, parent, completion, [], null, null, ct);

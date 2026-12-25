@@ -40,13 +40,13 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         return _cache.GetOrAdd(expression, static exp => CrontabSchedule.TryParse(_Normalize(exp), _Opts)!);
     }
 
-    public DateTime? GetNextOccurrenceOrDefault(string expression, DateTime dateTime)
+    public DateTimeOffset? GetNextOccurrenceOrDefault(string expression, DateTimeOffset after)
     {
-        return GetNextOccurrenceOrDefault(expression, dateTime, timeZoneId: null);
+        return GetNextOccurrenceOrDefault(expression, after, timeZoneId: null);
     }
 
     /// <summary>
-    /// The earliest instant strictly after <paramref name="dateTime"/> at which <paramref name="expression"/> fires in
+    /// The earliest instant strictly after <paramref name="after"/> at which <paramref name="expression"/> fires in
     /// the zone <paramref name="timeZoneId"/> resolves to, or <see langword="null"/> when it never fires again.
     /// </summary>
     /// <remarks>
@@ -66,9 +66,9 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// </item>
     /// </list>
     /// The cursor stays in UTC throughout: one local time can name both passes of an overlap, so converting the cursor
-    /// to local time would lose which pass it is in.
+    /// to local time would lose which pass it is in. The result always has offset zero.
     /// </remarks>
-    public DateTime? GetNextOccurrenceOrDefault(string expression, DateTime dateTime, string? timeZoneId)
+    public DateTimeOffset? GetNextOccurrenceOrDefault(string expression, DateTimeOffset after, string? timeZoneId)
     {
         // Get(...) already normalizes its argument, so passing the raw expression normalizes once instead of
         // twice (the regex replace + Trim ran an extra time on the already-normalized string).
@@ -79,16 +79,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             return null;
         }
 
-        // The cursor is a UTC instant. A Local value would be relabelled as UTC below and silently shift every
-        // occurrence by the host's offset, so it is rejected; Unspecified is accepted as UTC, as callers persist it.
-        Argument.IsTrue(
-            dateTime.Kind != DateTimeKind.Local,
-            "The cursor must be a UTC instant, not a local time.",
-            nameof(dateTime)
-        );
-
         var timeZone = CronTimeZoneResolver.Resolve(timeZoneId, TimeZoneInfo);
-        var cursor = DateTime.SpecifyKind(dateTime, DateTimeKind.Utc);
+        var cursor = after.UtcDateTime;
         var offset = CronZoneTransition.OffsetAt(timeZone, cursor);
         var candidate = _NextAtOffset(parsed, cursor, offset);
 
@@ -100,10 +92,15 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             && (candidate is not { } fast || _OffsetUnchangedAround(timeZone, fast, offset))
         )
         {
-            return candidate;
+            return _AsInstant(candidate);
         }
 
-        return _NextAcrossTransitions(parsed, expression, timeZone, cursor);
+        return _AsInstant(_NextAcrossTransitions(parsed, expression, timeZone, cursor));
+    }
+
+    private static DateTimeOffset? _AsInstant(DateTime? utc)
+    {
+        return utc is { } value ? new DateTimeOffset(value, TimeSpan.Zero) : null;
     }
 
     /// <summary>
@@ -113,10 +110,10 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// the expression never fires again.
     /// </summary>
     /// <remarks>
-    /// The fires come from <see cref="GetNextOccurrenceOrDefault(string, DateTime, string?)"/>, so a preview shows the
+    /// The fires come from <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/>, so a preview shows the
     /// instants the scheduler will dispatch, across daylight-saving changes included.
     /// </remarks>
-    public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTime fromUtc, int count)
+    public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count)
     {
         Argument.IsNotNull(expression);
         Argument.IsPositive(count);
@@ -147,7 +144,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
             return CronSchedulePreview.Invalid($"The time zone '{timeZoneId}' is not known on this host.", reading);
         }
 
-        var fires = new List<DateTime>(count);
+        var fires = new List<DateTimeOffset>(count);
         var cursor = fromUtc;
 
         while (fires.Count < count && GetNextOccurrenceOrDefault(normalized, cursor, timeZoneId) is { } next)
@@ -339,7 +336,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// <paramref name="storeNow"/>, and whether that backlog is a misfire.
     /// </summary>
     /// <remarks>
-    /// Evaluation goes through <see cref="GetNextOccurrenceOrDefault(string, DateTime, string?)"/> so the DST gap and
+    /// Evaluation goes through <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/> so the DST gap and
     /// overlap rules are applied exactly once, here as on the dispatch path. Re-deriving them would let a definition's
     /// backlog disagree with its own projection across a transition.
     /// <para>
@@ -355,8 +352,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     public CronPendingEvaluation EvaluatePending(
         string expression,
         string? timeZoneId,
-        DateTime reconciledThrough,
-        DateTime storeNow,
+        DateTimeOffset reconciledThrough,
+        DateTimeOffset storeNow,
         int graceSeconds,
         int evaluationCeiling = JobsRecoveryDefaults.EvaluationCeiling
     )
@@ -366,8 +363,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         Argument.IsPositiveOrZero(graceSeconds);
         var grace = graceSeconds == 0 ? JobsRecoveryDefaults.MissedRunGraceSeconds : graceSeconds;
 
-        DateTime? earliest = null;
-        DateTime? latest = null;
+        DateTimeOffset? earliest = null;
+        DateTimeOffset? latest = null;
         var count = 0;
         var cursor = reconciledThrough;
 
@@ -375,12 +372,12 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         // hottest caller and never reads PendingInstants: it is consumed only by the coalesce walk on the recovery
         // path. Allocating a list per tick to hold a single element nobody looks at is pure waste, so the single-instant
         // case materializes one array at return instead, and only when the result is actually a recovery.
-        List<DateTime>? instants = null;
+        List<DateTimeOffset>? instants = null;
 
         // The instant that ended the walk, whether by falling past storeNow or by exhausting the expression. Both
         // the saturation probe and the caller's next projection want exactly this value, and all three used to compute
         // it separately.
-        DateTime? nextAfterPending;
+        DateTimeOffset? nextAfterPending;
 
         while (true)
         {
@@ -457,7 +454,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     /// Whether THIS HOST can evaluate a definition in <paramref name="timeZoneId"/> at all. Every evaluation entry
     /// point resolves the zone first, so a <see langword="false"/> here means the whole definition is inert on this
     /// node — including <see cref="EvaluatePending"/> and every
-    /// <see cref="GetNextOccurrenceOrDefault(string, DateTime, string?)"/> overload.
+    /// <see cref="GetNextOccurrenceOrDefault(string, DateTimeOffset, string?)"/> overload.
     /// </summary>
     /// <remarks>
     /// This is a NODE-LOCAL fact, not a verdict on the definition: it says the running host's timezone database has no

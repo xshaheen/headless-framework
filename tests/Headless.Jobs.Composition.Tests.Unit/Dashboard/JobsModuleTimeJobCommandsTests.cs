@@ -236,7 +236,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         copy.BusinessKey.Should().BeNull();
         copy.ParentId.Should().BeNull();
         copy.Status.Should().Be(JobStatus.Idle);
-        copy.ScheduledAt.Should().Be(new DateTime(2026, 11, 5, 13, 0, 0, DateTimeKind.Utc));
+        copy.ScheduledAt.Should().Be(new DateTimeOffset(2026, 11, 5, 13, 0, 0, TimeSpan.Zero));
         (await node.Store.GetJobRunAsync(source.Id, AbortToken))!.Status.Should().Be(JobStatus.Failed);
         node.Published.For(copyId).Should().NotBeEmpty();
     }
@@ -292,7 +292,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         created.Should().NotBeNull();
         var copy = (await node.Store.GetTimeJobByIdAsync(Guid.Parse(created!.Id), AbortToken))!;
         copy.ScheduledAt.Should().NotBeNull("a run with no due time is never claimed");
-        copy.ScheduledAt!.Value.Should().BeOnOrBefore(_time.GetUtcNow().UtcDateTime);
+        copy.ScheduledAt!.Value.Should().BeOnOrBefore(_time.GetUtcNow());
     }
 
     [Fact]
@@ -326,7 +326,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         job.Status = JobStatus.Queued;
-        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().AddHours(1);
         job.Request = [1, 2, 3];
         job.Retries = 2;
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -343,7 +343,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         result.Refusal.Should().BeNull();
         result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
         var stored = (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.ScheduledAt.Should().Be(new DateTime(2026, 11, 5, 13, 30, 0, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTimeOffset(2026, 11, 5, 13, 30, 0, TimeSpan.Zero));
         stored.Request.Should().Equal(1, 2, 3);
         stored.Retries.Should().Be(2);
         node.Published.For(job.Id).Should().NotBeEmpty();
@@ -434,7 +434,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().AddHours(1);
         job.ContractVersion = "0";
         job.Request = [1, 2, 3];
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -461,7 +461,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().AddHours(1);
         job.Retries = initialRetries;
         await node.Store.AddTimeJobsAsync([job], AbortToken);
 
@@ -683,7 +683,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ScheduledAt = now.UtcDateTime.AddHours(-index - 1),
+                ScheduledAt = now.AddHours(-index - 1),
                 ExecutedAt = status is JobStatus.Succeeded or JobStatus.Failed ? now.AddHours(-index - 1) : null,
                 CreatedAt = now.AddDays(-1),
                 UpdatedAt = now.AddDays(-1),

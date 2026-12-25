@@ -12,7 +12,7 @@ namespace Tests;
 
 public sealed class JobsDispatcherTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan _waitBudget = HeadlessTestTaskExtensions.DefaultTimeout;
 
     [Fact]

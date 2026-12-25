@@ -24,7 +24,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<JobRequeueOutcome> RequeueCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken = default
     )
@@ -36,12 +36,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // since then is not requeued again.
     private async Task<JobRequeueOutcome> _RequeueCronJobOccurrenceAsync(
         Guid occurrenceId,
-        DateTime? expectedChangedAt,
+        DateTimeOffset? expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken
     )
     {
-        var marker = expectedChangedAt is { } expected ? DateTime.SpecifyKind(expected, DateTimeKind.Utc) : default;
+        var marker = expectedChangedAt.GetValueOrDefault();
         var compareMarker = expectedChangedAt is not null;
 
         var observed = await ExecuteReadWithDeadlockRetryAsync(

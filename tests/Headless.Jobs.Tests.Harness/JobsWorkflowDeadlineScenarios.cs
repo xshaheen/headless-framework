@@ -326,7 +326,7 @@ public static class JobsWorkflowDeadlineScenarios
             }
                 .SetProperty(x => x.Status, JobStatus.Idle)
                 .SetProperty(x => x.RetryCount, 1)
-                .SetProperty(x => x.ScheduledAt, backoffNow.AddSeconds(30).UtcDateTime);
+                .SetProperty(x => x.ScheduledAt, backoffNow.AddSeconds(30));
             (await store.UpdateTimeJobAsync(backoffState, ct)).Should().Be(1);
 
             // Peek must still see B as due (A's backoff does not starve B), and claim must return B (skipping A).
@@ -475,7 +475,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             // Open attempt #1 (matching JobsExecutionTaskHandler opening the attempt before ArmStaticCompensationAsync),
             // then settle via SettleDeadlineExpiredMemberAsync and verify the open attempt closes cleanly as Cancelled.
-            var startedAt = expiredArmAt.AddMilliseconds(-50).UtcDateTime;
+            var startedAt = expiredArmAt.AddMilliseconds(-50);
             (await store.OpenTimeJobAttemptAsync(token, claimedStep.Lease.Holder!, startedAt, ct)).Should().BeTrue();
 
             var armSettled = await store.SettleDeadlineExpiredMemberAsync(token, [], idArm, ct);
@@ -773,7 +773,7 @@ public static class JobsWorkflowDeadlineScenarios
     )
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
-        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
+        return peek.StoreNow!.Value;
     }
 
     private static async Task _WaitForStoreClockPastAsync(

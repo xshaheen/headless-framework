@@ -28,14 +28,14 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     // Mirrors JobsInMemoryPersistenceProvider._MaxFallbackClaimBatchSize (private in the provider).
     private const int _MaxFallbackClaimBatchSize = 100;
 
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
     private static readonly TimeSpan _Lease = TimeSpan.FromMinutes(5);
 
     private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create(
         string nodeId = _NodeA
     )
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
@@ -45,7 +45,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     }
 
     // A fallback-claimable time job: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
-    private static FakeTimeJob _FallbackTimeJob(DateTime scheduledAt)
+    private static FakeTimeJob _FallbackTimeJob(DateTimeOffset scheduledAt)
     {
         return new FakeTimeJob
         {
@@ -58,7 +58,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     }
 
     // A fallback-claimable cron occurrence: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
-    private static CronJobOccurrenceEntity<FakeCronJob> _FallbackCronOccurrence(DateTime scheduledAt)
+    private static CronJobOccurrenceEntity<FakeCronJob> _FallbackCronOccurrence(DateTimeOffset scheduledAt)
     {
         return new CronJobOccurrenceEntity<FakeCronJob>
         {

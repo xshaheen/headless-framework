@@ -273,7 +273,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     }
 
     public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
@@ -563,11 +563,11 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
     }
 
-    // The change marker a claim stamps: the statement clock, or one datetime2 tick past the row's previous marker when
+    // The change marker a claim stamps: the statement clock, or one datetimeoffset tick past the row's previous marker when
     // the clock has not moved past it. A CASE rather than GREATEST, which needs SQL Server 2022.
     private static string _NextChangedAt(string column, string now = SqlDialectTokens.Now) =>
-        $"CASE WHEN DATEADD(nanosecond, 100, {column}) > CAST({now} AS datetime2(7)) "
-        + $"THEN DATEADD(nanosecond, 100, {column}) ELSE CAST({now} AS datetime2(7)) END";
+        $"CASE WHEN DATEADD(nanosecond, 100, {column}) > {now} "
+        + $"THEN DATEADD(nanosecond, 100, {column}) ELSE {now} END";
 
     // Grants every occurrence the wave claimed in one statement, after the inserts and token claims, so each row takes
     // its own generation and the database clock stamps its expiry. The wave holds every row's lock until commit, so
@@ -613,7 +613,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
         TCronJob definition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         bool lease,
         CancellationToken cancellationToken
     )
@@ -697,7 +697,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             new SqlParameter("unaccountedDisposition", CronOccurrenceRelationalMapping.UnaccountedDispositionValue)
         );
         command.Parameters.Add(new SqlParameter("disposition", nameof(CronOccurrenceDisposition.Accounted)));
-        command.Parameters.Add(_DateTimeParameter("scheduledAt", scheduledAt));
+        command.Parameters.Add(_InstantParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new SqlParameter("cronJobId", item.Id));
         command.Parameters.Add(new SqlParameter("onNodeDeath", item.OnNodeDeath.ToString()));
         command.Parameters.Add(new SqlParameter("elapsedMilliseconds", SqlDbType.BigInt) { Value = 0L });
@@ -721,7 +721,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         IDbContextTransaction transaction,
         CronOccurrenceRelationalMapping mapping,
         JobManagerDispatchContext item,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         string owner,
         CancellationToken cancellationToken
     )
@@ -752,7 +752,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         );
 #pragma warning restore CA2100
         command.Parameters.Add(new SqlParameter("id", occurrence.Id));
-        command.Parameters.Add(_DateTimeParameter("scheduledAt", scheduledAt));
+        command.Parameters.Add(_InstantParameter("scheduledAt", scheduledAt));
         command.Parameters.Add(new SqlParameter("idle", nameof(JobStatus.Idle)));
         command.Parameters.Add(new SqlParameter("queued", nameof(JobStatus.Queued)));
         command.Parameters.Add(new SqlParameter("owner", owner));
@@ -1153,7 +1153,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             UPDATE job
             SET {scope.Assignments(rootDeadline)},
                 {mapping.UpdatedAt} = (SELECT root.{mapping.UpdatedAt} FROM {mapping.Table} AS root {byId} WHERE root.{mapping.Id} = descendants.root_id),
-                {mapping.ChangedAt} = {_NextChangedAt("job." + mapping.ChangedAt, "SYSUTCDATETIME()")}
+                {mapping.ChangedAt} = {_NextChangedAt(
+                "job." + mapping.ChangedAt,
+                "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)"
+            )}
             OUTPUT inserted.{mapping.Id}, inserted.{mapping.Lease.Generation}
             FROM {mapping.Table} AS job {byId}
             INNER JOIN descendants ON job.{mapping.Id} = descendants.node_id
@@ -1236,8 +1239,9 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 .Order(StringComparer.Ordinal),
         ];
 
-    private static SqlParameter _DateTimeParameter(string name, DateTime value)
+    private static SqlParameter _InstantParameter(string name, DateTimeOffset value)
     {
-        return new(name, SqlDbType.DateTime2) { Value = value };
+        // A datetimeoffset column keeps the offset it is given, and the daily counts read the day from the stored value.
+        return new(name, SqlDbType.DateTimeOffset) { Value = value.ToUniversalTime() };
     }
 }

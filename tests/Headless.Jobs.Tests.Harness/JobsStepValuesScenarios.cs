@@ -278,7 +278,7 @@ public static class JobsStepValuesScenarios
             CronJobId = cronId,
             Function = StepValuesTestModule.StepFunction,
             ContractVersion = JobContract.InitialVersion,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
         };
         await store.InsertCronJobOccurrencesAsync([occ], ct);
 
@@ -366,7 +366,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId2,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = now.UtcDateTime,
+                    ScheduledAt = now,
                 },
             ],
             ct
@@ -448,10 +448,7 @@ public static class JobsStepValuesScenarios
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(x => x.ExecutedAt, now)
             .SetProperty(x => x.ElapsedMilliseconds, 5L)
-            .SetProperty(
-                x => x.AttemptEnd,
-                new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.UtcDateTime }
-            )
+            .SetProperty(x => x.AttemptEnd, new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now })
             .SetProperty(
                 x => x.PendingStepResult,
                 new JobPendingStepResult
@@ -496,7 +493,7 @@ public static class JobsStepValuesScenarios
             .SetProperty(x => x.ElapsedMilliseconds, 9L)
             .SetProperty(
                 x => x.AttemptEnd,
-                new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.AddSeconds(5).UtcDateTime }
+                new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = now.AddSeconds(5) }
             )
             .SetProperty(
                 x => x.PendingStepResult,
@@ -535,7 +532,7 @@ public static class JobsStepValuesScenarios
             Function = StepValuesTestModule.StepFunction,
             ContractVersion = JobContract.InitialVersion,
             Request = Encoding.UTF8.GetBytes("{\"a\":1}"),
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
         };
         await store.AddTimeJobsAsync([editJob], ct);
         var claimedEdit = await store.AcquireImmediateTimeJobsAsync([editJobId], ct);
@@ -994,7 +991,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.AddHours(1),
                 },
                 new CronJobOccurrenceEntity<CronJobEntity>
                 {
@@ -1002,7 +999,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = cronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = now.UtcDateTime.AddHours(2),
+                    ScheduledAt = now.AddHours(2),
                 },
             ],
             ct
@@ -1203,7 +1200,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = seedCronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = now.UtcDateTime,
+                    ScheduledAt = now,
                 },
                 new CronJobOccurrenceEntity<CronJobEntity>
                 {
@@ -1211,7 +1208,7 @@ public static class JobsStepValuesScenarios
                     CronJobId = seedCronId,
                     Function = StepValuesTestModule.StepFunction,
                     ContractVersion = JobContract.InitialVersion,
-                    ScheduledAt = now.UtcDateTime.AddMinutes(5),
+                    ScheduledAt = now.AddMinutes(5),
                 },
             ],
             ct

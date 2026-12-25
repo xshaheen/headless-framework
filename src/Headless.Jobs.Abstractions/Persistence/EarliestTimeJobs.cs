@@ -19,7 +19,7 @@ public sealed record EarliestTimeJobs
     public static readonly EarliestTimeJobs None = new();
 
     /// <summary>The store's UTC instant at the moment the peek ran, or <see langword="null"/> when no read was made.</summary>
-    public DateTime? StoreNow { get; init; }
+    public DateTimeOffset? StoreNow { get; init; }
 
     /// <summary>
     /// Every acquirable job inside the earliest pending second, ordered by scheduled time, with the child hierarchy

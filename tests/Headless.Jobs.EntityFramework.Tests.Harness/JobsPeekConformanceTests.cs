@@ -160,9 +160,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         );
         var openId = await _EnqueueWorkflowAsync(host, "deadline-open", ct);
         var expiredId = await _EnqueueWorkflowAsync(host, "deadline-expired", ct);
-        var storeNow = new DateTimeOffset(
-            DateTime.SpecifyKind(await fixture.ReadStoreUtcNowAsync(ct), DateTimeKind.Utc)
-        );
+        var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
         await _SetWorkflowDeadlineAsync(host, openId, storeNow.AddSeconds(300), ct);
         await _SetWorkflowDeadlineAsync(host, expiredId, storeNow.AddSeconds(-1), ct);
 

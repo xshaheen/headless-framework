@@ -355,7 +355,7 @@ public static class JobsKeyedSchedulingScenarios
             Id = Guid.NewGuid(),
             Function = "deadline",
             ContractVersion = "1",
-            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
+            ScheduledAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7),
             Request = request ?? [1, 2, 3],
         };
 
@@ -363,7 +363,7 @@ public static class JobsKeyedSchedulingScenarios
     private static TimeJobEntity _DueCandidate()
     {
         var candidate = Candidate();
-        candidate.ScheduledAt = FixedInstants.LongPastUtc;
+        candidate.ScheduledAt = FixedInstants.LongPast;
         return candidate;
     }
 

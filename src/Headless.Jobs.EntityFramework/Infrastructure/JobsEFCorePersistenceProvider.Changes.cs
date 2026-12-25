@@ -13,30 +13,36 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    public Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
+    public Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
     {
         return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 // Index seeks on (ChangedAt, Id); the nullable casts make an empty table read as null.
-                DateTime?[] latest =
+                DateTimeOffset?[] latest =
                 [
-                    await dbContext.Set<TTimeJob>().MaxAsync(x => (DateTime?)x.ChangedAt, ct).ConfigureAwait(false),
-                    await dbContext.Set<TCronJob>().MaxAsync(x => (DateTime?)x.ChangedAt, ct).ConfigureAwait(false),
+                    await dbContext
+                        .Set<TTimeJob>()
+                        .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
+                        .ConfigureAwait(false),
+                    await dbContext
+                        .Set<TCronJob>()
+                        .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
+                        .ConfigureAwait(false),
                     await dbContext
                         .Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .MaxAsync(x => (DateTime?)x.ChangedAt, ct)
+                        .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
                         .ConfigureAwait(false),
                     _IsWorkflowInstanceMapped(dbContext)
                         ? await dbContext
                             .Set<JobWorkflowInstanceEntity>()
-                            .MaxAsync(x => (DateTime?)x.ChangedAt, ct)
+                            .MaxAsync(x => (DateTimeOffset?)x.ChangedAt, ct)
                             .ConfigureAwait(false)
                         : null,
                 ];
 
                 // An aggregate bypasses the column's value converter, so the kind is restored here.
-                return latest.Max() is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : (DateTime?)null;
+                return latest.Max();
             },
             cancellationToken
         );
@@ -44,8 +50,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<IReadOnlyList<JobChange>> ReadChangedRowsAsync(
         JobChangeKind kind,
-        DateTime after,
-        DateTime through,
+        DateTimeOffset after,
+        DateTimeOffset through,
         JobChangePosition? resumeAfter,
         int maxCount,
         CancellationToken cancellationToken = default
@@ -53,11 +59,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(maxCount);
 
-        var lower = DateTime.SpecifyKind(after, DateTimeKind.Utc);
-        var upper = DateTime.SpecifyKind(through, DateTimeKind.Utc);
         // The keyset arm is added only when the pass has a position, so a pass's first page is a plain range seek.
         var hasPosition = resumeAfter is not null;
-        var positionAt = DateTime.SpecifyKind(resumeAfter?.ChangedAt ?? default, DateTimeKind.Utc);
+        var positionAt = resumeAfter?.ChangedAt ?? default;
         var positionId = resumeAfter?.Id ?? Guid.Empty;
 
         return ExecuteReadWithDeadlockRetryAsync(
@@ -67,8 +71,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     JobChangeKind.TimeJob => _PageAsync(
                         _Range(
                                 dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob(),
-                                lower,
-                                upper,
+                                after,
+                                through,
                                 hasPosition,
                                 positionAt,
                                 positionId
@@ -85,8 +89,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     JobChangeKind.CronJob => _PageAsync(
                         _Range(
                                 dbContext.Set<TCronJob>().AsNoTracking(),
-                                lower,
-                                upper,
+                                after,
+                                through,
                                 hasPosition,
                                 positionAt,
                                 positionId
@@ -103,8 +107,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     JobChangeKind.CronJobOccurrence => _PageAsync(
                         _OccurrenceRange(
                                 dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking(),
-                                lower,
-                                upper,
+                                after,
+                                through,
                                 hasPosition,
                                 positionAt,
                                 positionId
@@ -122,8 +126,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? _PageAsync(
                             _WorkflowRange(
                                     dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking(),
-                                    lower,
-                                    upper,
+                                    after,
+                                    through,
                                     hasPosition,
                                     positionAt,
                                     positionId
@@ -146,10 +150,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static IQueryable<TRow> _Range<TRow>(
         IQueryable<TRow> rows,
-        DateTime lower,
-        DateTime upper,
+        DateTimeOffset lower,
+        DateTimeOffset upper,
         bool hasPosition,
-        DateTime positionAt,
+        DateTimeOffset positionAt,
         Guid positionId
     )
         where TRow : BaseJobEntity
@@ -168,10 +172,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceRange(
         IQueryable<CronJobOccurrenceEntity<TCronJob>> rows,
-        DateTime lower,
-        DateTime upper,
+        DateTimeOffset lower,
+        DateTimeOffset upper,
         bool hasPosition,
-        DateTime positionAt,
+        DateTimeOffset positionAt,
         Guid positionId
     )
     {
@@ -189,10 +193,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static IQueryable<JobWorkflowInstanceEntity> _WorkflowRange(
         IQueryable<JobWorkflowInstanceEntity> rows,
-        DateTime lower,
-        DateTime upper,
+        DateTimeOffset lower,
+        DateTimeOffset upper,
         bool hasPosition,
-        DateTime positionAt,
+        DateTimeOffset positionAt,
         Guid positionId
     )
     {

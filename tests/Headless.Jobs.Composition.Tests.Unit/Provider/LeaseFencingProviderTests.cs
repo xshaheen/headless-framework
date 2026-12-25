@@ -61,7 +61,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     public async Task cancel_of_a_claimed_idle_row_refuses_the_attempts_completion()
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Idle, _Now.UtcDateTime.Add(_Lease));
+        var job = _TimeJob(JobStatus.Idle, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.RequestTimeJobCancellationAsync(job.Id, AbortToken)).Should().BeTrue();
@@ -73,7 +73,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     public async Task delete_of_a_running_row_refuses_the_attempts_completion()
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _Now.UtcDateTime.Add(_Lease));
+        var job = _TimeJob(JobStatus.InProgress, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.RemoveTimeJobsAsync([job.Id], AbortToken)).Should().Be(1);
@@ -86,7 +86,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     public async Task edit_of_a_claimed_queued_row_refuses_the_attempts_completion()
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Queued, _Now.UtcDateTime.Add(_Lease));
+        var job = _TimeJob(JobStatus.Queued, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (
@@ -117,7 +117,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     )
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _Now.UtcDateTime.AddMinutes(-1), policy);
+        var job = _TimeJob(JobStatus.InProgress, _Now.AddMinutes(-1), policy);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.ReleaseDeadNodeTimeJobResourcesAsync(_NodeA, AbortToken)).Total.Should().Be(1);
@@ -134,7 +134,7 @@ public sealed class LeaseFencingProviderTests : TestBase
     )
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _Now.UtcDateTime.AddMinutes(-1), policy);
+        var job = _TimeJob(JobStatus.InProgress, _Now.AddMinutes(-1), policy);
         await provider.AddTimeJobsAsync([job], AbortToken);
 
         (await provider.ReclaimStalledTimeJobsAsync(AbortToken)).Total.Should().Be(1);
@@ -186,7 +186,7 @@ public sealed class LeaseFencingProviderTests : TestBase
 
     private static FakeTimeJob _TimeJob(
         JobStatus status,
-        DateTime? lockedUntil,
+        DateTimeOffset? lockedUntil,
         NodeDeathPolicy policy = NodeDeathPolicy.Retry
     )
     {
@@ -197,7 +197,7 @@ public sealed class LeaseFencingProviderTests : TestBase
             Status = status,
             Lease = lockedUntil is { } until ? TestLeases.Held(_NodeA, until) : default,
             OnNodeDeath = policy,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
@@ -210,9 +210,9 @@ public sealed class LeaseFencingProviderTests : TestBase
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.InProgress,
-            Lease = TestLeases.Held(_NodeA, _Now.UtcDateTime.AddMinutes(-1)),
+            Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(-1)),
             OnNodeDeath = policy,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
             CronJobId = Guid.NewGuid(),
         };
         occurrence.CronJob = new FakeCronJob

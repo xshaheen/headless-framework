@@ -39,7 +39,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         var attempt = await _OnlyAttemptAsync(store, job.Id);
         attempt.Number.Should().Be(1);
         attempt.OwnerId.Should().Be(_Owner);
-        attempt.StartedAt.Should().Be(_Now.UtcDateTime);
+        attempt.StartedAt.Should().Be(_Now);
         attempt.Outcome.Should().Be(JobAttemptOutcome.Failed);
         attempt.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
         attempt.ExceptionMessage.Should().Be("Node is not alive!");
@@ -115,7 +115,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
     {
         var store = _Create();
         var job = await _AddRunningTimeJobAsync(store, lapsed: false, NodeDeathPolicy.Retry);
-        var started = _Now.UtcDateTime.AddSeconds(-3);
+        var started = _Now.AddSeconds(-3);
         var success = _State(job.Id)
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(
@@ -124,7 +124,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
                 {
                     Outcome = JobAttemptOutcome.Succeeded,
                     StartedAt = started,
-                    EndedAt = _Now.UtcDateTime,
+                    EndedAt = _Now,
                 }
             );
 
@@ -134,7 +134,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         attempt.Number.Should().Be(1);
         attempt.OwnerId.Should().Be(_Owner);
         attempt.StartedAt.Should().Be(started);
-        attempt.EndedAt.Should().Be(_Now.UtcDateTime);
+        attempt.EndedAt.Should().Be(_Now);
         attempt.Outcome.Should().Be(JobAttemptOutcome.Succeeded);
     }
 
@@ -163,7 +163,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             .SetProperty(x => x.Status, JobStatus.Succeeded)
             .SetProperty(
                 x => x.AttemptEnd,
-                new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = _Now.UtcDateTime }
+                new JobAttemptEnd { Outcome = JobAttemptOutcome.Succeeded, EndedAt = _Now }
             );
 
         if (executorFirst)
@@ -283,7 +283,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         Guid id,
         long generation = 1,
         string owner = _Owner
-    ) => store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(id, generation), owner, _Now.UtcDateTime, AbortToken);
+    ) => store.OpenTimeJobAttemptAsync(JobsLeaseTables.TimeJob(id, generation), owner, _Now, AbortToken);
 
     private static Task<bool> _OpenOccurrenceAsync(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> store,
@@ -294,7 +294,7 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         store.OpenCronJobOccurrenceAttemptAsync(
             JobsLeaseTables.CronOccurrence(id, generation),
             owner,
-            _Now.UtcDateTime,
+            _Now,
             AbortToken
         );
 
@@ -333,10 +333,10 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
             Id = Guid.NewGuid(),
             Function = "fn",
             Status = JobStatus.InProgress,
-            Lease = TestLeases.Held(_Owner, lapsed ? _Now.UtcDateTime.AddMinutes(-1) : _Now.UtcDateTime.AddMinutes(5)),
+            Lease = TestLeases.Held(_Owner, lapsed ? _Now.AddMinutes(-1) : _Now.AddMinutes(5)),
             OnNodeDeath = policy,
             Retries = 3,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
         await store.AddTimeJobsAsync([job], AbortToken);
 
@@ -359,9 +359,9 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.InProgress,
-            Lease = TestLeases.Held(_Owner, lapsed ? _Now.UtcDateTime.AddMinutes(-1) : _Now.UtcDateTime.AddMinutes(5)),
+            Lease = TestLeases.Held(_Owner, lapsed ? _Now.AddMinutes(-1) : _Now.AddMinutes(5)),
             OnNodeDeath = policy,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };
@@ -380,8 +380,8 @@ public sealed class JobsInMemoryAttemptHistoryTests : TestBase
                 new JobAttemptEnd
                 {
                     Outcome = JobAttemptOutcome.Failed,
-                    StartedAt = _Now.UtcDateTime,
-                    EndedAt = _Now.UtcDateTime,
+                    StartedAt = _Now,
+                    EndedAt = _Now,
                     ExceptionMessage = "transient",
                 }
             );

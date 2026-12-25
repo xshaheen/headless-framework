@@ -23,7 +23,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         TimeJobEntity[] limited = [.. Enumerable.Range(0, 5).Select(_ => _TimeJob(TestJobs.BillingCloseDay, overdue))];
         var unlimited = _TimeJob(TestJobs.OrdersShip, overdue);
         await store.AddTimeJobsAsync([.. limited, unlimited], AbortToken);
@@ -65,7 +65,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         await store.AddTimeJobsAsync(
             [.. Enumerable.Range(0, 4).Select(_ => _TimeJob(TestJobs.BillingCloseDay, overdue))],
             AbortToken
@@ -89,15 +89,15 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         await store.AddTimeJobsAsync(
             [.. Enumerable.Range(0, _Limit).Select(_ => _TimeJob(TestJobs.BillingCloseDay, overdue))],
             AbortToken
         );
         var saturating = await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken);
         saturating.Should().HaveCount(_Limit);
-        var limited = _TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().UtcDateTime.AddSeconds(30));
-        var unlimited = _TimeJob(TestJobs.OrdersShip, clock.GetUtcNow().UtcDateTime.AddSeconds(60));
+        var limited = _TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().AddSeconds(30));
+        var unlimited = _TimeJob(TestJobs.OrdersShip, clock.GetUtcNow().AddSeconds(60));
         await store.AddTimeJobsAsync([limited, unlimited], AbortToken);
 
         // when
@@ -117,7 +117,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var older = clock.GetUtcNow().UtcDateTime.AddMinutes(-3);
+        var older = clock.GetUtcNow().AddMinutes(-3);
         await store.AddTimeJobsAsync(
             [.. Enumerable.Range(0, 100 + _Limit).Select(_ => _TimeJob(TestJobs.BillingCloseDay, older))],
             AbortToken
@@ -138,7 +138,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var older = clock.GetUtcNow().UtcDateTime.AddMinutes(-3);
+        var older = clock.GetUtcNow().AddMinutes(-3);
         await store.AddTimeJobsAsync(
             [.. Enumerable.Range(0, _Limit).Select(_ => _TimeJob(TestJobs.BillingCloseDay, older))],
             AbortToken
@@ -183,13 +183,13 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         await using var provider = _Provider(clock);
         var store = _Store(provider);
         await store.AddTimeJobsAsync(
-            [_TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().UtcDateTime.AddMinutes(-2))],
+            [_TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().AddMinutes(-2))],
             AbortToken
         );
         (await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken)).Should().ContainSingle();
         CronJobEntity[] definitions = [_CronDefinition(), _CronDefinition(), _CronDefinition()];
         await store.InsertCronJobsAsync(definitions, AbortToken);
-        var instant = clock.GetUtcNow().UtcDateTime.AddMinutes(30);
+        var instant = clock.GetUtcNow().AddMinutes(30);
 
         // when
         var leased = await store
@@ -222,7 +222,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         await store.AddTimeJobsAsync([_TimeJob(TestJobs.BillingCloseDay, overdue)], AbortToken);
         (await store.QueueTimedOutTimeJobsAsync(AbortToken).ToArrayAsync(AbortToken)).Should().ContainSingle();
         await store.AddTimeJobsAsync([_TimeJob(TestJobs.BillingCloseDay, overdue)], AbortToken);
@@ -243,7 +243,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
             {
                 await start.Task.WaitAsync(AbortToken);
                 return await store
-                    .QueueCronJobOccurrencesAsync((clock.GetUtcNow().UtcDateTime, [_Dispatch(definition)]), AbortToken)
+                    .QueueCronJobOccurrencesAsync((clock.GetUtcNow(), [_Dispatch(definition)]), AbortToken)
                     .CountAsync(AbortToken);
             },
             AbortToken
@@ -260,7 +260,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var overdue = clock.GetUtcNow().UtcDateTime.AddMinutes(-2);
+        var overdue = clock.GetUtcNow().AddMinutes(-2);
         await store.AddTimeJobsAsync(
             [.. Enumerable.Range(0, 4).Select(_ => _TimeJob(TestJobs.BillingCloseDay, overdue))],
             AbortToken
@@ -296,7 +296,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var now = clock.GetUtcNow().UtcDateTime;
+        var now = clock.GetUtcNow();
         var overdue = now.AddMinutes(-2);
         var parent = _TimeJob(TestJobs.OrdersShip, now);
         var child = new TimeJobEntity { Id = Guid.NewGuid(), Function = TestJobs.BillingCloseDay };
@@ -336,7 +336,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var due = clock.GetUtcNow().UtcDateTime;
+        var due = clock.GetUtcNow();
         var limited = _TimeJob(TestJobs.BillingCloseDay, due);
         var unlimited = _TimeJob(TestJobs.OrdersShip, due);
         await store.AddTimeJobsAsync([limited, unlimited], AbortToken);
@@ -367,7 +367,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         var clock = _Clock();
         await using var provider = _Provider(clock);
         var store = _Store(provider);
-        var future = _TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().UtcDateTime.AddMinutes(10));
+        var future = _TimeJob(TestJobs.BillingCloseDay, clock.GetUtcNow().AddMinutes(10));
         await store.AddTimeJobsAsync([future], AbortToken);
 
         // when the scheduler polls, and the peek, direct, and timed-out claims all run
@@ -408,7 +408,7 @@ public sealed class JobsClusterConcurrencyTests : TestBase
         && lease.State == RowLeaseState.Active
         && lease.ExpiresAt > now;
 
-    private static TimeJobEntity _TimeJob(string function, DateTime scheduledAt) =>
+    private static TimeJobEntity _TimeJob(string function, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),

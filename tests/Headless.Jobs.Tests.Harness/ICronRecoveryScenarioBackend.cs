@@ -9,7 +9,12 @@ namespace Tests;
 /// <param name="ScheduledAt">The instant it stands at.</param>
 /// <param name="RecoveredFrom">Its durable recovery stamp.</param>
 /// <param name="OwnerId">Lease owner, which a repurposed run must no longer carry.</param>
-public sealed record CronRecoveryRunSnapshot(Guid Id, DateTime ScheduledAt, DateTime? RecoveredFrom, string? OwnerId);
+public sealed record CronRecoveryRunSnapshot(
+    Guid Id,
+    DateTimeOffset ScheduledAt,
+    DateTimeOffset? RecoveredFrom,
+    string? OwnerId
+);
 
 /// <summary>What a recovery pass returned.</summary>
 /// <param name="CoalescedRun">The single run standing in for the backlog, or <see langword="null" />.</param>
@@ -19,8 +24,8 @@ public sealed record CronRecoveryRunSnapshot(Guid Id, DateTime ScheduledAt, Date
 public sealed record CronRecoveryOutcomeSnapshot(
     CronRecoveryRunSnapshot? CoalescedRun,
     int SkippedOccurrenceCount,
-    DateTime ReconciledThrough,
-    DateTime NextDueAt
+    DateTimeOffset ReconciledThrough,
+    DateTimeOffset NextDueAt
 );
 
 /// <summary>
@@ -36,11 +41,11 @@ public sealed record CronRecoveryOutcomeSnapshot(
 /// <param name="RecoveredFrom">Persisted recovery stamp.</param>
 public sealed record CronOccurrenceRowSnapshot(
     Guid Id,
-    DateTime ScheduledAt,
+    DateTimeOffset ScheduledAt,
     string Status,
     string Disposition,
     string? OwnerId,
-    DateTime? RecoveredFrom
+    DateTimeOffset? RecoveredFrom
 );
 
 /// <summary>
@@ -53,16 +58,20 @@ public interface ICronRecoveryScenarioWorld
     Guid CronJobId { get; }
 
     /// <summary>The persisted watermark the scenario's request must observe.</summary>
-    DateTime ObservedReconciledThrough { get; }
+    DateTimeOffset ObservedReconciledThrough { get; }
 
     /// <summary>The persisted schedule revision the scenario's request must observe.</summary>
     long ScheduleRevision { get; }
 
     /// <summary>Instant 0 of the grid — the definition's first missed instant.</summary>
-    DateTime FirstInstant { get; }
+    DateTimeOffset FirstInstant { get; }
 
     /// <summary>Seeds one occurrence and returns the id it was given.</summary>
-    Task<Guid> SeedOccurrenceAsync(CronRecoverySeedRow row, DateTime scheduledAt, CancellationToken cancellationToken);
+    Task<Guid> SeedOccurrenceAsync(
+        CronRecoverySeedRow row,
+        DateTimeOffset scheduledAt,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>Runs the real recovery entry point. <see langword="null" /> means the fence was lost.</summary>
     Task<CronRecoveryOutcomeSnapshot?> ApplyRecoveryAsync(

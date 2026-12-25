@@ -159,7 +159,7 @@ public sealed class JobsModuleCommandsTests : TestBase
             .Should()
             .ContainSingle()
             .Which.Version.Should()
-            .Be(stored.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture));
+            .Be(stored.ChangedAt.UtcTicks.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]

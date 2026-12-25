@@ -36,14 +36,14 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
     public async Task should_refuse_and_change_nothing_when_the_row_is_owned_running_or_finished(JobStatus status)
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(status, _NodeA, _Now.UtcDateTime.Add(_Lease));
+        var job = _TimeJob(status, _NodeA, _Now.Add(_Lease));
         job.RetryCount = 2;
         await provider.AddTimeJobsAsync([job], AbortToken);
         var before = _Snapshot((await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!);
 
         var staleCopy = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         staleCopy.Description = "edited";
-        staleCopy.ScheduledAt = _Now.UtcDateTime.AddHours(1);
+        staleCopy.ScheduledAt = _Now.AddHours(1);
         staleCopy.Status = JobStatus.Idle;
         staleCopy.RetryCount = 0;
 
@@ -84,9 +84,9 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
     public async Task should_release_a_queued_claim_so_the_former_owner_cannot_start_it()
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.Queued, _NodeA, _Now.UtcDateTime.Add(_Lease));
+        var job = _TimeJob(JobStatus.Queued, _NodeA, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([job], AbortToken);
-        var newTime = _Now.UtcDateTime.AddHours(2);
+        var newTime = _Now.AddHours(2);
 
         var copy = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         copy.ScheduledAt = newTime;
@@ -117,7 +117,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
     {
         var (provider, _) = _Create();
         var editable = _TimeJob(JobStatus.Idle, owner: null, lockedUntil: null);
-        var running = _TimeJob(JobStatus.InProgress, _NodeA, _Now.UtcDateTime.Add(_Lease));
+        var running = _TimeJob(JobStatus.InProgress, _NodeA, _Now.Add(_Lease));
         await provider.AddTimeJobsAsync([editable, running], AbortToken);
 
         var editableCopy = (await provider.GetTimeJobByIdAsync(editable.Id, AbortToken))!;
@@ -214,7 +214,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         string descendantOwner
     )
     {
-        var lease = _Now.UtcDateTime.Add(_Lease);
+        var lease = _Now.Add(_Lease);
         var grandChild = new FakeTimeJob
         {
             Id = Guid.NewGuid(),
@@ -242,7 +242,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         RowLeaseSnapshot Lease,
         int RetryCount,
         string? Description,
-        DateTime? ScheduledAt,
+        DateTimeOffset? ScheduledAt,
         DateTimeOffset UpdatedAt
     ) _Snapshot(FakeTimeJob job) =>
         (job.Status, job.Lease, job.RetryCount, job.Description, job.ScheduledAt, job.UpdatedAt);
@@ -258,7 +258,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTime? lockedUntil)
+    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
         return new FakeTimeJob
         {
@@ -267,7 +267,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(10),
+            ScheduledAt = _Now.AddMinutes(10),
             UpdatedAt = _Now,
         };
     }

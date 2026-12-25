@@ -21,7 +21,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
 {
     private const string _Owner = "node-a@1";
     private static readonly DateTimeOffset _Now = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
-    private static readonly DateTime _Base = _Now.UtcDateTime.AddHours(-1);
+    private static readonly DateTimeOffset _Base = _Now.AddHours(-1);
 
     [Fact]
     public async Task should_page_both_kinds_in_scheduled_time_order_with_no_repeat_or_gap_at_a_page_boundary()
@@ -519,8 +519,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         await _StartAsync(store, due: _Now.AddHours(-31), started: _Now.AddHours(-30));
 
         // when
-        var figures = await _Store(store)
-            .GetJobOverviewFiguresAsync(_Now.UtcDateTime, TimeSpan.FromMinutes(1), AbortToken);
+        var figures = await _Store(store).GetJobOverviewFiguresAsync(_Now, TimeSpan.FromMinutes(1), AbortToken);
 
         // then
         figures.Current.Should().Be(new JobRunWindowFigures(Succeeded: 3, Failed: 1, Late: 1));
@@ -732,8 +731,8 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     {
         // given
         var store = _Create();
-        var start = _Now.UtcDateTime.Date.AddDays(-2);
-        DateTime[] edges = [start, start.AddDays(1), start.AddDays(2), start.AddDays(3), start.AddDays(4)];
+        var start = new DateTimeOffset(_Now.UtcDateTime.Date, TimeSpan.Zero).AddDays(-2);
+        DateTimeOffset[] edges = [start, start.AddDays(1), start.AddDays(2), start.AddDays(3), start.AddDays(4)];
         var cron = await _AddCronJobAsync(store, "report.build");
         await _AddTimeJobAsync(store, JobStatus.Succeeded, start);
         await _AddTimeJobAsync(store, JobStatus.Failed, start.AddHours(23).AddMinutes(59));
@@ -797,7 +796,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         capped[_Owner].Should().Be(new JobRunCount(1, Capped: true));
     }
 
-    private static JobOperationScope _Scope(JobOperationKind kind, DateTime highWater)
+    private static JobOperationScope _Scope(JobOperationKind kind, DateTimeOffset highWater)
     {
         return new JobOperationScope
         {
@@ -850,13 +849,13 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         DateTimeOffset started
     )
     {
-        var id = await _AddTimeJobAsync(store, JobStatus.Idle, due.UtcDateTime);
+        var id = await _AddTimeJobAsync(store, JobStatus.Idle, due);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([id], AbortToken)).Should().ContainSingle().Subject;
         (
             await store.OpenTimeJobAttemptAsync(
                 JobsLeaseTables.TimeJob(id, claimed.Lease.Generation),
                 claimed.Lease.Holder!,
-                started.UtcDateTime,
+                started,
                 AbortToken
             )
         )
@@ -867,7 +866,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     private async Task<Guid> _AddTimeJobAsync(
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobStatus status,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         string function = "billing.charge",
         string? fingerprint = null,
         DateTimeOffset? executedAt = null,
@@ -886,7 +885,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
 
     private static TimeJobEntity _TimeJob(
         JobStatus status,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         string function = "billing.charge",
         string? fingerprint = null,
         DateTimeOffset? executedAt = null,
@@ -939,7 +938,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         CronJobEntity cron,
         JobStatus status,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
     )

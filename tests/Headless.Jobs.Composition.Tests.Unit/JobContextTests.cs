@@ -9,7 +9,7 @@ public sealed class JobContextTests : Headless.Testing.Tests.TestBase
     public void generic_context_preserves_scheduled_for_from_base_context()
     {
         // given
-        var scheduledFor = new DateTime(2025, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var scheduledFor = new DateTimeOffset(2025, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
         var baseContext = new JobContext
         {

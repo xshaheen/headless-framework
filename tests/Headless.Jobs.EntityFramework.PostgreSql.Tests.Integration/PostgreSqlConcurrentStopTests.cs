@@ -196,7 +196,7 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
                 {
                     Id = id,
                     Function = function,
-                    ScheduledAt = FixedInstants.LongPastUtc,
+                    ScheduledAt = FixedInstants.LongPast,
                     Retries = 0,
                     OnNodeDeath = NodeDeathPolicy.Retry,
                 },

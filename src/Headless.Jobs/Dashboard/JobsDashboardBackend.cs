@@ -266,7 +266,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return Store.GetJobFailureGroupsAsync(recentSince, cancellationToken: cancellationToken);
     }
 
-    public Task<JobOverviewFigures> GetOverviewFiguresAsync(DateTime now, CancellationToken cancellationToken)
+    public Task<JobOverviewFigures> GetOverviewFiguresAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         return Store.GetJobOverviewFiguresAsync(now, LateAfter, cancellationToken);
     }
@@ -328,7 +328,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return Store.GetCronJobLastRunsAsync(cancellationToken);
     }
 
-    public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTime fromUtc, int count)
+    public CronSchedulePreview Preview(string expression, string? timeZoneId, DateTimeOffset fromUtc, int count)
     {
         return Cron.Preview(expression, timeZoneId, fromUtc, count);
     }
@@ -382,7 +382,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         ];
     }
 
-    public Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken)
+    public Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken)
     {
         return Store.GetLatestChangeMarkerAsync(cancellationToken);
     }
@@ -424,7 +424,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public async Task<JobRequeueOutcome> RequeueAsync(
         JobRunKind kind,
         Guid id,
-        DateTime? expectedChangedAt,
+        DateTimeOffset? expectedChangedAt,
         CancellationToken cancellationToken
     )
     {
@@ -572,7 +572,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public async Task<bool> DeleteAsync(
         JobRunKind kind,
         Guid id,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken
     )
     {
@@ -615,7 +615,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
         if (edit.ScheduledAt is { } at)
         {
-            job.ScheduledAt = DateTime.SpecifyKind(at, DateTimeKind.Utc);
+            job.ScheduledAt = at;
         }
 
         if (edit.ReplacesRequest)
@@ -657,7 +657,11 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
             : _MaskedMessage(result.Exception);
     }
 
-    public async Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? scheduledAt, CancellationToken cancellationToken)
+    public async Task<Guid?> DuplicateTimeJobAsync(
+        Guid id,
+        DateTimeOffset? scheduledAt,
+        CancellationToken cancellationToken
+    )
     {
         var source = await Store.GetTimeJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
@@ -672,7 +676,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         {
             Function = _RegisteredFunction(source.Function),
             ContractVersion = source.ContractVersion,
-            ScheduledAt = scheduledAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+            ScheduledAt = scheduledAt,
             Request = source.Request?.ToArray(),
             Description = source.Description,
             Retries = source.Retries,
@@ -870,7 +874,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
     public Task<IReadOnlyList<JobRunBucket>> CountRunsByBucketAsync(
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken
     )
     {
@@ -896,7 +900,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         var job = new TTimeJob
         {
             Function = _RegisteredFunction(draft.Function),
-            ScheduledAt = draft.ScheduledAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+            ScheduledAt = draft.ScheduledAt,
             Request = _Request(draft.Function, draft.RequestJson),
             Description = draft.Description,
             Retries = draft.Retries,

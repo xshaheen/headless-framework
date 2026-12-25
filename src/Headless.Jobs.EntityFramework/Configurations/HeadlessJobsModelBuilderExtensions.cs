@@ -56,6 +56,7 @@ public static class HeadlessJobsModelBuilderExtensions
         JobCompensationDescriptorConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobWorkflowEventConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobsAttemptModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, schema, style);
+        JobsInstantModelConfiguration.Configure(builder, context);
         return builder;
     }
 }

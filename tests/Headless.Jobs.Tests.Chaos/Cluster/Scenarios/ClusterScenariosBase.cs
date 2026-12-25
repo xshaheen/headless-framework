@@ -221,7 +221,7 @@ public abstract class ClusterScenariosBase(ClusterStoreFixture store) : TestBase
             AbortToken,
             NodeDeathPolicy.Skip,
             // wall-clock: the seeded lease must outlast the run on the store's clock, which tracks this machine's
-            lockedUntil: DateTime.UtcNow.AddMinutes(10)
+            lockedUntil: DateTimeOffset.UtcNow.AddMinutes(10)
         );
 
         // when

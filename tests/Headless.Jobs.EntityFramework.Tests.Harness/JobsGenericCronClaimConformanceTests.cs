@@ -47,7 +47,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ScheduledAt = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ScheduledAt = new DateTimeOffset(2035, 1, 1, 0, 0, 0, TimeSpan.Zero),
             };
             await provider.InsertCronJobOccurrencesAsync([occurrence], ct);
 

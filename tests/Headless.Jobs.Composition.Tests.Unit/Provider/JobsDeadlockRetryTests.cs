@@ -1139,7 +1139,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
             return (jobId, cronId, occurrenceId);
         }
 
-        public async Task<DateTime> ReadOccurrenceChangedAtAsync(Guid occurrenceId, CancellationToken ct)
+        public async Task<DateTimeOffset> ReadOccurrenceChangedAtAsync(Guid occurrenceId, CancellationToken ct)
         {
             await using var ctx = new JobsDbContext(_options);
             return await ctx.Set<CronJobOccurrenceEntity<CronJobEntity>>()

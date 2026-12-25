@@ -22,7 +22,7 @@ namespace Headless.Jobs;
 /// <c>ScheduledAt</c> it already carries (an absolute schedule).
 /// </returns>
 [PublicAPI]
-public delegate DateTime? TimeJobDueTimeSeeder(BaseJobEntity root, DateTime storeNow);
+public delegate DateTimeOffset? TimeJobDueTimeSeeder(BaseJobEntity root, DateTimeOffset storeNow);
 
 /// <summary>What a seeded time-job insert persisted: the store anchor it used and the rows it wrote.</summary>
 /// <remarks>
@@ -35,7 +35,7 @@ public readonly record struct TimeJobDueTimeSeedResult
     /// <summary>
     /// The store's UTC instant every seeded root was resolved against, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public DateTime? StoreNow { get; init; }
+    public DateTimeOffset? StoreNow { get; init; }
 
     /// <summary>Rows written, counting inserted children as well as roots.</summary>
     public int AffectedRows { get; init; }

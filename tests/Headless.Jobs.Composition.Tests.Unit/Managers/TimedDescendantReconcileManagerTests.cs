@@ -26,7 +26,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
     public sealed class FakeCronJob : CronJobEntity;
 
     private const string _NodeA = "node-a";
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     private static (
         InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
@@ -34,7 +34,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         IJobsHostScheduler Scheduler
     ) _Create()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var scheduler = Substitute.For<IJobsHostScheduler>();
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
@@ -68,7 +68,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             ScheduledAt = _Now.AddMinutes(-1),
         };
 
-    private static FakeTimeJob _TimedChild(Guid parentId, RunCondition condition, DateTime scheduledAt) =>
+    private static FakeTimeJob _TimedChild(Guid parentId, RunCondition condition, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -115,7 +115,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
 
         await manager.ApplyParentTerminalRunConditionsAsync(parent.Id, AbortToken);
 
-        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime?>());
+        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTimeOffset?>());
         (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
     }
 
@@ -135,7 +135,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         // No timed child (nor its subtree) strands Idle behind the new gate.
         (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
         (await provider.GetTimeJobByIdAsync(grandChild.Id, AbortToken))!.Status.Should().Be(JobStatus.Skipped);
-        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime?>());
+        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTimeOffset?>());
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
     {
         // The provider accepts (commits) the cancellation, then the post-commit timed-descendant reconcile throws. The
         // cancellation is already durable, so the recoverable reconcile failure must NOT fail the accepted call.
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
@@ -207,6 +207,6 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
         (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!
             .Status.Should()
             .Be(JobStatus.Skipped, "the poll-time safety net skips a stranded non-matching timed child");
-        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTime?>());
+        scheduler.DidNotReceive().RestartIfNeeded(Arg.Any<DateTimeOffset?>());
     }
 }

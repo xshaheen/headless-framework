@@ -249,7 +249,7 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         }
 
         public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-            (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+            (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
             CancellationToken cancellationToken
         )
         {
@@ -290,7 +290,7 @@ public sealed class JobsClaimStrategyWiringTests : TestBase
         }
 
         public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-            (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+            (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
             CancellationToken cancellationToken
         )
         {

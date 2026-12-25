@@ -548,10 +548,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// until <see cref="SkipStrandedTimedChildrenAsync"/> or a fallback sweep reaches it.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<DateTime?> ApplyParentTerminalRunConditionsAsync(
+    Task<DateTimeOffset?> ApplyParentTerminalRunConditionsAsync(
         Guid? parentId,
         CancellationToken cancellationToken = default
-    ) => Task.FromResult<DateTime?>(null);
+    ) => Task.FromResult<DateTimeOffset?>(null);
 
     /// <summary>
     /// Releases the fan-out join under <paramref name="fanOutId"/> after one of its branches reached a terminal
@@ -568,7 +568,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// A provider that leaves both as no-ops relies on its fallback claim to pick the join up.
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<DateTime?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default) =>
+    Task<DateTimeOffset?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default) =>
         ApplyParentTerminalRunConditionsAsync(fanOutId, cancellationToken);
 
     /// <summary>
@@ -1108,7 +1108,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         CancellationToken cancellationToken = default
     );
 
@@ -1545,7 +1545,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="workflowId">Identifier of the workflow instance.</param>
     /// <param name="cancellationToken">Token that aborts the release.</param>
     /// <returns>The completion row's re-stamped scheduled time when ready, or <see langword="null"/> otherwise.</returns>
-    Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
+    Task<DateTimeOffset?> ReleaseWorkflowCompletionAsync(
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Peeks the indexed scan of running, undecided workflows with a deadline, returning the store's current UTC
@@ -1980,7 +1983,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
             .. timeJobs
                 .GroupBy(x => x.Status)
                 .Select(group => (Status: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
-                .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                .OrderByDescending(x => x.LastSeen ?? DateTimeOffset.MinValue)
                 .Select(x => (x.Status, x.Count)),
         ];
     }
@@ -2012,14 +2015,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         var timeJobs = await GetTimeJobsAsync(
                 x =>
                     (x.ScheduledAt != null)
-                    && x.ScheduledAt.Value.Date >= startDate
-                    && x.ScheduledAt.Value.Date <= endDate,
+                    && x.ScheduledAt.Value.UtcDateTime.Date >= startDate
+                    && x.ScheduledAt.Value.UtcDateTime.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return timeJobs
-            .GroupBy(x => new { x.ScheduledAt!.Value.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt!.Value.UtcDateTime.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
@@ -2055,7 +2058,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
                 .Where(x => x.Lease.Holder != null)
                 .GroupBy(x => x.Lease.Holder!)
                 .Select(group => (OwnerId: group.Key, Count: group.Count(), LastSeen: group.Max(x => x.ScheduledAt)))
-                .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                .OrderByDescending(x => x.LastSeen ?? DateTimeOffset.MinValue)
                 .Select(x => (x.OwnerId, x.Count)),
         ];
     }
@@ -2105,7 +2108,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<TCronJob?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
-        Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
+        Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
@@ -2290,10 +2293,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronJobId, cancellationToken)
             .ConfigureAwait(false);
-        var range = CronOccurrenceGraphRangeSelector.Select(occurrences.Select(x => x.ScheduledAt), today);
+        var range = CronOccurrenceGraphRangeSelector.Select(occurrences.Select(x => x.ScheduledAt.UtcDateTime), today);
         var counts = occurrences
-            .Where(x => x.ScheduledAt.Date >= range.StartDate && x.ScheduledAt.Date <= range.EndDate)
-            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
+            .Where(x =>
+                x.ScheduledAt.UtcDateTime.Date >= range.StartDate && x.ScheduledAt.UtcDateTime.Date <= range.EndDate
+            )
+            .GroupBy(x => new { x.ScheduledAt.UtcDateTime.Date, x.Status })
             .Select(group => new CronOccurrenceStatusCount
             {
                 Date = group.Key.Date,
@@ -2364,7 +2369,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="InvalidOperationException">The occurrence's cron definition does not exist.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<DateTime> InsertRunNowCronJobOccurrenceAsync(
+    Task<DateTimeOffset> InsertRunNowCronJobOccurrenceAsync(
         CronJobOccurrenceEntity<TCronJob> occurrence,
         CancellationToken cancellationToken = default
     );
@@ -2460,13 +2465,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     )
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.ScheduledAt.Date >= startDate && x.ScheduledAt.Date <= endDate,
+                x => x.ScheduledAt.UtcDateTime.Date >= startDate && x.ScheduledAt.UtcDateTime.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return occurrences
-            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt.UtcDateTime.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
@@ -2496,13 +2501,16 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     )
     {
         var occurrences = await GetAllCronJobOccurrencesAsync(
-                x => x.CronJobId == cronJobId && x.ScheduledAt.Date >= startDate && x.ScheduledAt.Date <= endDate,
+                x =>
+                    x.CronJobId == cronJobId
+                    && x.ScheduledAt.UtcDateTime.Date >= startDate
+                    && x.ScheduledAt.UtcDateTime.Date <= endDate,
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         return occurrences
-            .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
+            .GroupBy(x => new { x.ScheduledAt.UtcDateTime.Date, x.Status })
             .Select(group => (group.Key.Date, group.Key.Status, group.Count()))
             .ToList();
     }
@@ -2570,7 +2578,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<bool> OpenTimeJobAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -2590,7 +2598,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<bool> OpenCronJobOccurrenceAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -2642,7 +2650,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </remarks>
     /// <exception cref="NotSupportedException">The provider does not support change reads.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
-    Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
+    Task<DateTimeOffset?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException($"{GetType().Name} does not support Jobs change reads.");
     }
@@ -2670,8 +2678,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<IReadOnlyList<JobChange>> ReadChangedRowsAsync(
         JobChangeKind kind,
-        DateTime after,
-        DateTime through,
+        DateTimeOffset after,
+        DateTimeOffset through,
         JobChangePosition? resumeAfter,
         int maxCount,
         CancellationToken cancellationToken = default

@@ -26,7 +26,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     public async Task<bool> OpenTimeJobAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -61,7 +61,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     public async Task<bool> OpenCronJobOccurrenceAttemptAsync(
         FencedRow<Guid> row,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -121,7 +121,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     private async Task<bool> _OpenAttemptAsync<TAttempt>(
         Guid runId,
         string claimOwner,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         Func<TDbContext, CancellationToken, Task<int>> lockRunningRow,
         CancellationToken cancellationToken
     )
@@ -462,7 +462,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return new JobAttemptEnd
         {
             Outcome = outcome,
-            EndedAt = TimeProvider.GetUtcNow().UtcDateTime,
+            EndedAt = TimeProvider.GetUtcNow(),
             ExceptionMessage = reason,
             FailureFingerprint = failureFingerprint,
         };

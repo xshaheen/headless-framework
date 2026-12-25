@@ -312,7 +312,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         charge.Retries.Should().Be(4);
         charge.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
         charge.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
-        charge.ScheduledAt.Should().Be(chargeTime.UtcDateTime);
+        charge.ScheduledAt.Should().Be(chargeTime);
         charge.Request.Should().NotBeNull();
 
         var cleanup = root.Children.Single(child => child.RunCondition == RunCondition.OnFailure);

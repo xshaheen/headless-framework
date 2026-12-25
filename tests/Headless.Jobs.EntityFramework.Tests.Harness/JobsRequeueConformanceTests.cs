@@ -398,7 +398,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
                 "node-b@1",
                 0
             ),
-            ScheduledAt = FixedInstants.LongPastUtc.AddHours(-1),
+            ScheduledAt = FixedInstants.LongPast.AddHours(-1),
             ExecutedAt = FixedInstants.LongPast.AddMinutes(-59),
             ElapsedMilliseconds = 3000,
             ExceptionMessage = "boom",
@@ -413,7 +413,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Id = Guid.NewGuid(),
             Function = "requeue-keyed",
             ContractVersion = "1",
-            ScheduledAt = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFuture,
             Request = [1, 2, 3],
         };
 
@@ -453,7 +453,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     private async Task<Guid> _SeedOccurrenceAsync(
         Guid cronId,
         JobStatus status,
-        DateTime instant,
+        DateTimeOffset instant,
         CancellationToken cancellationToken
     )
     {
@@ -465,7 +465,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             (int)status,
             claimed ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
-            claimed ? FixedInstants.FarFutureUtc : null,
+            claimed ? FixedInstants.FarFuture : null,
             instant,
             cancellationToken
         );
@@ -492,5 +492,5 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
     }
 
     // Whole hours around one fixed instant, so a value survives both providers' timestamp precision.
-    private static DateTime _Instant(int hoursFromAnchor) => FixedInstants.LongPastUtc.AddHours(hoursFromAnchor);
+    private static DateTimeOffset _Instant(int hoursFromAnchor) => FixedInstants.LongPast.AddHours(hoursFromAnchor);
 }

@@ -518,7 +518,7 @@ public static class JobsSignalScenarios
 
             (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
 
-            var beforeRelease = timeProvider.GetUtcNow().UtcDateTime;
+            var beforeRelease = timeProvider.GetUtcNow();
             var timeoutResult = await store.TimeoutWorkflowWaitAsync(waitFenced, ct);
             timeoutResult.Outcome.Should().Be(WorkflowWaitTimeoutOutcome.Cancelled);
 
@@ -537,7 +537,7 @@ public static class JobsSignalScenarios
             claimedComp
                 .ScheduledAt!.Value.Should()
                 .BeAfter(beforeRelease.AddSeconds(-10), "a completion is due when its last step settles")
-                .And.BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
+                .And.BeBefore(timeProvider.GetUtcNow().AddMinutes(1));
 
             await store.CompleteWorkflowAsync(
                 JobsLeaseTables.TimeJob(claimedComp.Id, claimedComp.Lease.Generation),
@@ -1511,7 +1511,7 @@ public static class JobsSignalScenarios
             recoveredWait.ScheduledAt.Should().NotBeNull();
             recoveredWait
                 .ScheduledAt!.Value.Should()
-                .BeCloseTo(recoveredWait.WaitArmedAt.Value.UtcDateTime + timeout, TimeSpan.FromSeconds(1));
+                .BeCloseTo(recoveredWait.WaitArmedAt.Value + timeout, TimeSpan.FromSeconds(1));
             recoveredAfter.ScheduledAt.Should().BeNull();
         }
     }

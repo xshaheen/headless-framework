@@ -15,7 +15,7 @@ namespace Tests.MultiTenancy;
 
 public sealed class JobsTenancyChainPropagationTests : TestBase
 {
-    private static readonly DateTime _NotDueAt = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _NotDueAt = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // Signal workers are never started here, but the service owns a channel and a cancellation source.
     private readonly List<JobsPostCommitSignalService> _workers = [];

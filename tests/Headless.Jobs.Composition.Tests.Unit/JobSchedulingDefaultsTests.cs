@@ -76,14 +76,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 ? h.Scheduler.ScheduleAsync(new Request(), offset, o => o.WithRetries(0), AbortToken)
                 : h.Scheduler.ScheduleAsync(new Request(), offset, AbortToken)
         );
-        await h
-            .Time.Received(1)
-            .AddAsync(
-                Arg.Is<TimeJobEntity>(j =>
-                    j.ScheduledAt == offset.UtcDateTime && j.ScheduledAt.Value.Kind == DateTimeKind.Utc
-                ),
-                AbortToken
-            );
+        await h.Time.Received(1).AddAsync(Arg.Is<TimeJobEntity>(j => j.ScheduledAt == offset), AbortToken);
         await h.Time.Received(1).AddAsync(Arg.Any<TimeJobEntity>(), Arg.Any<CancellationToken>());
     }
 
@@ -139,7 +132,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var id = await host.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromMinutes(10), AbortToken);
 
-        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
+        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(storeNow.AddMinutes(10));
     }
 
     [Fact]
@@ -636,8 +629,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 ? h.Scheduler.ScheduleAsync<RequestlessJob>(instant, AbortToken)
                 : h.Scheduler.ScheduleAsync(new Request(), instant, AbortToken)
         );
-        h.LastTimeJob!.ScheduledAt.Should().Be(instant.UtcDateTime);
-        h.LastTimeJob.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
+        h.LastTimeJob!.ScheduledAt.Should().Be(instant);
+        h.LastTimeJob.ScheduledAt.Value.Offset.Should().Be(TimeSpan.Zero);
 
         var chain = requestless
             ? JobWorkflow.Start<RequestlessJob>(instant)
@@ -658,8 +651,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         captured.Children.Should().HaveCount(2);
         foreach (var node in captured.Children.Prepend(captured))
         {
-            node.ScheduledAt.Should().Be(instant.UtcDateTime);
-            node.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
+            node.ScheduledAt.Should().Be(instant);
+            node.ScheduledAt.Value.Offset.Should().Be(TimeSpan.Zero);
         }
     }
 
@@ -749,7 +742,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     // Pins every typed job to one absolute instant, the way a business-hours middleware would move a delayed job.
     private sealed class AbsoluteTimeMiddlewareModule : IJobsModule
     {
-        public static readonly DateTime ScheduledAt = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        public static readonly DateTimeOffset ScheduledAt = new(2031, 3, 4, 5, 6, 7, TimeSpan.Zero);
 
         private AbsoluteTimeMiddlewareModule() { }
 

@@ -149,7 +149,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
     public async Task<IReadOnlyList<DashboardFigure>> GetOverviewAsync(CancellationToken cancellationToken)
     {
         var figures = await _reader
-            .GetOverviewFiguresAsync(_timeProvider.GetUtcNow().UtcDateTime, cancellationToken)
+            .GetOverviewFiguresAsync(_timeProvider.GetUtcNow(), cancellationToken)
             .ConfigureAwait(false);
         var (current, previous) = (figures.Current, figures.Previous);
         var period = TimeSpan.FromHours(24);
@@ -204,7 +204,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
     /// </summary>
     public async Task<IReadOnlyList<DashboardScheduleTrack>> GetScheduleAsync(CancellationToken cancellationToken)
     {
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var now = _timeProvider.GetUtcNow();
         var cronJobs = await _reader.GetCronJobsAsync(cancellationToken).ConfigureAwait(false);
         var tracks = new List<DashboardScheduleTrack>();
 
@@ -236,7 +236,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                     new DashboardScheduleTick
                     {
                         Id = run.Id.ToString(),
-                        At = new DateTimeOffset(run.ScheduledAt ?? run.CreatedAt.UtcDateTime, TimeSpan.Zero),
+                        At = run.ScheduledAt ?? run.CreatedAt,
                         Label = JobsViews.StatusWords(run.Status),
                         Tone = JobsViews.StatusTone(run.Status),
                         Target = JobsViews.Ref(_moduleId, JobsViews.RunKind, run.Id.ToString()),
@@ -253,8 +253,8 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                     ticks.Add(
                         new DashboardScheduleTick
                         {
-                            Id = $"fire:{cronJob.Id}:{fire.Ticks.ToString(CultureInfo.InvariantCulture)}",
-                            At = new DateTimeOffset(fire, TimeSpan.Zero),
+                            Id = $"fire:{cronJob.Id}:{fire.UtcTicks.ToString(CultureInfo.InvariantCulture)}",
+                            At = fire,
                             Label = "next fire",
                             Target = JobsViews.Ref(_moduleId, JobsViews.CronJobKind, cronJob.Id.ToString()),
                         }
@@ -423,16 +423,10 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
         // A run is stamped by when its execution window opened, not by ExecutedAt, which the store writes when the run
         // ends: the messages and jobs it started come before its end, and would otherwise all read as clock skew.
         var (at, kind) = run.ExecutedAt is { } executedAt
-            ? (
-                run.ScheduledAt is { } scheduledAt ? new DateTimeOffset(scheduledAt, TimeSpan.Zero) : executedAt,
-                DashboardTraceTimestampKind.Ran
-            )
+            ? (run.ScheduledAt ?? executedAt, DashboardTraceTimestampKind.Ran)
             // A chain member waiting on its parent has no due time yet. It carries none rather than the store's sort
             // sentinel, which would show as a date in the year 9999; the tree lists it after its timed siblings.
-            : (
-                run.ScheduledAt is { } dueTime ? new DateTimeOffset(dueTime, TimeSpan.Zero) : (DateTimeOffset?)null,
-                DashboardTraceTimestampKind.Due
-            );
+            : (run.ScheduledAt, DashboardTraceTimestampKind.Due);
         var id = run.Id.ToString();
 
         return new DashboardTraceItem

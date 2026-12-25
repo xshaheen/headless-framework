@@ -17,7 +17,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var saves = new ArmedSaves();
         await using var host = await _CreateRetryHostAsync(_FailFirstArmedSave(saves));
         var definitions = new[] { _ReplayDefinition("replay-insert-a"), _ReplayDefinition("replay-insert-b") };
-        List<DateTime> anchors = [];
+        List<DateTimeOffset> anchors = [];
         saves.Armed = true;
 
         var result = await _RetryStore(host)
@@ -99,7 +99,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         await using var host = await _CreateRetryHostAsync(_FailFirstArmedSave(saves));
         var stored = _ReplayDefinition("replay-edit");
         stored.ScheduleRevision = 5;
-        var pending = _BuildReplayOccurrence(stored, new DateTime(2030, 1, 1, 0, 1, 0, DateTimeKind.Utc), []);
+        var pending = _BuildReplayOccurrence(stored, new DateTimeOffset(2030, 1, 1, 0, 1, 0, TimeSpan.Zero), []);
         pending.SnapshotContract(stored);
         pending.CronJob = null!;
         await _SeedRetryRowsAsync(host, stored, pending);
@@ -163,7 +163,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
     private static CronJobOccurrenceEntity<CronJobEntity> _BuildReplayOccurrence(
         CronJobEntity definition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         List<CronJobOccurrenceEntity<CronJobEntity>> built
     )
     {

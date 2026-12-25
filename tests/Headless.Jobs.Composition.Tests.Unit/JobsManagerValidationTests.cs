@@ -20,7 +20,6 @@ public sealed class JobsManagerValidationTests : TestBase
 {
     private const string _Function = "validation-fn";
     private const string _Unregistered = "Cannot find a registered job with identity unknown-fn";
-    private const string _SkippedTime = "*does not exist in scheduler timezone 'Headless.Test.NewYork'*";
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _persistence = Substitute.For<
@@ -100,15 +99,6 @@ public sealed class JobsManagerValidationTests : TestBase
             thrown.Which.Errors.Should().Equal(_Unregistered);
         }
 
-        _ShouldHaveWrittenNothing();
-    }
-
-    [Fact]
-    public async Task should_refuse_a_local_time_the_scheduler_zone_skips_when_adding()
-    {
-        var add = () => TimeJobs.AddAsync(_SkippedTimeJob(), AbortToken);
-
-        await add.Should().ThrowAsync<JobValidationException>().WithMessage(_SkippedTime);
         _ShouldHaveWrittenNothing();
     }
 
@@ -203,24 +193,6 @@ public sealed class JobsManagerValidationTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_the_refusal_when_a_time_job_update_names_a_local_time_the_scheduler_zone_skips()
-    {
-        var result = await TimeJobs.UpdateAsync(_SkippedTimeJob(), AbortToken);
-
-        _ShouldHaveFailed(result, _SkippedTime);
-        _ShouldHaveWrittenNothing();
-    }
-
-    [Fact]
-    public async Task should_return_the_refusal_when_a_time_job_batch_update_names_a_local_time_the_scheduler_zone_skips()
-    {
-        var result = await TimeJobs.UpdateBatchAsync([_SkippedTimeJob()], AbortToken);
-
-        _ShouldHaveFailed(result, _SkippedTime);
-        _ShouldHaveWrittenNothing();
-    }
-
-    [Fact]
     public async Task should_return_the_store_failure_when_a_cron_update_cannot_read_its_definition()
     {
         var failure = new TimeoutException("The store did not answer.");
@@ -257,18 +229,9 @@ public sealed class JobsManagerValidationTests : TestBase
         new()
         {
             Function = function,
-            ScheduledAt = new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero),
             Children = [],
         };
-
-    // New York jumps from 02:00 to 03:00 on 8 March 2026, so 02:30 never happens there.
-    private static TimeJobEntity _SkippedTimeJob()
-    {
-        var job = _TimeJob();
-        job.ScheduledAt = new DateTime(2026, 3, 8, 2, 30, 0, DateTimeKind.Unspecified);
-
-        return job;
-    }
 
     private static CronJobEntity _CronJob(
         string function,

@@ -26,8 +26,17 @@ internal static class JobsStoreClock
     private const string _SqlServerProvider = "Microsoft.EntityFrameworkCore.SqlServer";
 
     // EF materializes a scalar SqlQueryRaw result from a column literally named "Value".
-    private const string _NpgsqlStatementClockSql = """SELECT clock_timestamp() AT TIME ZONE 'UTC' AS "Value" """;
-    private const string _SqlServerStatementClockSql = "SELECT SYSUTCDATETIME() AS [Value]";
+    private const string _NpgsqlStatementClockSql = """SELECT clock_timestamp() AS "Value" """;
+    private const string _SqlServerStatementClockSql = "SELECT TODATETIMEOFFSET(SYSUTCDATETIME(), 0) AS [Value]";
+
+    /// <summary>
+    /// The instant a projected <c>DateTime.UtcNow</c> names. The database evaluates it in UTC, but SQL Server and
+    /// SQLite return it with <see cref="DateTimeKind.Unspecified"/>, which .NET would otherwise read in the host's zone.
+    /// </summary>
+    public static DateTimeOffset AsInstant(DateTime storeUtcNow)
+    {
+        return new DateTimeOffset(DateTime.SpecifyKind(storeUtcNow, DateTimeKind.Utc), TimeSpan.Zero);
+    }
 
     /// <summary>
     /// Reads the store's instant as of THIS statement, on <paramref name="dbContext"/>'s connection and inside
@@ -40,7 +49,10 @@ internal static class JobsStoreClock
     /// missed-run policy to resolve. Failing here is deliberate — the caller can still insert positioned rows through
     /// the unseeded overload.
     /// </exception>
-    public static async Task<DateTime> GetStatementUtcNowAsync(DbContext dbContext, CancellationToken cancellationToken)
+    public static async Task<DateTimeOffset> GetStatementUtcNowAsync(
+        DbContext dbContext,
+        CancellationToken cancellationToken
+    )
     {
         var providerName = dbContext.Database.ProviderName;
 
@@ -65,7 +77,7 @@ internal static class JobsStoreClock
     /// backend, and on an embedded database such as SQLite the host clock IS the store clock. A cron position cannot
     /// fall back, which is why <see cref="GetStatementUtcNowAsync"/> throws instead.
     /// </remarks>
-    public static async Task<DateTime?> TryGetStatementUtcNowAsync(
+    public static async Task<DateTimeOffset?> TryGetStatementUtcNowAsync(
         DbContext dbContext,
         CancellationToken cancellationToken
     )
@@ -99,13 +111,11 @@ internal static class JobsStoreClock
         };
     }
 
-    private static async Task<DateTime> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
+    private static Task<DateTimeOffset> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
     {
-        var storeNow = await dbContext
-            .RunStatementAsync(ct => dbContext.Database.SqlQueryRaw<DateTime>(sql).SingleAsync(ct), cancellationToken)
-            .ConfigureAwait(false);
-
-        // Both expressions are UTC by construction; the providers surface them as Kind=Unspecified.
-        return DateTime.SpecifyKind(storeNow, DateTimeKind.Utc);
+        return dbContext.RunStatementAsync(
+            ct => dbContext.Database.SqlQueryRaw<DateTimeOffset>(sql).SingleAsync(ct),
+            cancellationToken
+        );
     }
 }

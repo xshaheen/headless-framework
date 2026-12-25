@@ -95,7 +95,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            FixedInstants.LongPastUtc,
+            FixedInstants.LongPast,
             ct
         );
         var acquiredOccurrence = (await persistence.AcquireImmediateCronOccurrencesAsync([occurrenceId], ct))
@@ -104,7 +104,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
             .Subject;
 
         // Still live, but a minute from the end, so only a renewal that really wrote can reach the window below.
-        var shortened = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
+        var shortened = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1);
         await fixture.OverwriteLeaseAsync(
             fixture.QualifiedTimeJobsTable,
             timeJob.Id,
@@ -271,14 +271,14 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
     // A lease the node stamped from its own clock would land ten minutes past this window.
     private static void _AssertExpiresFromTheStoreClock(
         DateTimeOffset? expiresAt,
-        DateTime storeBefore,
-        DateTime storeAfter,
+        DateTimeOffset storeBefore,
+        DateTimeOffset storeAfter,
         string what
     )
     {
         expiresAt.Should().NotBeNull("the {0} must stamp a lease deadline", what);
         expiresAt!
-            .Value.UtcDateTime.Should()
+            .Value.Should()
             .BeOnOrAfter(
                 storeBefore + _LeaseDuration - _Tolerance,
                 "the {0} deadline comes from the store's clock",
@@ -756,7 +756,7 @@ public sealed record CapturedSqlStatement(
 public sealed record CapturedSqlParameter(string Name, DbType DbType, object? Value)
 {
     public bool IsTemporal =>
-        Value is DateTime or DateTimeOffset
+        Value is DateTimeOffset or DateTimeOffset
         || DbType is DbType.Date or DbType.DateTime or DbType.DateTime2 or DbType.DateTimeOffset or DbType.Time;
 }
 

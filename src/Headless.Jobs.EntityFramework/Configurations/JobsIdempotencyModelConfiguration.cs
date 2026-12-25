@@ -51,6 +51,11 @@ internal static class JobsIdempotencyModelConfiguration
                 .HasConversion(value => JobContract.ValidateVersion(value), value => value);
             entity.Property(row => row.IdempotencyKey).IsRequired().HasMaxLength(JobContract.NameMaxLength);
             entity.Property(row => row.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
+            // SQLite refuses idempotent enqueue, but its hosts still run the sweep that compares ExpiresAt.
+            var instantConverter = new JobsInstantConverter();
+            entity.Property(row => row.ExpiresAt).HasConversion(instantConverter);
+            entity.Property(row => row.CreatedAt).HasConversion(instantConverter);
+            entity.Property(row => row.UpdatedAt).HasConversion(instantConverter);
             entity
                 .HasIndex(row => row.ExpiresAt)
                 .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ExpiresAt"));

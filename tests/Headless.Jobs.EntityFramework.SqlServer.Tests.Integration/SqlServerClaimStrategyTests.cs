@@ -51,7 +51,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                FixedInstants.LongPastUtc,
+                FixedInstants.LongPast,
                 ct
             );
             await fixture.SeedCronOccurrenceAsync(
@@ -61,7 +61,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                FixedInstants.LongPastUtc.AddMinutes(1),
+                FixedInstants.LongPast.AddMinutes(1),
                 ct
             );
 
@@ -134,7 +134,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                FixedInstants.LongPastUtc,
+                FixedInstants.LongPast,
                 ct
             );
             await rcsiFixture.SeedCronOccurrenceAsync(
@@ -144,7 +144,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                FixedInstants.LongPastUtc.AddMinutes(1),
+                FixedInstants.LongPast.AddMinutes(1),
                 ct
             );
 
@@ -202,7 +202,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ScheduledAt = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPast,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -236,7 +236,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ScheduledAt = FixedInstants.LongPastUtc,
+                            ScheduledAt = FixedInstants.LongPast,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -248,7 +248,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 Expression = "* * * * *",
             };
             var direct = await persistence
-                .QueueCronJobOccurrencesAsync((FixedInstants.FarFutureUtc, [directContext]), ct)
+                .QueueCronJobOccurrencesAsync((FixedInstants.FarFuture, [directContext]), ct)
                 .ToArrayAsync(ct);
             direct.Should().ContainSingle();
             direct[0].Function.Should().Be("mapped-cron");
@@ -306,7 +306,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "sub-second-lease",
-                ScheduledAt = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPast,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -366,7 +366,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ScheduledAt = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPast,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -420,7 +420,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             // two transactions locked the definitions in opposite orders and one became a deadlock victim.
             for (var round = 0; round < 20; round++)
             {
-                var instant = FixedInstants.LongPastUtc.AddMinutes(round);
+                var instant = FixedInstants.LongPast.AddMinutes(round);
                 var forward = definitionIds.Select(_Context).ToArray();
                 var backward = definitionIds.Reverse().Select(_Context).ToArray();
 
@@ -534,7 +534,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         {
             Id = Guid.NewGuid(),
             Function = "desc-lock-root-a",
-            ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Children = [childA],
         };
         var childB = new TimeJobEntity
@@ -547,7 +547,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         {
             Id = Guid.NewGuid(),
             Function = "desc-lock-root-b",
-            ScheduledAt = new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTimeOffset(2099, 1, 2, 0, 0, 0, TimeSpan.Zero),
             Children = [childB],
         };
         await persistence.AddTimeJobsAsync([rootA, rootB], ct);
@@ -659,7 +659,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         // _StampDescendantsAsync while its transaction still holds every lock from _ClaimRootsAsync.
         var children = new TimeJobEntity[120];
         var roots = new TimeJobEntity[120];
-        var firstRootTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var firstRootTime = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var otherRootsTime = firstRootTime.AddMilliseconds(100);
         for (var i = 0; i < roots.Length; i++)
         {

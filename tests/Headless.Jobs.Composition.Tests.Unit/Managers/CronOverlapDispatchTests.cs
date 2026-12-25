@@ -25,8 +25,8 @@ public sealed class CronOverlapDispatchTests : TestBase
 
     public sealed class FakeCronJob : CronJobEntity;
 
-    private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 30, DateTimeKind.Utc);
-    private static readonly DateTime _Due = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 30, TimeSpan.Zero);
+    private static readonly DateTimeOffset _Due = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     [Fact]
     public async Task should_not_dispatch_an_occurrence_skipped_for_overlap_and_should_report_it()
@@ -86,7 +86,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         counter.Measurements.Should().Contain((1L, "overlap"));
     }
 
-    private sealed record OverlapSkip(Guid CronJobId, DateTime ScheduledAt, bool IsRecoveryRun);
+    private sealed record OverlapSkip(Guid CronJobId, DateTimeOffset ScheduledAt, bool IsRecoveryRun);
 
     private sealed class CapturingInstrumentation(List<OverlapSkip> skips) : IJobsInstrumentation
     {
@@ -94,7 +94,7 @@ public sealed class CronOverlapDispatchTests : TestBase
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime scheduledAt,
+            DateTimeOffset scheduledAt,
             bool isRecoveryRun
         ) => skips.Add(new OverlapSkip(cronJobId, scheduledAt, isRecoveryRun));
 
@@ -104,8 +104,8 @@ public sealed class CronOverlapDispatchTests : TestBase
             MissedRunPolicy policy,
             int missedCount,
             bool countIsLowerBound,
-            DateTime earliestMissedAt,
-            DateTime latestMissedAt,
+            DateTimeOffset earliestMissedAt,
+            DateTimeOffset latestMissedAt,
             int skippedOccurrenceCount
         ) { }
 
@@ -114,9 +114,9 @@ public sealed class CronOverlapDispatchTests : TestBase
             string functionName,
             string? previousFingerprint,
             string currentFingerprint,
-            DateTime reconciledThrough,
-            DateTime previousNextDueAt,
-            DateTime rebasedNextDueAt
+            DateTimeOffset reconciledThrough,
+            DateTimeOffset previousNextDueAt,
+            DateTimeOffset rebasedNextDueAt
         ) { }
 
         public Activity? StartJobActivity(string name, JobExecutionState state) => null;
@@ -206,7 +206,7 @@ public sealed class CronOverlapDispatchTests : TestBase
     ) _Create(string function)
     {
         var skips = new List<OverlapSkip>();
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
@@ -265,11 +265,14 @@ public sealed class CronOverlapDispatchTests : TestBase
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             OnOverlap = policy,
-            CreatedAt = new DateTimeOffset(_Now.AddDays(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddHours(-4), TimeSpan.Zero),
+            CreatedAt = _Now.AddDays(-1),
+            UpdatedAt = _Now.AddHours(-4),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Running(Guid definitionId, DateTime? scheduledAt = null) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Running(
+        Guid definitionId,
+        DateTimeOffset? scheduledAt = null
+    ) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -277,7 +280,7 @@ public sealed class CronOverlapDispatchTests : TestBase
             ScheduledAt = scheduledAt ?? _Due.AddHours(-1),
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
-            CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
+            CreatedAt = _Now.AddHours(-1),
+            UpdatedAt = _Now.AddHours(-1),
         };
 }

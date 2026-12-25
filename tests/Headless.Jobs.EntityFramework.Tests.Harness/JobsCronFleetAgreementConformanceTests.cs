@@ -89,7 +89,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
         });
     }
 
-    private static CronJobEntity _StaleDefinition(Guid id, DateTime storeNow) =>
+    private static CronJobEntity _StaleDefinition(Guid id, DateTimeOffset storeNow) =>
         new()
         {
             Id = id,
@@ -101,7 +101,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             Request = [],
-            CreatedAt = new DateTimeOffset(storeNow),
-            UpdatedAt = new DateTimeOffset(storeNow),
+            CreatedAt = storeNow,
+            UpdatedAt = storeNow,
         };
 }

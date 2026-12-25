@@ -22,7 +22,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     [Fact]
