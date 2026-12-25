@@ -27,6 +27,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
     private readonly HttpContextAccessor _accessor = new();
     private readonly FakeTimeProvider _clock = new(_Start);
     private readonly BlobRequestCounter _counter = new();
+    private readonly BlobWriteGate _deletes = new(RequestMethod.Delete, comp: null);
 
     private readonly TusAzureStoreOptions _options = new()
     {
@@ -42,6 +43,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         await base.InitializeAsync();
         var clientOptions = new BlobClientOptions(BlobClientOptions.ServiceVersion.V2024_11_04);
         clientOptions.AddPolicy(_counter, HttpPipelinePosition.PerCall);
+        clientOptions.AddPolicy(_deletes, HttpPipelinePosition.PerCall);
         _client = new BlobServiceClient(fixture.Container.GetConnectionString(), clientOptions);
         await new TusAzureContainerProvisioner(_client, _options).ProvisionAsync(AbortToken);
         _store = new TusAzureStore(
@@ -56,6 +58,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
     protected override ValueTask DisposeAsyncCore()
     {
         _accessor.HttpContext = null;
+        _deletes.Dispose();
 
         return base.DisposeAsyncCore();
     }
@@ -103,6 +106,39 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         metadata.FinishedExpiresAt.Should().BeNull();
         metadata.ClaimToken.Should().Be(token);
         metadata.ClaimExpiresAt.Should().Be(_Start.AddMinutes(6));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_remove_an_upload_that_changed_meanwhile_only_while_it_is_still_the_consumers(bool isTaken)
+    {
+        // given - a removal that read the blob and is held at its delete
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
+        _deletes.Arm(fileId);
+        var removal = _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+        await _deletes.WaitForArrivalAsync(AbortToken);
+        _deletes.Disarm();
+
+        // when - its claim expires and another consumer takes the upload, or only the deadline moves
+        if (isTaken)
+        {
+            _clock.Advance(_Duration);
+            (await _store.TryClaimAsync(fileId, Guid.NewGuid(), _Duration, AbortToken)).Should().BeTrue();
+        }
+        else
+        {
+            (await _store.SetRetentionDeadlineAsync(fileId, _Start.AddDays(2), AbortToken)).Should().BeTrue();
+        }
+
+        _deletes.ReleaseOne();
+        var removed = await removal;
+
+        // then
+        removed.Should().Be(!isTaken);
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().Be(isTaken);
     }
 
     [Fact]

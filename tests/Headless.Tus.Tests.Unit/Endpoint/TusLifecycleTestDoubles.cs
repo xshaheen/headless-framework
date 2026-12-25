@@ -19,7 +19,10 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
         ITusUploadClaimStore
 {
     private readonly ConcurrentDictionary<string, DateTimeOffset> _deadlines = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (Guid Token, DateTimeOffset ExpiresAt)> _claims = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Guid Token, DateTimeOffset ExpiresAt)> _claims =
+    [
+        with(StringComparer.Ordinal),
+    ];
 
     /// <summary>Makes the next <see cref="SetRetentionDeadlineAsync"/> calls fail, as storage that is down does.</summary>
     public Exception? FailSet { get; set; }

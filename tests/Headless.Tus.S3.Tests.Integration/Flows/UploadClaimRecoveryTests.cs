@@ -212,6 +212,45 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
         (await _ListMarkersAsync()).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_remove_an_upload_that_changed_meanwhile_only_while_it_is_still_the_consumers(
+        bool isTaken
+    )
+    {
+        // given - a removal that read the record and is held at its write
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = await _ClaimAsync(fileId);
+        _client.Gate.Arm(request => _IsWriteOf(request, _raw.Keys.CompletedRecord(fileId)));
+        var removal = _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // when - its claim expires and another consumer takes the upload, or only the deadline moves
+        if (isTaken)
+        {
+            _clock.Advance(_Duration);
+            await _ClaimAsync(fileId);
+        }
+        else
+        {
+            (await _store.SetRetentionDeadlineAsync(fileId, _Start.AddDays(2), AbortToken)).Should().BeTrue();
+        }
+
+        _client.Gate.ReleaseOne();
+        var removed = await removal;
+
+        // then - the successor's upload stays, and an upload still held leaves nothing behind
+        removed.Should().Be(!isTaken);
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken) is not null).Should().Be(isTaken);
+
+        if (!isTaken)
+        {
+            (await _ListKeysAsync()).Should().BeEmpty();
+        }
+    }
+
     [Fact]
     public virtual async Task should_keep_the_marker_of_an_overdue_upload_a_consumer_holds()
     {
