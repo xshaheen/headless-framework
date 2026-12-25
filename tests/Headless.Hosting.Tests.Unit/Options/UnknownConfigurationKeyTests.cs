@@ -215,6 +215,7 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     // It passes keys to the constructor of a type that has no other, by the parameter's name.
     [InlineData("Constructed:region")]
     [InlineData("Items:0:region")]
+    [InlineData("Array:0:region")]
     // An empty name falls back to the property's, and a name can hold the delimiter.
     [InlineData("Unnamed")]
     [InlineData("Deep:Region")]
@@ -473,6 +474,7 @@ public sealed class UnknownConfigurationKeyTests : TestBase
             options.Filled.Region,
             options.Constructed?.Region,
             .. options.Items.Select(item => item.Region),
+            .. options.Array.Select(item => item.Region),
             options.Unnamed,
             options.DeepRegion,
             options.Computed,
@@ -546,6 +548,8 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         public Constructed? Constructed { get; set; }
 
         public List<Constructed> Items { get; } = [];
+
+        public Constructed[] Array { get; set; } = [];
 
         [ConfigurationKeyName("")]
         public string? Unnamed { get; set; }
