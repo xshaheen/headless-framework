@@ -195,7 +195,8 @@ public static class SharedTestContainers
     internal static async Task<TContainer> StartSharedAsync<TContainer>(
         string sharedName,
         Func<TContainer> build,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? imagePullDelay = null
     )
         where TContainer : IContainer
     {
@@ -205,7 +206,7 @@ public static class SharedTestContainers
 
         try
         {
-            return await _StartWithRetryAsync(build, cancellationToken).ConfigureAwait(false);
+            return await _StartWithRetryAsync(build, cancellationToken, imagePullDelay).ConfigureAwait(false);
         }
         finally
         {
@@ -215,7 +216,8 @@ public static class SharedTestContainers
 
     private static async Task<TContainer> _StartWithRetryAsync<TContainer>(
         Func<TContainer> build,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? imagePullDelay = null
     )
         where TContainer : IContainer
     {
@@ -225,7 +227,9 @@ public static class SharedTestContainers
 
             try
             {
-                await container.StartAsync(cancellationToken).ConfigureAwait(false);
+                await ImagePullRetry
+                    .StartAsync(container.StartAsync, imagePullDelay ?? ImagePullRetry.DefaultDelay, cancellationToken)
+                    .ConfigureAwait(false);
                 return container;
             }
             catch (DockerApiException e) when (e.StatusCode == HttpStatusCode.Conflict && attempt < _MaxAttachAttempts)
