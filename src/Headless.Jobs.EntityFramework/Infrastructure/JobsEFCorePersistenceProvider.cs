@@ -2754,7 +2754,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var grantedIds = granted.Select(x => x.Id).ToArray();
 
         // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
-        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again, and
+        // the caller's cancellation is ignored, because a caller that gets the rows can hand them back.
         return await JobsClaimRetry
             .RunAsync(
                 JobsClaimRetry.LoadImmediateCronOccurrences,
@@ -2776,7 +2777,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 },
                 TimeProvider,
                 Logger,
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
     }

@@ -279,6 +279,20 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         );
 
     /// <summary>
+    /// A dashboard request that ends while its run-now occurrence is claimed still gets the occurrence, so the dispatcher
+    /// can hand it back.
+    /// </summary>
+    [Fact]
+    public virtual Task loading_immediately_acquired_occurrences_outlives_the_callers_cancellation() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "immediate-cron-load-cancelled",
+            SeedOccurrenceAsync,
+            async (store, id, ct) => (await store.AcquireImmediateCronOccurrencesAsync([id], ct)).Select(x => x.Id),
+            AbortToken,
+            callerStopsWaiting: true
+        );
+
+    /// <summary>
     /// A caller that stops waiting once the claim is durable still gets the rows, because only the caller can hand them
     /// back; otherwise they would stay leased to a node that never runs them.
     /// </summary>
