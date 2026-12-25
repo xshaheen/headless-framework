@@ -52,6 +52,30 @@ public sealed class UnknownConfigurationKeyTests : TestBase
             .And.EndWith($"Did you mean \"{suggestion}\"?");
     }
 
+    [Theory]
+    // The host binds nothing to the section around the misspelled name. It may even register the feature, because a
+    // feature binds its shared section only on request.
+    [InlineData("Headless:Coordination:Postgre:ConnectionString", "Headless:Coordination")]
+    [InlineData("Headless:Messaging:Storage:Postgre:Schema", "Headless:Messaging:Storage")]
+    [InlineData("Headless:Features:Storage:Postgre:Schema", "Headless:Features:Storage")]
+    public async Task should_stop_startup_when_a_name_inside_an_unbound_section_is_misspelled(string key, string parent)
+    {
+        var failures = await _StartAsync(_BindNats, (key, "value"));
+
+        failures.Should().Equal($"{parent} has no section \"Postgre\" (from in-memory configuration).");
+    }
+
+    [Fact]
+    public async Task should_stop_startup_when_a_misspelled_name_stands_two_levels_below_a_bound_section()
+    {
+        var failures = await _StartAsync(
+            services => services.AddOptions<NatsMessagingOptions>().BindSection("Headless:Features"),
+            ("Headless:Features:Storage:Postgre:Schema", "value")
+        );
+
+        failures.Should().Equal("Headless:Features:Storage has no section \"Postgre\" (from in-memory configuration).");
+    }
+
     [Fact]
     public async Task should_suggest_nothing_when_no_name_is_near()
     {
@@ -124,6 +148,10 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     [InlineData("Headless:Prefix", "wt1")]
     // A section nested in another feature's section.
     [InlineData("Headless:AuditLog:Storage:PostgreSql:Schema", "audit")]
+    // Beside such nested sections: a plain value, an option with keys of its own, and a named instance.
+    [InlineData("Headless:Coordination:ClusterName", "orders")]
+    [InlineData("Headless:Coordination:Endpoints:http", "https://node-1")]
+    [InlineData("Headless:RateLimiting:login:KeyPrefix", "login")]
     // Tools and shells set such a variable on their own, and it holds no section.
     [InlineData("Headless", "1")]
     // Everything outside the Headless root belongs to the application.
@@ -173,6 +201,19 @@ public sealed class UnknownConfigurationKeyTests : TestBase
             },
             ("Headless:Blobs:S3:eu:MaxBulkParallelism", "4"),
             ("Headless:Blobs:S3:eu:invoices:MaxBulkParallelism", "8")
+        );
+
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_start_when_the_host_binds_only_one_of_the_named_instances()
+    {
+        // The other instance belongs to a host that shares the file.
+        var failures = await _StartAsync(
+            services => services.AddOptions<S3BlobStorageOptions>("invoices").BindSection("Headless:Blobs:S3:invoices"),
+            ("Headless:Blobs:S3:invoices:MaxBulkParallelism", "4"),
+            ("Headless:Blobs:S3:archive:MaxBulkParallelism", "8")
         );
 
         failures.Should().BeEmpty();

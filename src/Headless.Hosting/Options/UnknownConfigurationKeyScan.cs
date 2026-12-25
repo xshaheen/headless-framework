@@ -77,10 +77,11 @@ internal sealed class UnknownConfigurationKeyScan
     {
         foreach (var child in section.GetChildren())
         {
-            // A section of its own is checked against the types bound to it. When the host binds none, it does not
-            // register that package, which is no mistake: hosts share configuration files.
+            // A section of its own is checked against the types bound to it.
             if (_sectionPaths.Contains(child.Path))
             {
+                _CheckNestedSections(child);
+
                 continue;
             }
 
@@ -110,6 +111,42 @@ internal sealed class UnknownConfigurationKeyScan
                 _Report(section, child, types);
             }
         }
+    }
+
+    /// <summary>Reports a misspelled section inside one that this host does not bind.</summary>
+    /// <remarks>
+    /// The options of such a section are left alone. The host may not register the package that reads them, which is no
+    /// mistake, because hosts share configuration files.
+    /// </remarks>
+    private void _CheckNestedSections(IConfigurationSection section)
+    {
+        // Only the checked-in list says which sections hold others. A path this host binds may be a named instance, and
+        // its siblings may belong to a host that shares the file.
+        if (
+            _boundSections.Exists(bound => string.Equals(bound.Path, section.Path, StringComparison.OrdinalIgnoreCase))
+            || !Array.Exists(KnownConfigurationSections.Paths, path => _GetSegmentBelow(section.Path, path) is not null)
+            || _PassesUnbound(section)
+        )
+        {
+            return;
+        }
+
+        foreach (var child in section.GetChildren())
+        {
+            if (_sectionPaths.Contains(child.Path) || _parentPaths.Contains(child.Path))
+            {
+                _CheckNestedSections(child);
+            }
+            else if (child.GetChildren().Any() && !_PassesUnbound(child))
+            {
+                _Report(section, child, types: []);
+            }
+        }
+    }
+
+    private static bool _PassesUnbound(IConfigurationSection section)
+    {
+        return KnownConfigurationSections.PassedWhenUnbound.Contains(section.Path, StringComparer.OrdinalIgnoreCase);
     }
 
     private void _Report(IConfigurationSection section, IConfigurationSection child, List<Type> types)

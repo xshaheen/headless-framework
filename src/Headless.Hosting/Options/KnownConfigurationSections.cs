@@ -159,4 +159,23 @@ internal static class KnownConfigurationSections
         "Headless:Tus:FileSystem",
         "Headless:Tus:S3",
     ];
+
+    /// <summary>
+    /// What a host that does not bind the section around it cannot tell from a misspelled section: an option with keys
+    /// of its own, and a section whose named instances may have any name.
+    /// </summary>
+    /// <remarks>
+    /// Only a section that also holds sections of <see cref="Paths"/> needs its entries here. A test compares them with
+    /// the committed schemas.
+    /// </remarks>
+    public static readonly string[] PassedWhenUnbound =
+    [
+        "Headless:AuditLog:DefaultExcludedProperties",
+        "Headless:AuditLog:SensitiveDataKeys",
+        "Headless:Coordination:Endpoints",
+        "Headless:Coordination:Metadata",
+        "Headless:MultiTenancy:Tenants",
+        "Headless:RateLimiting",
+        "Headless:SecretHasher:CostCheck",
+    ];
 }

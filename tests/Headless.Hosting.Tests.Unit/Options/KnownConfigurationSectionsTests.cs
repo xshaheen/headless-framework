@@ -54,6 +54,7 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
         // given
         var nodes = _ReadSchemas()
             .SelectMany(schema => _FindNodes(schema, prefix: ""))
+            .Select(node => node.Path)
             .ToHashSet(StringComparer.Ordinal);
 
         // when
@@ -64,6 +65,34 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
         // then
         stale.Should().BeEmpty();
         _WithoutSchema.Should().OnlyContain(path => _Known.Contains(path) && !nodes.Contains(path));
+    }
+
+    [Fact]
+    public void should_list_what_passes_inside_an_unbound_section()
+    {
+        // given
+        var sections = _ReadSchemas()
+            .SelectMany(schema => _FindNodes(schema, prefix: ""))
+            .Where(node => _Known.Contains(node.Path) && _LeadsToSection(node.Path));
+
+        // when
+        var passed = sections.SelectMany(section =>
+            _HoldsNamedInstances(section.Node)
+                ? [section.Path]
+                : _GetChildren(section.Node, section.Path)
+                    .Where(child =>
+                        !_Known.Contains(child.Path) && !_LeadsToSection(child.Path) && _HasKeys(child.Node)
+                    )
+                    .Select(child => child.Path)
+        );
+
+        // then
+        KnownConfigurationSections
+            .PassedWhenUnbound.Should()
+            .Equal(
+                passed.Order(StringComparer.Ordinal),
+                "an option with keys of its own would stop every host that does not bind its section"
+            );
     }
 
     [Fact]
@@ -79,11 +108,13 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
             .ToList();
 
         // when
-        var unknown = named.Where(path => !_IsKnown(path));
+        var problems = named.SelectMany(path =>
+            _Scan(new ConfigurationBuilder().AddInMemoryCollection([new(path, "value")]))
+        );
 
         // then
         named.Should().NotBeEmpty();
-        unknown.Should().BeEmpty();
+        problems.Should().BeEmpty();
     }
 
     [Fact]
@@ -102,10 +133,7 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
         {
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
 
-            return new UnknownConfigurationKeyScan(
-                new ConfigurationBuilder().AddJsonStream(stream).Build(),
-                boundSections: []
-            ).Run();
+            return _Scan(new ConfigurationBuilder().AddJsonStream(stream));
         });
 
         // then
@@ -113,23 +141,28 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
         problems.Should().BeEmpty();
     }
 
-    /// <summary>Whether a path is a section, the parent of one, or a key below one.</summary>
-    private static bool _IsKnown(string path)
+    /// <summary>The problems a host that binds no section reports.</summary>
+    private static IReadOnlyCollection<string> _Scan(IConfigurationBuilder configuration)
     {
-        if (_Known.Any(known => known.StartsWith($"{path}:", StringComparison.OrdinalIgnoreCase)))
-        {
-            return true;
-        }
+        return new UnknownConfigurationKeyScan(configuration.Build(), boundSections: []).Run();
+    }
 
-        for (var current = path; current is not null; current = ConfigurationPath.GetParentPath(current))
-        {
-            if (_Known.Contains(current))
-            {
-                return true;
-            }
-        }
+    private static bool _LeadsToSection(string path)
+    {
+        return _Known.Any(known => known.StartsWith($"{path}:", StringComparison.OrdinalIgnoreCase));
+    }
 
-        return string.Equals(path, KnownConfigurationSections.Root, StringComparison.Ordinal);
+    /// <summary>A schema describes the instances a section may hold under any name, and closes every other section.</summary>
+    private static bool _HoldsNamedInstances(JsonElement section)
+    {
+        return section.TryGetProperty("additionalProperties", out var instance)
+            && instance.ValueKind == JsonValueKind.Object;
+    }
+
+    /// <summary>Whether an option is a list or an object. An option that takes one value names the value's type.</summary>
+    private static bool _HasKeys(JsonElement option)
+    {
+        return !option.TryGetProperty("type", out var type) || type.ToString() is "array" or "object";
     }
 
     private static List<JsonElement> _ReadSchemas()
@@ -159,9 +192,9 @@ public sealed partial class KnownConfigurationSectionsTests : TestBase
         return _GetChildren(node, prefix).SelectMany(child => _FindSections(child.Node, child.Path));
     }
 
-    private static IEnumerable<string> _FindNodes(JsonElement node, string prefix)
+    private static IEnumerable<(string Path, JsonElement Node)> _FindNodes(JsonElement node, string prefix)
     {
-        return _GetChildren(node, prefix).SelectMany(child => _FindNodes(child.Node, child.Path).Prepend(child.Path));
+        return _GetChildren(node, prefix).SelectMany(child => _FindNodes(child.Node, child.Path).Prepend(child));
     }
 
     private static IEnumerable<(string Path, JsonElement Node)> _GetChildren(JsonElement node, string prefix)
