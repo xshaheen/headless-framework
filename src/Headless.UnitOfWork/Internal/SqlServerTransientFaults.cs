@@ -225,16 +225,29 @@ internal static class SqlServerTransientFaults
     // From severity 20 up, SQL Server and SqlClient close the connection: the error ended the session, not a statement.
     private const byte _ConnectionClosingSeverity = 20;
 
+    // The operating system's codes for a server that cannot be reached or did not answer. ERROR_FILE_NOT_FOUND (2), a
+    // missing named pipe, is left out because it does not tell a stopped server from a wrong instance name.
+    private static readonly FrozenSet<int> _UnreachableServerCodes = FrozenSet.ToFrozenSet([
+        53, // ERROR_BAD_NETPATH
+        258, // WAIT_TIMEOUT
+        (int)SocketError.NetworkUnreachable,
+        (int)SocketError.ConnectionRefused,
+        (int)SocketError.HostDown,
+        (int)SocketError.HostUnreachable,
+    ]);
+
     /// <summary>
     /// Whether <paramref name="exception" /> reports a broken or unreachable connection, which a fresh connection
     /// may cure: SqlClient reports a refused connection, a failed pre-login handshake, and a connection terminated
     /// mid-read as error number 0 at a connection-closing severity, usually over the <see cref="IOException" /> or
     /// <see cref="SocketException" /> that caused it, and none of those carries a number in the transient set. An
     /// error number 0 below that severity is a client-side failure of the statement, not of the connection, so it
-    /// stays permanent. A connect no server answers carries the operating system's code as its number instead, 258 for
-    /// a wait timeout, over the <see cref="Win32Exception" /> of that code; the severity tells it from a command
-    /// timeout, which carries the same cause at severity 11. Whether a replay is safe is not decided here: the transaction a dropped connection held is
-    /// rolled back by the server, and every replayer refuses to replay once the commit started.
+    /// stays permanent. When the operating system reported the failure, SqlClient raises its code over a
+    /// <see cref="Win32Exception" /> instead, whatever the code means, so only a code that says the server cannot be
+    /// reached or did not answer counts: a rejected server certificate has the same shape. The severity tells an
+    /// unanswered connect from a command timeout, which carries the same cause at severity 11. Whether a replay is
+    /// safe is not decided here: the transaction a dropped connection held is rolled back by the server, and every
+    /// replayer refuses to replay once the commit started.
     /// </summary>
     public static bool IsConnectionFailure(DbException exception)
     {
@@ -248,7 +261,11 @@ internal static class SqlServerTransientFaults
 
         var exceptionSeverity = _ReadClass(exception);
 
-        if (exception.InnerException is Win32Exception && exceptionSeverity >= _ConnectionClosingSeverity)
+        if (
+            exceptionSeverity >= _ConnectionClosingSeverity
+            && exception.InnerException is Win32Exception cause
+            && _UnreachableServerCodes.Contains(cause.NativeErrorCode)
+        )
         {
             return true;
         }
