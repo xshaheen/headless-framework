@@ -202,7 +202,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
         // then - it carries the endpoint's expiry
         _Restart();
         var stateKey = (await _ListKeysAsync()).Should().ContainSingle().Subject;
-        var fileId = stateKey[_raw.Keys.WorkingSetRoot.Length..stateKey.LastIndexOf('/')];
+        var fileId = stateKey[_raw.Keys.WorkingSetRoot.Length..stateKey.LastIndexOf('/', StringComparison.Ordinal)];
         var state = await _raw.ReadStateAsync(fileId, AbortToken);
         state!.ExpiresAt.Should().Be(_clock.GetUtcNow() + _Expiration);
 
