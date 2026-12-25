@@ -36,6 +36,7 @@ public sealed class HttpIdempotencyConfigurationSchemaTests
         props.TryGetProperty("ShouldApply", out _).Should().BeFalse();
         props.TryGetProperty("KeyDeriver", out _).Should().BeFalse();
         props.TryGetProperty("RequestFingerprint", out _).Should().BeFalse();
+        props.TryGetProperty("TransformReplayedResponse", out _).Should().BeFalse();
 
         props.GetProperty("HeaderName").GetProperty("default").GetString().Should().Be("Idempotency-Key");
         props.GetProperty("Retention").GetProperty("default").GetString().Should().Be("1.00:00:00");
