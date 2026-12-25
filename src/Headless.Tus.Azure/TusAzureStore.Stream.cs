@@ -158,6 +158,7 @@ public sealed partial class TusAzureStore
             azureFile.Metadata.LastChunkChecksum = null;
             azureFile.Metadata.LastChunkOffset = chunkStartOffset;
             azureFile.Metadata.VerifiedOffset = awaitsTrailerVerification ? chunkStartOffset : null;
+            _DecideFinishedDeadline(azureFile.Metadata, chunkStartOffset + chunkLength);
 
             // allBlockIds was built from the committed list this request read, so the commit is fenced
             // on the ETag read alongside it: if another request committed in between, this commit

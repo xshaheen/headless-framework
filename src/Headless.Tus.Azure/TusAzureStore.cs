@@ -74,6 +74,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
     private readonly TusAzureStoreOptions _options;
     private readonly TusTenantScope? _tenantScope;
+    private readonly TusUploadLifetimeScope? _lifetimeScope;
     private readonly ITusAzureBlobHttpHeadersProvider _blobHttpHeadersProvider;
     private readonly ITusFileIdProvider _fileIdProvider;
     private readonly ILoggerFactory _loggerFactory;
@@ -129,6 +130,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
             blobServiceClient,
             options,
             tenantScope: null,
+            lifetimeScope: null,
             blobHttpHeadersProvider,
             fileIdProvider,
             loggerFactory,
@@ -138,12 +140,14 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
     /// <summary>
     /// Initializes the store <c>UseAzure</c> registers, which asks <paramref name="tenantScope"/> on every call
-    /// which tenant's uploads the call is about.
+    /// which tenant's uploads the call is about, and <paramref name="lifetimeScope"/> how long the endpoint serving
+    /// it keeps an upload.
     /// </summary>
     internal TusAzureStore(
         BlobServiceClient blobServiceClient,
         TusAzureStoreOptions options,
         TusTenantScope? tenantScope,
+        TusUploadLifetimeScope? lifetimeScope,
         ITusAzureBlobHttpHeadersProvider? blobHttpHeadersProvider,
         ITusFileIdProvider? fileIdProvider,
         ILoggerFactory? loggerFactory,
@@ -158,6 +162,7 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
 
         _options = options;
         _tenantScope = tenantScope;
+        _lifetimeScope = lifetimeScope;
         _blobHttpHeadersProvider = blobHttpHeadersProvider ?? new DefaultTusAzureBlobHttpHeadersProvider();
         _loggerFactory = loggerFactory ?? NullLoggerFactory.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;

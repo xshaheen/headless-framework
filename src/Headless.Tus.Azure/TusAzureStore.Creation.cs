@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Tus.Internal;
 using Headless.Tus.Models;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Interfaces;
@@ -39,6 +40,16 @@ public sealed partial class TusAzureStore : ITusCreationStore
             // HEAD would emit "Upload-Length: -1" instead of "Upload-Defer-Length: 1" and the
             // too-much-data guard would reject every PATCH sent before the length is declared.
             blobMetadata.UploadLength = uploadLength >= 0 ? uploadLength : null;
+
+            // tusdotnet sets the expiration in a write of its own. A process that stops before it would leave an upload
+            // whose id no client knows and no cleanup removes.
+            if (_lifetimeScope?.Current is { } lifetime)
+            {
+                blobMetadata.ExpiresAt = TusUploadLifetime.After(blobMetadata.CreatedAt.Value, lifetime.Expiration);
+            }
+
+            // An empty upload is finished by this write.
+            _DecideFinishedDeadline(blobMetadata, committedLength: 0);
 
             // Create empty blob with metadata and content type
             // This ensures the blob exists and has the correct metadata from the start
