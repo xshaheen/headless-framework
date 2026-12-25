@@ -278,6 +278,20 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
 
+    /// <summary>
+    /// A caller that stops waiting once the claim is durable still gets the rows, because only the caller can hand them
+    /// back; otherwise they would stay leased to a node that never runs them.
+    /// </summary>
+    [Fact]
+    public virtual Task loading_immediately_acquired_jobs_outlives_the_callers_cancellation() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "immediate-load-cancelled",
+            SeedTimeJobAsync,
+            async (store, id, ct) => (await store.AcquireImmediateTimeJobsAsync([id], ct)).Select(x => x.Id),
+            AbortToken,
+            callerStopsWaiting: true
+        );
+
     // A fixed past time is due on any database clock.
     private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
@@ -329,10 +343,20 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             CancellationToken,
             Task<IEnumerable<Guid>>
         > claim,
-        CancellationToken ct
+        CancellationToken ct,
+        bool callerStopsWaiting = false
     )
     {
-        var fault = new _FirstReadFaultInterceptor(CreateTransientClaimFailure);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var fault = new _FirstReadFaultInterceptor(() =>
+        {
+            if (callerStopsWaiting)
+            {
+                caller.Cancel();
+            }
+
+            return CreateTransientClaimFailure();
+        });
         await using var host = await fixture.StartHostAsync(
             nodeId,
             waitForStampOwner: true,
@@ -344,7 +368,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         var id = await seed(host.Persistence, ct);
         fault.Arm();
 
-        var claimed = await claim(host.Persistence, id, ct);
+        var claimed = await claim(host.Persistence, id, caller.Token);
 
         fault.HasFired.Should().BeTrue();
         claimed.Should().Equal(id);
