@@ -19,6 +19,10 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string ContentSearchStepVersion = "3";
     public const string CorrelationStepVersion = "4";
     public const string SequenceIndexStepVersion = "5";
+    public const string TrimIndexesStepVersion = "6";
+
+    // The additional outbox has no sequence-index step, so its trim step is the fifth.
+    public const string OutboxTrimIndexesStepVersion = "5";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
     public static SchemaContribution Create(PostgreSqlOptions options, MessagingStorageOptions storageOptions)
@@ -113,6 +117,14 @@ internal static class PostgreSqlMessagingSchemaContribution
             );
         }
 
+        steps.Add(
+            new SchemaStep(
+                inbox ? TrimIndexesStepVersion : OutboxTrimIndexesStepVersion,
+                "Replace the status, added, and expiry indexes with ones a finished message writes less to, and drop the indexes no query needs.",
+                _TrimIndexesSql(schema, inbox)
+            )
+        );
+
         return new SchemaContribution(
             feature: inbox ? Feature : OutboxFeature,
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -122,6 +134,48 @@ internal static class PostgreSqlMessagingSchemaContribution
             exportOnly: exportOnly,
             objects: objects
         );
+    }
+
+    private static string _TrimIndexesSql(string schema, bool inbox)
+    {
+        // Every state change of a message writes a new row version, which adds an entry to each index it belongs to, so
+        // an index that holds only the rows its readers want costs a finished message nothing.
+        // The replacements have their own names and are built before the old ones are dropped: the build only blocks
+        // writes, while dropping first would hold the drop's exclusive lock, which also blocks reads, for the whole
+        // build. The received table goes first: a transactional consumer locks its received row before it publishes, so
+        // the other order could deadlock with one.
+        return (inbox ? _TrimTableIndexesSql(schema, received: true) : "")
+            + _TrimTableIndexesSql(schema, received: false);
+    }
+
+    private static string _TrimTableIndexesSql(string schema, bool received)
+    {
+        var pascalName = received ? "MessagingReceived" : "MessagingPublished";
+        var table = _Table(schema, pascalName);
+        var prefix = $"idx_{_TableName(pascalName)}";
+        string old(string suffix) => PostgreSqlDialect.Instance.Qualify(schema, $"{prefix}_{suffix}");
+
+        // An inbox row has its own retention index, on the expiry that holds and replays move.
+        var expiredScope = received ? """ AND "is_inbox_record" = FALSE""" : "";
+        // Nothing writes the Delayed status to a received row; the delayed scheduler reads the published table alone.
+        var dropDelayed = received ? $"DROP INDEX IF EXISTS {old("delayed")};\n" : "";
+
+        return $"""
+            -- The backlog, the failure counts, and the lists by status. The succeeded rows, most of a table, stay out:
+            -- the dashboard reads those through the index below, newest first.
+            CREATE INDEX IF NOT EXISTS "{prefix}_unsucceeded" ON {table} ("status_name","added","id")
+                INCLUDE ("intent_type","expires_at","next_retry_at") WHERE "status_name" <> 'Succeeded';
+            -- The unfiltered list, the succeeded list, and the hourly and total counts of succeeded messages.
+            CREATE INDEX IF NOT EXISTS "{prefix}_added_status" ON {table} ("added","id") INCLUDE ("intent_type","status_name");
+            -- The retention sweep deletes the rows that ended for good, oldest expiry first.
+            CREATE INDEX IF NOT EXISTS "{prefix}_expired" ON {table} ("expires_at","id")
+                WHERE "status_name" IN ('Succeeded','Failed') AND "next_retry_at" IS NULL{expiredScope};
+            DROP INDEX IF EXISTS {old("status_name_added")};
+            DROP INDEX IF EXISTS {old("added_id")};
+            DROP INDEX IF EXISTS {old("expires_at_status_name")};
+            DROP INDEX IF EXISTS {old("version_expires_at_status_name")};
+            {dropDelayed}
+            """;
     }
 
     private static string _SequenceIndexSql(string schema)

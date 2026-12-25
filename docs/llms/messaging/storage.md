@@ -122,7 +122,7 @@ Table names are fixed inside the schema:
 | `messaging_inbox_operation_receipts` | `MessagingInboxOperationReceipts` | Operator and cleanup receipts |
 | `messaging_inbox_audit` | `MessagingInboxAudit` | Operator and cleanup audit |
 
-Columns and indexes are snake_case on PostgreSQL (`status_name`, `next_retry_at`) and PascalCase on SQL Server (`StatusName`, `NextRetryAt`). Raw SQL against the PostgreSQL tables needs no identifier quoting. A received row belongs to one consumer: both providers key it by message id plus `consumer_identity` / `ConsumerIdentity`, so a message delivered to two consumers has one row per consumer.
+Columns and indexes are snake_case on PostgreSQL (`status_name`, `next_retry_at`) and PascalCase on SQL Server (`StatusName`, `NextRetryAt`). Raw SQL against the PostgreSQL tables needs no identifier quoting. The status index leaves out `Succeeded` rows, so in your own SQL Server query write the status as a literal: SQL Server ignores a filtered index for a status passed as a parameter. A received row belongs to one consumer: both providers key it by message id plus `consumer_identity` / `ConsumerIdentity`, so a message delivered to two consumers has one row per consumer.
 
 Row ids are `Guid`s generated in the application: UUIDv7 (`UUID` columns) on PostgreSQL and a sequential comb `uniqueidentifier` on SQL Server. `MediumMessage.StorageId`, the monitoring API, and dashboard routes use them.
 
@@ -258,7 +258,7 @@ setup.UsePostgreSql();
 
 ### Schema steps
 
-- `Messaging/1` creates the tables, constraints, and key indexes. `Messaging/2` creates retry-pickup, owner, and history indexes. `Messaging/3` installs `pg_trgm` and the trigram indexes for dashboard content search. `Messaging/4` adds the correlation and causation columns and the correlation indexes.
+- `Messaging/1` creates the tables, constraints, and key indexes. `Messaging/2` creates retry-pickup, owner, and history indexes. `Messaging/3` installs `pg_trgm` and the trigram indexes for dashboard content search. `Messaging/4` adds the correlation and causation columns and the correlation indexes. `Messaging/5` rebuilds the inbox sequence index. `Messaging/6` replaces the status, added-time, and expiry indexes with smaller ones and drops the ones no query needs. An additional outbox runs the same steps for its published table as `MessagingOutbox/1` to `MessagingOutbox/5`, without the sequence index.
 - Indexes are built with plain `CREATE INDEX`, which blocks writes to a large existing table until it finishes. `SchemaRunnerOptions.CommandTimeout` (default 10 minutes) bounds each statement.
 - **`pg_trgm` on managed PostgreSQL** (AWS RDS, Azure, Neon, Supabase): the app role usually cannot `CREATE EXTENSION`. The step then warns, skips the trigram indexes, and still records itself, so only dashboard content search is slow. Installing `pg_trgm` later does not add the indexes: have the DBA install the extension before the first start, or create the two trigram indexes by hand.
 - A recorded step is never re-applied. A database created by an earlier pre-release build needs recreating, with its `headless_schema_history` rows.
@@ -299,7 +299,7 @@ setup.UseSqlServer();
 - Every transaction it opens sets READ COMMITTED itself, so a pooled session left at a stricter level and `READ_COMMITTED_SNAPSHOT` on or off behave the same. Retry pickup, the delayed claim, and purges retry a transient fault (deadlock, lock timeout, dropped connection) raised before commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts: with `READ_COMMITTED_SNAPSHOT` off, SQL Server can end a message list as a deadlock victim. A read that runs past its command timeout is not retried.
 - **Monitoring skips locked rows** (`READPAST`), so dashboard counts can dip briefly under load. PostgreSQL shows the last committed version instead.
 - **Inbox operations** that share an operation id serialize on an `sp_getapplock`; the wait is bounded by `MessagingOptions.CommandTimeout`, and a timed-out request can be retried with the same id.
-- **Schema steps.** `Messaging/1` (tables, constraints, indexes), `Messaging/2` (history indexes), and `Messaging/3` (correlation and causation columns, with a binary-collated correlation index on each table). The history-index builds of `Messaging/2` and the correlation-index builds of `Messaging/3` run offline, block writes to their table until done, and are bounded by `SchemaRunnerOptions.CommandTimeout` (default 10 minutes). Peer replicas wait on the runner's lock.
+- **Schema steps.** `Messaging/1` (tables, constraints, indexes), `Messaging/2` (history indexes), `Messaging/3` (correlation and causation columns, with a binary-collated correlation index on each table), `Messaging/4` (the inbox sequence index), and `Messaging/5` (smaller status and added-time indexes in place of the first ones). An additional outbox runs the published-table steps as `MessagingOutbox/1` to `MessagingOutbox/3`. The index builds of `Messaging/2` and later run offline, block writes to their table until done, and are bounded by `SchemaRunnerOptions.CommandTimeout` (default 10 minutes). Peer replicas wait on the runner's lock.
 - Supports `IMessageRevoker`.
 
 **Verify:** `resources provision` applies the steps, and the `messaging-storage-sqlserver-default` readiness check reports `Healthy`.
