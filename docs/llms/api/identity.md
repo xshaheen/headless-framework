@@ -15,6 +15,7 @@ ASP.NET Core Identity integration. Apps that do not use ASP.NET Core Identity do
 
 - `IdentityBuilder.AddHeadlessLookupNormalizer()`: replaces Identity's upper-invariant `ILookupNormalizer` with `HeadlessLookupNormalizer`, so stored usernames and emails normalize the same way as `Headless.Text.LookupNormalizer`.
 - `IdentityBuilder.AddPasswordResetTokenProvider<TUser>()`, `AddPasswordResetCodeProvider<TUser>()`, `AddEmailConfirmationTokenProvider<TUser>()`, and `AddEmailConfirmationCodeProvider<TUser>()`: register the provider and make it Identity's password-reset or email-confirmation provider. The code providers share one RFC 6238 `TotpRfc6238Generator`.
+- `TotpRfc6238Generator`: `GenerateCode` returns the code for the current time step, `ValidateCode` returns whether a code matches a step in the accepted window, and `FindMatchingTimeStep` returns the newest matching step or `null`. None of them records use: [accept each code once](#accept-each-totp-code-once).
 - `HeadlessIdentityErrorDescriber`, `IdentityResultExtensions`, and `IdentityErrors` (`Headless.Api.Identity`): localized `auth:` and `user:` error descriptors, grouped as `IdentityErrors.Auth` and `IdentityErrors.User`, with their codes on `IdentityErrors.Codes`.
 - `ConfigureApiApplicationCookie()`: answers the Identity cookie's login and access-denied redirects with 401 and 403 instead of a redirect.
 - `AddBasicScheme()` and `AddApiKey()`: register the `Basic` and `ApiKey` schemes. Each handler authenticates only credentials sent for its own scheme. Both also register `DynamicAuthenticationSchemeProvider`, which picks the API-key, Basic, or bearer scheme per request from the credentials it carries, for authenticate, challenge, and forbid, whatever name each scheme was registered under (rules under this section's Runtime behavior). Sign-in and sign-out keep the configured defaults, because none of those schemes can sign in or out.
@@ -65,6 +66,34 @@ builder.Services
 ```
 
 API keys are read from the configured header. Query-string keys are routed and accepted only when `ApiKeyAuthenticationSchemeOptions.AllowApiKeyInQueryString` is `true`. Both options classes implement `IHttpCredentialSchemeOptions`, so `Headless.OpenApi` publishes each registered scheme: an `apiKey` header scheme named after the scheme, an `apiKey` query scheme (`{scheme}Query`) while the query fallback is on, and an HTTP `basic` scheme for `AddBasicScheme()`.
+
+### Accept each TOTP code once
+
+`ValidateCode` accepts the same code for as long as its step stays in the window. When your application verifies codes with `TotpRfc6238Generator` directly, call `FindMatchingTimeStep` and store the step it returns. For authenticator-app sign-in, use `ITotpService` instead, which already refuses a used step. See [Encrypted TOTP authenticators](../authentication.md#encrypted-totp-authenticators-and-single-use-recovery-codes).
+
+Add a nullable `long` column for the last accepted step, then advance it with one conditional write:
+
+```csharp
+var step = generator.FindMatchingTimeStep(secret, code, TimeSpan.FromMinutes(3), variance: 2, modifier);
+
+if (step is null)
+{
+    return false; // wrong or expired code
+}
+
+var updated = await db
+    .Users.Where(user => user.Id == userId && (user.LastTotpStep == null || user.LastTotpStep < step))
+    .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.LastTotpStep, step), cancellationToken);
+
+return updated == 1; // 0 rows: this step or a newer one was already used
+```
+
+- Do not read `LastTotpStep`, compare it in code, and then save it. Two concurrent requests with the same code both pass that comparison. The database evaluates the condition in the `UPDATE`, so only one of them changes the row.
+- Store the returned step, not one you compute from the clock. The code can match an earlier or a later step than the current one.
+- Keep one stored step per secret, modifier, and `timestep`. Steps count from the Unix epoch in units of `timestep`, so reset the stored value when you change the duration.
+- `GenerateCode` returns the same code until the step ends. A user who asks for another code in a step they already used gets the refused code again, until the next step starts.
+
+**Verify:** submit one valid code twice. The first call returns `true` and the second returns `false`.
 
 ### Runtime behavior
 
