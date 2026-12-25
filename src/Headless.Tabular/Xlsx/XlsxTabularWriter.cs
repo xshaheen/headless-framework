@@ -57,7 +57,7 @@ internal static class XlsxTabularWriter
         using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
         await _WriteStaticPartsAsync(archive, sheetName, styleMap, cancellationToken).ConfigureAwait(false);
 
-        var sheetEntry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Fastest);
+        var sheetEntry = XlsxArchive.CreateEntry(archive, "xl/worksheets/sheet1.xml");
         await using var sheetStream = await sheetEntry.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var xml = _CreateXmlWriter(sheetStream);
 
@@ -99,7 +99,7 @@ internal static class XlsxTabularWriter
         using var archive = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, _Utf8NoBom);
         await _WriteStaticPartsAsync(archive, sheetName, styleMap, cancellationToken).ConfigureAwait(false);
 
-        var sheetEntry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Fastest);
+        var sheetEntry = XlsxArchive.CreateEntry(archive, "xl/worksheets/sheet1.xml");
         await using var sheetStream = await sheetEntry.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var xml = _CreateXmlWriter(sheetStream);
 
@@ -287,7 +287,7 @@ internal static class XlsxTabularWriter
         CancellationToken cancellationToken
     )
     {
-        var entry = archive.CreateEntry(path, CompressionLevel.Fastest);
+        var entry = XlsxArchive.CreateEntry(archive, path);
         await using var stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var xml = _CreateXmlWriter(stream);
         await write(xml).ConfigureAwait(false);
