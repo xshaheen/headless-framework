@@ -65,6 +65,9 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
     /// <summary>Number of pending recovery items (test/diagnostic hook).</summary>
     internal int Count => _items.Count;
 
+    /// <summary>Whether nothing is pending, without the lock that counting takes.</summary>
+    internal bool IsEmpty => _items.IsEmpty;
+
     /// <summary>
     /// Whether a pending item exists for the given key. <see cref="HybridCache.HandleInvalidationAsync"/> uses
     /// it after the <see cref="OnIncomingInvalidation"/> conflict pass: a surviving item is local intent at

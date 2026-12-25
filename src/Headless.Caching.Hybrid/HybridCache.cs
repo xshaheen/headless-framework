@@ -217,7 +217,25 @@ public sealed partial class HybridCache(
 
         if (!string.IsNullOrEmpty(message.Prefix))
         {
-            await _L1ForAll().RemoveByPrefixAsync(message.Prefix, ct).ConfigureAwait(false);
+            if (RecoveryQueue is null or { IsEmpty: true })
+            {
+                await _L1ForAll().RemoveByPrefixAsync(message.Prefix, ct).ConfigureAwait(false);
+
+                return;
+            }
+
+            // Queued writes are waiting for L2, so drop key by key and keep the ones newer than this message, as the
+            // Keys branch below does: a failed sweep is published during the same outage that queues them.
+            var l1 = _L1ForAll();
+            var staleKeys = (await l1.GetAllKeysByPrefixAsync(message.Prefix, ct).ConfigureAwait(false))
+                .Where(key => !_ShouldIgnoreInvalidationFor(key))
+                .ToArray();
+
+            if (staleKeys.Length > 0)
+            {
+                await l1.RemoveAllAsync(staleKeys, ct).ConfigureAwait(false);
+            }
+
             return;
         }
 
