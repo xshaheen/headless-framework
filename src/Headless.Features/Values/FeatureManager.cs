@@ -531,6 +531,16 @@ public sealed class FeatureManager(
         return writeProviders;
     }
 
+    /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
+    private static IEnlistableFeatureValueProvider _Enlistable(IFeatureValueProvider provider)
+    {
+        return provider as IEnlistableFeatureValueProvider
+            ?? throw new NotSupportedException(
+                $"The feature value provider '{provider.Name}' cannot write inside a unit of work. Write through the "
+                    + $"injected IFeatureManager, or implement {nameof(IEnlistableFeatureValueProvider)}."
+            );
+    }
+
     /// <summary>The one provider a versioned group belongs to: a version covers one store, never several.</summary>
     private static IFeatureValueProvider _VersionedProvider(
         string providerName,
@@ -610,6 +620,12 @@ public sealed class FeatureManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
+        if (unitOfWork is not null)
+        {
+            // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
+            writeProviders.ForEach(static provider => _Enlistable(provider));
+        }
+
         var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
 
         // A batch of clears has nothing to compare, so it skips opening the provider context.
@@ -653,7 +669,7 @@ public sealed class FeatureManager(
             }
             else
             {
-                await provider
+                await _Enlistable(provider)
                     .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -867,7 +883,10 @@ public sealed class FeatureManager(
             );
         }
 
-        foreach (var provider in providers.OfType<IFeatureValueProvider>())
+        // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+        var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
+
+        foreach (var provider in enlistable)
         {
             removedNames.UnionWith(
                 await provider.DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken).ConfigureAwait(false)

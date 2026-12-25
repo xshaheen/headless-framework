@@ -269,6 +269,15 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
         return new BlobRequestConditions { IfMatch = file.ETag };
     }
 
+    /// <summary>
+    /// The condition of every write that creates an upload. An id provider the application wrote can hand out an id
+    /// twice, and the new upload must then fail (409) instead of replacing the one that has the id.
+    /// </summary>
+    private static BlobRequestConditions _IfAbsent()
+    {
+        return new BlobRequestConditions { IfNoneMatch = ETag.All };
+    }
+
     private static async Task<List<BlobBlock>> _GetCommittedBlocksAsync(BlockBlobClient client, CancellationToken token)
     {
         try

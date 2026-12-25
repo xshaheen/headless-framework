@@ -2,6 +2,7 @@
 
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
+using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
 using Headless.Testing.Tests;
 
@@ -44,6 +45,14 @@ public sealed class DialectStatementTests : TestBase
             .Should()
             .Contain("clock_timestamp()")
             .And.NotContain("now()");
+    }
+
+    [Fact]
+    public void should_not_hold_a_lock_after_a_plain_read()
+    {
+        SqlServerDialect.Instance.ReadWithoutHoldingLock("[s].[t]").Should().Be("[s].[t] WITH (READCOMMITTED)");
+        PostgreSqlDialect.Instance.ReadWithoutHoldingLock("\"s\".\"t\"").Should().Be("\"s\".\"t\"");
+        SqliteDialect.Instance.ReadWithoutHoldingLock("\"t\"").Should().Be("\"t\"");
     }
 
     [Fact]

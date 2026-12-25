@@ -10,7 +10,7 @@ namespace Headless.Features;
 /// <see cref="NormalizeProviderKey"/> (or <see cref="NormalizeProviderKeyAsync"/>, when it needs I/O) to adapt the
 /// incoming key before storage lookups.
 /// </summary>
-public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IFeatureValueProvider
+public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnlistableFeatureValueProvider
 {
     /// <summary>Gets the underlying feature value store used for persistence.</summary>
     protected internal IFeatureValueStore Store { get; } = store;

@@ -60,7 +60,7 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     /// NUL character or an unpaired UTF-16 surrogate.
     /// </exception>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task DeleteAsync(
         IUnitOfWork unitOfWork,
         string providerName,

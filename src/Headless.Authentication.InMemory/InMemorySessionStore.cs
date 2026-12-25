@@ -3,15 +3,20 @@
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication.InMemory;
 
-internal sealed class InMemorySessionStore : IEnlistableSessionStore
+internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposable
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, SessionStoreRecord> _sessions = [];
     private readonly CommittedRows<SessionStoreRecord> _committed;
+
+    // Holds no rows, only one lock per session: every rotation takes it, and a unit keeps it until the unit ends, so two
+    // open units can never both rotate one refresh token.
+    private readonly InMemoryRowTable<Guid, SessionStoreRecord> _rotations = new(static id => id.ToString("N"));
     private readonly TimeProvider _timeProvider;
     private readonly InMemoryAuthenticationOptions _options;
 
@@ -52,14 +57,14 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
             var now = _timeProvider.GetUtcNow();
 
             return Task.FromResult(
-                _IsChainActiveLocked(sessionId, now) && _sessions.TryGetValue(sessionId, out var stored)
+                _IsChainActiveLocked(_committed, sessionId, now) && _sessions.TryGetValue(sessionId, out var stored)
                     ? stored.Session
                     : null
             );
         }
     }
 
-    public Task<SessionStoreRotateResult> RotateAsync(
+    public async Task<SessionStoreRotateResult> RotateAsync(
         SessionStoreRotateRequest request,
         CancellationToken cancellationToken
     )
@@ -69,183 +74,24 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (!_sessions.TryGetValue(request.SessionId, out var stored))
-            {
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.NotFound,
-                    }
-                );
-            }
-
-            var session = stored.Session;
-
-            if (session.IsRevoked)
-            {
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.Revoked,
-                        Record = stored,
-                    }
-                );
-            }
-
-            if (!session.AllowRefresh)
-            {
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.RefreshNotAllowed,
-                        Record = stored,
-                    }
-                );
-            }
-
+            // Generations only grow, so an older token under the Conflict policy can revoke the session but never rotate
+            // it. Like RevokeAsync it does not wait for the rotation lock, which a failed unit still holds while its
+            // OnFailed callbacks revoke a replayed session.
             if (
-                session.Impersonation is { } impersonation
-                && !_IsChainActiveLocked(impersonation.ImpersonatorSessionId, now)
+                request.GracePolicy == SessionGracePolicy.Conflict
+                && _committed.Find(request.SessionId) is { } stored
+                && request.PresentedGeneration < stored.Session.Generation
             )
             {
-                var revokedStored = stored with
-                {
-                    Session = session with
-                    {
-                        RevokedAt = now,
-                        RevocationReason = SessionRevocationReason.ParentSessionRevoked,
-                    },
-                };
-                _sessions[session.SessionId] = revokedStored;
-
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.ParentSessionInactive,
-                        Record = revokedStored,
-                    }
-                );
+                return _RotateLocked(_committed, request);
             }
+        }
 
-            if (session.AbsoluteExpiresAt <= now)
-            {
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.AbsoluteExpired,
-                        Record = stored,
-                    }
-                );
-            }
+        using var rotation = await _rotations.LockAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
-            if (session.IdleExpiresAt <= now)
-            {
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = false,
-                        FailureReason = SessionRefreshFailureReason.IdleExpired,
-                        Record = stored,
-                    }
-                );
-            }
-
-            if (request.PresentedGeneration == session.Generation)
-            {
-                var nextIdle = now + request.IdleLifetime;
-
-                if (nextIdle > session.AbsoluteExpiresAt)
-                {
-                    nextIdle = session.AbsoluteExpiresAt;
-                }
-
-                var mergedDevice = AuthenticationJsonSerializer.MergeDeviceMetadata(
-                    session.DeviceMetadata,
-                    request.DeviceMetadata
-                );
-                var mergedMetadata = AuthenticationJsonSerializer.MergeMetadata(
-                    session.Metadata,
-                    request.MetadataUpdates
-                );
-
-                var updated = stored with
-                {
-                    Session = session with
-                    {
-                        Generation = session.Generation + 1,
-                        RotatedAt = now,
-                        IdleExpiresAt = nextIdle,
-                        DeviceMetadata = mergedDevice,
-                        Metadata = mergedMetadata,
-                    },
-                };
-
-                _sessions[session.SessionId] = updated;
-
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = true,
-                        ReusedWithinGrace = false,
-                        Record = updated,
-                    }
-                );
-            }
-
-            var withinGrace =
-                request.PresentedGeneration == session.Generation - 1
-                && request.GraceWindow > TimeSpan.Zero
-                && session.RotatedAt is { } rotatedAt
-                && rotatedAt + request.GraceWindow >= now;
-
-            if (withinGrace)
-            {
-                if (request.GracePolicy == SessionGracePolicy.Conflict)
-                {
-                    return Task.FromResult(
-                        new SessionStoreRotateResult
-                        {
-                            Succeeded = false,
-                            FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
-                            Record = stored,
-                        }
-                    );
-                }
-
-                return Task.FromResult(
-                    new SessionStoreRotateResult
-                    {
-                        Succeeded = true,
-                        ReusedWithinGrace = true,
-                        Record = stored,
-                    }
-                );
-            }
-
-            _RevokeWithDescendantsLocked(
-                _committed,
-                session.SessionId,
-                SessionRevocationReason.TokenReuse,
-                revocationDetail: null,
-                revokedBySubjectId: null,
-                now
-            );
-
-            return Task.FromResult(
-                new SessionStoreRotateResult
-                {
-                    Succeeded = false,
-                    FailureReason = SessionRefreshFailureReason.TokenReuseDetected,
-                    Record = _sessions[session.SessionId],
-                }
-            );
+        lock (_gate)
+        {
+            return _RotateLocked(_committed, request);
         }
     }
 
@@ -255,7 +101,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
 
         lock (_gate)
         {
-            return Task.FromResult(_IsChainActiveLocked(sessionId, _timeProvider.GetUtcNow()));
+            return Task.FromResult(_IsChainActiveLocked(_committed, sessionId, _timeProvider.GetUtcNow()));
         }
     }
 
@@ -270,18 +116,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (!_sessions.TryGetValue(sessionId, out var stored) || !_IsSingleRowActiveLocked(stored.Session, now))
-            {
-                return Task.FromResult<SessionRecord?>(null);
-            }
-
-            var merged = AuthenticationJsonSerializer.MergeFactorProofs(stored.Session.FactorProofs, proofs);
-            var updated = stored with { Session = stored.Session with { FactorProofs = merged } };
-            _sessions[sessionId] = updated;
-
-            return Task.FromResult<SessionRecord?>(updated.Session);
+            return Task.FromResult(_UpdateFactorProofsLocked(_committed, sessionId, proofs, replace: false));
         }
     }
 
@@ -296,18 +131,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (!_sessions.TryGetValue(sessionId, out var stored) || !_IsSingleRowActiveLocked(stored.Session, now))
-            {
-                return Task.FromResult<SessionRecord?>(null);
-            }
-
-            IReadOnlyList<AuthenticationMethodProof> replaced = [.. proofs];
-            var updated = stored with { Session = stored.Session with { FactorProofs = replaced } };
-            _sessions[sessionId] = updated;
-
-            return Task.FromResult<SessionRecord?>(updated.Session);
+            return Task.FromResult(_UpdateFactorProofsLocked(_committed, sessionId, proofs, replace: true));
         }
     }
 
@@ -522,6 +346,92 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
         return _RunEnlisted(unitOfWork, rows => _CreateLocked(rows, request), cancellationToken);
     }
 
+    public Task<SessionStoreRecord?> GetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(unitOfWork, rows => rows.Find(sessionId), cancellationToken, sessionId);
+    }
+
+    public Task<bool> IsWithinGraceWindowEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        TimeSpan graceWindow,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(
+            unitOfWork,
+            rows =>
+                graceWindow > TimeSpan.Zero
+                && rows.Find(sessionId)?.Session.RotatedAt is { } rotatedAt
+                && rotatedAt + graceWindow >= _timeProvider.GetUtcNow(),
+            cancellationToken,
+            sessionId
+        );
+    }
+
+    public async Task<SessionStoreRotateResult> RotateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreRotateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+
+        // Joined before the lock, so the unit's commit writes the rotation before it releases the session.
+        var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
+        await _rotations.Join(unitOfWork).LockAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+
+        lock (_gate)
+        {
+            // Another rotation may have committed while this one waited, under a write this unit staged earlier.
+            staged.Rebase(request.SessionId);
+
+            return _RotateLocked(staged, request);
+        }
+    }
+
+    public Task<SessionRecord?> RecordFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        string? requiredRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(proofs);
+
+        return _RunEnlisted(
+            unitOfWork,
+            rows =>
+                string.Equals(rows.Find(sessionId)?.Session.Realm, requiredRealm, StringComparison.Ordinal)
+                    ? _UpdateFactorProofsLocked(rows, sessionId, proofs, replace: false)
+                    : null,
+            cancellationToken,
+            sessionId
+        );
+    }
+
+    public Task<SessionRecord?> ReplaceFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(proofs);
+
+        return _RunEnlisted(
+            unitOfWork,
+            rows => _UpdateFactorProofsLocked(rows, sessionId, proofs, replace: true),
+            cancellationToken,
+            sessionId
+        );
+    }
+
     public Task<SessionRecord?> UpdateScopeEnlistedAsync(
         IUnitOfWork unitOfWork,
         SessionStoreScopeUpdate update,
@@ -537,7 +447,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
                 string.Equals(rows.Find(update.SessionId)?.Session.Realm, requiredRealm, StringComparison.Ordinal)
                     ? _UpdateScopeLocked(rows, update)
                     : null,
-            cancellationToken
+            cancellationToken,
+            update.SessionId
         );
     }
 
@@ -594,10 +505,16 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
         );
     }
 
+    public void Dispose()
+    {
+        _rotations.Dispose();
+    }
+
     private Task<T> _RunEnlisted<T>(
         IUnitOfWork unitOfWork,
         Func<IRowView<SessionStoreRecord>, T> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? refreshedSessionId = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -605,8 +522,193 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
 
         lock (_gate)
         {
+            if (refreshedSessionId is { } sessionId)
+            {
+                // A session this unit already changed may have been rotated or revoked since, which a stale copy hides.
+                staged.Rebase(sessionId);
+            }
+
             return Task.FromResult(operation(staged));
         }
+    }
+
+    private SessionStoreRotateResult _RotateLocked(IRowView<SessionStoreRecord> rows, SessionStoreRotateRequest request)
+    {
+        var now = _timeProvider.GetUtcNow();
+
+        if (rows.Find(request.SessionId) is not { } stored)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.NotFound,
+            };
+        }
+
+        var session = stored.Session;
+
+        if (session.IsRevoked)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.Revoked,
+                Record = stored,
+            };
+        }
+
+        if (!session.AllowRefresh)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.RefreshNotAllowed,
+                Record = stored,
+            };
+        }
+
+        if (
+            session.Impersonation is { } impersonation
+            && !_IsChainActiveLocked(rows, impersonation.ImpersonatorSessionId, now)
+        )
+        {
+            rows.Write(session.SessionId, current =>
+                current is { Session.IsRevoked: false }
+                    ? current with
+                    {
+                        Session = current.Session with
+                        {
+                            RevokedAt = now,
+                            RevocationReason = SessionRevocationReason.ParentSessionRevoked,
+                        },
+                    }
+                    : null
+            );
+
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.ParentSessionInactive,
+                Record = rows.Find(session.SessionId),
+            };
+        }
+
+        if (session.AbsoluteExpiresAt <= now)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.AbsoluteExpired,
+                Record = stored,
+            };
+        }
+
+        if (session.IdleExpiresAt <= now)
+        {
+            return new SessionStoreRotateResult
+            {
+                Succeeded = false,
+                FailureReason = SessionRefreshFailureReason.IdleExpired,
+                Record = stored,
+            };
+        }
+
+        var scopeChanged = request.ExpectedScope?.Matches(session) == false;
+
+        if (request.PresentedGeneration == session.Generation)
+        {
+            if (scopeChanged)
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
+                    Record = stored,
+                };
+            }
+
+            var nextIdle = now + request.IdleLifetime;
+
+            if (nextIdle > session.AbsoluteExpiresAt)
+            {
+                nextIdle = session.AbsoluteExpiresAt;
+            }
+
+            rows.Write(
+                session.SessionId,
+                // A unit applies this at commit. It holds the session's rotation lock, so the generation is still this
+                // one, but the session may have been revoked or purged since.
+                current =>
+                    current is { Session.IsRevoked: false }
+                        ? current with
+                        {
+                            Session = current.Session with
+                            {
+                                Generation = session.Generation + 1,
+                                RotatedAt = now,
+                                IdleExpiresAt = nextIdle,
+                                DeviceMetadata = AuthenticationJsonSerializer.MergeDeviceMetadata(
+                                    current.Session.DeviceMetadata,
+                                    request.DeviceMetadata
+                                ),
+                                Metadata = AuthenticationJsonSerializer.MergeMetadata(
+                                    current.Session.Metadata,
+                                    request.MetadataUpdates
+                                ),
+                            },
+                        }
+                        : null
+            );
+
+            return new SessionStoreRotateResult
+            {
+                Succeeded = true,
+                ReusedWithinGrace = false,
+                Record = rows.Find(session.SessionId),
+            };
+        }
+
+        var withinGrace =
+            request.PresentedGeneration == session.Generation - 1
+            && request.GraceWindow > TimeSpan.Zero
+            && session.RotatedAt is { } rotatedAt
+            && rotatedAt + request.GraceWindow >= now;
+
+        if (withinGrace)
+        {
+            if (scopeChanged || request.GracePolicy == SessionGracePolicy.Conflict)
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
+                    Record = stored,
+                };
+            }
+
+            return new SessionStoreRotateResult
+            {
+                Succeeded = true,
+                ReusedWithinGrace = true,
+                Record = stored,
+            };
+        }
+
+        _RevokeWithDescendantsLocked(
+            rows,
+            session.SessionId,
+            SessionRevocationReason.TokenReuse,
+            revocationDetail: null,
+            revokedBySubjectId: null,
+            now
+        );
+
+        return new SessionStoreRotateResult
+        {
+            Succeeded = false,
+            FailureReason = SessionRefreshFailureReason.TokenReuseDetected,
+            Record = rows.Find(session.SessionId),
+        };
     }
 
     private SessionStoreRecord _CreateLocked(IRowView<SessionStoreRecord> rows, SessionStoreCreateRequest request)
@@ -675,6 +777,41 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
         rows.Write(request.SessionId, _ => stored);
 
         return stored;
+    }
+
+    private SessionRecord? _UpdateFactorProofsLocked(
+        IRowView<SessionStoreRecord> rows,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        bool replace
+    )
+    {
+        if (
+            rows.Find(sessionId) is not { } stored
+            || !_IsSingleRowActiveLocked(stored.Session, _timeProvider.GetUtcNow())
+        )
+        {
+            return null;
+        }
+
+        rows.Write(
+            sessionId,
+            // A unit applies this at commit, when the session may have rotated, ended, or been purged since.
+            current =>
+                current is { Session.IsRevoked: false }
+                    ? current with
+                    {
+                        Session = current.Session with
+                        {
+                            FactorProofs = replace
+                                ? [.. proofs]
+                                : AuthenticationJsonSerializer.MergeFactorProofs(current.Session.FactorProofs, proofs),
+                        },
+                    }
+                    : null
+        );
+
+        return rows.Find(sessionId)?.Session;
     }
 
     private SessionRecord? _UpdateScopeLocked(IRowView<SessionStoreRecord> rows, SessionStoreScopeUpdate update)
@@ -772,14 +909,14 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore
         return revoked;
     }
 
-    private bool _IsChainActiveLocked(Guid sessionId, DateTimeOffset now)
+    private static bool _IsChainActiveLocked(IRowView<SessionStoreRecord> rows, Guid sessionId, DateTimeOffset now)
     {
         var depth = 0;
         var currentId = sessionId;
 
         while (depth <= SessionFieldLimits.MaxActorChainDepth)
         {
-            if (!_sessions.TryGetValue(currentId, out var stored) || !_IsSingleRowActiveLocked(stored.Session, now))
+            if (rows.Find(currentId) is not { } stored || !_IsSingleRowActiveLocked(stored.Session, now))
             {
                 return false;
             }

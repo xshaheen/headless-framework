@@ -31,6 +31,69 @@ public interface IEnlistableSessionStore : ISessionStore
     );
 
     /// <summary>
+    /// Reads a session as the unit's transaction sees it, the unit's own writes included, or <see langword="null" /> when it
+    /// does not exist. Takes no lock that outlives the read.
+    /// </summary>
+    Task<SessionStoreRecord?> GetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Returns whether the session last rotated within <paramref name="graceWindow" /> on the store clock. Returns
+    /// <see langword="false" /> when it never rotated or does not exist. Takes no lock that outlives the read.
+    /// </summary>
+    /// <remarks>
+    /// It lets a replayed token be recognized before the caller's guard locks rows of its own.
+    /// <see cref="RotateEnlistedAsync" /> decides again under the session's lock.
+    /// </remarks>
+    Task<bool> IsWithinGraceWindowEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        TimeSpan graceWindow,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Rotates a session inside the unit's transaction, with the outcomes of <see cref="ISessionStore.RotateAsync" />.
+    /// </summary>
+    /// <remarks>
+    /// The session stays locked until the unit ends, so no other rotation of it, enlisted or not, can succeed on the same
+    /// generation meanwhile. A reuse revocation is written in the unit too; the caller applies it again when the unit
+    /// rolls back.
+    /// </remarks>
+    Task<SessionStoreRotateResult> RotateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreRotateRequest request,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Merges newly proved factors into an active session inside the unit's transaction. Returns <see langword="null" />
+    /// and changes nothing when the session is absent, inactive, or its realm is not exactly
+    /// <paramref name="requiredRealm" />, where <see langword="null" /> is the default realm.
+    /// </summary>
+    Task<SessionRecord?> RecordFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        string? requiredRealm,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Replaces the factor proofs of an active session inside the unit's transaction. Returns <see langword="null" /> and
+    /// changes nothing when the session is absent or inactive.
+    /// </summary>
+    Task<SessionRecord?> ReplaceFactorProofsEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        IReadOnlyList<AuthenticationMethodProof> proofs,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Updates scope or metadata on an active session inside the unit's transaction. Returns <see langword="null" />
     /// and changes nothing when the session is absent, inactive, or its realm is not exactly
     /// <paramref name="requiredRealm" />, where <see langword="null" /> is the default realm.

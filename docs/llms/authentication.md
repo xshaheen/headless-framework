@@ -64,7 +64,7 @@ Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessi
 
 - **Realm isolation:** every session persists its originating `Realm` (`null` for the default realm). `RefreshAsync`, `StepUpAsync`, and `UpdateScopeAsync` enforce exact realm match before mutating or minting, so a refresh token from one trust domain can never mint a JWT in another. Explicit cross-realm transitions happen only through authorized `IImpersonationManager.StartAsync` (`TargetRealm`).
 - **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, merges `DeviceMetadata` (including `Properties`) and `MetadataUpdates`, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, `Realm`, and `FactorProofs` always carry across rotation.
-- **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
+- **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Validators do not run for a replayed token, so a refusal never hides a reuse. Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
 - **Grace window:** presenting `generation - 1` within `SessionOptions.GraceWindow` follows `SessionOptions.GracePolicy`: `SessionGracePolicy.Reissue` returns the current generation's refresh token and a fresh access JWT without advancing `generation` or extending `rotated_at`; `SessionGracePolicy.Conflict` returns `SessionRefreshFailureReason.ConcurrentRefreshConflict` (map to HTTP 409) without revoking the chain.
 - **Reuse detection:** presenting any older generation, or `generation - 1` outside `GraceWindow`, atomically revokes the entire session chain (and cascades `ParentSessionRevoked` to all descendant impersonation sessions up to depth 8), returns `SessionRefreshFailureReason.TokenReuseDetected`, and populates `SessionRefreshResult.Session` for security audit logging.
 - **Scope switching & history:** `UpdateScopeAsync` updates `TenantId`, `AccountId`, `AccountType`, and `Metadata` on an active chain while preserving `AbsoluteExpiresAt`, `Realm`, and `FactorProofs`. `ListForSubjectAsync` returns paginated active and ended/revoked sessions (`SessionListQuery`), and `PurgeExpiredAsync` respects `SessionOptions.RevokedRetention` for both expired and revoked rows.
@@ -260,13 +260,14 @@ await factory.RunAsync(db, async (unit, ct) =>
 | Issue a session | `unit.Sessions.IssueAsync` | |
 | Update a session's scope or metadata | `unit.Sessions.UpdateScopeAsync` | |
 | Revoke one session, or all of a subject's sessions | `unit.Sessions.RevokeAsync`, `RevokeAllForSubjectAsync` | |
-| Refresh a session | | `ISessionManager.RefreshAsync`: a reuse revocation holds when you roll back |
-| Step up, replace factor proofs, start or stop impersonation | | `ISessionManager`, `IImpersonationManager` |
+| Refresh a session | `unit.Sessions.RefreshAsync` | |
+| Step up, replace factor proofs | `unit.Sessions.StepUpAsync`, `ReplaceFactorProofsAsync` | |
+| Start or stop impersonation | | `IImpersonationManager` |
 | Enroll, confirm, or disable TOTP; use or regenerate recovery codes | | `ITotpService`, `ICredentialVerifier<T>` |
 
 - **Verify before the unit.** Verification consumes the challenge at once. If your later write fails, the code is spent and the user needs a new one.
 - **Deliver a challenge secret only once the unit commits.** Send it after `RunAsync` returns, or publish it through `unit.Outbox`. The challenge's lifetime starts at the `IssueAsync` call, not at the commit.
-- **Mint the access token after the commit.** `unit.Sessions.IssueAsync` returns the session and its refresh token but no access token, because a signed token stays valid after a rollback. `SessionIssueRequest.AccessTokenLifetime` and `AdditionalClaims`, and `MintAccessToken` on a scope update, have no effect in a unit: pass them to `IAccessTokenIssuer` instead.
+- **Hand out tokens after the commit.** Send the refresh token to the client only once the unit commits: a client that presents a token from a rolled-back refresh looks like a replay and loses its session. Mint the access token then too. `unit.Sessions.IssueAsync` and `RefreshAsync` return the session and its refresh token but no access token, because a signed token stays valid after a rollback. `AccessTokenLifetime` and `AdditionalClaims` on the request, and `MintAccessToken` on a step-up or scope update, have no effect in a unit: pass them to `IAccessTokenIssuer` instead, with `IsRefresh = true` after a refresh.
 
   ```csharp
   var issued = await factory.RunAsync(db, async (unit, ct) =>
@@ -282,10 +283,56 @@ await factory.RunAsync(db, async (unit, ct) =>
   );
   ```
 
+- **Refresh in a unit when your own rows decide.** An `ISessionRefreshValidator` reads your account before the rotation commits on another connection, so a suspension can land between the two. Pass a guard to `unit.Sessions.RefreshAsync` that locks and checks the account in the same transaction:
+
+  ```csharp
+  var refreshed = await factory.RunAsync(db, (unit, ct) =>
+      unit.Sessions.RefreshAsync(
+          new SessionRefreshRequest { RefreshToken = token },
+          async (context, ct) =>
+          {
+              // The update locks the row until the unit ends, so a suspension waits for this refresh and then revokes it.
+              var active = await db.Accounts
+                  .Where(x => x.Id == context.Session.AccountId && x.Status == AccountStatus.Active)
+                  .ExecuteUpdateAsync(x => x.SetProperty(a => a.LastSeenAt, clock.GetUtcNow()), ct);
+
+              return active == 1
+                  ? SessionRefreshValidationResult.Allow()
+                  : SessionRefreshValidationResult.Reject("suspended");
+          },
+          ct
+      ), ct);
+
+  if (!refreshed.Succeeded)
+  {
+      return Results.Unauthorized();
+  }
+
+  var refreshedAccessToken = await accessTokenIssuer.IssueAsync(
+      new AccessTokenIssueRequest
+      {
+          Session = refreshed.Session!,
+          Realm = refreshed.Session!.Realm,
+          IsRefresh = true,
+      },
+      ct
+  );
+  ```
+
+  **Verify:** in a test, return `Reject(...)` from the guard, assert `FailureReason` is `ValidationRejected`, and assert the same refresh token still succeeds afterwards.
+
+  - The order is: verify the token, run registered validators, run the guard, lock the session, check it again, rotate it. Lock your rows before the session everywhere, for example update the account before `RevokeAllForSubjectAsync`, so two units cannot deadlock.
+  - The guard's `context.Session` was read without a lock. The guard can allow a refresh that then fails because the session expired, rotated, or moved to another tenant, account, or account type meanwhile, so check the result. A change to the session's metadata does not fail the refresh: check a key you depend on again in `refreshed.Session` before you commit.
+  - A refusal is a returned result, not an exception. `Reject(..., revokeSession: true)` revokes in the unit, so commit it.
+  - A second refresh of the same session waits until the unit ends, then follows the grace policy.
+  - What the guard wrote commits with the unit even when the refresh then fails. Roll back when `Succeeded` is `false` if that is wrong for you, except after `TokenReuseDetected` or a refusal that revokes the session.
+  - Registered validators run in a new service scope on their own connection. Do not change a row they read earlier in the same unit. The new scope carries no scoped state of the caller, and a validator's `revokeSession: true` is part of the unit, so a rollback undoes it.
+  - The unit must own its transaction (`RunAsync` or `BeginAsync`). `RefreshAsync` throws `InvalidOperationException` in a unit from `factory.Enlist(connection, transaction)` or a domain-event handler during a save, because a replay could not stay revoked if your transaction rolled back.
+- **A replay revokes the session even when you roll back.** A replayed token runs neither the validators nor the guard, and revokes the session in the unit. When the unit rolls back, a callback applies the revocation again on its own connection and then calls `OnReuseDetectedAsync`. A process that stops between the two loses that revocation until the token is replayed again. To avoid the gap, commit the unit after `TokenReuseDetected`.
 - **Keep the unit short.** The rows it wrote stay locked until it ends. Do not call `IChallengeService` or `ISessionManager` on a row the same live unit wrote: the call uses another connection, so it misses the change or waits for a unit that is waiting for it, until the command timeout.
 - **Revoking all sessions does not stop a concurrent sign-in.** A session another transaction creates after the revoke stays active. On a password change or suspension, also reject the old security stamp or status in an `ISessionRefreshValidator`.
-- **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync` and `OnRevokedAsync` run in a new service scope once the unit commits, and never after a rollback. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, revoking all sessions and updating a scope call no hook.
-- **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`BeginAsync(connection)`). With `UseInMemory`: a unit without a database (`BeginAsync()`), whose writes apply at the commit. Any other unit throws `InvalidOperationException` before a write, and stays usable.
+- **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync`, `OnRotatedAsync`, and `OnRevokedAsync` run in a new service scope once the unit commits, and never after a rollback. `OnReuseDetectedAsync` also runs after a rollback, once the revocation is applied again, and after a commit that threw `UnitOfWorkInDoubtException`, once the revocation is found or applied. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, revoking all sessions and updating a scope call no hook.
+- **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`BeginAsync(connection)`). With `UseInMemory`: a unit without a database (`BeginAsync()`), whose writes apply at the commit. A revoke from outside does not wait for such a unit as it does on a database: it applies at once and wins over the unit's rotation. Any other unit throws `InvalidOperationException` before a write, and stays usable.
 - **Replay.** Inside an owned `RunAsync` block the writes replay with the block. In an observed unit, such as a domain-event handler during a `HeadlessDbContext` save, the first write calls `IUnitOfWork.PreventRetry(reason)`.
 - **Custom stores.** A custom `IChallengeStore` or `ISessionStore` joins a unit by also implementing `IEnlistableChallengeStore` or `IEnlistableSessionStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges` and `unit.Sessions` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ISessionManager` works and `unit.Sessions` throws `InvalidOperationException` naming the lifetime.
 

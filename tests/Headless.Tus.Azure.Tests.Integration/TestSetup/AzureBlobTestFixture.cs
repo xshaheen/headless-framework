@@ -5,6 +5,7 @@ using Headless.Testing.Testcontainers;
 using Headless.Tus;
 using Headless.Tus.Internal;
 using Microsoft.Extensions.Logging;
+using tusdotnet.Interfaces;
 
 namespace Tests.TestSetup;
 
@@ -34,6 +35,7 @@ public sealed class TusAzureFixture
     public async Task<TusAzureStore> CreateStoreAsync(
         ILoggerFactory loggerFactory,
         TimeProvider? timeProvider,
+        ITusFileIdProvider? fileIdProvider,
         CancellationToken cancellationToken
     )
     {
@@ -45,6 +47,7 @@ public sealed class TusAzureFixture
         return new TusAzureStore(
             blobServiceClient,
             storeOptions,
+            fileIdProvider: fileIdProvider,
             loggerFactory: loggerFactory,
             timeProvider: timeProvider
         );

@@ -103,6 +103,8 @@ A 412 for `DbUpdateConcurrencyException` or `VersionMismatchException` means onl
 
 To check the tag's representation after it is parsed, pass `AddHeadlessMvcEntityTagConcurrency(options => ...)`. For PostgreSQL `xmin`, set `options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)`. The same option exists for Minimal APIs. Then read the version in the handler with `ifMatch.GetRequiredUInt32()`; without the validator, the same call still answers a non-numeric tag with 400 `g:if_match_invalid`, only after the handler starts.
 
+To answer 412 for a stale tag even when the request changes nothing, check the decoded version against the loaded row with [`RequireConcurrencyToken`](../orm.md#stale-tokens) before the handler returns early.
+
 `EntityTag` is an HTTP representation value, independent of persistence. Keep database concurrency versions provider-native (`uint` for PostgreSQL `xmin`, `byte[]` for SQL Server `rowversion`) and convert them with `EntityTag.FromUInt32(...)` or `EntityTag.FromBytes(...)` at the response boundary.
 
 #### URL Canonicalization
