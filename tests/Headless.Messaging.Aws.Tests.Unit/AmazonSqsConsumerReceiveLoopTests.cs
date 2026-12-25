@@ -260,6 +260,160 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         await _IgnoreCancellationAsync(listening);
     }
 
+    [Fact]
+    public async Task should_stop_listening_when_a_cancelled_receive_never_returns()
+    {
+        // given: a long poll the AWS SDK leaves running after its token is cancelled
+        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
+        using var stuckPoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        using var cts = new CancellationTokenSource();
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await _WaitForPollAsync(_BusyUrl);
+
+        // when
+        await cts.CancelAsync();
+        var stop = async () => await listening.Bounded();
+
+        // then
+        await stop.Should().ThrowAsync<OperationCanceledException>("the caller cancelled, whatever the poll does");
+    }
+
+    [Theory]
+    [InlineData(0, _BusyUrl)]
+    [InlineData(1, _BusyUrl)]
+    [InlineData(1, _BusyUrl + ".fifo")]
+    public async Task should_give_back_messages_a_receive_returns_after_listening_stopped(
+        byte concurrency,
+        string queueUrl
+    )
+    {
+        // given: listening stopped while its long poll was still running
+        await using var client = _CreateClient(concurrency, queueUrl);
+        using var latePoll = _ReceiveIgnoringCancellation(queueUrl);
+        client.OnMessageCallback = _CommitAndRecord(client);
+        using var cts = new CancellationTokenSource();
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await _WaitForPollAsync(queueUrl);
+        await cts.CancelAsync();
+        await _IgnoreCancellationAsync(listening);
+
+        // when: the poll returns a message nobody will handle
+        latePoll.Return(_Message("late-1"));
+
+        // then: it goes back to the queue at once instead of staying hidden for its visibility timeout
+        await _WaitForVisibilityResetAsync("late-1");
+        _handled.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_give_back_messages_a_receive_returns_while_shutdown_drains()
+    {
+        // given: shutdown stopped listening, and its drain waits for the long poll that is still running
+        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
+        using var latePoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        client.OnMessageCallback = _CommitAndRecord(client);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), CancellationToken.None).AsTask();
+        await _WaitForPollAsync(_BusyUrl);
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(30));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        await listening.Bounded();
+
+        // when
+        latePoll.Return(_Message("late-1"));
+        await shutdown.Bounded();
+
+        // then: shutdown gave it back before it disposed the client
+        await _WaitForVisibilityResetAsync("late-1");
+        _handled.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_stop_within_the_budget_and_name_the_receive_when_it_never_ends()
+    {
+        // given: shutdown stopped listening, and the long poll is still running
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
+        using var stuckPoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), CancellationToken.None).AsTask();
+        await _WaitForPollAsync(_BusyUrl);
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(3));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(3), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        await listening.Bounded();
+
+        // when: the budget runs out
+        _time.Advance(TimeSpan.FromSeconds(3));
+        await shutdown.Bounded();
+
+        // then
+        _LoggedMessages(4208)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("0 handlers, 0 receive loops, 1 cancelled receives");
+    }
+
+    [Fact]
+    public async Task should_not_spend_the_whole_shutdown_budget_on_a_receive_that_never_ends()
+    {
+        // given: listening stopped, and the client waits for the long poll that is still running
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
+        using var stuckPoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        using var cts = new CancellationTokenSource();
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await _WaitForPollAsync(_BusyUrl);
+        var lateReceiveArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+        await _IgnoreCancellationAsync(listening);
+        await lateReceiveArmed.Bounded();
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(30));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask();
+        await drainArmed.Bounded();
+
+        // when: the wait for the receive runs out, long before the budget
+        _time.Advance(TimeSpan.FromSeconds(5));
+
+        // then
+        await shutdown.Bounded();
+        _LoggedMessages(4212).Should().ContainSingle();
+        _LoggedMessages(4208).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_log_a_receive_that_fails_after_listening_stopped()
+    {
+        // given
+        _logger.IsEnabled(Arg.Any<LogLevel>()).Returns(true);
+        await using var client = _CreateClient(concurrency: 1, _BusyUrl);
+        using var latePoll = _ReceiveIgnoringCancellation(_BusyUrl);
+        using var cts = new CancellationTokenSource();
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), cts.Token).AsTask();
+        await _WaitForPollAsync(_BusyUrl);
+        await cts.CancelAsync();
+        await _IgnoreCancellationAsync(listening);
+
+        // when: the poll fails, and shutdown waits for it
+        latePoll.Fail(new AmazonSQSException("connection reset"));
+        await client.ShutdownAsync(TimeSpan.FromSeconds(30), AbortToken).AsTask().Bounded();
+
+        // then
+        _LoggedMessages(4212).Should().ContainSingle();
+    }
+
+    private string[] _LoggedMessages(int eventId)
+    {
+        return
+        [
+            .. _logger
+                .ReceivedCalls()
+                .Select(call => call.GetArguments())
+                .Where(arguments => arguments.Length == 5 && arguments[1] is EventId id && id.Id == eventId)
+                .Select(arguments => arguments[2]!.ToString()!),
+        ];
+    }
+
     private Func<TransportMessage, object?, Task> _CommitAndRecord(AmazonSqsConsumerClient client)
     {
         return async (message, sender) =>
@@ -281,6 +435,22 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
                 _RecordPoll(queueUrl);
                 return _HangUntilCancelledAsync(call.Arg<CancellationToken>());
             });
+    }
+
+    private UncancellablePoll _ReceiveIgnoringCancellation(string queueUrl)
+    {
+        var poll = new UncancellablePoll();
+        _sqs.ReceiveMessageAsync(
+                Arg.Is<ReceiveMessageRequest>(request => request.QueueUrl == queueUrl),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                _RecordPoll(queueUrl);
+                return poll.Response;
+            });
+
+        return poll;
     }
 
     private void _ReceiveEmpty(string queueUrl)
@@ -437,5 +607,33 @@ public sealed class AmazonSqsConsumerReceiveLoopTests : TestBase
         typeof(AmazonSqsConsumerClient)
             .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .SetValue(client, value);
+    }
+
+    /// <summary>
+    /// A long poll that runs on after its token is cancelled, as the AWS SDK can leave one, until the test ends it.
+    /// Declared after the client, so a failed test ends it before the client's disposal waits for it.
+    /// </summary>
+    private sealed class UncancellablePoll : IDisposable
+    {
+        private readonly TaskCompletionSource<ReceiveMessageResponse> _response = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task<ReceiveMessageResponse> Response => _response.Task;
+
+        public void Return(params SqsMessage[] messages)
+        {
+            _response.SetResult(new ReceiveMessageResponse { Messages = [.. messages] });
+        }
+
+        public void Fail(Exception exception)
+        {
+            _response.SetException(exception);
+        }
+
+        public void Dispose()
+        {
+            _response.TrySetCanceled(CancellationToken.None);
+        }
     }
 }
