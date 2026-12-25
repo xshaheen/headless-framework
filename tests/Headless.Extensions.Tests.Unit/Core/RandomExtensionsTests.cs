@@ -45,6 +45,6 @@ public sealed class RandomExtensionsTests
         var act = () => _Pickers[picker](random, []);
 
         // then
-        act.Should().Throw<ArgumentException>();
+        act.Should().ThrowExactly<ArgumentException>();
     }
 }
