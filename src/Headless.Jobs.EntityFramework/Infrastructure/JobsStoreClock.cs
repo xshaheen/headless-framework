@@ -76,9 +76,14 @@ internal static class JobsStoreClock
     }
 
     /// <summary>
-    /// Whether the backend translates <c>DateTime.UtcNow</c> in a query to its own clock, so an autocommit statement can
-    /// compare against it without reading the clock first. An embedded store such as SQLite runs on the host clock.
+    /// Whether the backend translates <c>DateTimeOffset.UtcNow</c> in a query to its own clock, so an autocommit
+    /// statement can compare against it without reading the clock first. An embedded store such as SQLite runs on the
+    /// host clock.
     /// </summary>
+    /// <remarks>
+    /// Never write <c>DateTime.UtcNow</c> in such a query: SQL Server translates it to <c>GETUTCDATE()</c>, which rounds
+    /// to 3.33 ms, so it can disagree with the full-precision instants the store wrote.
+    /// </remarks>
     public static bool IsTranslated(DbContext dbContext)
     {
         return _StatementClockSql(dbContext.Database.ProviderName) is not null;
