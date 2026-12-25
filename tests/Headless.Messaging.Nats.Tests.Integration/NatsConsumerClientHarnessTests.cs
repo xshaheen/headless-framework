@@ -102,7 +102,9 @@ public sealed class NatsConsumerClientHarnessTests(NatsFixture fixture) : Consum
 
         var result = await consumer.FetchMessageNamesAsync(requestedTopics, AbortToken);
 
-        result.Should().NotBeNull();
-        result.Should().HaveCountGreaterThanOrEqualTo(0);
+        result
+            .Should()
+            .HaveCount(requestedTopics.Length, "the client subscribes to what it gets back, so no name may be lost")
+            .And.OnlyHaveUniqueItems();
     }
 }

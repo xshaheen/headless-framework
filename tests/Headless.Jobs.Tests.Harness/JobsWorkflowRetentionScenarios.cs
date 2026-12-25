@@ -37,6 +37,10 @@ public interface IJobsWorkflowRetentionBackend
     DateTimeOffset Now { get; }
 
     /// <summary>Whether the store supports <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.SendWorkflowSignalAsync"/>.</summary>
+    /// <remarks>
+    /// <see cref="JobsWorkflowRetentionScenarios.DeletesAllOwnedRowsAndPreservesSignalTombstonesAsync"/> fails when a store
+    /// declares it and breaks it.
+    /// </remarks>
     bool SupportsSignals { get; }
 
     /// <summary>Overrides a workflow instance's stored <c>PurgeAfter</c> instant without sleeping for the window.</summary>
