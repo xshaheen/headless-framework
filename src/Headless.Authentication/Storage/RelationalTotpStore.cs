@@ -187,7 +187,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
 
         return _RunReadAsync(
             "auth.totp.get",
-            (connection, ct) => _GetAsync(connection, transaction: null, subjectId, ct),
+            (connection, ct) => _GetAsync(connection, subjectId, ct),
             cancellationToken
         );
     }
@@ -446,9 +446,40 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
         var (connection, transaction) = _RequireLive(unitOfWork);
+        TotpAuthenticatorStoreRecord? record;
 
-        return await _GetAsync(connection, transaction, subjectId, cancellationToken).ConfigureAwait(false);
+        // Locked, because the caller writes the row next: under SQL Server's RepeatableRead or Serializable, two units
+        // that each keep a shared lock from a plain read deadlock on that write.
+        await using (var lockCommand = _Command(connection, transaction, _lockedReadAllSql))
+        {
+            _dialect.AddParameter(
+                lockCommand,
+                "SubjectId",
+                SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+                subjectId
+            );
+
+            await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            record = await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+                ? _ReadAuthenticator(reader, offset: 0, storeNow: null)
+                : null;
+        }
+
+        if (record is null)
+        {
+            return null;
+        }
+
+        // Read after the lock, so a wait for another unit counts toward the setup's lifetime.
+        await using var nowCommand = _Command(connection, transaction, _nowSql);
+        var storeNow = await nowCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+
+        return record with
+        {
+            StoreNow = _ConvertToDateTimeOffset(storeNow!),
+        };
     }
 
     public async Task<DateTimeOffset?> TryConfirmEnlistedAsync(
@@ -461,6 +492,10 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
+        Argument.IsNotEmpty(enrollmentId);
+        Argument.IsNotNull(recoveryCodeHashes);
+        Argument.IsPositive(setupLifetime);
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _ConfirmAsync(
@@ -484,6 +519,8 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
+        Argument.IsNotEmpty(enrollmentId);
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _AdvanceStepAsync(connection, transaction, subjectId, enrollmentId, step, cancellationToken)
@@ -497,6 +534,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _ConsumeRecoveryCodeAsync(connection, transaction, subjectId, codeHash, cancellationToken)
@@ -510,6 +548,8 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
+        Argument.IsNotNull(codeHashes);
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _ReplaceRecoveryCodesAsync(connection, transaction, subjectId, codeHashes, cancellationToken)
@@ -522,6 +562,7 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrWhiteSpace(subjectId);
         var (connection, transaction) = _RequireLive(unitOfWork);
 
         return await _DisableAsync(connection, transaction, subjectId, cancellationToken).ConfigureAwait(false);
@@ -725,12 +766,11 @@ internal sealed class RelationalTotpStore : IEnlistableTotpStore
 
     private async Task<TotpAuthenticatorStoreRecord?> _GetAsync(
         DbConnection connection,
-        DbTransaction? transaction,
         string subjectId,
         CancellationToken ct
     )
     {
-        await using var command = _Command(connection, transaction, _getSql);
+        await using var command = _Command(connection, transaction: null, _getSql);
         _dialect.AddParameter(
             command,
             "SubjectId",

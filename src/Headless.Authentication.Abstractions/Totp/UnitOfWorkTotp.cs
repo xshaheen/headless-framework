@@ -29,7 +29,8 @@ public sealed class UnitOfWorkTotp
     /// <summary>Confirms a pending enrollment inside the bound unit's transaction and returns its recovery codes.</summary>
     /// <remarks>
     /// Show the recovery codes only after the unit commits: a rollback leaves the enrollment pending and its codes
-    /// never existed. The setup's lifetime is checked at this call, not at the commit.
+    /// never existed. The setup's lifetime is checked at this call, not at the commit. A wrong code leaves no trace, so
+    /// count attempts outside the unit, before this call.
     /// </remarks>
     /// <param name="subjectId">The subject that owns the authenticator.</param>
     /// <param name="code">The code from the authenticator app.</param>

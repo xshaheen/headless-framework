@@ -87,7 +87,6 @@ internal sealed class UnitOfWorkTotpFeature(
             ?? throw UnitOfWorkEnlistment.StoreCannotEnlist(store, nameof(IEnlistableTotpStore));
 
         enlistable.ValidateEnlistment(unitOfWork);
-        UnitOfWorkEnlistment.PreventUnsafeReplay(unitOfWork);
 
         return new EnlistedTotpStore(enlistable, unitOfWork);
     }

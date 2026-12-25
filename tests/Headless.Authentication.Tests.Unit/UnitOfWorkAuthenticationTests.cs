@@ -135,6 +135,19 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_a_field_encryptor_that_is_not_a_singleton_for_unit_totp()
+    {
+        await using var provider = _CreateProvider(services =>
+            services.Replace(ServiceDescriptor.Scoped<IFieldEncryptor, TestFieldEncryptor>())
+        );
+        await using var unit = await _BeginAsync(provider);
+
+        var totp = () => unit.Totp;
+
+        totp.Should().Throw<InvalidOperationException>().WithMessage("IFieldEncryptor is registered as Scoped*");
+    }
+
+    [Fact]
     public async Task should_not_evict_a_pending_setup_an_open_unit_is_confirming()
     {
         await using var provider = _CreateProvider(services =>

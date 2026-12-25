@@ -1056,8 +1056,10 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             .Be(CredentialVerificationFailureReason.ReplayDetected);
     }
 
-    [Fact]
-    public async Task should_accept_a_totp_code_in_only_one_of_two_open_units()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_let_a_waiting_unit_use_a_totp_code_only_after_a_rollback(bool firstCommits)
     {
         await using var host = await CreateHostAsync();
         await using var services = host.Services.CreateAsyncScope();
@@ -1069,12 +1071,100 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await using var second = await _BeginAsync(host);
         (await first.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
 
-        // The first unit still holds the row, so this call can only answer once that unit commits.
+        // The first unit still holds the row, so its outcome decides this call.
         var waiting = second.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
         waiting.IsCompleted.Should().BeFalse();
-        await first.CommitAsync(AbortToken);
+        await _EndAsync(first, firstCommits);
 
-        (await waiting).FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+        var result = await waiting;
+        result.Succeeded.Should().Be(!firstCommits);
+        result.FailureReason.Should().Be(firstCommits ? CredentialVerificationFailureReason.ReplayDetected : null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_let_a_waiting_unit_use_a_recovery_code_only_after_a_rollback(bool firstCommits)
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-recovery-race";
+        var (_, recoveryCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new RecoveryCodeCredential { SubjectId = subjectId, Code = recoveryCodes[0] };
+
+        await using var first = await _BeginAsync(host);
+        await using var second = await _BeginAsync(host);
+        (await first.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+
+        var waiting = second.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+        waiting.IsCompleted.Should().BeFalse();
+        await _EndAsync(first, firstCommits);
+
+        (await waiting).Succeeded.Should().Be(!firstCommits);
+    }
+
+    [Fact]
+    public async Task should_keep_an_observed_unit_replayable_until_totp_writes()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-observed";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        await using var observed = await Fixture.EnlistObservedUnitAsync(factory, AbortToken);
+        var totp = observed.Unit.Totp;
+
+        var invalid = () => totp.DisableAsync(" ", AbortToken);
+        await invalid.Should().ThrowAsync<ArgumentException>();
+        var malformed = new TotpCredential { SubjectId = subjectId, Code = "not-a-code" };
+        (await totp.VerifyAsync(malformed, cancellationToken: AbortToken)).Succeeded.Should().BeFalse();
+        observed.Unit.IsRetryPrevented.Should().BeFalse();
+
+        var valid = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+        (await totp.VerifyAsync(valid, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+        observed.Unit.IsRetryPrevented.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_refuse_invalid_totp_store_arguments_before_an_enlisted_write()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-arguments";
+        await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var store = (IEnlistableTotpStore)host.Services.GetRequiredService<ITotpStore>();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var unit = scope.Unit;
+            Func<Task>[] calls =
+            [
+                async () => await store.ReplaceRecoveryCodesEnlistedAsync(unit, subjectId, null!, AbortToken),
+                async () =>
+                    await store.TryConfirmEnlistedAsync(
+                        unit,
+                        subjectId,
+                        Guid.NewGuid(),
+                        1,
+                        null!,
+                        TimeSpan.FromMinutes(1),
+                        AbortToken
+                    ),
+                async () => await store.TryAdvanceStepEnlistedAsync(unit, subjectId, Guid.Empty, 1, AbortToken),
+                async () => await store.TryConsumeRecoveryCodeEnlistedAsync(unit, " ", new byte[32], AbortToken),
+                async () => await store.GetEnlistedAsync(unit, " ", AbortToken),
+                async () => await store.DisableEnlistedAsync(unit, " ", AbortToken),
+            ];
+
+            foreach (var call in calls)
+            {
+                await call.Should().ThrowAsync<ArgumentException>();
+            }
+
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await store.CountRecoveryCodesAsync(subjectId, AbortToken)).Should().Be(10);
     }
 
     [Fact]
@@ -1302,6 +1392,18 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             new CredentialVerificationContext(),
             AbortToken
         );
+
+    private static async Task _EndAsync(TestUnit scope, bool commit)
+    {
+        if (commit)
+        {
+            await scope.CommitAsync(AbortToken);
+        }
+        else
+        {
+            await scope.Unit.RollbackAsync();
+        }
+    }
 
     private Task<TestUnit> _BeginAsync(TestHostScope host) =>
         Fixture.BeginUnitAsync(host.Services.GetRequiredService<IUnitOfWorkFactory>(), AbortToken);
