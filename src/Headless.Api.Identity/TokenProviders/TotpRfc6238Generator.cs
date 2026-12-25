@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Headless.Checks;
 
@@ -45,6 +46,10 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
     /// Validates a TOTP <paramref name="code"/> against the current time step, accepting codes
     /// within ±<paramref name="variance"/> steps of the current step.
     /// </summary>
+    /// <remarks>
+    /// The result does not say which step matched, so it cannot stop a second use of the same code. Call
+    /// <see cref="FindMatchingTimeStep"/> when the caller refuses a step it already accepted.
+    /// </remarks>
     /// <param name="securityToken">The HMAC key (user's security token bytes).</param>
     /// <param name="code">The 6-digit TOTP code to validate.</param>
     /// <param name="timestep">Duration of each time step. Must be positive.</param>
@@ -68,13 +73,60 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
         TotpHashMode hashMode = TotpHashMode.Sha1
     )
     {
+        return FindMatchingTimeStep(securityToken, code, timestep, variance, modifier, hashMode) is not null;
+    }
+
+    /// <summary>
+    /// Validates a TOTP <paramref name="code"/> exactly as <see cref="ValidateCode"/> does, and returns the newest time
+    /// step in the acceptance window that produces it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The method stores nothing. To accept each code once, persist the returned step with one conditional write that
+    /// succeeds only when the step is greater than the stored one, and reject the code when the write changes nothing.
+    /// </para>
+    /// <para>
+    /// Steps count from the Unix epoch in units of <paramref name="timestep"/>, so compare only steps produced with the
+    /// same <paramref name="timestep"/>. The clock is read once, and every step in the window is compared in fixed time.
+    /// </para>
+    /// </remarks>
+    /// <param name="securityToken">The HMAC key (user's security token bytes).</param>
+    /// <param name="code">The 6-digit TOTP code to validate.</param>
+    /// <param name="timestep">Duration of each time step. Must be positive.</param>
+    /// <param name="variance">
+    /// Number of adjacent steps (before and after) to accept. Defaults to 2.
+    /// Must be zero or greater.
+    /// </param>
+    /// <param name="modifier">Optional UTF-8 modifier string used during code generation.</param>
+    /// <param name="hashMode">HMAC algorithm used during code generation.</param>
+    /// <returns>
+    /// The newest matching time step, which can be later than the current one, or <see langword="null"/> if
+    /// <paramref name="code"/> matches no step in the acceptance window.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="securityToken"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timestep"/> is not positive, or <paramref name="variance"/> is negative.
+    /// </exception>
+    public long? FindMatchingTimeStep(
+        byte[] securityToken,
+        int code,
+        TimeSpan timestep,
+        int variance = 2,
+        string? modifier = null,
+        TotpHashMode hashMode = TotpHashMode.Sha1
+    )
+    {
         Argument.IsNotNull(securityToken);
         Argument.IsPositive(timestep);
         Argument.IsPositiveOrZero(variance);
 
         var currentTimeStep = _GetCurrentTimeStepNumber(timestep);
         var modifierBytes = modifier is not null ? _Encoding.GetBytes(modifier) : null;
+        var presented = MemoryMarshal.AsBytes(new ReadOnlySpan<int>(in code));
+        long? matchedStep = null;
 
+        // Check every step without stopping at a match, so response timing never tells which step matched. Steps ascend,
+        // so the last match is the newest.
         for (var i = -variance; i <= variance; i++)
         {
             var step = (long)currentTimeStep + i;
@@ -86,13 +138,18 @@ public sealed class TotpRfc6238Generator(TimeProvider timeProvider)
 
             var computedTotp = _ComputeTotp(securityToken, (ulong)step, modifierBytes, hashMode);
 
-            if (computedTotp == code)
+            if (
+                CryptographicOperations.FixedTimeEquals(
+                    MemoryMarshal.AsBytes(new ReadOnlySpan<int>(in computedTotp)),
+                    presented
+                )
+            )
             {
-                return true;
+                matchedStep = step;
             }
         }
 
-        return false;
+        return matchedStep;
     }
 
     private ulong _GetCurrentTimeStepNumber(TimeSpan timestep)
