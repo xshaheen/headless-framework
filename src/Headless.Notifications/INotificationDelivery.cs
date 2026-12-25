@@ -1,0 +1,136 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Jobs;
+using Headless.Messaging;
+using Headless.UnitOfWork;
+
+namespace Headless.Notifications;
+
+/// <summary>Carries one committed ledger row from dispatch to <see cref="NotificationSendExecutor"/>.</summary>
+internal interface INotificationDelivery
+{
+    /// <summary>Throws when an autonomous dispatch has nothing to enqueue on, so no ledger row is written first.</summary>
+    void ValidateAutonomous();
+
+    /// <summary>
+    /// Enqueues the send inside <paramref name="unitOfWork"/>, or durably on its own when it is
+    /// <see langword="null"/>.
+    /// </summary>
+    ValueTask EnqueueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    );
+}
+
+/// <summary>Delivers through the Messaging queue lane; chosen by <c>UseMessagingDelivery()</c>.</summary>
+internal sealed class MessagingNotificationDelivery(IQueue? autonomousQueue = null) : INotificationDelivery
+{
+    public void ValidateAutonomous() => _RequireQueue();
+
+    public async ValueTask EnqueueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        var messageId = message.SendId.ToString("N");
+
+        if (unitOfWork is not null)
+        {
+            var outboxOptions = new OutboxOptions
+            {
+                MessageId = messageId,
+                CorrelationId = correlationId,
+                TenantId = message.TenantId,
+            };
+
+            await unitOfWork.Outbox.EnqueueAsync(message, outboxOptions, cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await _RequireQueue()
+            .EnqueueAsync(
+                message,
+                options =>
+                {
+                    options.WithMessageId(messageId);
+
+                    if (correlationId is not null)
+                    {
+                        options.WithCorrelationId(correlationId);
+                    }
+
+                    if (message.TenantId is not null)
+                    {
+                        options.WithTenantId(message.TenantId);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private IQueue _RequireQueue() =>
+        autonomousQueue
+        ?? throw new InvalidOperationException(
+            "Notifications deliver through Messaging, but no Headless Messaging IQueue is registered. Call "
+                + "AddHeadlessMessaging during startup, or choose UseJobsDelivery()."
+        );
+}
+
+/// <summary>Delivers through a one-shot Headless job; chosen by <c>UseJobsDelivery()</c>.</summary>
+internal sealed class JobsNotificationDelivery(
+    IJobScheduler? autonomousScheduler = null,
+    SchedulerOptionsBuilder? schedulerOptions = null
+) : INotificationDelivery
+{
+    public void ValidateAutonomous() => _RequireScheduler();
+
+    public async ValueTask EnqueueAsync(
+        NotificationDispatchMessage message,
+        string? correlationId,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        var options = new JobOptions { CorrelationId = correlationId, TenantId = message.TenantId };
+
+        if (message.TenantId is null)
+        {
+            // A host-scope send has no tenant on purpose, which RequireTenantOnEnqueue refuses unless the job says so.
+            // A system job captures no ambient culture, so capture it here the way an ordinary job would: a send without
+            // a recorded locale renders in it.
+            _ = CultureHelper.TryResolveTags(
+                explicitCulture: null,
+                explicitUICulture: null,
+                captureAmbient: schedulerOptions?.PropagateCulture ?? true,
+                JobContract.CultureMaxLength,
+                out var culture,
+                out var uiCulture,
+                out _,
+                out _
+            );
+            options = options with
+            {
+                IsSystemJob = true,
+                // Jobs applies a culture given alone to the UI culture too, which would then hide DefaultLocale.
+                Culture = uiCulture is null ? null : culture,
+                UICulture = uiCulture,
+            };
+        }
+
+        var scheduler = unitOfWork is not null ? unitOfWork.Jobs : _RequireScheduler();
+        await scheduler.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    private IJobScheduler _RequireScheduler() =>
+        autonomousScheduler
+        ?? throw new InvalidOperationException(
+            "Notifications deliver through Jobs, but no Headless IJobScheduler is registered. Call AddHeadlessJobs "
+                + "during startup, or choose UseMessagingDelivery()."
+        );
+}

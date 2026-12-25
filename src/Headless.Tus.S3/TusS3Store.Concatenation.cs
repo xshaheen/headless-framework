@@ -51,7 +51,9 @@ public sealed partial class TusS3Store
     /// The file id provider returned the id of an upload that is already finished.
     /// </exception>
     /// <exception cref="AmazonS3Exception">
-    /// Storage refused a request, or the cleanup removed the build because it ran for more than 24 hours.
+    /// Storage refused a request, the cleanup removed the build because it ran for more than 24 hours, or the
+    /// application's file id provider returned the id of an upload in progress (412 or 409): another upload, or this
+    /// one when the connection broke after its first write and the SDK sent that write again.
     /// </exception>
     public async Task<string> CreateFinalFileAsync(
         string[] partialFiles,
@@ -98,7 +100,7 @@ public sealed partial class TusS3Store
             // the part copies, which is where the time goes.
             cancellationToken.ThrowIfCancellationRequested();
             var upload = await _stateStore
-                .CreateAsync(keys, fileId, state, CancellationToken.None)
+                .CreateAsync(keys, fileId, state, GeneratesOwnIds, CancellationToken.None)
                 .ConfigureAwait(false);
             ownedFileId = fileId;
 

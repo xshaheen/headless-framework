@@ -4,7 +4,7 @@ using Headless.UnitOfWork;
 
 namespace Headless.Authentication.Internal;
 
-/// <summary>The unit checks that do not depend on the store, shared by the enlisted challenge and session paths.</summary>
+/// <summary>The unit checks that do not depend on the store, shared by the enlisted challenge, session, and TOTP paths.</summary>
 internal static class UnitOfWorkEnlistment
 {
     private const string _ReplayPreventedReason =

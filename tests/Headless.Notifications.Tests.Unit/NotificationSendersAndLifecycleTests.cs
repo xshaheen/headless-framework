@@ -100,7 +100,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             await pushSenderNoDep.SendAsync(
                 pushContext with
                 {
-                    Recipient = pushContext.Recipient with { PushToken = "dev-1" },
+                    Destination = new NotificationDestination { PushToken = "dev-1" },
                 },
                 pushPayload,
                 AbortToken
@@ -146,21 +146,30 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             record.FailureKind.Should().Be("RendererNotRegistered");
         }
 
-        // 2. Renderer throws -> Failed (RenderFailed)
+        // 2. Renderer throws -> retried, because nothing was sent, then Failed once the attempts run out. The ledger
+        // names the exception type only: the message may quote an address.
         await using (
             var provider = _BuildProvider(
+                maxAttempts: 2,
                 renderer: new DelegateNotificationRenderer(
-                    (_, _) => throw new InvalidOperationException("bad template")
+                    (_, _) => throw new InvalidOperationException("no template for u@example.com")
                 )
             )
         )
         {
             var (executor, inspector, message) = await _InsertAndCreateMessageAsync(provider);
+            var firstAttempt = async () => await executor.ExecuteAsync(message, AbortToken);
+            await firstAttempt.Should().ThrowAsync<NotificationRetryableSendException>();
+            (await inspector.GetByIdAsync(message.SendId, AbortToken))!
+                .SendStatus.Should()
+                .Be(NotificationSendStatus.Retrying);
+
             await executor.ExecuteAsync(message, AbortToken);
 
             var record = await inspector.GetByIdAsync(message.SendId, AbortToken);
             record!.SendStatus.Should().Be(NotificationSendStatus.Failed);
-            record.FailureKind.Should().Be("RenderFailed");
+            record.FailureKind.Should().Be("PreparationFailed");
+            record.FailureError.Should().Contain("InvalidOperationException").And.NotContain("u@example.com");
         }
 
         // 3. Cancellation during render (before provider call) -> Retrying (CancelledBeforeSend) + rethrows
@@ -230,6 +239,31 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         }
     }
 
+    // A database driver reports a cancelled command as its own exception, not as OperationCanceledException.
+    [Fact]
+    public async Task should_release_a_send_whose_preparation_fails_because_the_host_stops()
+    {
+        using var shutdown = new CancellationTokenSource();
+        await using var provider = _BuildProvider(
+            renderer: new DelegateNotificationRenderer(
+                (_, _) =>
+                {
+                    shutdown.Cancel();
+
+                    throw new InvalidOperationException("The connection was closed.");
+                }
+            )
+        );
+        var (executor, inspector, message) = await _InsertAndCreateMessageAsync(provider);
+
+        var act = async () => await executor.ExecuteAsync(message, shutdown.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var record = await inspector.GetByIdAsync(message.SendId, AbortToken);
+        record!.SendStatus.Should().Be(NotificationSendStatus.Retrying);
+        record.FailureKind.Should().Be("CancelledBeforeSend");
+    }
+
     [Fact]
     public async Task should_sweep_abandoned_pending_and_retrying_rows_and_notify_harness()
     {
@@ -240,6 +274,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(o =>
             {
                 o.SendLeaseDuration = TimeSpan.FromMinutes(2);
@@ -325,7 +360,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services.AddLogging();
         services.AddSingleton(emptyVerifier);
         services.AddSingleton(missingIdVerifier);
-        services.AddHeadlessNotifications(setup => setup.UseInMemory());
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var provider = services.BuildServiceProvider();
         var processor = provider.GetRequiredService<INotificationCallbackProcessor>();
@@ -362,10 +397,12 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(config.GetSection("Notifications"));
             setup.Configure((o, _) => o.SweepBatchSize = 250);
             setup.ConfigureStorage(s => s.Schema = "custom_notify");
             setup.UseRenderer<StubRenderer>();
+            setup.UseRecipientResolver<StubRecipientResolver>();
             setup.UseChannelPolicy<StubPolicy>();
             setup.UsePreferenceProvider<StubPreferenceProvider>();
             setup.UseRecipientLocaleResolver<StubLocaleResolver>();
@@ -389,6 +426,10 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         scope.ServiceProvider.GetRequiredService<INotificationRenderer>().Should().BeOfType<StubRenderer>();
         scope.ServiceProvider.GetRequiredService<INotificationChannelPolicy>().Should().BeOfType<StubPolicy>();
         scope
+            .ServiceProvider.GetRequiredService<INotificationRecipientResolver>()
+            .Should()
+            .BeOfType<StubRecipientResolver>();
+        scope
             .ServiceProvider.GetRequiredService<INotificationPreferenceProvider>()
             .Should()
             .BeOfType<StubPreferenceProvider>();
@@ -409,6 +450,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services1.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(o => o.MaxAttempts = 1);
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
@@ -464,6 +506,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services2.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer((_, _) => ValueTask.FromResult(_EmailPayload()))
             );
@@ -523,7 +566,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(batchVerifier);
-        services.AddHeadlessNotifications(setup => setup.UseInMemory());
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         var store = provider.GetRequiredService<INotificationLedgerStore>();
@@ -545,6 +588,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
                 },
                 NotificationType = "auth.otp",
                 TemplateCode = "otp",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Sent,
                 CallbackToken = "tok-batch-1",
             },
@@ -584,7 +628,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessNotifications(setup => setup.UseInMemory());
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         var dispatcher = provider.GetRequiredService<INotificationDispatcher>();
@@ -597,15 +641,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
                     EventId = "evt-no-queue",
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
-                    Recipients =
-                    [
-                        new NotificationRecipient
-                        {
-                            Kind = "user",
-                            Id = "u-1",
-                            Email = "u@example.com",
-                        },
-                    ],
+                    Channels = [NotificationChannels.Email],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
                 },
                 AbortToken
             );
@@ -646,14 +683,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             TemplateCode = "order_shipped",
             Channel = channel,
             CallbackToken = callbackToken,
-            Recipient = new NotificationRecipient
-            {
-                Kind = "user",
-                Id = "u-1",
-                Email = "u@example.com",
-                Phone = new SmsRequestDestination(1, "5550001111"),
-                PushToken = pushToken,
-            },
+            Destination = new NotificationDestination { PushToken = pushToken },
+            Recipient = new NotificationRecipient { Kind = "user", Id = "u-1" },
         };
 
     private static RenderedNotification _EmailPayload() =>
@@ -669,7 +700,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
 
     private static ServiceProvider _BuildProvider(
         INotificationRenderer? renderer,
-        INotificationChannelSender? customSender = null
+        INotificationChannelSender? customSender = null,
+        int maxAttempts = 5
     )
     {
         var services = new ServiceCollection();
@@ -678,6 +710,8 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
+            setup.Configure(o => o.MaxAttempts = maxAttempts);
 
             if (renderer is not null)
             {
@@ -704,20 +738,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
 
         await store.TryInsertAsync(_InsertRequest(sendId, $"evt-{sendId:N}", channel), null, AbortToken);
 
-        var message = new NotificationDispatchMessage
-        {
-            SendId = sendId,
-            EventId = $"evt-{sendId:N}",
-            NotificationType = "orders.shipped",
-            TemplateCode = "order_shipped",
-            Channel = channel,
-            Recipient = new NotificationRecipient
-            {
-                Kind = "user",
-                Id = "u-1",
-                Email = "u@example.com",
-            },
-        };
+        var message = new NotificationDispatchMessage { SendId = sendId };
 
         return (
             provider.GetRequiredService<NotificationSendExecutor>(),
@@ -744,6 +765,7 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             },
             NotificationType = "orders.shipped",
             TemplateCode = "order_shipped",
+            IsCritical = false,
             SendStatus = NotificationSendStatus.Pending,
             CallbackToken = $"tok-{sendId:N}",
         };
@@ -754,6 +776,14 @@ public sealed class NotificationSendersAndLifecycleTests : TestBase
             NotificationRenderContext context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(_EmailPayload());
+    }
+
+    private sealed class StubRecipientResolver : INotificationRecipientResolver
+    {
+        public ValueTask<NotificationDestination?> ResolveAsync(
+            NotificationRecipientContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult<NotificationDestination?>(null);
     }
 
     private sealed class StubPolicy : INotificationChannelPolicy

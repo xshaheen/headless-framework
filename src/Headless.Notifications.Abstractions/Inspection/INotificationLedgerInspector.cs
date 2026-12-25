@@ -73,13 +73,19 @@ public sealed record NotificationSendRecord
     /// <summary>Gets the resolved BCP-47 locale tag recorded for this send, when available.</summary>
     public string? Locale { get; init; }
 
+    /// <summary>Gets the named sender chosen by the channel policy at dispatch, when any.</summary>
+    public string? SenderName { get; init; }
+
+    /// <summary>Gets a value indicating whether the notification was dispatched as critical.</summary>
+    public required bool IsCritical { get; init; }
+
     /// <summary>Gets the current send lifecycle status.</summary>
     public required NotificationSendStatus SendStatus { get; init; }
 
     /// <summary>Gets the current monotonic delivery status.</summary>
     public required NotificationDeliveryStatus DeliveryStatus { get; init; }
 
-    /// <summary>Gets the recorded channel-policy denial reason when <see cref="SendStatus"/> is <see cref="NotificationSendStatus.Denied"/>.</summary>
+    /// <summary>Gets why the send was denied when <see cref="SendStatus"/> is <see cref="NotificationSendStatus.Denied"/>.</summary>
     public string? DenialReason { get; init; }
 
     /// <summary>Gets the provider-assigned message identifier, when known.</summary>
@@ -91,7 +97,10 @@ public sealed record NotificationSendRecord
     /// <summary>Gets the last recorded failure kind tag, when failed, retrying, or unknown.</summary>
     public string? FailureKind { get; init; }
 
-    /// <summary>Gets the last recorded failure error summary, when failed, retrying, or unknown.</summary>
+    /// <summary>
+    /// Gets the last recorded failure error summary, when failed, retrying, or unknown. It carries the provider's own
+    /// text, which can repeat the address or phone number it rejected.
+    /// </summary>
     public string? FailureError { get; init; }
 
     /// <summary>Gets how many send attempts have claimed this row.</summary>

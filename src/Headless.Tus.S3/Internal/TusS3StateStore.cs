@@ -80,21 +80,59 @@ internal sealed class TusS3StateStore(
         memo.Remove(_MemoKey(keys, fileId));
     }
 
-    /// <summary>Writes a new upload's state, failing if any state already exists under its id.</summary>
+    /// <summary>
+    /// Writes a new upload's state, only if no state exists under its id. The condition keeps a repeated id from
+    /// replacing the state of the upload that has it.
+    /// </summary>
+    /// <param name="keys">the keys of the tenant the upload belongs to</param>
+    /// <param name="fileId">the new upload's file id</param>
+    /// <param name="state">the state the upload starts with</param>
+    /// <param name="isOwnId">whether the store generated <paramref name="fileId"/> itself, so that it never repeats</param>
+    /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the upload as written, carrying the ETag the next write of this request must send</returns>
-    /// <exception cref="AmazonS3Exception">An upload with the same id already exists (412).</exception>
+    /// <remarks>
+    /// The SDK sends a write again when the connection broke before the answer. If the first send had landed, storage
+    /// refuses the second one. Under an id the store generated, the state that is there can only be this upload's own,
+    /// so the creation goes on with it; under an id of the application it can be another upload's, so the refusal
+    /// stands. The condition holds for the store's own ids too, because a first send can also arrive after the second
+    /// one and would then set an upload in progress back to its beginning.
+    /// </remarks>
+    /// <exception cref="AmazonS3Exception">
+    /// Storage refused the write (412 or 409), and the state it holds is not one to go on with: the id is the
+    /// application's, an earlier send is still being stored, or the upload expired and the sweep already claimed it.
+    /// </exception>
     public async Task<TusS3LoadedUpload> CreateAsync(
         TusS3Keys keys,
         string fileId,
         TusS3UploadState state,
+        bool isOwnId,
         CancellationToken cancellationToken
     )
     {
-        var etag = await _PutAsync(keys.Info(fileId), state.ToJson(), PutCondition.Create, cancellationToken)
-            .ConfigureAwait(false);
+        TusS3LoadedUpload written;
+
+        try
+        {
+            var etag = await _PutAsync(keys.Info(fileId), state.ToJson(), PutCondition.Create, cancellationToken)
+                .ConfigureAwait(false);
+
+            written = TusS3LoadedUpload.Incomplete(state, etag);
+        }
+        catch (AmazonS3Exception e) when (isOwnId && IsStaleWrite(e))
+        {
+            var stored = await ReadIncompleteAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
+
+            // The expiry sweep deletes an upload it marked gone without looking again, so going on would report an
+            // upload as created that is about to disappear.
+            if (stored is null or { State.Status: TusS3UploadStatus.Gone })
+            {
+                throw;
+            }
+
+            written = stored;
+        }
 
         // Creation-with-upload runs its append in the same request, which then needs no read.
-        var written = TusS3LoadedUpload.Incomplete(state, etag);
         memo.Set(_MemoKey(keys, fileId), written);
 
         return written;

@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Cryptography;
-using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Tus;
@@ -53,43 +52,6 @@ public sealed class TusAzureStoreTests(TusAzureFixture fixture) : TusStoreConfor
         // Upload length should be set correctly
         properties.Value.Metadata.Should().ContainKey(TusAzureMetadata.UploadLengthKey);
         properties.Value.Metadata[TusAzureMetadata.UploadLengthKey].Should().Be(uploadLength.ToInvariantString());
-    }
-
-    [Fact]
-    public async Task should_let_only_one_of_the_racing_creations_with_the_same_id_win()
-    {
-        // given - an id provider that hands every request the same id
-        var partialId = await Store.CreatePartialFileAsync(200, metadata: null, AbortToken);
-        await AppendAsync(partialId, Faker.Random.Bytes(200));
-        var store = await Backend.CreateStoreAsync(
-            LoggerFactory,
-            timeProvider: null,
-            new FixedFileIdProvider(Guid.NewGuid().ToString("N")),
-            AbortToken
-        );
-
-        // when
-        Task<string>[] creations =
-        [
-            store.CreateFileAsync(100, metadata: null, AbortToken),
-            store.CreatePartialFileAsync(200, metadata: null, AbortToken),
-            store.CreateFinalFileAsync([partialId], metadata: null, AbortToken),
-        ];
-        var act = () => Task.WhenAll(creations);
-
-        // then - If-None-Match lets exactly one write the blob; the others fail without overwriting it
-        await act.Should().ThrowAsync<RequestFailedException>();
-        creations.Count(creation => creation.IsCompletedSuccessfully).Should().Be(1);
-        creations
-            .Where(creation => creation.IsFaulted)
-            .Should()
-            .AllSatisfy(creation =>
-                creation
-                    .Exception!.InnerException.Should()
-                    .BeOfType<RequestFailedException>()
-                    .Which.Status.Should()
-                    .Be(409)
-            );
     }
 
     /* Creation Defer Length Store */

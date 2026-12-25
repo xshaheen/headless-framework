@@ -6,6 +6,7 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
+using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
@@ -376,6 +377,62 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
             .Select(entry => entry.ReceiptHandle);
         released.Should().BeEquivalentTo("receipt-1", "receipt-2", "receipt-3");
         _sqs.Received(1).Dispose();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public async Task should_end_listening_normally_when_a_receive_is_dispatched_after_the_client_closed(
+        byte concurrency
+    )
+    {
+        // given: a loop held between its receive and the dispatch, in the report that the broker is back
+        var polls = 0;
+        _sqs.ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                Interlocked.Increment(ref polls) == 1
+                    ? throw new HttpRequestException("SQS is unreachable")
+                    // Answered off the clock's thread: the loop is held below, and a held advance fires no more timers.
+                    : Task.Run(() => new ReceiveMessageResponse { Messages = [_Message("receipt-1")] })
+            );
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var dispatch = new ManualResetEventSlim();
+        var handled = false;
+        await using var client = _CreateClient(concurrency);
+        client.OnMessageCallback = (_, _) =>
+        {
+            handled = true;
+            return Task.CompletedTask;
+        };
+        client.OnLogCallback = log =>
+        {
+            if (log.LogType == MqLogType.BrokerReachable)
+            {
+                received.TrySetResult();
+                dispatch.Wait(AbortToken);
+            }
+        };
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
+        await _time.WaitForTimerAsync(
+            due => due > TimeSpan.FromSeconds(1) && due <= TimeSpan.FromSeconds(2),
+            AbortToken
+        );
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await received.Task.Bounded();
+
+        // when: the shutdown budget runs out and the client closes before the loop goes on
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        var clientClosed = _ClientClosed();
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await shutdown.Bounded();
+        await clientClosed.Bounded();
+        dispatch.Set();
+
+        // then
+        await listening.Bounded();
+        handled.Should().BeFalse();
     }
 
     [Fact]

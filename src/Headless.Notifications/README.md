@@ -1,6 +1,6 @@
 # Headless.Notifications
 
-Notification dispatch runtime for Headless: at-most-once send ledger with `FencedRows` leases, enlisted `unit.Notifications` and autonomous `INotificationDispatcher`, Messaging outbox fan-out consumer, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, and built-in Email, SMS, and Push channel senders.
+Notification dispatch runtime for Headless: at-most-once send ledger with `FencedRows` leases, enlisted `unit.Notifications` and autonomous `INotificationDispatcher`, delivery through Messaging or Jobs, Jobs abandonment sweep, HTTP-agnostic webhook callback pipeline, and built-in Email, SMS, and Push channel senders.
 
 ## Why use this package
 

@@ -68,6 +68,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (ctx, _) =>
@@ -84,7 +85,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                                     From = "noreply@example.com",
                                     Destination = new EmailRequestDestination
                                     {
-                                        ToAddresses = [new EmailRequestAddress(ctx.Recipient.Email!)],
+                                        ToAddresses = [new EmailRequestAddress("user@example.com")],
                                     },
                                     Subject = "Subject",
                                     MessageText = "Body",
@@ -110,15 +111,8 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                     EventId = "evt-locale-1",
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
-                    Recipients =
-                    [
-                        new NotificationRecipient
-                        {
-                            Kind = "user",
-                            Id = "user-ar",
-                            Email = "user-ar@example.com",
-                        },
-                    ],
+                    Channels = [NotificationChannels.Email],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "user-ar" }],
                 },
                 AbortToken
             );
@@ -184,6 +178,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(o => o.DefaultLocale = "es-ES");
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
@@ -198,7 +193,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                                     From = "noreply@example.com",
                                     Destination = new EmailRequestDestination
                                     {
-                                        ToAddresses = [new EmailRequestAddress(ctx.Recipient.Email!)],
+                                        ToAddresses = [new EmailRequestAddress("user@example.com")],
                                     },
                                     Subject = "Subject",
                                     MessageText = "Body",
@@ -221,6 +216,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                 EventId = "evt-req",
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
                 Locale = "fr-FR",
                 Recipients =
                 [
@@ -228,7 +224,6 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                     {
                         Kind = "user",
                         Id = "u-1",
-                        Email = "u1@example.com",
                         Locale = "de-DE",
                     },
                 ],
@@ -243,13 +238,13 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                 EventId = "evt-rec",
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
+                Channels = [NotificationChannels.Email],
                 Recipients =
                 [
                     new NotificationRecipient
                     {
                         Kind = "user",
                         Id = "u-2",
-                        Email = "u2@example.com",
                         Locale = "de-DE",
                     },
                 ],
@@ -264,15 +259,8 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                 EventId = "evt-ambient",
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
-                Recipients =
-                [
-                    new NotificationRecipient
-                    {
-                        Kind = "user",
-                        Id = "u-none",
-                        Email = "unone@example.com",
-                    },
-                ],
+                Channels = [NotificationChannels.Email],
+                Recipients = [new NotificationRecipient { Kind = "user", Id = "u-none" }],
             },
             AbortToken
         );
@@ -283,41 +271,22 @@ public sealed class NotificationRecipientLocaleTests : TestBase
                 EventId = "evt-default",
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
-                Recipients =
-                [
-                    new NotificationRecipient
-                    {
-                        Kind = "user",
-                        Id = "u-none",
-                        Email = "unone@example.com",
-                    },
-                ],
+                Channels = [NotificationChannels.Email],
+                Recipients = [new NotificationRecipient { Kind = "user", Id = "u-none" }],
             },
             AbortToken
         );
 
         using (CultureHelper.Use("en-GB"))
         {
-            await executor.ExecuteAsync(
-                enqueued.Single(m => string.Equals(m.EventId, "evt-req", StringComparison.Ordinal)),
-                AbortToken
-            );
-            await executor.ExecuteAsync(
-                enqueued.Single(m => string.Equals(m.EventId, "evt-rec", StringComparison.Ordinal)),
-                AbortToken
-            );
-            await executor.ExecuteAsync(
-                enqueued.Single(m => string.Equals(m.EventId, "evt-ambient", StringComparison.Ordinal)),
-                AbortToken
-            );
+            await executor.ExecuteAsync(enqueued[0], AbortToken);
+            await executor.ExecuteAsync(enqueued[1], AbortToken);
+            await executor.ExecuteAsync(enqueued[2], AbortToken);
         }
 
         using (CultureHelper.Use(CultureInfo.InvariantCulture))
         {
-            await executor.ExecuteAsync(
-                enqueued.Single(m => string.Equals(m.EventId, "evt-default", StringComparison.Ordinal)),
-                AbortToken
-            );
+            await executor.ExecuteAsync(enqueued[3], AbortToken);
         }
 
         renderedCultures["evt-req"].Should().Be("fr-FR");
