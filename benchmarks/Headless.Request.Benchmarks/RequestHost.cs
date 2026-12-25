@@ -196,7 +196,7 @@ internal static class RequestHost
             {
                 await permissions.GrantToRoleAsync([Names.ReadPermission, Names.EditPermission], Names.Role);
                 await features.GrantToTenantAsync(Names.Feature, tenant);
-                await settings.SetForTenantAsync(tenant, Names.Setting, "EUR");
+                await settings.SetForTenantAsync(Names.Setting, "EUR", tenant);
             }
         }
     }
