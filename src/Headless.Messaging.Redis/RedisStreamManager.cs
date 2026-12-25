@@ -103,7 +103,12 @@ internal sealed class RedisStreamManager(
             ? _options.StreamMaxAge
             : _options.EveryInstanceStreamMaxAge;
 
-        await database.StreamAddAsync(stream, message, _CreateAddOptions(maxAge)).ConfigureAwait(false);
+        // The Redis client takes no token, so a server that does not answer would hold the publish past its timeout. An
+        // XADD this wait gives up on can still land: delivery is at-least-once.
+        await database
+            .StreamAddAsync(stream, message, _CreateAddOptions(maxAge))
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
 
         if (_options.WakeConsumersOnPublish)
         {
