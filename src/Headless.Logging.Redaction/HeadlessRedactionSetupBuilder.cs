@@ -49,6 +49,7 @@ public sealed class HeadlessRedactionSetupBuilder
     {
         Argument.IsNotNull(hmacSection);
 
+        Services.TrackOptionsConfigurationSection<HmacRedactorOptions>(hmacSection);
         RedactionActions.Add(redaction => redaction.SetHmacRedactor(hmacSection, _Pseudonymized));
 
         return this;

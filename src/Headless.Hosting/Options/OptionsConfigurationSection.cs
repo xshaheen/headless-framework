@@ -19,13 +19,16 @@ internal sealed record OptionsConfigurationSection<TOptions>(string Name, string
 /// </summary>
 /// <param name="Path">The section's full path.</param>
 /// <param name="Section">The bound section, or <see langword="null"/> when it is read from the host's configuration.</param>
-/// <param name="OptionsType">The options type that declares the section's keys.</param>
+/// <param name="OptionsType">
+/// The options type that declares the section's keys, or <see langword="null"/> when its public properties do not list
+/// them, so the section's keys cannot be checked.
+/// </param>
 internal sealed record BoundConfigurationSection(
     string Path,
     IConfigurationSection? Section,
     [property: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)]
     [param: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)]
-        Type OptionsType
+        Type? OptionsType
 );
 
 /// <summary>

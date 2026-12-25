@@ -163,6 +163,107 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_start_when_a_named_instance_surrounds_the_section_of_another()
+    {
+        var failures = await _StartAsync(
+            services =>
+            {
+                _BindS3(services);
+                services.AddOptions<S3BlobStorageOptions>("eu:invoices").BindSection("Headless:Blobs:S3:eu:invoices");
+            },
+            ("Headless:Blobs:S3:eu:MaxBulkParallelism", "4"),
+            ("Headless:Blobs:S3:eu:invoices:MaxBulkParallelism", "8")
+        );
+
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_start_when_a_named_instance_has_the_name_of_an_option()
+    {
+        var failures = await _StartAsync(_BindS3, ("Headless:Blobs:S3:CacheControl:MaxBulkParallelism", "4"));
+
+        failures.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Headless:Messaging:Nats", "Servers", "0")]
+    [InlineData("Headless:Blobs:S3", "MaxBulkParallelism", "Value")]
+    public async Task should_stop_startup_when_an_option_of_one_value_holds_keys(
+        string section,
+        string option,
+        string key
+    )
+    {
+        var failures = await _StartAsync(
+            services =>
+            {
+                _BindNats(services);
+                _BindS3(services);
+            },
+            ($"{section}:{option}:{key}", "4")
+        );
+
+        failures.Should().Equal($"{section}:{option} has no option \"{key}\" (from in-memory configuration).");
+    }
+
+    [Theory]
+    // The binder fills the object a property holds, although the property has no setter.
+    [InlineData("Filled:Region")]
+    // It passes keys to the constructor of a type that has no other, by the parameter's name.
+    [InlineData("Constructed:region")]
+    [InlineData("Items:0:region")]
+    // An empty name falls back to the property's, and a name can hold the delimiter.
+    [InlineData("Unnamed")]
+    [InlineData("Deep:Region")]
+    public async Task should_start_when_the_binder_reads_the_key(string key)
+    {
+        // given
+        var configuration = _Configure(($"Headless:Messaging:Nats:{key}", "eu"));
+
+        // when
+        var failures = await _StartAsync(_BindShapes, configuration);
+
+        // then
+        failures.Should().BeEmpty();
+        _ReadShapes(configuration).Should().Contain("eu");
+    }
+
+    [Theory]
+    // The binder cannot set a value the type computes, so the key has no effect.
+    [InlineData("Computed")]
+    [InlineData("Hidden")]
+    public async Task should_stop_startup_when_the_binder_cannot_set_the_property(string key)
+    {
+        // given
+        var configuration = _Configure(($"Headless:Messaging:Nats:{key}", "eu"));
+
+        // when
+        var failures = await _StartAsync(_BindShapes, configuration);
+
+        // then
+        failures.Should().Equal($"Headless:Messaging:Nats has no option \"{key}\" (from in-memory configuration).");
+        _ReadShapes(configuration).Should().NotContain("eu");
+    }
+
+    [Fact]
+    public async Task should_accept_every_key_of_a_section_whose_binder_sets_non_public_properties()
+    {
+        var failures = await _StartAsync(
+            services =>
+            {
+                _BindNats(services);
+                services
+                    .AddOptions<ShapeOptions>()
+                    .BindSection("Headless:Messaging:Nats", binder => binder.BindNonPublicProperties = true);
+            },
+            ("Headless:Messaging:Nats:Hidden", "eu")
+        );
+
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_start_when_json_declares_an_empty_named_instance()
     {
         // given
@@ -269,21 +370,30 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         failures.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task should_stop_startup_when_a_health_check_key_is_misspelled()
+    [Theory]
+    [InlineData("database")]
+    // The name of a check can hold the configuration delimiter, such as one built from a tenant's id.
+    [InlineData("tenant:eu")]
+    public async Task should_check_the_keys_of_a_registered_health_check(string check)
     {
-        var failures = await _StartAsync(
-            services =>
-                services.AddHeadlessHealthCheck("database", static (builder, name, tags) =>
-                    builder.AddCheck(name, () => HealthCheckResult.Healthy(), tags)
-                ),
-            ("Headless:HealthChecks:database:Enbaled", "false")
-        );
+        // given
+        void addCheck(IServiceCollection services)
+        {
+            services.AddHeadlessHealthCheck(check, static (builder, name, tags) =>
+                builder.AddCheck(name, () => HealthCheckResult.Healthy(), tags)
+            );
+        }
 
-        failures
+        // when
+        var accepted = await _StartAsync(addCheck, ($"Headless:HealthChecks:{check}:Enabled", "false"));
+        var refused = await _StartAsync(addCheck, ($"Headless:HealthChecks:{check}:Enbaled", "false"));
+
+        // then
+        accepted.Should().BeEmpty();
+        refused
             .Should()
             .Equal(
-                "Headless:HealthChecks:database has no option \"Enbaled\" (from in-memory configuration). Did you mean \"Enabled\"?"
+                $"Headless:HealthChecks:{check} has no option \"Enbaled\" (from in-memory configuration). Did you mean \"Enabled\"?"
             );
     }
 
@@ -322,14 +432,43 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         services.AddOptions<JwtTokenOptions>().BindSection("MyApp:Jwt");
     }
 
+    // An application's type shares the section of a Headless one, which is what makes the check read its keys.
+    private static void _BindShapes(IServiceCollection services)
+    {
+        _BindNats(services);
+        services.AddOptions<ShapeOptions>().BindSection("Headless:Messaging:Nats");
+    }
+
+    private static IEnumerable<string?> _ReadShapes(IConfiguration configuration)
+    {
+        var options = new ShapeOptions();
+        configuration.GetSection("Headless:Messaging:Nats").Bind(options);
+
+        return
+        [
+            options.Filled.Region,
+            options.Constructed?.Region,
+            .. options.Items.Select(item => item.Region),
+            options.Unnamed,
+            options.DeepRegion,
+            options.Computed,
+            options.Hidden,
+        ];
+    }
+
+    private static IConfigurationRoot _Configure(params (string Key, string Value)[] values)
+    {
+        var pairs = values.Select(value => KeyValuePair.Create(value.Key, (string?)value.Value));
+
+        return new ConfigurationBuilder().AddInMemoryCollection(pairs).Build();
+    }
+
     private Task<IReadOnlyList<string>> _StartAsync(
         Action<IServiceCollection> register,
         params (string Key, string Value)[] values
     )
     {
-        var pairs = values.Select(value => KeyValuePair.Create(value.Key, (string?)value.Value));
-
-        return _StartAsync(register, new ConfigurationBuilder().AddInMemoryCollection(pairs).Build());
+        return _StartAsync(register, _Configure(values));
     }
 
     /// <summary>Starts a host and returns the messages of its failed options validation; empty when it started.</summary>
@@ -367,6 +506,30 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     private sealed class ApplicationOptions
     {
         public string? Region { get; set; }
+    }
+
+    private sealed class ShapeOptions
+    {
+        public ApplicationOptions Filled { get; } = new();
+
+        public Constructed? Constructed { get; set; }
+
+        public List<Constructed> Items { get; } = [];
+
+        [ConfigurationKeyName("")]
+        public string? Unnamed { get; set; }
+
+        [ConfigurationKeyName("Deep:Region")]
+        public string? DeepRegion { get; set; }
+
+        public string Computed => "computed";
+
+        internal string? Hidden { get; set; }
+    }
+
+    private sealed class Constructed(string region)
+    {
+        internal string Region { get; } = region;
     }
 
     private sealed class ApplicationOptionsValidator : AbstractValidator<ApplicationOptions>;

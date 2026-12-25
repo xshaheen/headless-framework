@@ -1216,6 +1216,7 @@ Headless has no section "Messging" (from environment variable Headless__Messging
 - **One failure lists every problem,** beside the errors for missing or invalid values. It never prints a key's value.
 - **The section of a package this host does not register passes,** so hosts can share a configuration file. The keys inside that section are not checked.
 - **Free names pass:** dictionary keys, list indexes, and the names of instances in a section that supports them, such as `Headless:Blobs:S3:invoices`. The keys below them are checked.
+- **An option that takes one value has no keys below it.** A list under such an option stops the start. For example, set `Headless:Messaging:Nats:Servers` to one string instead of `Servers:0` and `Servers:1`.
 - **Your own sections are not checked.** Keep them outside the `Headless` root, because an unlisted section there stops the start. A Headless options type is checked wherever you bind it, such as `MyApp:Nats`.
 - **To add your own options type to a Headless section,** bind it with `services.BindOptions<TOptions>(section)` or `Configure<TOptions, TValidator>(...)`. The check then accepts its keys. It cannot see a plain `services.Configure<TOptions>(section)`, so it reports keys that only such a type reads.
 

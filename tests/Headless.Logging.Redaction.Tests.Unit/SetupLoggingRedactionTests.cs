@@ -6,6 +6,7 @@ using Microsoft.Extensions.Compliance.Classification;
 using Microsoft.Extensions.Compliance.Redaction;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -205,6 +206,35 @@ public sealed class SetupLoggingRedactionTests : TestBase
         // then
         attribute.Classification.Should().Be(_Classification(name));
         attribute.Classification.TaxonomyName.Should().Be(HeadlessDataClassifications.TaxonomyName);
+    }
+
+    [Fact]
+    public async Task should_pseudonymize_when_a_section_under_the_headless_root_holds_the_key()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([
+                KeyValuePair.Create("Headless:Logging:Redaction:Key", (string?)_HmacKey),
+                KeyValuePair.Create("Headless:Logging:Redaction:KeyId", (string?)"7"),
+            ])
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddHeadlessRedaction(setup => setup.UseHmac(configuration.GetSection("Headless:Logging:Redaction")));
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then: the application chose the section, so the host accepts it
+        await act.Should().NotThrowAsync();
+        provider
+            .GetRequiredService<IRedactorProvider>()
+            .GetRedactor(new DataClassificationSet(HeadlessDataClassifications.Private))
+            .Redact("alice@example.com")
+            .Should()
+            .NotBeNullOrEmpty()
+            .And.NotContain("alice");
     }
 
     public static TheoryData<string> HeadlessClassifications =>

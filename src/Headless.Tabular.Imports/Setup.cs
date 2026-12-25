@@ -46,7 +46,7 @@ public static class SetupHeadlessTabularImports
             services.AddOptions<TabularImportsOptions, TabularImportsOptionsValidator>();
             if (setup.OptionsConfiguration is not null)
             {
-                services.Configure<TabularImportsOptions>(setup.OptionsConfiguration);
+                services.BindOptions<TabularImportsOptions>(setup.OptionsConfiguration);
             }
 
             if (setup.OptionsConfigurator is not null)

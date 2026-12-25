@@ -76,7 +76,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             var effectiveName = name ?? Options.Options.DefaultName;
 
             services.Configure<TOptions>(effectiveName, config, configureBinder);
-            services.TrackOptionsConfigurationSection<TOptions>(config, effectiveName);
+            services._TrackBoundSection<TOptions>(config, effectiveName, configureBinder);
 
             return services;
         }
@@ -109,7 +109,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             Argument.IsNotNull(config);
 
             config.Bind(instance, configureBinder);
-            services.TrackOptionsConfigurationSection<TOptions>(config, name);
+            services._TrackBoundSection<TOptions>(config, name, configureBinder);
 
             return services;
         }
@@ -136,18 +136,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         {
             Argument.IsNotNull(services);
 
-            if (configuration is IConfigurationSection { Path.Length: > 0 } section)
-            {
-                services._AddOptionsConfigurationSection(
-                    new OptionsConfigurationSection<TOptions>(
-                        name ?? Options.Options.DefaultName,
-                        section.Path,
-                        section
-                    )
-                );
-            }
-
-            return services;
+            return services._TrackBoundSection<TOptions>(configuration, name, configureBinder: null);
         }
 
         /// <summary>
@@ -171,18 +160,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         {
             Argument.IsNotNull(services);
 
-            if (!string.IsNullOrWhiteSpace(sectionPath))
-            {
-                services._AddOptionsConfigurationSection(
-                    new OptionsConfigurationSection<TOptions>(
-                        name ?? Options.Options.DefaultName,
-                        sectionPath,
-                        Section: null
-                    )
-                );
-            }
-
-            return services;
+            return services._TrackBoundSection<TOptions>(sectionPath, name, configureBinder: null);
         }
 
         #endregion
@@ -641,7 +619,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             Argument.IsNotNull(config);
 
             builder.Bind(config, configureBinder);
-            builder.Services.TrackOptionsConfigurationSection<TOptions>(config, builder.Name);
+            builder.Services._TrackBoundSection<TOptions>(config, builder.Name, configureBinder);
 
             return builder;
         }
@@ -669,7 +647,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             Argument.IsNotNull(configSectionPath);
 
             builder.BindConfiguration(configSectionPath, configureBinder);
-            builder.Services.TrackOptionsConfigurationSection<TOptions>(configSectionPath, builder.Name);
+            builder.Services._TrackBoundSection<TOptions>(configSectionPath, builder.Name, configureBinder);
 
             return builder;
         }
@@ -723,7 +701,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
                     : new NoOpOptionsChangeTokenSource<TOptions>(optionsName);
             });
 
-            builder.Services.TrackOptionsConfigurationSection<TOptions>(configSectionPath, optionsName);
+            builder.Services._TrackBoundSection<TOptions>(configSectionPath, optionsName, configureBinder);
 
             return builder;
         }
@@ -777,14 +755,111 @@ public static class HeadlessOptionsServiceCollectionExtensions
         #endregion
     }
 
-    private static void _AddOptionsConfigurationSection<
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
-    >(this IServiceCollection services, OptionsConfigurationSection<TOptions> section)
+    /// <summary>
+    /// Records the section path that names the keys of <typeparamref name="TOptions"/> in a validation error, without
+    /// declaring that the host reads those keys. For options whose validator covers more than the host binds.
+    /// </summary>
+    internal static IServiceCollection NameOptionsConfigurationSection<TOptions>(
+        this IServiceCollection services,
+        string sectionPath
+    )
         where TOptions : class
     {
-        services.AddSingleton(section);
-        services.AddSingleton(new BoundConfigurationSection(section.Path, section.Section, typeof(TOptions)));
-        services.AddUnknownConfigurationKeyCheck();
+        return services.AddSingleton(
+            new OptionsConfigurationSection<TOptions>(Options.Options.DefaultName, sectionPath, Section: null)
+        );
+    }
+
+    /// <summary>
+    /// Removes what <c>TrackOptionsConfigurationSection</c> recorded for the default instance of
+    /// <typeparamref name="TOptions"/> at <paramref name="sectionPath"/>, for a registration that stops reading a section
+    /// an earlier one bound.
+    /// </summary>
+    internal static IServiceCollection UntrackOptionsConfigurationSection<TOptions>(
+        this IServiceCollection services,
+        string sectionPath
+    )
+        where TOptions : class
+    {
+        for (var i = services.Count - 1; i >= 0; i--)
+        {
+            var descriptor = services[i];
+
+            var tracks =
+                !descriptor.IsKeyedService
+                && descriptor.ImplementationInstance switch
+                {
+                    OptionsConfigurationSection<TOptions> { Name.Length: 0, Section: null } named => _IsAt(named.Path),
+                    BoundConfigurationSection { Section: null } bound => bound.OptionsType == typeof(TOptions)
+                        && _IsAt(bound.Path),
+                    _ => false,
+                };
+
+            if (tracks)
+            {
+                services.RemoveAt(i);
+            }
+        }
+
+        return services;
+
+        bool _IsAt(string path) => string.Equals(path, sectionPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static IServiceCollection _TrackBoundSection<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+    >(
+        this IServiceCollection services,
+        IConfiguration? configuration,
+        string? name,
+        Action<BinderOptions>? configureBinder
+    )
+        where TOptions : class
+    {
+        // The configuration root has no path to name a key with.
+        return configuration is IConfigurationSection { Path.Length: > 0 } section
+            ? services._AddOptionsConfigurationSection<TOptions>(name, section.Path, section, configureBinder)
+            : services;
+    }
+
+    private static IServiceCollection _TrackBoundSection<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+    >(this IServiceCollection services, string? sectionPath, string? name, Action<BinderOptions>? configureBinder)
+        where TOptions : class
+    {
+        return string.IsNullOrWhiteSpace(sectionPath)
+            ? services
+            : services._AddOptionsConfigurationSection<TOptions>(name, sectionPath, section: null, configureBinder);
+    }
+
+    private static IServiceCollection _AddOptionsConfigurationSection<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+    >(
+        this IServiceCollection services,
+        string? name,
+        string sectionPath,
+        IConfigurationSection? section,
+        Action<BinderOptions>? configureBinder
+    )
+        where TOptions : class
+    {
+        var binderOptions = new BinderOptions();
+        configureBinder?.Invoke(binderOptions);
+
+        services.AddSingleton(
+            new OptionsConfigurationSection<TOptions>(name ?? Options.Options.DefaultName, sectionPath, section)
+        );
+
+        // A binder that also sets non-public properties reads keys the public ones do not declare.
+        services.AddSingleton(
+            new BoundConfigurationSection(
+                sectionPath,
+                section,
+                binderOptions.BindNonPublicProperties ? null : typeof(TOptions)
+            )
+        );
+
+        return services.AddUnknownConfigurationKeyCheck();
     }
 
     private sealed class NoOpOptionsChangeTokenSource<TOptions>(string? name) : IOptionsChangeTokenSource<TOptions>

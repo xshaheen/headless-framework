@@ -258,9 +258,9 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder ConfigureForwarding()
     {
-        // The parent names the key in a validation error, because the validator checks the forwarding settings as part
-        // of the dashboard's options. The section itself lets the host reject a key that no forwarding setting has.
-        Services.TrackOptionsConfigurationSection<HeadlessDashboardOptions>("Headless:Dashboard");
+        // The validator checks the forwarding settings as part of the dashboard's options, so their section names the key
+        // in its errors. Only the section below binds.
+        Services.NameOptionsConfigurationSection<HeadlessDashboardOptions>("Headless:Dashboard");
         Services.TrackOptionsConfigurationSection<DashboardForwardingOptions>(DashboardForwardingOptions.SectionPath);
         _forwardingConfigurators.Add(
             static (forwarding, serviceProvider) =>

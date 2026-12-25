@@ -441,6 +441,12 @@ public static class HeadlessHealthCheckExtensions
     /// </summary>
     private static void _ApplyOptions(IServiceCollection services, string name, bool sanitize)
     {
+        // A name may hold the configuration delimiter, and then its section is more than one level deep.
+        services.TrackOptionsConfigurationSection<HeadlessHealthCheckOptions>(
+            HeadlessHealthCheckConfiguration.SectionPrefix + name,
+            name
+        );
+
         services
             .AddOptions<HealthCheckServiceOptions>()
             .Configure<IOptionsMonitor<HeadlessHealthCheckOptions>>(

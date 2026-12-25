@@ -63,43 +63,14 @@ public static class SetupDistributedLocksPostgreSql
         {
             Argument.IsNotNull(services);
 
-            var existing = services.FirstOrDefault(static descriptor =>
-                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
-            );
-
-            if (existing is not null)
+            // A provider registered earlier owns the options, and a second call has nothing to add.
+            if (_TryAddTransactionLocks(services))
             {
-                if (existing.ImplementationType == typeof(PostgreSqlUnitOfWorkTransactionLocks))
-                {
-                    return services;
-                }
-
-                var registered = existing.ImplementationType?.Name
-                    ?? existing.ImplementationInstance?.GetType().Name
-                    ?? "a custom provider";
-
-                throw new InvalidOperationException(
-                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
-                        + "provider for unit.TransactionLocks."
+                services.Add(_StandaloneBinding);
+                services.TrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
+                    PostgreSqlDistributedLockOptions.SectionPath
                 );
             }
-
-            services.Add(_StandaloneBinding);
-            services.TrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
-                PostgreSqlDistributedLockOptions.SectionPath
-            );
-
-            // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
-            // requires a ConnectionString or DataSource that standalone transaction locks do not use.
-            services
-                .AddOptions<PostgreSqlDistributedLockOptions>()
-                .Validate(
-                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
-                    $"{nameof(PostgreSqlDistributedLockOptions)}.{nameof(PostgreSqlDistributedLockOptions.KeyPrefix)} must not be empty."
-                )
-                .ValidateOnStart();
-
-            services.AddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
 
             return services;
         }
@@ -279,6 +250,12 @@ public static class SetupDistributedLocksPostgreSql
 
         public void AddServices(IServiceCollection services)
         {
+            // UsePostgreSql owns the options in either registration order. Its explicit overloads skip the section.
+            services.Remove(_StandaloneBinding);
+            services.UntrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
+                PostgreSqlDistributedLockOptions.SectionPath
+            );
+
             if (_configuration is not null)
             {
                 services.Configure<PostgreSqlDistributedLockOptions, PostgreSqlDistributedLockOptionsValidator>(
@@ -305,6 +282,47 @@ public static class SetupDistributedLocksPostgreSql
 
             _AddPostgreSqlDistributedLocksCore(services);
         }
+    }
+
+    /// <summary>
+    /// Registers the feature behind <c>unit.TransactionLocks</c>, and returns <see langword="false"/> when it already is.
+    /// </summary>
+    private static bool _TryAddTransactionLocks(IServiceCollection services)
+    {
+        var existing = services.FirstOrDefault(static descriptor =>
+            !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+        );
+
+        if (existing is not null)
+        {
+            if (existing.ImplementationType == typeof(PostgreSqlUnitOfWorkTransactionLocks))
+            {
+                return false;
+            }
+
+            var registered = existing.ImplementationType?.Name
+                ?? existing.ImplementationInstance?.GetType().Name
+                ?? "a custom provider";
+
+            throw new InvalidOperationException(
+                $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                    + "provider for unit.TransactionLocks."
+            );
+        }
+
+        // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
+        // requires a ConnectionString or DataSource that standalone transaction locks do not use.
+        services
+            .AddOptions<PostgreSqlDistributedLockOptions>()
+            .Validate(
+                static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
+                $"{nameof(PostgreSqlDistributedLockOptions)}.{nameof(PostgreSqlDistributedLockOptions.KeyPrefix)} must not be empty."
+            )
+            .ValidateOnStart();
+
+        services.AddSingleton<IUnitOfWorkTransactionLocks, PostgreSqlUnitOfWorkTransactionLocks>();
+
+        return true;
     }
 
     private static IServiceCollection _AddPostgreSqlDistributedLocksCore(IServiceCollection services)
@@ -335,9 +353,7 @@ public static class SetupDistributedLocksPostgreSql
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.AddHeadlessPostgreSqlTransactionLocks();
-        // UsePostgreSql owns the options in either registration order. Its explicit overloads skip the section.
-        services.Remove(_StandaloneBinding);
+        _TryAddTransactionLocks(services);
         // Resolve from IOptions so any configuration binding of DistributedLockOptions (the
         // shared guardrail knobs) flows through to the provider rather than constructor defaults.
         services.TryAddSingleton<DistributedLockOptions>(sp =>

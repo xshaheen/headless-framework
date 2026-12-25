@@ -198,4 +198,69 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
     }
+
+    [Fact]
+    public async Task should_refuse_an_unknown_key_when_standalone_transaction_locks_read_the_section()
+    {
+        // given
+        await using var provider = _BuildWithSection("KeyPrefixx", static services =>
+            services.AddHeadlessPostgreSqlTransactionLocks()
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*Did you mean \"KeyPrefix\"?");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_name_the_section_when_the_provider_is_configured_in_code(bool standaloneFirst)
+    {
+        // given: the provider's delegate owns the options, so nothing reads the section
+        await using var provider = _BuildWithSection("KeyPrefixx", services =>
+        {
+            if (standaloneFirst)
+            {
+                services.AddHeadlessPostgreSqlTransactionLocks();
+            }
+
+            services.AddHeadlessDistributedLocks(setup =>
+                setup.UsePostgreSql(options =>
+                {
+                    options.ConnectionString = "Host=localhost;Database=headless";
+                    options.KeyPrefix = "";
+                })
+            );
+
+            if (!standaloneFirst)
+            {
+                services.AddHeadlessPostgreSqlTransactionLocks();
+            }
+        });
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        var exception = (await act.Should().ThrowAsync<Exception>()).Which;
+        exception.ToString().Should().Contain("KeyPrefix").And.NotContain(PostgreSqlDistributedLockOptions.SectionPath);
+    }
+
+    private static ServiceProvider _BuildWithSection(string key, Action<IServiceCollection> register)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([
+                KeyValuePair.Create($"{PostgreSqlDistributedLockOptions.SectionPath}:{key}", (string?)"value"),
+            ])
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        register(services);
+
+        return services.BuildServiceProvider();
+    }
 }

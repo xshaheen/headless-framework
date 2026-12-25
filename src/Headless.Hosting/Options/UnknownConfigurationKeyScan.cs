@@ -50,14 +50,14 @@ internal sealed class UnknownConfigurationKeyScan
         {
             // An application may bind its own options through the same helpers, and its keys are its own business. When
             // it binds them beside a Headless type, the types share the section and the keys of each are valid.
-            var types = group.Select(bound => bound.OptionsType).Distinct().ToList();
+            var types = group.Select(bound => bound.OptionsType).OfType<Type>().Distinct().ToList();
 
-            if (!types.Exists(_IsHeadless))
+            if (!types.Exists(_IsHeadless) || group.Any(bound => bound.OptionsType is null))
             {
                 continue;
             }
 
-            var allowsNamedSections = types.Exists(_AllowsNamedSections);
+            var allowsNamedSections = types.Exists(type => _AllowsNamedSections(type, group.Key));
 
             foreach (var bound in group)
             {
@@ -65,7 +65,8 @@ internal sealed class UnknownConfigurationKeyScan
             }
         }
 
-        // This package reads the section by hand: one HeadlessHealthCheckOptions under the name of each check.
+        // Each registered check tracks its own section. A shared file may also tune a check of another host, whose name
+        // is not known here.
         _CheckChildren(
             _configuration.GetSection(HeadlessHealthCheckOptions.SectionPath),
             [typeof(Dictionary<string, HeadlessHealthCheckOptions>)]
@@ -93,19 +94,24 @@ internal sealed class UnknownConfigurationKeyScan
 
             var declared = _FindDeclaredTypes(types, child.Key);
 
-            if (declared.Exists(_IsOpaque))
+            if (declared.Exists(_IsKnownOnlyAtRunTime))
             {
                 continue;
             }
 
-            if (declared.Count > 0 || _parentPaths.Contains(child.Path))
-            {
-                _CheckChildren(child, declared);
-            }
-            // A named instance has the keys of the section around it. JSON gives an empty one no children and no value.
-            else if (allowsNamedSections && (child.Value is null || child.GetChildren().Any()))
+            // A named instance has the keys of the section around it, and may have the name of an option that takes one
+            // value. JSON gives an empty instance no children and no value.
+            if (
+                allowsNamedSections
+                && declared.TrueForAll(_IsScalar)
+                && (child.Value is null || child.GetChildren().Any())
+            )
             {
                 _CheckChildren(child, types);
+            }
+            else if (declared.Count > 0 || _parentPaths.Contains(child.Path))
+            {
+                _CheckChildren(child, declared);
             }
             else
             {
@@ -117,8 +123,8 @@ internal sealed class UnknownConfigurationKeyScan
     private void _Report(IConfigurationSection section, IConfigurationSection child, List<Type> types)
     {
         var candidates = types
-            .SelectMany(_GetProperties)
-            .Select(_GetKey)
+            .SelectMany(_GetDeclaredKeys)
+            .Select(declared => declared.Key)
             .Concat(_sectionPaths.Select(path => _GetSegmentBelow(section.Path, path)).OfType<string>());
 
         // A key with children has no value of its own, so the first value below it names the source.
@@ -160,29 +166,34 @@ internal sealed class UnknownConfigurationKeyScan
             }
 
             declared.AddRange(
-                _GetProperties(type)
-                    .Where(property => string.Equals(_GetKey(property), key, StringComparison.OrdinalIgnoreCase))
-                    .Select(property => property.PropertyType)
+                _GetDeclaredKeys(type)
+                    .Where(option => string.Equals(option.Key, key, StringComparison.OrdinalIgnoreCase))
+                    .Select(option => option.Type)
             );
         }
 
-        return declared;
+        return declared.ConvertAll(type => Nullable.GetUnderlyingType(type) ?? type);
     }
 
-    /// <summary>
-    /// Whether <paramref name="type"/> does not say which keys may stand below it: it binds from one value, or the object
-    /// that receives the keys has a type known only at run time.
-    /// </summary>
-    private static bool _IsOpaque(Type type)
+    /// <summary>Whether <paramref name="type"/> binds from one value, so no key stands below it.</summary>
+    private static bool _IsScalar(Type type)
     {
-        return _GetElementType(type) is null
-            && (
-                type.IsEnum
-                || type.IsAbstract
-                || string.Equals(type.Namespace, nameof(System), StringComparison.Ordinal)
-                || typeof(IConfiguration).IsAssignableFrom(type)
-            );
+        return type.IsEnum
+            || type == typeof(string)
+            || type == typeof(Uri)
+            || type == typeof(Version)
+            || (type.IsValueType && _IsSystem(type));
     }
+
+    /// <summary>Whether the object that receives the keys below <paramref name="type"/> has a type known only at run time.</summary>
+    private static bool _IsKnownOnlyAtRunTime(Type type)
+    {
+        return !_IsScalar(type)
+            && _GetElementType(type) is null
+            && (type.IsAbstract || _IsSystem(type) || typeof(IConfiguration).IsAssignableFrom(type));
+    }
+
+    private static bool _IsSystem(Type type) => string.Equals(type.Namespace, nameof(System), StringComparison.Ordinal);
 
     /// <summary>The type of a dictionary's values or a collection's items, chosen as the configuration binder does.</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = _TrimmingJustification)]
@@ -215,21 +226,67 @@ internal sealed class UnknownConfigurationKeyScan
         return itemType;
     }
 
+    /// <summary>The keys the configuration binder reads for <paramref name="type"/>, each with the type of its value.</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = _TrimmingJustification)]
-    private static IEnumerable<PropertyInfo> _GetProperties(Type type)
+    private static IEnumerable<(string Key, Type Type)> _GetDeclaredKeys(Type type)
     {
-        return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(property => property.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0);
+        if (_IsScalar(type))
+        {
+            yield break;
+        }
+
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+
+        foreach (var property in properties)
+        {
+            if (property.GetMethod is not { IsPublic: true } || property.GetIndexParameters().Length > 0)
+            {
+                continue;
+            }
+
+            var propertyType = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+
+            // Without a public setter the binder can only fill the object the property already holds.
+            if (property.SetMethod is not { IsPublic: true } && _IsScalar(propertyType))
+            {
+                continue;
+            }
+
+            var name = property.GetCustomAttribute<ConfigurationKeyNameAttribute>()?.Name;
+
+            if (string.IsNullOrEmpty(name))
+            {
+                yield return (property.Name, property.PropertyType);
+            }
+            else if (name.Split(ConfigurationPath.KeyDelimiter) is [var section, _, ..])
+            {
+                // The key is deeper than one level, and nothing here follows it further.
+                yield return (section, typeof(object));
+            }
+            else
+            {
+                yield return (name, property.PropertyType);
+            }
+        }
+
+        // The binder passes the keys to a constructor when the type has none without parameters.
+        if (type.GetConstructor(Type.EmptyTypes) is null)
+        {
+            foreach (var parameter in type.GetConstructors().SelectMany(constructor => constructor.GetParameters()))
+            {
+                // A message names the property, because that is the name the documentation uses.
+                var property = Array.Find(properties, property =>
+                    string.Equals(property.Name, parameter.Name, StringComparison.OrdinalIgnoreCase)
+                );
+
+                yield return (property?.Name ?? parameter.Name ?? string.Empty, parameter.ParameterType);
+            }
+        }
     }
 
     private const string _TrimmingJustification =
         "A bound options type keeps its properties through the annotation on its tracked section. The configuration "
         + "binder reads nested types through the same reflection, so a property trimming removes is not bound either.";
-
-    private static string _GetKey(PropertyInfo property)
-    {
-        return property.GetCustomAttribute<ConfigurationKeyNameAttribute>()?.Name ?? property.Name;
-    }
 
     private static bool _IsHeadless(Type type)
     {
@@ -238,9 +295,14 @@ internal sealed class UnknownConfigurationKeyScan
         return string.Equals(product, _HeadlessProduct, StringComparison.Ordinal);
     }
 
-    private static bool _AllowsNamedSections(Type type)
+    /// <summary>
+    /// Whether the section at <paramref name="path"/> may hold named instances of <paramref name="type"/>. A section
+    /// below the type's own is such an instance and holds no further ones.
+    /// </summary>
+    private static bool _AllowsNamedSections(Type type, string path)
     {
-        return type.GetCustomAttributes<ConfigurationSchemaAttribute>().Any(schema => schema.AllowNamedSections);
+        return type.GetCustomAttributes<ConfigurationSchemaAttribute>()
+            .Any(schema => schema.AllowNamedSections && _GetSegmentBelow(schema.Path, path) is null);
     }
 
     /// <summary>The next segment of <paramref name="path"/> after <paramref name="parent"/>, when it is below it.</summary>

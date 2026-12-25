@@ -62,48 +62,14 @@ public static class SetupDistributedLocksSqlServer
         {
             Argument.IsNotNull(services);
 
-            var existing = services.FirstOrDefault(static descriptor =>
-                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
-            );
-
-            if (existing is not null)
+            // A provider registered earlier owns the options, and a second call has nothing to add.
+            if (_TryAddTransactionLocks(services))
             {
-                if (existing.ImplementationType == typeof(SqlServerUnitOfWorkTransactionLocks))
-                {
-                    return services;
-                }
-
-                var registered = existing.ImplementationType?.Name
-                    ?? existing.ImplementationInstance?.GetType().Name
-                    ?? "a custom provider";
-
-                throw new InvalidOperationException(
-                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
-                        + "provider for unit.TransactionLocks."
+                services.Add(_StandaloneBinding);
+                services.TrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
+                    SqlServerDistributedLockOptions.SectionPath
                 );
             }
-
-            services.Add(_StandaloneBinding);
-            services.TrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
-                SqlServerDistributedLockOptions.SectionPath
-            );
-
-            // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
-            // requires a ConnectionString that standalone transaction locks do not use.
-            services
-                .AddOptions<SqlServerDistributedLockOptions>()
-                .Validate(
-                    static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
-                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.KeyPrefix)} must not be empty."
-                )
-                .Validate(
-                    static options =>
-                        options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
-                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.CommandTimeout)} must be greater than zero and at most 10 minutes."
-                )
-                .ValidateOnStart();
-
-            services.AddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
 
             return services;
         }
@@ -242,6 +208,12 @@ public static class SetupDistributedLocksSqlServer
 
         public void AddServices(IServiceCollection services)
         {
+            // UseSqlServer owns the options in either registration order. Its explicit overloads skip the section.
+            services.Remove(_StandaloneBinding);
+            services.UntrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
+                SqlServerDistributedLockOptions.SectionPath
+            );
+
             if (_configuration is not null)
             {
                 services.Configure<SqlServerDistributedLockOptions, SqlServerDistributedLockOptionsValidator>(
@@ -270,6 +242,52 @@ public static class SetupDistributedLocksSqlServer
         }
     }
 
+    /// <summary>
+    /// Registers the feature behind <c>unit.TransactionLocks</c>, and returns <see langword="false"/> when it already is.
+    /// </summary>
+    private static bool _TryAddTransactionLocks(IServiceCollection services)
+    {
+        var existing = services.FirstOrDefault(static descriptor =>
+            !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+        );
+
+        if (existing is not null)
+        {
+            if (existing.ImplementationType == typeof(SqlServerUnitOfWorkTransactionLocks))
+            {
+                return false;
+            }
+
+            var registered = existing.ImplementationType?.Name
+                ?? existing.ImplementationInstance?.GetType().Name
+                ?? "a custom provider";
+
+            throw new InvalidOperationException(
+                $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                    + "provider for unit.TransactionLocks."
+            );
+        }
+
+        // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
+        // requires a ConnectionString that standalone transaction locks do not use.
+        services
+            .AddOptions<SqlServerDistributedLockOptions>()
+            .Validate(
+                static options => !string.IsNullOrWhiteSpace(options.KeyPrefix),
+                $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.KeyPrefix)} must not be empty."
+            )
+            .Validate(
+                static options =>
+                    options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
+                $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.CommandTimeout)} must be greater than zero and at most 10 minutes."
+            )
+            .ValidateOnStart();
+
+        services.AddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
+
+        return true;
+    }
+
     private static IServiceCollection _AddSqlServerDistributedLocksCore(IServiceCollection services)
     {
         services.AddOptions<DistributedLocksStorageOptions, SqlServerDistributedLocksStorageOptionsValidator>();
@@ -281,9 +299,7 @@ public static class SetupDistributedLocksSqlServer
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.AddHeadlessSqlServerTransactionLocks();
-        // UseSqlServer owns the options in either registration order. Its explicit overloads skip the section.
-        services.Remove(_StandaloneBinding);
+        _TryAddTransactionLocks(services);
         // The contribution factory reads options at first resolution, so EnableFencing keeps its contract: false
         // means the host never verifies the fence sequence, which nothing then reads.
         services.AddHeadlessSchemaContribution(sp =>

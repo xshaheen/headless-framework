@@ -28,6 +28,38 @@ public sealed class DashboardUnknownConfigurationKeyTests : TestBase
         exception.ToString().Should().Contain($"Did you mean \"{expected}\"?").And.NotContain(value);
     }
 
+    [Theory]
+    // Only code sets the dashboard's own settings.
+    [InlineData("Headless:Dashboard:BasePath", "Headless:Dashboard has no section \"BasePath\"")]
+    // The dashboard computes it from the forwarding key and policy.
+    [InlineData("Headless:Dashboard:Forwarding:IsEnabled", "Headless:Dashboard:Forwarding has no option \"IsEnabled\"")]
+    public async Task should_stop_startup_when_no_binding_reads_the_dashboard_key(string key, string expected)
+    {
+        // given
+        await using var provider = _BuildProvider([(key, "true")]);
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage($"{expected}*");
+    }
+
+    [Fact]
+    public async Task should_name_the_forwarding_key_in_a_validation_error()
+    {
+        // given
+        await using var provider = _BuildProvider([("Headless:Dashboard:Forwarding:Key", "short")]);
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage(
+            "*'Headless:Dashboard:Forwarding:Key'*"
+        );
+    }
+
     [Fact]
     public async Task should_start_when_every_dashboard_key_is_valid()
     {
