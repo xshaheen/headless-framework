@@ -282,10 +282,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
     {
         // given
         using var caller = new CancellationTokenSource();
-        await using var loop = _Start(
-            _ => ValueTask.FromResult(LeaseRenewalOutcome.Renewed),
-            cancellationToken: caller.Token
-        );
+        await using var loop = _Start(_ => ValueTask.FromResult(LeaseRenewalOutcome.Renewed), caller: caller);
 
         // when
         await caller.CancelAsync();
@@ -302,7 +299,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
         Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew,
         TimeSpan? interval = null,
         Action<Exception?>? onLost = null,
-        CancellationToken cancellationToken = default
+        CancellationTokenSource? caller = null
     )
     {
         return LeaseRenewalLoop.Start(
@@ -317,7 +314,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
             onLost ?? _losses.Enqueue,
             _clock,
             _timeoutClock,
-            cancellationToken
+            caller?.Token ?? AbortToken
         );
     }
 }
