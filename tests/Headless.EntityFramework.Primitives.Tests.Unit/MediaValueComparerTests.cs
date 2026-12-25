@@ -192,6 +192,44 @@ public sealed class MediaValueComparerTests : TestBase
         saved.Attachment!.Metadata!["pages"].Should().Be(9L);
     }
 
+    [Fact]
+    public async Task should_store_files_and_images_as_json_text_columns_named_after_their_properties()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+        await using var db = new MediaDbContext(
+            new DbContextOptionsBuilder<MediaDbContext>().UseSqlite(connection).Options
+        );
+        await db.Database.EnsureCreatedAsync(AbortToken);
+        db.Add(new MediaRow { Attachment = _File(), Picture = _Image() });
+        await db.SaveChangesAsync(AbortToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM MediaRow";
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+
+        Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).Should().Equal("Id", "Attachment", "Picture");
+        reader.GetDataTypeName(1).Should().Be("TEXT");
+        reader.GetDataTypeName(2).Should().Be("TEXT");
+        reader
+            .GetString(1)
+            .Should()
+            .Be(
+                """
+                {"Id":"f1","DisplayName":"invoice.pdf","SavedName":"9f8e7d.pdf","Url":"https://cdn.example.com/9f8e7d.pdf","Container":["tenants","t1"],"ContentType":"application/pdf","UploadedAt":"1970-01-01T00:00:00+00:00","Length":1,"Private":true,"Md5":"a","Metadata":{"pages":3,"source":"upload"}}
+                """
+            );
+        reader
+            .GetString(2)
+            .Should()
+            .Be(
+                """
+                {"Caption":"logo","Width":64,"Height":64,"Id":"i1","DisplayName":"logo.png","SavedName":"1a2b.png","Url":"https://cdn.example.com/1a2b.png","Container":["tenants","t1"],"ContentType":"image/png","UploadedAt":"1970-01-01T00:00:00+00:00","Length":2048,"Private":false,"Md5":null,"Metadata":null}
+                """
+            );
+    }
+
     private static ValueComparer _Comparer(string property)
     {
         using var connection = new SqliteConnection("Data Source=:memory:");

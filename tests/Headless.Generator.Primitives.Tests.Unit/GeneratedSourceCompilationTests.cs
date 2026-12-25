@@ -129,6 +129,50 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("a", false)]
+    [InlineData("ab", true)]
+    [InlineData("abcdefgh", true)]
+    [InlineData("abcdefghi", false)]
+    public void should_enforce_the_declared_length_bounds_when_a_string_primitive_is_created(string text, bool accepted)
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [StringLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Sku", throwOnError: true)!;
+
+        // when
+        var create = () => Activator.CreateInstance(type, text)!;
+
+        // then
+        _TryCreate(type, text).Created.Should().Be(accepted);
+
+        if (accepted)
+        {
+            create().ToString().Should().Be(text);
+        }
+        else
+        {
+            create
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidPrimitiveValueException>()
+                .WithMessage("*String length is out of range 2..8");
+        }
+    }
+
     [Fact]
     public void should_compile_when_two_primitives_share_a_name_in_different_namespaces()
     {
