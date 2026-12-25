@@ -116,6 +116,37 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:quota");
     }
 
+    [Theory]
+    [InlineData(StatusCodes.Status400BadRequest, HeadlessProblemDetailsConstants.Titles.BadRequest)]
+    [InlineData(StatusCodes.Status401Unauthorized, HeadlessProblemDetailsConstants.Titles.Unauthorized)]
+    [InlineData(StatusCodes.Status403Forbidden, HeadlessProblemDetailsConstants.Titles.Forbidden)]
+    [InlineData(StatusCodes.Status404NotFound, HeadlessProblemDetailsConstants.Titles.EntityNotFound)]
+    [InlineData(StatusCodes.Status408RequestTimeout, HeadlessProblemDetailsConstants.Titles.RequestTimeout)]
+    [InlineData(StatusCodes.Status409Conflict, HeadlessProblemDetailsConstants.Titles.Conflict)]
+    [InlineData(StatusCodes.Status412PreconditionFailed, HeadlessProblemDetailsConstants.Titles.PreconditionFailed)]
+    [InlineData(StatusCodes.Status413PayloadTooLarge, HeadlessProblemDetailsConstants.Titles.PayloadTooLarge)]
+    [InlineData(StatusCodes.Status422UnprocessableEntity, HeadlessProblemDetailsConstants.Titles.UnprocessableEntity)]
+    [InlineData(StatusCodes.Status428PreconditionRequired, HeadlessProblemDetailsConstants.Titles.PreconditionRequired)]
+    [InlineData(StatusCodes.Status429TooManyRequests, HeadlessProblemDetailsConstants.Titles.TooManyRequests)]
+    [InlineData(StatusCodes.Status500InternalServerError, HeadlessProblemDetailsConstants.Titles.InternalError)]
+    [InlineData(StatusCodes.Status501NotImplemented, HeadlessProblemDetailsConstants.Titles.NotImplemented)]
+    [InlineData(StatusCodes.Status503ServiceUnavailable, HeadlessProblemDetailsConstants.Titles.ServiceUnavailable)]
+    // The framework has no title for these, so they keep ASP.NET Core's.
+    [InlineData(StatusCodes.Status402PaymentRequired, "Payment Required")]
+    [InlineData(StatusCodes.Status502BadGateway, "Bad Gateway")]
+    public void should_title_a_mapped_error_as_the_framework_titles_its_status(int statusCode, string title)
+    {
+        // given
+        var options = new HeadlessProblemDetailsOptions().MapError<QuotaError>(statusCode);
+
+        // when
+        var problem = ErrorProblemDetails.Create(new QuotaError(), _CreateCreator(), options);
+
+        // then
+        problem.Status.Should().Be(statusCode);
+        problem.Title.Should().Be(title);
+    }
+
     [Fact]
     public void should_report_no_status_for_an_error_the_application_may_map()
     {

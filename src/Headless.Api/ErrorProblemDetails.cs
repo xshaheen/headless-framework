@@ -141,15 +141,7 @@ internal static class ErrorProblemDetails
     /// </summary>
     public static ProblemDetails Mapped(IProblemDetailsCreator creator, int statusCode, ErrorDescriptor? error)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = statusCode,
-            // Normalize titles any other 404 endpoint-not-found, which tells the client that the route does not exist.
-            Title =
-                statusCode == StatusCodes.Status404NotFound
-                    ? HeadlessProblemDetailsConstants.Titles.EntityNotFound
-                    : null,
-        };
+        var problemDetails = new ProblemDetails { Status = statusCode, Title = _GetMappedTitle(statusCode) };
 
         if (error is not null)
         {
@@ -161,6 +153,24 @@ internal static class ErrorProblemDetails
         // MVC names only the statuses in its ClientErrorMapping, so a 402 or 502 would lose the title and type every other
         // path writes. The constructor behind TypedResults.Problem fills what is still missing from ASP.NET Core's own list.
         return TypedResults.Problem(problemDetails).ProblemDetails;
+    }
+
+    // Clients branch on the title, so a mapped status carries the one the framework writes for that status. Normalize
+    // titles the statuses not listed here, and would title a 404 endpoint-not-found, which says the route does not exist.
+    private static string? _GetMappedTitle(int statusCode)
+    {
+        return statusCode switch
+        {
+            StatusCodes.Status400BadRequest => HeadlessProblemDetailsConstants.Titles.BadRequest,
+            StatusCodes.Status401Unauthorized => HeadlessProblemDetailsConstants.Titles.Unauthorized,
+            StatusCodes.Status403Forbidden => HeadlessProblemDetailsConstants.Titles.Forbidden,
+            StatusCodes.Status404NotFound => HeadlessProblemDetailsConstants.Titles.EntityNotFound,
+            StatusCodes.Status409Conflict => HeadlessProblemDetailsConstants.Titles.Conflict,
+            StatusCodes.Status422UnprocessableEntity => HeadlessProblemDetailsConstants.Titles.UnprocessableEntity,
+            StatusCodes.Status429TooManyRequests => HeadlessProblemDetailsConstants.Titles.TooManyRequests,
+            StatusCodes.Status503ServiceUnavailable => HeadlessProblemDetailsConstants.Titles.ServiceUnavailable,
+            _ => null,
+        };
     }
 
     /// <summary>The 409 body listing every conflicting condition.</summary>
