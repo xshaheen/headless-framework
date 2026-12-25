@@ -16,7 +16,7 @@ namespace Tests;
 public sealed class NotificationDispatchAndExecutionTests : TestBase
 {
     [Fact]
-    public async Task should_dispatch_enqueued_and_denied_channels_and_execute_send_once()
+    public async Task should_enqueue_every_channel_send_once_and_deny_the_one_without_an_address()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero));
         var enqueuedMessages = new List<NotificationDispatchMessage>();
@@ -44,7 +44,21 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(o => o.CallbackBaseUrl = "https://api.example.com/webhooks/sms/twilio");
+            setup.Services.AddSingleton<INotificationRecipientResolver>(
+                new DelegateNotificationRecipientResolver(
+                    (_, _) =>
+                        ValueTask.FromResult<NotificationDestination?>(
+                            new NotificationDestination
+                            {
+                                Email = "customer@example.com",
+                                Phone = new SmsRequestDestination(1, "5550001234"),
+                                PushToken = null, // ends the push send as missing_destination
+                            }
+                        )
+                )
+            );
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (ctx, _) =>
@@ -57,7 +71,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
                                         From = "noreply@example.com",
                                         Destination = new EmailRequestDestination
                                         {
-                                            ToAddresses = [new EmailRequestAddress(ctx.Recipient.Email!)],
+                                            ToAddresses = [new EmailRequestAddress(ctx.Destination!.Email!)],
                                         },
                                         Subject = $"Order {ctx.TemplateCode}",
                                         MessageText = "Shipped",
@@ -68,7 +82,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
                                 RenderedNotification.ForSms(
                                     new SendSingleSmsRequest
                                     {
-                                        Destination = ctx.Recipient.Phone!,
+                                        Destination = ctx.Destination!.Phone!,
                                         Text = "Your order shipped",
                                     }
                                 )
@@ -93,18 +107,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
             NotificationType = "orders.shipped",
             TemplateCode = "order_shipped",
             Channels = [NotificationChannels.Email, NotificationChannels.Sms, NotificationChannels.Push],
-            Recipients =
-            [
-                new NotificationRecipient
-                {
-                    Kind = "user",
-                    Id = "u-42",
-                    Email = "customer@example.com",
-                    Phone = new SmsRequestDestination(1, "5550001234"),
-                    PushToken = null, // triggers missing_destination denial
-                },
-            ],
-            Parameters = new { OrderId = 42 },
+            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-42" }],
         };
 
         var result = await dispatcher.DispatchAsync(request, AbortToken);
@@ -119,17 +122,17 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
             .Should()
             .BeTrue();
         harness
-            .WasDispatched("user", "u-42", NotificationChannels.Push, NotificationDispatchOutcome.Denied)
+            .WasDispatched("user", "u-42", NotificationChannels.Push, NotificationDispatchOutcome.Enqueued)
             .Should()
             .BeTrue();
-        enqueuedMessages.Should().HaveCount(2);
+        enqueuedMessages.Should().HaveCount(3);
 
         // Second dispatch of the same EventId deduplicates all three channels.
         var duplicateResult = await dispatcher.DispatchAsync(request, AbortToken);
         duplicateResult.Entries.Should().OnlyContain(e => e.Outcome == NotificationDispatchOutcome.Duplicate);
-        enqueuedMessages.Should().HaveCount(2);
+        enqueuedMessages.Should().HaveCount(3);
 
-        // Execute both messages, then redeliver the first message -> must NOT send twice!
+        // Execute every message, then redeliver the first message -> must NOT send twice!
         foreach (var message in enqueuedMessages)
         {
             await executor.ExecuteAsync(message, AbortToken);
@@ -161,7 +164,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
             AbortToken
         );
         pushRecord!.SendStatus.Should().Be(NotificationSendStatus.Denied);
-        pushRecord.DenialReason.Should().Be(DefaultNotificationChannelPolicy.MissingDestinationReason);
+        pushRecord.DenialReason.Should().Be("missing_destination");
     }
 
     [Fact]
@@ -278,7 +281,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(verifier);
-        services.AddHeadlessNotifications(setup => setup.UseInMemory());
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 
         await using var provider = services.BuildServiceProvider();
         var store = provider.GetRequiredService<INotificationLedgerStore>();
@@ -298,6 +301,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
                 },
                 NotificationType = "auth.otp",
                 TemplateCode = "otp",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Sent,
                 CallbackToken = "tok-123",
             },
@@ -339,9 +343,9 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
     }
 
     [Fact]
-    public void should_reject_invalid_options_and_missing_or_duplicate_storage_providers()
+    public void should_reject_invalid_options_and_missing_or_duplicate_providers_and_deliveries()
     {
-        var noProvider = () => new ServiceCollection().AddHeadlessNotifications(_ => { });
+        var noProvider = () => new ServiceCollection().AddHeadlessNotifications(s => s.UseMessagingDelivery());
         noProvider.Should().Throw<InvalidOperationException>();
 
         var twoProviders = () =>
@@ -349,13 +353,24 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
             {
                 s.UseInMemory();
                 s.UseInMemory();
+                s.UseMessagingDelivery();
             });
         twoProviders.Should().Throw<InvalidOperationException>();
+
+        var noDelivery = () => new ServiceCollection().AddHeadlessNotifications(s => s.UseInMemory());
+        noDelivery.Should().Throw<InvalidOperationException>().WithMessage("*exactly one delivery*0 were chosen*");
+
+        var twoDeliveries = () =>
+            new ServiceCollection().AddHeadlessNotifications(s =>
+                s.UseInMemory().UseMessagingDelivery().UseJobsDelivery()
+            );
+        twoDeliveries.Should().Throw<InvalidOperationException>().WithMessage("*exactly one delivery*2 were chosen*");
 
         var services = new ServiceCollection();
         services.AddHeadlessNotifications(s =>
         {
             s.UseInMemory();
+            s.UseMessagingDelivery();
             s.Configure(o =>
             {
                 o.SendLeaseDuration = TimeSpan.Zero;
@@ -380,6 +395,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
+            setup.UseMessagingDelivery();
             setup.Configure(o => o.MaxAttempts = maxAttempts);
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
@@ -421,6 +437,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
                 },
                 NotificationType = "test.notice",
                 TemplateCode = "test",
+                IsCritical = false,
                 SendStatus = NotificationSendStatus.Pending,
                 CallbackToken = $"tok-{sendId:N}",
             },
@@ -428,20 +445,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
             AbortToken
         );
 
-        var message = new NotificationDispatchMessage
-        {
-            SendId = sendId,
-            EventId = $"evt-{sendId:N}",
-            NotificationType = "test.notice",
-            TemplateCode = "test",
-            Channel = NotificationChannels.Email,
-            Recipient = new NotificationRecipient
-            {
-                Kind = "user",
-                Id = "u-1",
-                Email = "u@example.com",
-            },
-        };
+        var message = new NotificationDispatchMessage { SendId = sendId };
 
         return (provider, message);
     }

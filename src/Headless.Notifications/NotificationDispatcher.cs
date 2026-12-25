@@ -2,7 +2,6 @@
 
 using Headless.Checks;
 using Headless.Context;
-using Headless.Messaging;
 using Headless.Notifications.Internal;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,12 +62,12 @@ internal sealed class UnitOfWorkNotificationsFeature(INotificationLedgerStore st
 /// </summary>
 internal sealed class NotificationDispatchCore(
     INotificationLedgerStore store,
+    INotificationDelivery delivery,
     IServiceScopeFactory scopeFactory,
     NotificationRequestResolver resolver,
     IGuidGenerator guidGenerator,
     IEnumerable<INotificationSendObserver> observers,
-    ILogger<NotificationDispatchCore> logger,
-    IQueue? autonomousQueue = null
+    ILogger<NotificationDispatchCore> logger
 )
 {
     public async ValueTask<NotificationDispatchResult> DispatchAsync(
@@ -79,12 +78,9 @@ internal sealed class NotificationDispatchCore(
     {
         NotificationRequestResolver.ValidateRequest(request);
 
-        if (unitOfWork is null && autonomousQueue is null)
+        if (unitOfWork is null)
         {
-            throw new InvalidOperationException(
-                "No Headless Messaging IQueue is registered. Call AddHeadlessMessaging during startup so "
-                    + "notification dispatches can enqueue delivery messages."
-            );
+            delivery.ValidateAutonomous();
         }
 
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -93,7 +89,7 @@ internal sealed class NotificationDispatchCore(
 
         var tenantId = resolver.ResolveTenantId(request.TenantId, nameof(request.TenantId));
         var publicTenantId = string.IsNullOrEmpty(tenantId) ? null : tenantId;
-        var parametersJson = resolver.SerializeParameters(request.Parameters);
+        var correlationId = string.IsNullOrWhiteSpace(request.CorrelationId) ? null : request.CorrelationId;
         var candidateChannels = request.Channels ?? [];
         var requestLocale = request.Locale is not null
             ? NotificationRequestResolver.ValidateLocale(request.Locale, nameof(request.Locale))
@@ -115,6 +111,7 @@ internal sealed class NotificationDispatchCore(
 
             var policyContext = new NotificationChannelPolicyContext
             {
+                UnitOfWork = unitOfWork,
                 TenantId = publicTenantId,
                 EventId = request.EventId,
                 NotificationType = request.NotificationType,
@@ -135,6 +132,12 @@ internal sealed class NotificationDispatchCore(
                     decision.Channel,
                     NotificationFieldLimits.ChannelMaxLength,
                     nameof(decision.Channel)
+                );
+
+                NotificationRequestResolver.ValidateOptionalKey(
+                    decision.SenderName,
+                    NotificationFieldLimits.SenderNameMaxLength,
+                    nameof(decision.SenderName)
                 );
 
                 if (!seenChannels.Add(decision.Channel))
@@ -165,6 +168,8 @@ internal sealed class NotificationDispatchCore(
                     NotificationType = request.NotificationType,
                     TemplateCode = request.TemplateCode,
                     Locale = resolvedLocale,
+                    SenderName = decision.SenderName,
+                    IsCritical = request.IsCritical,
                     SendStatus = decision.IsAllowed ? NotificationSendStatus.Pending : NotificationSendStatus.Denied,
                     DenialReason = denialReason,
                     CallbackToken = callbackToken,
@@ -208,23 +213,11 @@ internal sealed class NotificationDispatchCore(
                     continue;
                 }
 
-                var message = new NotificationDispatchMessage
-                {
-                    SendId = sendId,
-                    TenantId = publicTenantId,
-                    EventId = request.EventId,
-                    NotificationType = request.NotificationType,
-                    TemplateCode = request.TemplateCode,
-                    Channel = decision.Channel,
-                    Recipient = recipient,
-                    Locale = resolvedLocale,
-                    ParametersJson = parametersJson,
-                    CallbackToken = callbackToken,
-                    SenderName = decision.SenderName,
-                    Metadata = request.Metadata,
-                };
+                var message = new NotificationDispatchMessage { SendId = sendId, TenantId = publicTenantId };
 
-                await _EnqueueAsync(message, request, unitOfWork, cancellationToken).ConfigureAwait(false);
+                await delivery
+                    .EnqueueAsync(message, correlationId, unitOfWork, cancellationToken)
+                    .ConfigureAwait(false);
 
                 entries.Add(
                     new NotificationDispatchEntry
@@ -320,56 +313,5 @@ internal sealed class NotificationDispatchCore(
         }
 
         return NotificationRequestResolver.ValidateLocale(resolved.Name, nameof(recipientLocaleResolver));
-    }
-
-    private async ValueTask _EnqueueAsync(
-        NotificationDispatchMessage message,
-        NotificationRequest request,
-        IUnitOfWork? unitOfWork,
-        CancellationToken cancellationToken
-    )
-    {
-        if (unitOfWork is not null)
-        {
-            var outboxOptions = new OutboxOptions
-            {
-                MessageId = message.SendId.ToString("N"),
-                CorrelationId = string.IsNullOrWhiteSpace(request.CorrelationId) ? null : request.CorrelationId,
-                TenantId = string.IsNullOrWhiteSpace(message.TenantId) ? null : message.TenantId,
-            };
-
-            await unitOfWork.Outbox.EnqueueAsync(message, outboxOptions, cancellationToken).ConfigureAwait(false);
-
-            return;
-        }
-
-        if (autonomousQueue is null)
-        {
-            throw new InvalidOperationException(
-                "No Headless Messaging IQueue is registered. Call AddHeadlessMessaging during startup so "
-                    + "notification dispatches can enqueue delivery messages."
-            );
-        }
-
-        await autonomousQueue
-            .EnqueueAsync(
-                message,
-                options =>
-                {
-                    options.WithMessageId(message.SendId.ToString("N"));
-
-                    if (!string.IsNullOrWhiteSpace(request.CorrelationId))
-                    {
-                        options.WithCorrelationId(request.CorrelationId);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(message.TenantId))
-                    {
-                        options.WithTenantId(message.TenantId);
-                    }
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
     }
 }

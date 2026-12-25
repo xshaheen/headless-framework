@@ -73,7 +73,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
 
         if (useRealInMemory)
         {
-            builder.Services.AddHeadlessNotifications(static setup => setup.UseInMemory());
+            builder.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
         }
         else if (inspector is not null)
         {
@@ -202,6 +202,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
             RecipientKind = recipientKind,
             RecipientId = recipientId,
             Locale = locale,
+            IsCritical = false,
             SendStatus = sendStatus,
             DeliveryStatus = deliveryStatus,
             DenialReason = denialReason,

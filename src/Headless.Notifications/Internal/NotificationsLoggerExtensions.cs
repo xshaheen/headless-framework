@@ -43,16 +43,16 @@ internal static partial class NotificationsLoggerExtensions
     [LoggerMessage(
         EventId = 5,
         Level = LogLevel.Warning,
-        Message = "Notification send {SendId} on channel {Channel} was not found in the send ledger."
+        Message = "Notification send {SendId} was not found in the send ledger."
     )]
-    public static partial void LogSendRowNotFound(this ILogger logger, Guid sendId, string channel);
+    public static partial void LogSendRowNotFound(this ILogger logger, Guid sendId);
 
     [LoggerMessage(
         EventId = 6,
         Level = LogLevel.Error,
-        Message = "Failed to render notification send {SendId} on channel {Channel} for template {TemplateCode}."
+        Message = "Failed to prepare notification send {SendId} on channel {Channel} for template {TemplateCode}; nothing was sent."
     )]
-    public static partial void LogRenderFailed(
+    public static partial void LogPreparationFailed(
         this ILogger logger,
         Exception exception,
         Guid sendId,

@@ -335,7 +335,6 @@
           "Headless.Notifications.Abstractions": "[1.0.0, )",
           "Headless.PushNotifications.Abstractions": "[1.0.0, )",
           "Headless.Reliability.Abstractions": "[1.0.0, )",
-          "Headless.Serializer.Json": "[1.0.0, )",
           "Headless.Sms.Abstractions": "[1.0.0, )",
           "Headless.Sql": "[1.0.0, )",
           "Headless.Sql.Abstractions": "[1.0.0, )",

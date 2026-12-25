@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.MultiTenancy;
 using Headless.Notifications.Internal;
-using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -10,18 +10,24 @@ namespace Headless.Notifications;
 
 /// <summary>
 /// Executes one claimed notification send: acquires a <c>FencedRows</c> (<c>LeaseTakeover.AfterSweep</c>) lease,
-/// renders the payload, invokes the matching <see cref="INotificationChannelSender"/> without holding a database
-/// connection, and commits the generation-fenced outcome back to the ledger.
+/// rechecks the policy when asked, resolves the destination, renders the payload, invokes the matching
+/// <see cref="INotificationChannelSender"/> without holding a database connection, and commits the
+/// generation-fenced outcome back to the ledger.
 /// </summary>
 internal sealed class NotificationSendExecutor(
     INotificationLedgerStore store,
     IServiceScopeFactory scopeFactory,
     NotificationRequestResolver resolver,
+    ICurrentTenant currentTenant,
     IGuidGenerator guidGenerator,
     IEnumerable<INotificationSendObserver> observers,
     ILogger<NotificationSendExecutor> logger
 )
 {
+    private const string _ChannelNotSelectedReason = "channel_not_selected";
+    private const string _RecipientNotFoundReason = "recipient_not_found";
+    private const string _MissingDestinationReason = "missing_destination";
+
     // Bounded budget for settling Unknown/Retrying when the caller's token was already cancelled mid-flight, so the
     // ledger records the outcome immediately instead of waiting for the abandonment sweep.
     private static readonly TimeSpan _SettlementShutdownBudget = TimeSpan.FromSeconds(5);
@@ -35,32 +41,33 @@ internal sealed class NotificationSendExecutor(
 
         var leaseDuration = resolver.ResolveLeaseDuration();
         var holder = resolver.ResolveAttemptLeaseHolder(guidGenerator);
-        var maxAttempts = resolver.CurrentOptions.MaxAttempts;
 
         var claim = await store
             .ClaimForSendAsync(message.SendId, leaseDuration, holder, cancellationToken)
             .ConfigureAwait(false);
 
+        var channel = claim.Key?.Channel ?? string.Empty;
+
         switch (claim.Status)
         {
             case NotificationClaimStatus.AlreadyTerminal:
-                logger.LogSendSkippedTerminal(message.SendId, message.Channel, claim.CurrentSendStatus);
+                logger.LogSendSkippedTerminal(message.SendId, channel, claim.CurrentSendStatus);
                 return;
 
             case NotificationClaimStatus.Held:
-                logger.LogSendSkippedHeld(message.SendId, message.Channel);
+                logger.LogSendSkippedHeld(message.SendId, channel);
                 return;
 
             case NotificationClaimStatus.ExpiredLease:
-                logger.LogSendSkippedExpiredLease(message.SendId, message.Channel);
+                logger.LogSendSkippedExpiredLease(message.SendId, channel);
                 return;
 
             case NotificationClaimStatus.ExpiredBeforeSend:
-                logger.LogSendExpiredBeforeDelivery(message.SendId, message.Channel);
+                logger.LogSendExpiredBeforeDelivery(message.SendId, channel);
                 return;
 
             case NotificationClaimStatus.NotFound:
-                logger.LogSendRowNotFound(message.SendId, message.Channel);
+                logger.LogSendRowNotFound(message.SendId);
                 return;
 
             case NotificationClaimStatus.Claimed:
@@ -70,138 +77,53 @@ internal sealed class NotificationSendExecutor(
                 throw new InvalidOperationException($"Unsupported claim status '{claim.Status}'.");
         }
 
-        var ledgerKey = claim.Key
-            ?? new NotificationLedgerKey
-            {
-                TenantId = message.TenantId ?? string.Empty,
-                EventId = message.EventId,
-                Channel = message.Channel,
-                RecipientKind = message.Recipient.Kind,
-                RecipientId = message.Recipient.Id,
-            };
+        var send = claim.Send ?? throw new InvalidOperationException($"Claim of send '{message.SendId}' has no row.");
+        var publicTenantId = string.IsNullOrEmpty(send.Key.TenantId) ? null : send.Key.TenantId;
 
+        // The ledger row owns the tenant, not the delivery that carried it, so the application's policy, resolver,
+        // renderer, and sender read the same tenant's data under either delivery.
+        using var tenantScope = currentTenant.Change(publicTenantId);
         await using var scope = scopeFactory.CreateAsyncScope();
-        var sendersByChannel = _BuildSenderMap(scope.ServiceProvider.GetServices<INotificationChannelSender>());
-        var renderer = scope.ServiceProvider.GetService<INotificationRenderer>();
 
-        // Pre-send validation: missing channel sender or missing renderer never called a provider -> permanent Failed.
-        if (!sendersByChannel.TryGetValue(message.Channel, out var sender))
-        {
-            var missingSender = NotificationChannelSendResult.Fail(
-                "ChannelSenderNotRegistered",
-                $"No INotificationChannelSender is registered for channel '{message.Channel}'."
-            );
-            await _FinishAsync(
-                    message.SendId,
-                    claim.LeaseGeneration,
-                    ledgerKey,
-                    missingSender,
-                    canRetry: false,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-
-        if (renderer is null)
-        {
-            var missingRenderer = NotificationChannelSendResult.Fail(
-                "RendererNotRegistered",
-                "No INotificationRenderer is registered to render notification payloads."
-            );
-            await _FinishAsync(
-                    message.SendId,
-                    claim.LeaseGeneration,
-                    ledgerKey,
-                    missingRenderer,
-                    canRetry: false,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            return;
-        }
-
-        // Apply the resolved recipient/request culture scope around rendering so composition runs in the recipient's
-        // language (beating any publisher ambient culture restored by Messaging). Fall back to ambient culture when
-        // message.Locale is null, or NotificationsOptions.DefaultLocale if ambient culture is invariant.
-        var options = resolver.CurrentOptions;
-        var overrideLocale = message.Locale;
-
-        if (
-            string.IsNullOrWhiteSpace(overrideLocale)
-            && string.IsNullOrEmpty(CultureInfo.CurrentUICulture.Name)
-            && !string.IsNullOrWhiteSpace(options.DefaultLocale)
-        )
-        {
-            overrideLocale = options.DefaultLocale;
-        }
-
-        var effectiveLocale =
-            !string.IsNullOrWhiteSpace(overrideLocale) ? overrideLocale
-            : !string.IsNullOrEmpty(CultureInfo.CurrentUICulture.Name) ? CultureInfo.CurrentUICulture.Name
-            : null;
-
-        var renderContext = new NotificationRenderContext
-        {
-            SendId = message.SendId,
-            TenantId = message.TenantId,
-            EventId = message.EventId,
-            NotificationType = message.NotificationType,
-            TemplateCode = message.TemplateCode,
-            Channel = message.Channel,
-            Recipient = message.Recipient,
-            Locale = effectiveLocale,
-            Parameters = NotificationRequestResolver.DeserializeParameters(message.ParametersJson),
-            CallbackToken = message.CallbackToken,
-            CallbackUrl = resolver.BuildCallbackUrl(message.CallbackToken),
-            SenderName = message.SenderName,
-            Metadata = message.Metadata,
-            ParameterSerializerOptions = resolver.ParameterJsonOptions,
-        };
-
-        // Render runs before the provider call. A cancellation here means nothing left the process, so releasing the
-        // lease as Retrying is safe even on the final configured attempt. Any other renderer exception is treated as a
-        // permanent template/render failure.
-        RenderedNotification rendered;
+        PreparedSend prepared;
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-
-            using var cultureScope = !string.IsNullOrWhiteSpace(overrideLocale)
-                ? CultureHelper.Use(overrideLocale)
-                : null;
-
-            rendered = await renderer.RenderAsync(renderContext, cancellationToken).ConfigureAwait(false);
+            prepared = await _PrepareAsync(
+                    message.SendId,
+                    send,
+                    publicTenantId,
+                    scope.ServiceProvider,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            // One final check so an already-cancelled token never starts external I/O.
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, ledgerKey)
+            await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, send.Key)
                 .ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
         {
-            logger.LogRenderFailed(ex, message.SendId, message.Channel, message.TemplateCode);
-            var renderFailed = NotificationChannelSendResult.Fail("RenderFailed", $"{ex.GetType().Name}: {ex.Message}");
-            await _FinishAsync(
-                    message.SendId,
-                    claim.LeaseGeneration,
-                    ledgerKey,
-                    renderFailed,
-                    canRetry: false,
-                    cancellationToken
+            // Nothing has left the process, so a database or template-store outage is worth another attempt. The
+            // ledger records the exception type only: application code may put an address in the message.
+            logger.LogPreparationFailed(ex, message.SendId, send.Key.Channel, send.TemplateCode);
+            prepared = PreparedSend.Stop(
+                NotificationChannelSendResult.Retry(
+                    "PreparationFailed",
+                    $"{ex.GetType().Name} before the provider call; the log has the details."
                 )
-                .ConfigureAwait(false);
-            return;
+            );
         }
 
-        // Check one final time before calling the provider so an already-cancelled token never starts external I/O.
-        if (cancellationToken.IsCancellationRequested)
+        if (prepared.Stopped is { } stopped)
         {
-            await _ReleasePreSendCancellationAsync(message.SendId, claim.LeaseGeneration, ledgerKey)
-                .ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
+            await _SettleAsync(message.SendId, claim, send.Key, stopped, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         // INVARIANT: once sender.SendAsync starts, the request may have left the process. Any cancellation, timeout,
@@ -211,12 +133,14 @@ internal sealed class NotificationSendExecutor(
 
         try
         {
-            sendResult = await sender.SendAsync(renderContext, rendered, cancellationToken).ConfigureAwait(false);
+            sendResult = await prepared
+                .Sender!.SendAsync(prepared.Context!, prepared.Rendered!, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
         {
             cancelledDuringSend = true;
-            logger.LogSendAmbiguousOutcome(ex, message.SendId, message.Channel, "CancelledInFlight");
+            logger.LogSendAmbiguousOutcome(ex, message.SendId, send.Key.Channel, "CancelledInFlight");
             sendResult = NotificationChannelSendResult.Unknown(
                 "CancelledInFlight",
                 "Send attempt was cancelled or timed out after the provider call started; outcome is unknown."
@@ -224,51 +148,185 @@ internal sealed class NotificationSendExecutor(
         }
         catch (TimeoutException ex)
         {
-            logger.LogSendAmbiguousOutcome(ex, message.SendId, message.Channel, "Timeout");
+            logger.LogSendAmbiguousOutcome(ex, message.SendId, send.Key.Channel, "Timeout");
             sendResult = NotificationChannelSendResult.Unknown("Timeout", $"{ex.GetType().Name}: {ex.Message}");
         }
         catch (Exception ex)
         {
-            logger.LogSendAmbiguousOutcome(ex, message.SendId, message.Channel, ex.GetType().Name);
+            logger.LogSendAmbiguousOutcome(ex, message.SendId, send.Key.Channel, ex.GetType().Name);
             sendResult = NotificationChannelSendResult.Unknown(ex.GetType().Name, $"{ex.GetType().Name}: {ex.Message}");
         }
 
-        var canRetry =
-            sendResult.Outcome == NotificationChannelSendOutcome.Retrying && claim.AttemptCount < maxAttempts;
+        if (!cancelledDuringSend && !cancellationToken.IsCancellationRequested)
+        {
+            await _SettleAsync(message.SendId, claim, send.Key, sendResult, cancellationToken).ConfigureAwait(false);
+            return;
+        }
 
-        // If the attempt was cancelled mid-send, commit Unknown under a bounded non-cancelled token so the row does
+        // The attempt was cancelled mid-send: commit its outcome under a bounded non-cancelled token so the row does
         // not remain Pending/Active until the abandonment sweep runs.
-        CancellationToken settleToken = cancellationToken;
-        CancellationTokenSource? boundedCts = null;
+        using var boundedCts = new CancellationTokenSource(_SettlementShutdownBudget);
+        await _SettleAsync(message.SendId, claim, send.Key, sendResult, boundedCts.Token).ConfigureAwait(false);
+    }
 
-        if (cancelledDuringSend || cancellationToken.IsCancellationRequested)
+    /// <summary>
+    /// Runs everything the application decides before the provider call: whether the send may still happen, where it
+    /// goes, and what it says.
+    /// </summary>
+    private async ValueTask<PreparedSend> _PrepareAsync(
+        Guid sendId,
+        NotificationClaimedSend send,
+        string? tenantId,
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    )
+    {
+        var channel = send.Key.Channel;
+        var options = resolver.CurrentOptions;
+        var sendersByChannel = _BuildSenderMap(services.GetServices<INotificationChannelSender>());
+
+        if (!sendersByChannel.TryGetValue(channel, out var sender))
         {
-            boundedCts = new CancellationTokenSource(_SettlementShutdownBudget);
-            settleToken = boundedCts.Token;
-        }
-
-        NotificationOutcomeWriteResult writeResult;
-
-        try
-        {
-            writeResult = await _FinishAsync(
-                    message.SendId,
-                    claim.LeaseGeneration,
-                    ledgerKey,
-                    sendResult,
-                    canRetry,
-                    settleToken
+            return PreparedSend.Stop(
+                NotificationChannelSendResult.Fail(
+                    "ChannelSenderNotRegistered",
+                    $"No INotificationChannelSender is registered for channel '{channel}'."
                 )
-                .ConfigureAwait(false);
+            );
         }
-        finally
+
+        if (services.GetService<INotificationRenderer>() is not { } renderer)
         {
-            boundedCts?.Dispose();
+            return PreparedSend.Stop(
+                NotificationChannelSendResult.Fail(
+                    "RendererNotRegistered",
+                    "No INotificationRenderer is registered to render notification payloads."
+                )
+            );
         }
+
+        var recipient = new NotificationRecipient
+        {
+            Kind = send.Key.RecipientKind,
+            Id = send.Key.RecipientId,
+            Locale = send.Locale,
+        };
+
+        if (options.RecheckPolicyBeforeSend)
+        {
+            var policyContext = new NotificationChannelPolicyContext
+            {
+                SendId = sendId,
+                TenantId = tenantId,
+                EventId = send.Key.EventId,
+                NotificationType = send.NotificationType,
+                TemplateCode = send.TemplateCode,
+                Recipient = recipient,
+                CandidateChannels = [channel],
+                IsCritical = send.IsCritical,
+            };
+            var decisions = await services
+                .GetRequiredService<INotificationChannelPolicy>()
+                .EvaluateAsync(policyContext, cancellationToken)
+                .ConfigureAwait(false);
+            var decision = decisions.FirstOrDefault(x => string.Equals(x.Channel, channel, StringComparison.Ordinal));
+
+            if (decision is not { IsAllowed: true })
+            {
+                return PreparedSend.Stop(
+                    NotificationChannelSendResult.Deny(decision?.DenialReason ?? _ChannelNotSelectedReason)
+                );
+            }
+        }
+
+        NotificationDestination? destination = null;
+
+        if (services.GetService<INotificationRecipientResolver>() is { } recipientResolver)
+        {
+            var recipientContext = new NotificationRecipientContext
+            {
+                SendId = sendId,
+                TenantId = tenantId,
+                EventId = send.Key.EventId,
+                NotificationType = send.NotificationType,
+                Channel = channel,
+                RecipientKind = recipient.Kind,
+                RecipientId = recipient.Id,
+            };
+            destination = await recipientResolver
+                .ResolveAsync(recipientContext, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (destination is null)
+            {
+                return PreparedSend.Stop(NotificationChannelSendResult.Deny(_RecipientNotFoundReason));
+            }
+
+            if (!_HasBuiltInDestination(channel, destination))
+            {
+                return PreparedSend.Stop(NotificationChannelSendResult.Deny(_MissingDestinationReason));
+            }
+        }
+
+        // Render inside the recorded recipient/request culture, which beats any publisher culture the delivery
+        // restored. Without one, the ambient culture applies, then NotificationsOptions.DefaultLocale.
+        var ambientLocale = CultureInfo.CurrentUICulture.Name;
+        var overrideLocale =
+            !string.IsNullOrWhiteSpace(send.Locale) ? send.Locale
+            : string.IsNullOrEmpty(ambientLocale) && !string.IsNullOrWhiteSpace(options.DefaultLocale)
+                ? options.DefaultLocale
+            : null;
+
+        var renderContext = new NotificationRenderContext
+        {
+            SendId = sendId,
+            TenantId = tenantId,
+            EventId = send.Key.EventId,
+            NotificationType = send.NotificationType,
+            TemplateCode = send.TemplateCode,
+            Channel = channel,
+            Recipient = recipient,
+            Destination = destination,
+            Locale = overrideLocale ?? (string.IsNullOrEmpty(ambientLocale) ? null : ambientLocale),
+            CallbackToken = send.CallbackToken,
+            CallbackUrl = resolver.BuildCallbackUrl(send.CallbackToken),
+            SenderName = send.SenderName,
+        };
+
+        using var cultureScope = overrideLocale is not null ? CultureHelper.Use(overrideLocale) : null;
+        var rendered = await renderer.RenderAsync(renderContext, cancellationToken).ConfigureAwait(false);
+
+        return new PreparedSend(sender, renderContext, rendered, Stopped: null);
+    }
+
+    private static bool _HasBuiltInDestination(string channel, NotificationDestination destination)
+    {
+        return channel switch
+        {
+            NotificationChannels.Email => !string.IsNullOrWhiteSpace(destination.Email),
+            NotificationChannels.Sms => destination.Phone is not null,
+            NotificationChannels.Push => !string.IsNullOrWhiteSpace(destination.PushToken),
+            _ => true,
+        };
+    }
+
+    private async ValueTask _SettleAsync(
+        Guid sendId,
+        NotificationClaimResult claim,
+        NotificationLedgerKey key,
+        NotificationChannelSendResult result,
+        CancellationToken cancellationToken
+    )
+    {
+        var canRetry =
+            result.Outcome == NotificationChannelSendOutcome.Retrying
+            && claim.AttemptCount < resolver.CurrentOptions.MaxAttempts;
+        var writeResult = await _FinishAsync(sendId, claim.LeaseGeneration, key, result, canRetry, cancellationToken)
+            .ConfigureAwait(false);
 
         if (canRetry && writeResult.Applied)
         {
-            throw new NotificationRetryableSendException(message.SendId, message.Channel, sendResult.FailureKind);
+            throw new NotificationRetryableSendException(sendId, key.Channel, result.FailureKind);
         }
     }
 
@@ -333,6 +391,18 @@ internal sealed class NotificationSendExecutor(
         using var shutdownCts = new CancellationTokenSource(_SettlementShutdownBudget);
         await _FinishAsync(sendId, leaseGeneration, ledgerKey, cancelledBeforeSend, canRetry: true, shutdownCts.Token)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>What to send, or the result that ends the attempt when <paramref name="Stopped"/> is set.</summary>
+    private readonly record struct PreparedSend(
+        INotificationChannelSender? Sender,
+        NotificationRenderContext? Context,
+        RenderedNotification? Rendered,
+        NotificationChannelSendResult? Stopped
+    )
+    {
+        public static PreparedSend Stop(NotificationChannelSendResult result) =>
+            new(Sender: null, Context: null, Rendered: null, Stopped: result);
     }
 
     private static Dictionary<string, INotificationChannelSender> _BuildSenderMap(

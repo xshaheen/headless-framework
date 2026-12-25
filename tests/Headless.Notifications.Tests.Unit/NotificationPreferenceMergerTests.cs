@@ -96,7 +96,7 @@ public sealed class NotificationPreferenceMergerTests : TestBase
     }
 
     [Fact]
-    public async Task should_deny_channels_for_disabled_preference_and_missing_destination()
+    public async Task should_deny_only_the_channel_a_preference_disables()
     {
         var prefProvider = Substitute.For<INotificationPreferenceProvider>();
         prefProvider
@@ -121,14 +121,7 @@ public sealed class NotificationPreferenceMergerTests : TestBase
                 EventId = "evt-1",
                 NotificationType = "orders.shipped",
                 TemplateCode = "order_shipped",
-                Recipient = new NotificationRecipient
-                {
-                    Kind = "user",
-                    Id = "u-1",
-                    Email = "user@example.com",
-                    Phone = new SmsRequestDestination(1, "5551234567"),
-                    PushToken = null,
-                },
+                Recipient = new NotificationRecipient { Kind = "user", Id = "u-1" },
                 CandidateChannels = [NotificationChannels.Email, NotificationChannels.Sms, NotificationChannels.Push],
                 IsCritical = false,
             },
@@ -153,14 +146,29 @@ public sealed class NotificationPreferenceMergerTests : TestBase
             .BeTrue();
         decisions
             .Single(d => string.Equals(d.Channel, NotificationChannels.Push, StringComparison.Ordinal))
-            .Should()
-            .Match<NotificationChannelDecision>(d =>
-                !d.IsAllowed
-                && string.Equals(
-                    d.DenialReason,
-                    DefaultNotificationChannelPolicy.MissingDestinationReason,
-                    StringComparison.Ordinal
-                )
+            .IsAllowed.Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_request_that_names_no_channel()
+    {
+        var policy = new DefaultNotificationChannelPolicy();
+
+        var act = async () =>
+            await policy.EvaluateAsync(
+                new NotificationChannelPolicyContext
+                {
+                    EventId = "evt-1",
+                    NotificationType = "orders.shipped",
+                    TemplateCode = "order_shipped",
+                    Recipient = new NotificationRecipient { Kind = "user", Id = "u-1" },
+                    CandidateChannels = [],
+                    IsCritical = false,
+                },
+                AbortToken
             );
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*names no channel*");
     }
 }

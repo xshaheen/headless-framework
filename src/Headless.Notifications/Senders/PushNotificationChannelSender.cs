@@ -30,13 +30,13 @@ internal sealed class PushNotificationChannelSender(
             );
         }
 
-        var clientIdentifier = rendered.PushClientIdentifier ?? context.Recipient.PushToken;
+        var clientIdentifier = rendered.PushClientIdentifier ?? context.Destination?.PushToken;
 
         if (string.IsNullOrWhiteSpace(clientIdentifier))
         {
             return NotificationChannelSendResult.Fail(
                 "InvalidToken",
-                "No push client identifier was provided by the recipient or renderer."
+                "No push client identifier was provided by the recipient resolver or renderer."
             );
         }
 

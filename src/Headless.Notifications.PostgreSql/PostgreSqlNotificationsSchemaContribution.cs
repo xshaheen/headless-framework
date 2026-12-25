@@ -14,6 +14,7 @@ namespace Headless.Notifications.PostgreSql;
 internal static class PostgreSqlNotificationsSchemaContribution
 {
     public const string StepVersion = "1";
+    public const string SendContextStepVersion = "2";
 
     public static SchemaContribution Create(
         RelationalNotificationsOptions options,
@@ -103,6 +104,12 @@ internal static class PostgreSqlNotificationsSchemaContribution
                 ON {t.Table} ({t.CreatedAt} DESC, {t.Id} DESC);
             """;
 
+        var sendContextSql = $"""
+            ALTER TABLE {t.Table}
+                ADD COLUMN IF NOT EXISTS {t.SenderName} varchar({NotificationFieldLimits.SenderNameMaxLength}) NULL,
+                ADD COLUMN IF NOT EXISTS {t.IsCritical} boolean NOT NULL DEFAULT false;
+            """;
+
         return new SchemaContribution(
             feature: "Notifications",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -114,6 +121,11 @@ internal static class PostgreSqlNotificationsSchemaContribution
                     StepVersion,
                     "Create the notification send-ledger sequence, table, unique constraints, and sweep/inspect indexes.",
                     sql
+                ),
+                new SchemaStep(
+                    SendContextStepVersion,
+                    "Add the sender name and critical flag a send reads from its row.",
+                    sendContextSql
                 ),
             ],
             objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]

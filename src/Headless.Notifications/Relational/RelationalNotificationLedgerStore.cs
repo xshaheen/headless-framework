@@ -80,6 +80,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     t.LeaseGeneration,
                     t.LeaseState,
                     t.LeaseTakeoverCount,
+                    t.SenderName,
+                    t.IsCritical,
                 ],
                 [
                     "@SendId",
@@ -97,6 +99,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     "0",
                     idle,
                     "0",
+                    "@SenderName",
+                    "@IsCritical",
                 ],
                 [t.Id]
             )
@@ -118,6 +122,12 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                         t.AttemptCount,
                         t.LeaseState,
                         t.LeaseExpiresAt,
+                        t.NotificationType,
+                        t.TemplateCode,
+                        t.Locale,
+                        t.CallbackToken,
+                        t.SenderName,
+                        t.IsCritical,
                     ]
                 )
             ) + _dialect.Render(new SqlClockedStatement($"SELECT {now};"));
@@ -237,6 +247,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             async (connection, transaction, ct) =>
             {
                 NotificationLedgerKey key;
+                NotificationClaimedSend send;
                 NotificationSendStatus status;
                 DateTimeOffset? expiresAt;
                 int attemptCount;
@@ -272,6 +283,21 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     leaseExpiresAt = await reader.IsDBNullAsync(9, ct).ConfigureAwait(false)
                         ? null
                         : await reader.GetFieldValueAsync<DateTimeOffset>(9, ct).ConfigureAwait(false);
+
+                    send = new NotificationClaimedSend
+                    {
+                        Key = key,
+                        NotificationType = reader.GetString(10),
+                        TemplateCode = reader.GetString(11),
+                        Locale = await reader.IsDBNullAsync(12, ct).ConfigureAwait(false) ? null : reader.GetString(12),
+                        CallbackToken = await reader.IsDBNullAsync(13, ct).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(13),
+                        SenderName = await reader.IsDBNullAsync(14, ct).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(14),
+                        IsCritical = reader.GetBoolean(15),
+                    };
 
                     await reader.NextResultAsync(ct).ConfigureAwait(false);
                     await reader.ReadAsync(ct).ConfigureAwait(false);
@@ -387,6 +413,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                     AttemptCount = attemptCount + 1,
                     CurrentSendStatus = status,
                     Key = key,
+                    Send = send,
                 };
             },
             _timeProvider,
@@ -417,6 +444,10 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             result.FailureError,
             NotificationFieldLimits.FailureErrorMaxLength
         );
+        var denialReason = NotificationRequestResolver.Truncate(
+            result.DenialReason,
+            NotificationFieldLimits.DenialReasonMaxLength
+        );
 
         var targetStatus = result.Outcome switch
         {
@@ -424,6 +455,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             NotificationChannelSendOutcome.Retrying when canRetry => NotificationSendStatus.Retrying,
             NotificationChannelSendOutcome.Retrying => NotificationSendStatus.Failed,
             NotificationChannelSendOutcome.Failed => NotificationSendStatus.Failed,
+            NotificationChannelSendOutcome.Denied => NotificationSendStatus.Denied,
             _ => NotificationSendStatus.Unknown,
         };
 
@@ -451,7 +483,7 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                             }
                         )
                         : new FencedRowWrite(
-                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.UpdatedAt} = {now}",
+                            Set: $"{_t.SendStatus} = @OutcomeStatus, {_t.FailureKind} = @OutcomeFailureKind, {_t.FailureError} = @OutcomeFailureError, {_t.DenialReason} = @OutcomeDenialReason, {_t.UpdatedAt} = {now}",
                             Bind: cmd =>
                             {
                                 _dialect.AddParameter(cmd, "OutcomeStatus", SqlColumnType.Int16, (short)targetStatus);
@@ -466,6 +498,12 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
                                     "OutcomeFailureError",
                                     SqlColumnType.Text(NotificationFieldLimits.FailureErrorMaxLength),
                                     failureError
+                                );
+                                _dialect.AddParameter(
+                                    cmd,
+                                    "OutcomeDenialReason",
+                                    SqlColumnType.Text(NotificationFieldLimits.DenialReasonMaxLength),
+                                    denialReason
                                 );
                             }
                         );
@@ -972,6 +1010,13 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             entry.CallbackToken
         );
         _dialect.AddParameter(command, "ExpiresAt", SqlColumnType.Timestamp, entry.ExpiresAt);
+        _dialect.AddParameter(
+            command,
+            "SenderName",
+            SqlColumnType.Text(NotificationFieldLimits.SenderNameMaxLength),
+            entry.SenderName
+        );
+        _dialect.AddParameter(command, "IsCritical", SqlColumnType.Boolean, entry.IsCritical);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -1205,6 +1250,8 @@ internal sealed class RelationalNotificationLedgerStore : INotificationLedgerSto
             LeaseExpiresAt = reader.IsDBNull(25) ? null : reader.GetFieldValue<DateTimeOffset>(25),
             LeaseHolder = reader.IsDBNull(26) ? null : reader.GetString(26),
             LeaseTakeoverCount = reader.GetInt32(27),
+            SenderName = reader.IsDBNull(28) ? null : reader.GetString(28),
+            IsCritical = reader.GetBoolean(29),
         };
     }
 }

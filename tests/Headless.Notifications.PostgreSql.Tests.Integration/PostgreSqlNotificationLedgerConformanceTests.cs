@@ -28,6 +28,7 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
         services.AddHeadlessNotifications(setup =>
         {
             Fixture.ConfigureNotifications(setup);
+            setup.UseMessagingDelivery();
             setup.Services.AddSingleton<INotificationSendObserver>(observer);
         });
 
@@ -53,15 +54,8 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
                     EventId = committedEventId,
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
-                    Recipients =
-                    [
-                        new NotificationRecipient
-                        {
-                            Kind = "user",
-                            Id = "u-pg",
-                            Email = "pg@example.com",
-                        },
-                    ],
+                    Channels = [NotificationChannels.Email],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
                 },
                 AbortToken
             );
@@ -106,15 +100,8 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
                     EventId = rolledBackEventId,
                     NotificationType = "orders.shipped",
                     TemplateCode = "order_shipped",
-                    Recipients =
-                    [
-                        new NotificationRecipient
-                        {
-                            Kind = "user",
-                            Id = "u-pg-rb",
-                            Email = "pg-rb@example.com",
-                        },
-                    ],
+                    Channels = [NotificationChannels.Email],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
                 },
                 AbortToken
             );
