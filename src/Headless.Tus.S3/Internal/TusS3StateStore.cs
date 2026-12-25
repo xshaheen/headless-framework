@@ -81,8 +81,9 @@ internal sealed class TusS3StateStore(
     }
 
     /// <summary>Writes a new upload's state, failing if any state already exists under its id.</summary>
+    /// <returns>the upload as written, carrying the ETag the next write of this request must send</returns>
     /// <exception cref="AmazonS3Exception">An upload with the same id already exists (412).</exception>
-    public async Task CreateAsync(
+    public async Task<TusS3LoadedUpload> CreateAsync(
         TusS3Keys keys,
         string fileId,
         TusS3UploadState state,
@@ -93,7 +94,10 @@ internal sealed class TusS3StateStore(
             .ConfigureAwait(false);
 
         // Creation-with-upload runs its append in the same request, which then needs no read.
-        memo.Set(_MemoKey(keys, fileId), TusS3LoadedUpload.Incomplete(state, etag));
+        var written = TusS3LoadedUpload.Incomplete(state, etag);
+        memo.Set(_MemoKey(keys, fileId), written);
+
+        return written;
     }
 
     /// <summary>
@@ -142,20 +146,6 @@ internal sealed class TusS3StateStore(
 
             throw;
         }
-    }
-
-    /// <summary>Writes the record a completed upload keeps, failing if one already exists.</summary>
-    public async Task CreateCompletedRecordAsync(
-        TusS3Keys keys,
-        string fileId,
-        TusS3CompletedRecord record,
-        CancellationToken cancellationToken
-    )
-    {
-        await _PutAsync(keys.CompletedRecord(fileId), record.ToJson(), PutCondition.Create, cancellationToken)
-            .ConfigureAwait(false);
-
-        memo.Set(_MemoKey(keys, fileId), TusS3LoadedUpload.Finished(record));
     }
 
     /// <summary>
@@ -323,13 +313,25 @@ internal sealed class TusS3StateStore(
         // Whatever this request remembered is older than the write, whether or not the write succeeds.
         memo.Remove(_MemoKey(keys, fileId));
 
-        return await _PutAsync(
-                keys.CompletedRecord(fileId),
-                record.ToJson(),
-                PutCondition.Match(etag),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        return await WriteCompletedRecordAsync(keys, fileId, record, etag, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Rewrites a completed upload's record as <see cref="UpdateCompletedRecordAsync"/> does, and leaves the request
+    /// memo alone: a claim's renewals run beside the request, and the memo is not safe for two flows. What the request
+    /// remembers stays right, because it never answers from the claim.
+    /// </summary>
+    /// <returns><inheritdoc cref="UpdateCompletedRecordAsync" path="/returns"/></returns>
+    /// <exception cref="AmazonS3Exception"><inheritdoc cref="UpdateCompletedRecordAsync" path="/exception"/></exception>
+    public Task<string> WriteCompletedRecordAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3CompletedRecord record,
+        string etag,
+        CancellationToken cancellationToken
+    )
+    {
+        return _PutAsync(keys.CompletedRecord(fileId), record.ToJson(), PutCondition.Match(etag), cancellationToken);
     }
 
     /// <summary>Writes an empty object at <paramref name="key"/>, replacing any object already there.</summary>

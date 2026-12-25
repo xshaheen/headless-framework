@@ -10,7 +10,7 @@ namespace Headless.Tus;
 
 public sealed partial class TusS3Store
 {
-    private const int _MaxDeadlineWriteAttempts = 3;
+    private const int _MaxRecordWriteAttempts = 3;
 
     /// <summary>
     /// Records the instant after which <see cref="RemoveExpiredUploadsAsync"/> removes a finished upload, or clears
@@ -20,15 +20,16 @@ public sealed partial class TusS3Store
     /// <param name="expiresAt">the removal deadline, or <see langword="null"/> to clear it</param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>
-    /// <see langword="false"/> when the upload does not exist, is not finished, or a cleanup pass already claimed it
-    /// for removal, otherwise <see langword="true"/>
+    /// <see langword="false"/> when the upload does not exist, is not finished, or its removal is already committed,
+    /// otherwise <see langword="true"/>
     /// </returns>
     /// <remarks>
     /// <para>
     /// The deadline lives in the upload's completed record, written with <c>If-Match</c> on the ETag it was read
-    /// with. A cleanup pass claims an upload through the same conditional write before it deletes anything, so a
-    /// deadline cleared here is never lost to a pass that read the old one: whichever write reaches the record
-    /// first makes the other fail.
+    /// with. A cleanup pass commits an upload's removal through the same conditional write before it deletes anything,
+    /// so a deadline cleared here is never lost to a pass that read the old one: whichever write reaches the record
+    /// first makes the other fail. A write that loses to a renewal of the consumer's claim is tried again, and keeps
+    /// the claim.
     /// </para>
     /// <para>
     /// A deadline also gets an empty marker object under <c>.tus-expiring/</c>, which is how a pass finds the
@@ -76,9 +77,9 @@ public sealed partial class TusS3Store
                     .UpdateCompletedRecordAsync(keys, fileId, record, etag, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (AmazonS3Exception e) when (TusS3StateStore.IsStaleWrite(e) && attempt < _MaxDeadlineWriteAttempts)
+            catch (AmazonS3Exception e) when (TusS3StateStore.IsStaleWrite(e) && attempt < _MaxRecordWriteAttempts)
             {
-                // Lost to another writer, or to a pass that claimed or deleted the upload; the next read tells which.
+                // Lost to another writer, or to a pass that is removing the upload; the next read tells which.
                 continue;
             }
 
@@ -116,7 +117,16 @@ public sealed partial class TusS3Store
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
 
-        var upload = await _stateStore.LoadAsync(_Keys(), fileId, cancellationToken).ConfigureAwait(false);
+        var keys = _Keys();
+        var upload = await _stateStore.LoadAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
+
+        // A completion that stopped before it deleted its committed state still published the record.
+        if (upload?.State is { Status: TusS3UploadStatus.Committed })
+        {
+            var read = await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false);
+
+            return read?.Record.ExpiresAt;
+        }
 
         return upload?.Completed?.ExpiresAt;
     }
@@ -136,9 +146,12 @@ public sealed partial class TusS3Store
     /// </para>
     /// <para>
     /// Finished uploads cost one listing per 1,000 uploads that have a deadline, and nothing for the ones that have
-    /// none. The pass reads the record of each upload whose deadline passed, claims it with a conditional write
-    /// that <see cref="SetRetentionDeadlineAsync"/> cannot overtake, calls <paramref name="beforeRemove"/>,
-    /// then deletes the finished object, the record, and the marker. A marker whose upload is gone, or whose record
+    /// none. The pass reads the state and the record of each upload whose deadline passed, leaves one alone that is
+    /// still being finished or whose consumer holds a live claim, commits its removal with a conditional write that neither
+    /// <see cref="SetRetentionDeadlineAsync"/> nor <see cref="TryClaimAsync"/> can overtake, calls
+    /// <paramref name="beforeRemove"/>, then deletes the finished object, the record, and the marker. A removal a
+    /// consumer committed and did not finish is finished without calling <paramref name="beforeRemove"/> and is not
+    /// counted. A marker whose upload is gone, or whose record
     /// names another deadline or none, is a leftover and is deleted.
     /// </para>
     /// </remarks>
@@ -261,8 +274,8 @@ public sealed partial class TusS3Store
         return removed;
     }
 
-    /// <summary>Claims one finished upload whose marker is due, then destroys its objects.</summary>
-    /// <returns><see langword="true"/> when the upload was claimed and removed</returns>
+    /// <summary>Commits the removal of one finished upload whose marker is due, then destroys its objects.</summary>
+    /// <returns><see langword="true"/> when the upload expired and was removed</returns>
     private async Task<bool> _RemoveRetainedUploadAsync(
         string markerKey,
         string markerTime,
@@ -275,6 +288,20 @@ public sealed partial class TusS3Store
     {
         try
         {
+            // The state goes first. While a completion is still recording the upload, or stopped before it was done,
+            // the record may be missing or about to be written again, so the upload and its marker stay for the
+            // request that finishes it, or for the pass that finds it abandoned. A completion that lands between
+            // the two reads has then published the record this pass reads next. Read the other way round, its record
+            // would look missing here and its only marker would be deleted as a leftover.
+            var unfinished = await _stateStore
+                .ReadIncompleteAsync(keys, fileId, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (unfinished is { State.Status: not TusS3UploadStatus.Committed })
+            {
+                return false;
+            }
+
             var read = await _stateStore.ReadCompletedAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false);
 
             // The record decides, never the marker: the upload was deleted, kept, or given another deadline since.
@@ -298,6 +325,12 @@ public sealed partial class TusS3Store
 
             if (record.RemovalClaimedAt is null)
             {
+                // Its consumer decides, and the marker stays for a pass that finds the claim released or expired.
+                if (_IsClaimed(record, now))
+                {
+                    return false;
+                }
+
                 record.RemovalClaimedAt = now;
 
                 try
@@ -314,19 +347,30 @@ public sealed partial class TusS3Store
                 }
             }
 
-            // Claimed: the deadline can no longer be cleared, so the objects can go once the caller has been told.
+            // Committed: the deadline can no longer be cleared, so the objects can go once the caller has been told. An
+            // upload its consumer was removing did not expire, so there is nobody to tell.
             if (
-                !await _OfferForRemovalAsync(beforeRemove, fileId, record.Metadata, isFinished: true, cancellationToken)
+                !record.IsConsumed
+                && !await _OfferForRemovalAsync(
+                        beforeRemove,
+                        fileId,
+                        record.Metadata,
+                        isFinished: true,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false)
             )
             {
                 return false;
             }
 
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: [], CancellationToken.None).ConfigureAwait(false);
-            await _stateStore.DeleteKeyAsync(markerKey, CancellationToken.None).ConfigureAwait(false);
+            // A committed state left behind would keep the removed upload readable at the offset from before its final
+            // PATCH, so a client that re-sends that PATCH would get a success for content that is gone.
+            List<string> workingSet = unfinished is null ? [] : [keys.Info(fileId)];
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet).ConfigureAwait(false);
+            await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
 
-            return true;
+            return !record.IsConsumed;
         }
 #pragma warning disable CA1031 // One upload's failure must not stop the pass; it is logged and retried next pass.
         catch (Exception e)

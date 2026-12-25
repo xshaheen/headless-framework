@@ -45,6 +45,12 @@ internal sealed class BlobRequestFault : HttpPipelinePolicy
             && request.Uri.Query.Contains("comp=blocklist", StringComparison.Ordinal);
     }
 
+    /// <summary>A removal of the blob whose name ends with <paramref name="fileId"/>.</summary>
+    public static Func<Request, bool> Delete(string fileId)
+    {
+        return request => request.Method == RequestMethod.Delete && _IsBlob(request, fileId);
+    }
+
     public override ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
     {
         _ThrowIfMatched(message);

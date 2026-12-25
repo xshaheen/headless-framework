@@ -250,7 +250,7 @@ setup.UsePostgreSql();
 - `UsePostgreSql(...)` takes a connection string, an `IConfiguration` section, `Action<PostgreSqlOptions>`, or `Action<PostgreSqlOptions, IServiceProvider>`. The parameterless overload reads the connection `AddPostgreSqlSql` registered; see [sql.md § Shared connection and schema](../sql.md#shared-connection-and-schema-for-storage-features).
 - Declares `InboxGuarantee.Transactional` by default; see [Raw storage handlers](#raw-storage-handlers).
 - Registers the `messaging-storage-postgresql-default` readiness check (`messaging-storage-postgresql-outbox-{name}` per additional outbox). It does not register EF Core.
-- Retry pickup and the delayed claim retry a transient fault (deadlock, serialization failure, dropped connection) raised before commit, never one from the commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts.
+- Retry pickup and the delayed claim retry a transient fault (deadlock, serialization failure, dropped connection) raised before commit, never one from the commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts. A read that runs past its command timeout is not retried.
 - Supports `IMessageRevoker`.
 
 ### Schema steps
@@ -293,7 +293,7 @@ setup.UseSqlServer();
 - `UseSqlServer(...)` takes the same overloads as PostgreSQL, over `SqlServerOptions`. The parameterless overload reads the connection `AddSqlServerSql` registered.
 - Declares `InboxGuarantee.Transactional` by default; see [Raw storage handlers](#raw-storage-handlers).
 - Registers the `messaging-storage-sqlserver-default` readiness check (`messaging-storage-sqlserver-outbox-{name}` per additional outbox). It does not register EF Core.
-- Every transaction it opens sets READ COMMITTED itself, so a pooled session left at a stricter level and `READ_COMMITTED_SNAPSHOT` on or off behave the same. Retry pickup, the delayed claim, and purges retry a transient fault (deadlock, lock timeout, dropped connection) raised before commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts: with `READ_COMMITTED_SNAPSHOT` off, SQL Server can end a message list as a deadlock victim.
+- Every transaction it opens sets READ COMMITTED itself, so a pooled session left at a stricter level and `READ_COMMITTED_SNAPSHOT` on or off behave the same. Retry pickup, the delayed claim, and purges retry a transient fault (deadlock, lock timeout, dropped connection) raised before commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts: with `READ_COMMITTED_SNAPSHOT` off, SQL Server can end a message list as a deadlock victim. A read that runs past its command timeout is not retried.
 - **Monitoring skips locked rows** (`READPAST`), so dashboard counts can dip briefly under load. PostgreSQL shows the last committed version instead.
 - **Inbox operations** that share an operation id serialize on an `sp_getapplock`; the wait is bounded by `MessagingOptions.CommandTimeout`, and a timed-out request can be retried with the same id.
 - **Schema steps.** `Messaging/1` (tables, constraints, indexes), `Messaging/2` (history indexes), and `Messaging/3` (correlation and causation columns, with a binary-collated correlation index on each table). The history-index builds of `Messaging/2` and the correlation-index builds of `Messaging/3` run offline, block writes to their table until done, and are bounded by `SchemaRunnerOptions.CommandTimeout` (default 10 minutes). Peer replicas wait on the runner's lock.

@@ -2,6 +2,8 @@
 
 using Dapper;
 using Headless.Messaging;
+using Headless.Messaging.Persistence;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace Tests;
@@ -22,5 +24,26 @@ public sealed class PostgreSqlInboxStorageConformanceTests(PostgreSqlTestFixture
         var now = await connection.ExecuteScalarAsync<DateTime>("SELECT clock_timestamp()");
 
         return new DateTimeOffset(now, TimeSpan.Zero);
+    }
+
+    protected override async Task AgeReceivedRowAsync(
+        IServiceProvider provider,
+        Guid storageId,
+        TimeSpan storedFor,
+        TimeSpan dueFor
+    )
+    {
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        var aged = await connection.ExecuteAsync(
+            $"""UPDATE {table} SET "added"=clock_timestamp()-@StoredFor,"next_retry_at"=clock_timestamp()-@DueFor WHERE "id"=@Id;""",
+            new
+            {
+                Id = storageId,
+                StoredFor = storedFor,
+                DueFor = dueFor,
+            }
+        );
+        aged.Should().Be(1);
     }
 }

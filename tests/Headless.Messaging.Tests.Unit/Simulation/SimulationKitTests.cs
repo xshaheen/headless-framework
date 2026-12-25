@@ -340,6 +340,36 @@ public sealed class SimulationKitTests : TestBase
     }
 
     [Fact]
+    public async Task should_hold_every_store_call_after_the_write_a_frozen_host_committed_last()
+    {
+        // given
+        await using var store = _CreateStore();
+        store.Faults.FreezeAfterStoreCommit(StorageOperation.StoreMessage);
+
+        // when
+        var last = store
+            .Storage.StoreMessageAsync("orders", _StoredMessage("message-1"), cancellationToken: AbortToken)
+            .AsTask();
+        await store.Faults.WhenFrozenAsync(AbortToken).WaitAsync(_Bound, AbortToken);
+        var later = store
+            .Storage.StoreMessageAsync("orders", _StoredMessage("message-2"), cancellationToken: AbortToken)
+            .AsTask();
+
+        // then: the write is in the store, and neither its caller nor a later one goes on, however far time moves
+        store.Clock.Advance(TimeSpan.FromHours(1));
+        last.IsCompleted.Should().BeFalse();
+        later.IsCompleted.Should().BeFalse();
+        var committed = store.Storage.AppliedFaults.Should().ContainSingle().Subject.WithheldResult;
+        var storageId = committed.Should().BeOfType<MediumMessage>().Subject.StorageId;
+        (await store.Storage.GetMonitoringApi().GetPublishedMessageAsync(storageId, AbortToken)).Should().NotBeNull();
+
+        // and: released, both calls fail, so the host never learns of the write
+        store.Faults.ReleaseFrozenCalls();
+        await FluentActions.Awaiting(() => last).Should().ThrowAsync<SimulatedStoreException>();
+        await FluentActions.Awaiting(() => later).Should().ThrowAsync<SimulatedStoreException>();
+    }
+
+    [Fact]
     public async Task should_report_a_lease_lost_once_the_clock_passes_its_scripted_expiry()
     {
         // given: a five-minute lease the store will lose thirty seconds after granting it

@@ -270,7 +270,7 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
     }
 
     [Fact]
-    public async Task should_remove_the_other_slots_and_count_only_them_when_one_slot_fails_during_remove_all()
+    public async Task should_remove_the_other_slots_when_one_slot_fails_during_remove_all()
     {
         // given
         await fixture.FlushAllAsync(AbortToken);
@@ -279,16 +279,15 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
         await cache.UpsertAllAsync(entries, _Expiration, AbortToken);
         var (failingKeys, otherKeys) = _SplitByFirstKeySlot(entries.Keys, out var failingSlot);
 
-        // when
-        int removed;
-
         await using (await fixture.UnassignSlotAsync(failingSlot, AbortToken))
         {
-            removed = await cache.RemoveAllAsync(entries.Keys, AbortToken);
+            // when
+            var act = async () => await cache.RemoveAllAsync(entries.Keys, AbortToken);
+
+            // then
+            await act.Should().ThrowAsync<RedisServerException>().WithMessage("*CLUSTERDOWN*");
         }
 
-        // then
-        removed.Should().Be(otherKeys.Count);
         await _ShouldExistAsync(otherKeys, exist: false);
         await _ShouldExistAsync(failingKeys, exist: true);
     }

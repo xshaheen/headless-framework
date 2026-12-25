@@ -99,6 +99,38 @@ public interface IDataStorage
     /// <summary>Defers a missing registration by the configured orphan probe interval and releases ownership atomically under the complete attempt fence. Does not consume failure retries.</summary>
     ValueTask<bool> DeferReceivedInboxOrphanAsync(MediumMessage message, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Puts back a claimed row without an inbox record whose subscription the calling host does not run, so the row waits
+    /// for a host that does. It ends the claim, keeps the row's status and spends no retry.
+    /// </summary>
+    /// <remarks>
+    /// Decide and write in one atomic step on the store's clock, and only while the message's lease generation is still
+    /// the row's and the row is not terminal. On success, copy the ended lease and the due time onto
+    /// <paramref name="message"/>. A refusal writes nothing, and the caller then ends the row as failed.
+    /// </remarks>
+    /// <param name="message">The claimed message.</param>
+    /// <param name="missingSubscriptionTimeout">
+    /// How long the row may wait. The write is refused when the row has been due for longer than this.
+    /// </param>
+    /// <param name="delay">
+    /// <see langword="null"/> keeps the due time, for a host that no longer runs the row's identity and so does not claim
+    /// the row again. A value makes the row due that long after the store's clock, for a host that still runs the identity
+    /// but not for this message, and would otherwise claim the row on every poll. Moving the due time restarts the wait it
+    /// measures, so with a value the write is also refused when the row was stored longer ago than
+    /// <paramref name="missingSubscriptionTimeout"/>.
+    /// </param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>
+    /// <see langword="true"/> when the row waits again; <see langword="false"/> when its time is up, its lease is lost, it
+    /// is terminal, or it has an inbox record.
+    /// </returns>
+    ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Confirms routability under the complete live attempt fence and clears orphan state. Returns true even when already routable; false forbids dispatch.</summary>
     ValueTask<bool> ConfirmReceivedInboxRoutableAsync(
         MediumMessage message,
@@ -738,15 +770,17 @@ public interface IDataStorage
     /// <remarks>
     /// The row stores <see cref="MediumMessage.FailureFingerprint"/> beside <paramref name="exceptionInfo"/>, or
     /// <see cref="MessagingFailureFingerprints.Poison"/> when the message carries none: a row stored here failed before
-    /// any consumer ran.
+    /// any consumer ran. Read the existing row and write it under one lock or in one transaction, so the outcome
+    /// describes the row the write met: a redelivery of a message that succeeded must never be reported as
+    /// <see cref="ReceivedExceptionStoreOutcome.AlreadyFailed"/>, because the core dead-letters it on that answer.
     /// </remarks>
     /// <param name="name">The message name (topic or queue name) as received from the broker.</param>
     /// <param name="consumerIdentity">The identity of the consumer the message was delivered to; received rows are unique per message ID and consumer identity.</param>
     /// <param name="message">The failed received message envelope, including serialized content and delivery intent.</param>
     /// <param name="exceptionInfo">Optional serialized exception details to persist alongside the failed row.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the row was stored; <see langword="false"/> when storage was skipped or failed.</returns>
-    ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -763,8 +797,8 @@ public interface IDataStorage
     /// <param name="content">The raw serialized message body.</param>
     /// <param name="exceptionInfo">Optional serialized exception details to persist alongside the failed row.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns><see langword="true"/> when the row was stored; <see langword="false"/> when storage was skipped or failed.</returns>
-    ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    /// <returns>Whether the row was stored, already recorded the message as failed, or was refused.</returns>
+    ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -917,21 +951,20 @@ public interface IDataStorage
     /// <c>now + DispatchTimeout</c>.
     /// </para>
     /// <para>
-    /// <b>Consumer filter:</b> a host started with <c>ConsumeOnly</c> has executors for only some consumer identities.
-    /// It passes those identities so it never leases another host's row: it could neither run nor classify one, and
-    /// would otherwise fail it as having no subscriber or defer it as an inbox orphan.
+    /// <b>Filter:</b> the calling host passes the identities it runs, so it does not lease a row that only another host
+    /// can run. <see cref="ReceivedRetryFilter"/> states the rule for each kind of row. Apply it inside the claim, before
+    /// the batch limit, so that a row it leaves out is neither leased nor counted, and measure how long a row has been due
+    /// on the store's clock.
     /// </para>
     /// </remarks>
     /// <param name="lane">The lane whose due rows to claim.</param>
-    /// <param name="consumerIdentities">
-    /// The consumer identities the calling host consumes, or <see langword="null"/> to claim rows of every identity.
-    /// Applied inside the claim, before the batch limit, so a row outside the set is never leased; an empty set
-    /// claims nothing.
+    /// <param name="filter">
+    /// The rows the calling host may claim, or <see langword="null"/> to claim every due row.
     /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     );
 

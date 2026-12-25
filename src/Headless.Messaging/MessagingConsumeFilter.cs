@@ -26,7 +26,7 @@ internal sealed class MessagingConsumeFilter
 
     /// <summary>
     /// The exact consumer identities this host consumes, in ordinal order, or <see langword="null"/> when the host
-    /// consumes every identity. Storage providers bind it as a received-row pickup predicate.
+    /// consumes every identity.
     /// </summary>
     public IReadOnlyCollection<string>? ConsumedIdentities { get; }
 

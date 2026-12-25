@@ -153,11 +153,11 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - `DistributedCacheSoftTimeout` bounds an L2 read that has a fallback. Inside `GetOrAddAsync`, a timed-out L2 read with an L1 stale reserve serves that reserve and skips the factory. A plain read degrades to a miss.
 - `DistributedCacheHardTimeout` bounds an L2 read with no local reserve.
 - `DistributedCacheCircuitBreakerDuration` skips L2 for a while after a failure other than cancellation. Reads degrade to L1 or a miss, and additive writes update L1 without waiting on L2.
-- When a non-replayable write fails against L2 (removes, `Try*` compare-and-swap, atomic numeric operations, set mutations, prefix sweeps), the hybrid removes the affected L1 entries, or logically expires them for `ExpireAsync`, and then rethrows. This node stops serving values whose L2 state is unknown.
+- When a non-replayable write fails against L2 (removes, `Try*` compare-and-swap, atomic numeric operations, set mutations, prefix sweeps), the hybrid removes the affected L1 entries, or logically expires them for `ExpireAsync`, and then rethrows. This node stops serving values whose L2 state is unknown. A failed `RemoveAllAsync` or `RemoveByPrefixAsync` also tells the peers to drop the keys, because L2 may have removed some of them.
 
 ### Auto-recovery
 
-`EnableAutoRecovery = true` is degraded-mode behavior, not a guarantee. A failing single-key L2 write succeeds against L1, logs a warning, and is replayed later, so L2 and other hosts lag L1 until the replay lands. Bulk, atomic, and set operations are never queued and still surface failures.
+`EnableAutoRecovery = true` is degraded-mode behavior, not a guarantee. A failing single-key L2 write succeeds against L1, logs a warning, and is replayed later, so L2 and other hosts lag L1 until the replay lands. A removal by key or prefix from another host that is older than a queued write leaves that write in L1 and in the queue. Bulk, atomic, and set operations are never queued and still surface failures.
 
 - **One pending item per key.** A newer set or remove replaces a queued item. A publish never replaces a queued set or remove, because a successful replay of the set or remove publishes the invalidation itself, stamped with the original write time. When that publish fails, a publish is queued in its place under the same retry limit.
 - **L1 decides.** A queued set replays only while the L1 entry still carries the stamp that write produced; otherwise it is dropped as obsolete. Any successful L2 write of the key clears its pending item.

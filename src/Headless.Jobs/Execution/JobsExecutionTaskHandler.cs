@@ -29,6 +29,7 @@ internal sealed class JobsExecutionTaskHandler
     private readonly ILogTextMasker? _textMasker;
 
     // #316 sliding lease: cadence at which a running job renews its own lease (≈ LeaseDuration/3 by default).
+    private readonly TimeSpan _leaseDuration;
     private readonly TimeSpan _leaseRenewalInterval;
     private readonly TimeSpan _cancellationObservationInterval;
     private readonly TimeSpan _progressReportInterval;
@@ -57,6 +58,7 @@ internal sealed class JobsExecutionTaskHandler
     private readonly IJobsOwnerIdentity? _ownerIdentity;
 
     private readonly JobsLeaseLossLogLimiter _leaseLossLog;
+    private readonly JobsLeaseLossLogLimiter _renewalRetryLog;
 
 #pragma warning disable IDE0290 // Fix makes the code worse: a primary constructor would capture fourteen dependencies and spread the derived lease and retry state across field initializers.
     public JobsExecutionTaskHandler(
@@ -88,6 +90,7 @@ internal sealed class JobsExecutionTaskHandler
         _cancellationRegistry = cancellationRegistry;
         _logger = logger;
         _currentTenant = currentTenant;
+        _leaseDuration = schedulerOptions.LeaseDuration;
         _leaseRenewalInterval = schedulerOptions.ResolveLeaseRenewalInterval();
         _cancellationObservationInterval = schedulerOptions.ResolveCancellationObservationInterval();
         _progressReportInterval = schedulerOptions.ProgressReportInterval;
@@ -106,6 +109,7 @@ internal sealed class JobsExecutionTaskHandler
         _taskScheduler = taskScheduler;
         _ownerIdentity = ownerIdentity;
         _leaseLossLog = new JobsLeaseLossLogLimiter(timeProvider, JobsLeaseLossLogLimiter.DefaultWindow);
+        _renewalRetryLog = new JobsLeaseLossLogLimiter(timeProvider, JobsLeaseLossLogLimiter.DefaultWindow);
     }
 
     private static TimeSpan _Lateness(DateTime scheduledFor, DateTime startedAt)
@@ -495,6 +499,8 @@ internal sealed class JobsExecutionTaskHandler
         // already running, so an in-process retry would read as a lost lease.
         context.ResetUpdateProps();
 
+        // Read before the call: the store starts the lease somewhere inside it, never earlier.
+        var leaseConfirmedAt = _timeProvider.GetTimestamp();
         var leaseVerification = await _VerifyLeaseBeforeExecutionAsync(context, isChild, cancellationToken)
             .ConfigureAwait(false);
         if (!leaseVerification.Verified)
@@ -594,7 +600,7 @@ internal sealed class JobsExecutionTaskHandler
         // backoff wait). A renewal affecting 0 rows means the lease was lost (reclaimed / owner changed /
         // terminalized); the loop then cancels cancellationTokenSource, cancelling the running job.
         using var renewalCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var renewalTask = _RenewLeaseLoopAsync(context, cancellationRegistration, renewalCts.Token);
+        var renewalTask = _RenewLeaseLoopAsync(context, cancellationRegistration, leaseConfirmedAt, renewalCts.Token);
         var renewalStopped = false;
 
         async Task stopRenewalAsync()
@@ -1895,9 +1901,10 @@ internal sealed class JobsExecutionTaskHandler
                             }
                         },
                         cancellationTokenSource.Token,
-                        isFatal: () =>
+                        isFatal: exception =>
                             (lastFatalVerdict ?? lastAttemptState?.FatalVerdict) is not null
-                            || context.SettledByWorkflowDeadline,
+                            || context.SettledByWorkflowDeadline
+                            || lastAttemptState?.IsUnreadableRequest(exception) == true,
                         forceDefer: () => lastAttemptAbandoned
                     )
                     .ConfigureAwait(false);
@@ -2295,9 +2302,10 @@ internal sealed class JobsExecutionTaskHandler
                             .ConfigureAwait(false);
                     }
 
-                    // Every Failed transition this execution owns is reported once, whether the budget ran out, a fail
-                    // rule matched, or cancellation the executor does not own ended the run, so a consumer alerting on
-                    // OnExhausted never misses a terminal failure.
+                    // Every Failed transition this execution owns is reported here, whether the budget ran out, a fail
+                    // rule matched, the stored argument could not be read, or cancellation the executor does not own
+                    // ended the run. The write above already committed and nothing replays this call, so a process that
+                    // dies in between loses it: the stored Failed run is the record.
                     using (_EnterTenantScope(context))
                     using (_EnterCultureScope(context))
                     {
@@ -2993,11 +3001,14 @@ internal sealed class JobsExecutionTaskHandler
     private async Task _RenewLeaseLoopAsync(
         JobExecutionState context,
         JobsExecutionCancellationRegistration registration,
+        long leaseConfirmedAt,
         CancellationToken renewalLoopToken
     )
     {
         // #316 sliding-lease renewal loop (renews the lease and cancels on loss). Runs concurrently with the job for its
         // whole execution and stops when renewalLoopToken is cancelled by StopRenewalAsync on completion.
+        var answerTimeout = _leaseRenewalInterval;
+
         try
         {
             while (!renewalLoopToken.IsCancellationRequested)
@@ -3006,9 +3017,13 @@ internal sealed class JobsExecutionTaskHandler
                 _lifecycleHook?.OnLeaseRenewalWaiting(context.JobId, _leaseRenewalInterval);
                 await _timeProvider.Delay(_leaseRenewalInterval, renewalLoopToken).ConfigureAwait(false);
 
-                var renewal = await _TryRenewLeaseAsync(context, renewalLoopToken).ConfigureAwait(false);
+                var attemptedAt = _timeProvider.GetTimestamp();
+                var renewal = await _TryRenewLeaseAsync(context, answerTimeout, renewalLoopToken).ConfigureAwait(false);
                 if (renewal.Loss is not { } loss)
                 {
+                    leaseConfirmedAt = attemptedAt;
+                    answerTimeout = _leaseRenewalInterval;
+
                     if (renewal.CancellationRequested)
                     {
                         _cancellationRegistry.TrySignalDurableCancellation(registration);
@@ -3022,10 +3037,28 @@ internal sealed class JobsExecutionTaskHandler
                     continue;
                 }
 
-                // Lease lost (reclaimed / owner changed / terminalized, no live identity, or the store could not confirm
-                // within the cadence — #463). Flag lease-loss so the cancellation handler leaves the row InProgress for
-                // the stalled-reclaim/OnNodeDeath sweep (#1) rather than writing a terminal Cancelled, then best-effort
-                // cancel the running job (a job ignoring its token still relies on OnNodeDeath for correctness).
+                // An error says nothing about the row, so the last confirmed lease still protects this run. Keep it
+                // running while that lease outlives the next cadence, and stop once it would not, because another node
+                // may claim the row as soon as it lapses. A refused renewal and one without an answer still stop here.
+                var remainingLease = _leaseDuration - _timeProvider.GetElapsedTime(leaseConfirmedAt);
+                if (loss is JobsLeaseLossReason.RenewalFailed && remainingLease > _leaseRenewalInterval)
+                {
+                    // The next attempt starts one cadence from now. Half of what the lease has left by then bounds its
+                    // answer, so a store that stops answering still leaves the job time to stop.
+                    var remainingAtNextAttempt = remainingLease - _leaseRenewalInterval;
+                    answerTimeout = TimeSpan.FromTicks(
+                        Math.Min(_leaseRenewalInterval.Ticks, remainingAtNextAttempt.Ticks / 2)
+                    );
+                    _LogLeaseRenewalRetried(context, remainingLease, renewal.Error);
+
+                    continue;
+                }
+
+                // Lease lost (reclaimed / owner changed / terminalized, no live identity, the store could not confirm
+                // within the cadence — #463, or its errors used up the confirmed lease). Flag lease-loss so the
+                // cancellation handler leaves the row InProgress for the stalled-reclaim/OnNodeDeath sweep (#1) rather
+                // than writing a terminal Cancelled, then best-effort cancel the running job (a job ignoring its token
+                // still relies on OnNodeDeath for correctness).
                 context.MarkLeaseLost(loss);
                 _cancellationRegistry.TrySignalLeaseLoss(registration);
                 _LogLeaseLost(context, loss, renewal.Error);
@@ -3045,13 +3078,20 @@ internal sealed class JobsExecutionTaskHandler
     /// <summary>
     /// Attempts one renewal, reporting lease loss if the store refuses it or cannot confirm it within the cadence.
     /// </summary>
-    private async Task<LeaseRenewal> _TryRenewLeaseAsync(JobExecutionState context, CancellationToken renewalLoopToken)
+    private Task<LeaseRenewal> _TryRenewLeaseAsync(JobExecutionState context, CancellationToken renewalLoopToken) =>
+        _TryRenewLeaseAsync(context, _leaseRenewalInterval, renewalLoopToken);
+
+    private async Task<LeaseRenewal> _TryRenewLeaseAsync(
+        JobExecutionState context,
+        TimeSpan answerTimeout,
+        CancellationToken renewalLoopToken
+    )
     {
         // CancelAfter uses the system clock. Only the cadence follows the application clock. Keep the wait token
         // separate so a store that ignores cancellation or blocks in a cancellation callback cannot hold up the loop.
         renewalLoopToken.ThrowIfCancellationRequested();
         using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(renewalLoopToken);
-        waitCts.CancelAfter(_leaseRenewalInterval);
+        waitCts.CancelAfter(answerTimeout);
         CancellationTokenSource? renewalCts = null;
         Task<JobLeaseRenewalResult>? renewalTask = null;
         var waitCancelled = false;
@@ -3137,6 +3177,27 @@ internal sealed class JobsExecutionTaskHandler
         else
         {
             _logger.LogJobLeaseLostSuppressed(error, context.JobId, context.FunctionName, reason);
+        }
+    }
+
+    // Held to one Warning per function per window like a lease loss: a store outage fails the renewals of every running
+    // job at once.
+    private void _LogLeaseRenewalRetried(JobExecutionState context, TimeSpan remainingLease, Exception? error)
+    {
+        if (_renewalRetryLog.TryEnter(_functionTags.Tag(context.FunctionName), out var suppressed))
+        {
+            _logger.LogJobLeaseRenewalRetried(
+                error,
+                context.JobId,
+                context.FunctionName,
+                remainingLease,
+                _leaseRenewalInterval,
+                suppressed
+            );
+        }
+        else
+        {
+            _logger.LogJobLeaseRenewalRetriedSuppressed(error, context.JobId, context.FunctionName, remainingLease);
         }
     }
 
@@ -3640,6 +3701,37 @@ internal static partial class JobsExecutionTaskHandlerLog
         Guid jobId,
         string function,
         JobsLeaseLossReason reason
+    );
+
+    [LoggerMessage(
+        EventId = 3141,
+        Level = LogLevel.Warning,
+        Message = "A lease renewal for job {JobId} ({Function}) failed; the job keeps running on its last confirmed "
+            + "lease, which has {RemainingLease} left, and the renewal is tried again in {RetryDelay}. "
+            + "{SuppressedFailures} more failed renewals of this function since its last warning were logged at Debug."
+    )]
+    internal static partial void LogJobLeaseRenewalRetried(
+        this ILogger logger,
+        Exception? exception,
+        Guid jobId,
+        string function,
+        TimeSpan remainingLease,
+        TimeSpan retryDelay,
+        int suppressedFailures
+    );
+
+    [LoggerMessage(
+        EventId = 3142,
+        Level = LogLevel.Debug,
+        Message = "A lease renewal for job {JobId} ({Function}) failed with {RemainingLease} left on its last confirmed "
+            + "lease; this function already logged a failed-renewal warning within the window."
+    )]
+    internal static partial void LogJobLeaseRenewalRetriedSuppressed(
+        this ILogger logger,
+        Exception? exception,
+        Guid jobId,
+        string function,
+        TimeSpan remainingLease
     );
 
     [LoggerMessage(

@@ -14,11 +14,16 @@ public sealed class TusFileSystemBackend : ITusConformanceBackend<TusFileSystemS
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("headless-tus-fs-");
     private readonly List<TusFileSystemStore> _stores = [];
 
-    public Task<TusFileSystemStore> CreateStoreAsync(ILoggerFactory loggerFactory, CancellationToken cancellationToken)
+    public Task<TusFileSystemStore> CreateStoreAsync(
+        ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
+        CancellationToken cancellationToken
+    )
     {
         var store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName },
-            loggerFactory: loggerFactory
+            loggerFactory: loggerFactory,
+            timeProvider: timeProvider
         );
 
         lock (_stores)
@@ -75,4 +80,8 @@ public sealed class TusFileSystemConcatenationConformanceTests(TusFileSystemBack
 
 public sealed class TusFileSystemUploadLifecycleConformanceTests(TusFileSystemBackend backend)
     : TusUploadLifecycleConformanceTestsBase<TusFileSystemStore>(backend),
+        IClassFixture<TusFileSystemBackend>;
+
+public sealed class TusFileSystemUploadClaimConformanceTests(TusFileSystemBackend backend)
+    : TusUploadClaimConformanceTestsBase<TusFileSystemStore>(backend),
         IClassFixture<TusFileSystemBackend>;

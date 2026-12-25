@@ -447,9 +447,13 @@ public abstract class DistributedLockTestsBase : TestBase
         {
             var success = await locker.TryUsingAsync(
                 resource,
-                work: () => Interlocked.Increment(ref counter),
-                acquireTimeout: 10.Seconds(),
-                cancellationToken: ct
+                () =>
+                {
+                    Interlocked.Increment(ref counter);
+                    return Task.CompletedTask;
+                },
+                new DistributedLockAcquireOptions { AcquireTimeout = 10.Seconds() },
+                ct
             );
 
             success.Should().BeTrue();

@@ -54,91 +54,15 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
     )
     {
         var state = new ExecutionState { ExplicitSave = explicitSave };
-        var builder = Host.CreateApplicationBuilder(
-            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
-        );
-        var services = builder.Services;
-        services.AddLogging();
-        services.AddSingleton(state);
-
-        if (pooled)
-        {
-            services.AddHeadlessDbContextPool<InboxScopeDbContext>(ConfigureContext);
-        }
-        else
-        {
-            services.AddHeadlessDbContext<InboxScopeDbContext>(ConfigureContext);
-        }
-
-        builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTenantWrites()));
-        if (propagateTenant)
-        {
-            builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
-        }
-
-        var messagingBuilder = services.AddHeadlessMessaging(setup =>
-        {
-            setup.UseInMemory();
-            ConfigureStorage(setup);
-            setup.Options.MinimumInboxGuarantee = InboxGuarantee.Transactional;
-        });
-        messagingBuilder.AddBusConsumeMiddleware<InboxScopeMiddleware>();
-        messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
-        services.ConfigureMessaging(messaging =>
-        {
-            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
-            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
-            if (lane is MessageLane.Queue)
-            {
-                messaging.AddModule<InboxScopeQueueModule>();
-            }
-            else
-            {
-                messaging.AddModule<InboxScopeModule>();
-            }
-        });
-
-        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        await using var provider = _CreateProvider(state, propagateTenant, pooled, lane);
         var currentTenant = provider.GetRequiredService<ICurrentTenant>();
         using var callerTenantScope = currentTenant.Change(ambientTenant);
         var storage = provider.GetRequiredService<IDataStorage>();
         var tableNames = provider.GetRequiredService<IStorageTableNames>();
-        await provider.ApplyMessagingSchemaAsync(AbortToken);
-        await using (var setupScope = provider.CreateAsyncScope())
-        {
-            var db = setupScope.ServiceProvider.GetRequiredService<InboxScopeDbContext>();
-            await db.Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
-        }
+        await _CreateTablesAsync(provider);
 
-        var descriptor = provider
-            .GetRequiredService<MethodMatcherCache>()
-            .GetCandidatesBySubscriptionName()
-            .Values.SelectMany(descriptors => descriptors)
-            .Single();
-        var origin = new Message(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                [Headers.MessageId] = state.Id.ToString(),
-                [Headers.MessageName] = descriptor.MessageName,
-                [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
-                [Headers.TenantId] = "envelope-tenant",
-            },
-            new InboxScopeMessage(state.Id)
-        );
-        ValueTask<InboxAdmissionResult> admit() =>
-            storage.AdmitReceivedMessageAsync(
-                descriptor.MessageName,
-                descriptor.ConsumerIdentity!,
-                descriptor.MessageContractVersion!,
-                new MediumMessage
-                {
-                    StorageId = Guid.Empty,
-                    Origin = origin,
-                    Content = string.Empty,
-                    Lane = lane,
-                },
-                cancellationToken: AbortToken
-            );
+        var descriptor = _GetDescriptor(provider);
+        ValueTask<InboxAdmissionResult> admit() => _AdmitAsync(storage, descriptor, state, lane, "envelope-tenant");
 
         var admitted = await admit();
         admitted.Disposition.Should().Be(InboxAdmissionDisposition.Winner);
@@ -238,6 +162,143 @@ public abstract class TransactionalInboxScopeConformanceTests : TestBase
         {
             (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
         }
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    public async Task should_refuse_a_tenant_owned_write_when_a_message_without_a_tenant_runs_under_an_ambient_one(
+        MessageLane lane
+    )
+    {
+        var state = new ExecutionState();
+        await using var provider = _CreateProvider(state, propagateTenant: true, pooled: false, lane);
+        var currentTenant = provider.GetRequiredService<ICurrentTenant>();
+        using var callerTenantScope = currentTenant.Change("dispatch-tenant");
+        await _CreateTablesAsync(provider);
+        var descriptor = _GetDescriptor(provider);
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var admitted = await _AdmitAsync(storage, descriptor, state, lane, tenantId: null);
+
+        await using var dispatchScope = provider.CreateAsyncScope();
+        var result = await provider
+            .GetRequiredService<ISubscribeExecutor>()
+            .ExecuteAsync(admitted.Message, dispatchScope.ServiceProvider, descriptor, AbortToken);
+
+        // The write guard refuses the row. Borrowing the dispatcher's tenant would store it under a tenant the message
+        // never named.
+        result.Succeeded.Should().BeFalse();
+        result.Exception!.InnerException.Should().BeOfType<MissingTenantContextException>();
+        state.HandlerEntries.Should().BePositive();
+        state.HandlerTenant.Should().BeNull();
+        currentTenant.Id.Should().Be("dispatch-tenant", "the attempt must restore the caller's tenant");
+
+        await using var verificationScope = provider.CreateAsyncScope();
+        var verificationDb = verificationScope.ServiceProvider.GetRequiredService<InboxScopeDbContext>();
+        var stored = await verificationDb
+            .Effects.IgnoreQueryFilters()
+            .AnyAsync(effect => effect.Id == state.Id, AbortToken);
+        stored.Should().BeFalse();
+    }
+
+    private ServiceProvider _CreateProvider(ExecutionState state, bool propagateTenant, bool pooled, MessageLane lane)
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        var services = builder.Services;
+        services.AddLogging();
+        services.AddSingleton(state);
+
+        if (pooled)
+        {
+            services.AddHeadlessDbContextPool<InboxScopeDbContext>(ConfigureContext);
+        }
+        else
+        {
+            services.AddHeadlessDbContext<InboxScopeDbContext>(ConfigureContext);
+        }
+
+        builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTenantWrites()));
+        if (propagateTenant)
+        {
+            builder.AddHeadlessTenancy(tenancy => tenancy.Messaging(messaging => messaging.PropagateTenant()));
+        }
+
+        var messagingBuilder = services.AddHeadlessMessaging(setup =>
+        {
+            setup.UseInMemory();
+            ConfigureStorage(setup);
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.Transactional;
+        });
+        messagingBuilder.AddBusConsumeMiddleware<InboxScopeMiddleware>();
+        messagingBuilder.AddQueueConsumeMiddleware<InboxScopeMiddleware>();
+        services.ConfigureMessaging(messaging =>
+        {
+            messaging.Message<InboxScopeMessage>("tests.inbox-scope", MessageLanes.Both);
+            messaging.Message<InboxScopeOutput>("tests.inbox-scope.output", MessageLanes.Both);
+            if (lane is MessageLane.Queue)
+            {
+                messaging.AddModule<InboxScopeQueueModule>();
+            }
+            else
+            {
+                messaging.AddModule<InboxScopeModule>();
+            }
+        });
+
+        return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+
+    private async Task _CreateTablesAsync(ServiceProvider provider)
+    {
+        await provider.ApplyMessagingSchemaAsync(AbortToken);
+        await using var setupScope = provider.CreateAsyncScope();
+        var db = setupScope.ServiceProvider.GetRequiredService<InboxScopeDbContext>();
+        await db.Database.ExecuteSqlRawAsync(CreateEffectsTableSql, AbortToken);
+    }
+
+    private static ConsumerExecutorDescriptor _GetDescriptor(ServiceProvider provider)
+    {
+        return provider
+            .GetRequiredService<MethodMatcherCache>()
+            .GetCandidatesBySubscriptionName()
+            .Values.SelectMany(descriptors => descriptors)
+            .Single();
+    }
+
+    private static ValueTask<InboxAdmissionResult> _AdmitAsync(
+        IDataStorage storage,
+        ConsumerExecutorDescriptor descriptor,
+        ExecutionState state,
+        MessageLane lane,
+        string? tenantId
+    )
+    {
+        var origin = new Message(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [Headers.MessageId] = state.Id.ToString(),
+                [Headers.MessageName] = descriptor.MessageName,
+                [Headers.ConsumerIdentity] = descriptor.ConsumerIdentity,
+                [Headers.TenantId] = tenantId,
+            },
+            new InboxScopeMessage(state.Id)
+        );
+
+        return storage.AdmitReceivedMessageAsync(
+            descriptor.MessageName,
+            descriptor.ConsumerIdentity!,
+            descriptor.MessageContractVersion!,
+            new MediumMessage
+            {
+                StorageId = Guid.Empty,
+                Origin = origin,
+                Content = string.Empty,
+                Lane = lane,
+            },
+            cancellationToken: AbortToken
+        );
     }
 
     public sealed record InboxScopeMessage(Guid Id);

@@ -48,6 +48,13 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
+    public abstract ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    );
+
     public abstract ValueTask<bool> ConfirmReceivedInboxRoutableAsync(
         MediumMessage message,
         CancellationToken cancellationToken = default
@@ -194,7 +201,7 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
-    public abstract ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public abstract ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -202,7 +209,7 @@ public abstract class AbstractDataStorage : IDataStorage
         CancellationToken cancellationToken = default
     );
 
-    public abstract ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public abstract ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -241,7 +248,7 @@ public abstract class AbstractDataStorage : IDataStorage
 
     public abstract ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     );
 

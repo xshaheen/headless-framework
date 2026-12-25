@@ -10,8 +10,12 @@ namespace Headless.Jobs;
 /// <para>
 /// <see cref="HandleExceptionAsync"/> is invoked once per failed attempt — after that attempt's
 /// durable retry state is persisted and before the next retry delay begins, and once more at final
-/// failure — not only once per job. For a single once-per-job notification after the retry budget
-/// is consumed, use <c>JobsRetryOptions.OnExhausted</c> instead.
+/// failure — not only once per job. For a single notification per job after the retry budget is
+/// consumed, use <c>JobsRetryOptions.OnExhausted</c> instead.
+/// </para>
+/// <para>
+/// Each call follows the write that records the failure. A process that dies between the two never
+/// makes the call, and nothing replays it, so the stored job state is the record.
 /// </para>
 /// <para>
 /// Both methods are meant for side effects (alerting, logging sinks, compensating transactions)

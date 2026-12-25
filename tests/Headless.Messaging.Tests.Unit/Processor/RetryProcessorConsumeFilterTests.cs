@@ -132,7 +132,7 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
         storage
             .GetReceivedMessagesOfNeedRetryAsync(
                 Arg.Any<MessageLane>(),
-                Arg.Any<IReadOnlyCollection<string>?>(),
+                Arg.Any<ReceivedRetryFilter?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(ValueTask.FromResult<IEnumerable<MediumMessage>>([]));
@@ -161,7 +161,9 @@ public sealed class RetryProcessorConsumeFilterTests : TestBase
             .Received(1)
             .GetReceivedMessagesOfNeedRetryAsync(
                 MessageLane.Bus,
-                Arg.Is<IReadOnlyCollection<string>?>(x => x != null && x.SequenceEqual(expected)),
+                Arg.Is<ReceivedRetryFilter?>(x =>
+                    x != null && x.LimitsInboxRows && x.ConsumerIdentities.SequenceEqual(expected)
+                ),
                 Arg.Any<CancellationToken>()
             );
         await storage

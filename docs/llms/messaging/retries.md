@@ -117,9 +117,9 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - a fail rule or the built-in permanent set matches (`PermanentFailure`);
 - the payload fails to deserialize at execution (`PermanentFailure`);
 - a [claimed](claim-check.md#consume-behavior) body is gone or does not match its reference (`PermanentFailure`, fingerprint `v1:claim-check-missing`); a store that cannot be reached is retried instead;
-- the stored message's consumer is no longer registered (`PermanentFailure`);
+- no host attached the stored message's [runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription) within `MissingSubscriptionTimeout` (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
-- the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. The poison row is the record the dashboard shows and re-executes.
+- the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. A redelivery of the message is dead-lettered again without a second `OnTerminal` call, so a crash or a failed dead-letter call loses no copy, and the destination can hold more than one. The poison row is the record the dashboard shows and re-executes.
 
 ### Batch consumer failures
 
@@ -205,7 +205,7 @@ A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim 
 | `MessageTerminalReason` | Publish | Consume |
 | --- | --- | --- |
 | `RetriesExhausted` (0) | The publish budget is spent, or a row is already past a lowered cap | The failure policy budget is spent, or a request's remaining retries cannot finish before its deadline |
-| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
+| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, no host attached the runtime subscription within `MissingSubscriptionTimeout`, a responder returns null, or the message is poisoned on arrival |
 | `DeliveryDeadlineExpired` (2) | The row's `DeliverWithin` deadline passed before the relay sent it | The row's delivery deadline, or a request's response deadline, passed before an attempt ran |
 | `NoTransport` (3) | No registered transport serves the row's lane | Not applicable |
 

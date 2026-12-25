@@ -669,7 +669,7 @@ public sealed class SettingValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_delete_when_no_records_found()
+    public async Task should_cache_the_absence_without_deleting_when_no_records_found()
     {
         // given
         const string name = "TestSetting";
@@ -685,7 +685,14 @@ public sealed class SettingValueStoreTests : TestBase
         await _repository
             .DidNotReceive()
             .DeleteAsync(Arg.Any<IReadOnlyCollection<SettingValueRecord>>(), Arg.Any<CancellationToken>());
-        _InsertedValues().Should().BeEmpty();
+        _InsertedValues()
+            .Should()
+            .Equal(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey)] = null,
+                }
+            );
         await _cache.DidNotReceiveWithAnyArgs().RemoveAllAsync(default!, AbortToken);
     }
 

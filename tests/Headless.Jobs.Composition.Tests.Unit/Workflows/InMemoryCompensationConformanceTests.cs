@@ -35,6 +35,36 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         );
     }
 
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode)]
+    [InlineData(ChainRootEndPath.StalledLease)]
+    public Task undo_attempt_lost_to_a_crash_is_charged_and_runs_again(ChainRootEndPath path) =>
+        _RunWithDeadNodeAsync(
+            (services, lapseLeaseAsync, ct) =>
+                JobsCompensationScenarios.LostUndoAttemptIsChargedAndRunsAgainAsync(
+                    services,
+                    services,
+                    lapseLeaseAsync,
+                    path,
+                    ct
+                )
+        );
+
+    [Theory]
+    [InlineData(ChainRootEndPath.DeadNode)]
+    [InlineData(ChainRootEndPath.StalledLease)]
+    public Task last_undo_attempt_lost_to_a_crash_fails_the_compensation(ChainRootEndPath path) =>
+        _RunWithDeadNodeAsync(
+            (services, lapseLeaseAsync, ct) =>
+                JobsCompensationScenarios.LostLastUndoAttemptFailsTheCompensationAsync(
+                    services,
+                    services,
+                    lapseLeaseAsync,
+                    path,
+                    ct
+                )
+        );
+
     [Fact]
     public Task undo_read_visibility_and_write_refusal() =>
         _RunLiveAsync(JobsCompensationScenarios.UndoReadVisibilityAndWriteRefusalAsync);
@@ -77,18 +107,48 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
     public Task undo_immutability_deletion_and_purge_rules() =>
         _RunLiveAsync(JobsCompensationScenarios.UndoImmutabilityDeletionAndPurgeRulesAsync);
 
+    // One process is the only node an in-memory store has, so it plays the dead node and the survivor. Its scheduler
+    // waits for a manual start, so nothing but the scenario claims a row before that.
+    private Task _RunWithDeadNodeAsync(
+        Func<IServiceProvider, Func<Guid, CancellationToken, Task>, CancellationToken, Task> scenario
+    )
+    {
+        var clock = new ShiftedSystemClock();
+        return _RunLiveAsync(
+            (services, ct) =>
+                scenario(
+                    services,
+                    (_, _) =>
+                    {
+                        clock.Advance(TimeSpan.FromMinutes(10));
+                        return Task.CompletedTask;
+                    },
+                    ct
+                ),
+            startMode: JobsStartMode.Manual,
+            timeProvider: clock
+        );
+    }
+
     private async Task _RunLiveAsync(
         Func<IServiceProvider, CancellationToken, Task> scenario,
         TimeSpan? cancellationGrace = null,
         TimeSpan? dispatchGrace = null,
         TimeSpan? leaseDuration = null,
-        bool enableTenancy = false
+        bool enableTenancy = false,
+        JobsStartMode startMode = JobsStartMode.Immediate,
+        TimeProvider? timeProvider = null
     )
     {
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
+                if (timeProvider is not null)
+                {
+                    services.AddSingleton(timeProvider);
+                }
+
                 services.AddJobStateObserver();
                 if (enableTenancy)
                 {
@@ -115,6 +175,7 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
 
                     jobs.ConfigureScheduler(scheduler =>
                     {
+                        scheduler.StartMode = startMode;
                         scheduler.FallbackIntervalChecker = TimeSpan.FromMilliseconds(50);
                         scheduler.MaxConcurrency = Math.Max(Environment.ProcessorCount, 8);
                         if (leaseDuration is { } ld)
@@ -176,5 +237,16 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         {
             await host.StopAsync(CancellationToken.None);
         }
+    }
+
+    // Moves the time the store reads. Timers stay on real time, so the scheduler's own loops keep running.
+    private sealed class ShiftedSystemClock : TimeProvider
+    {
+        private long _offsetTicks;
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _offsetTicks, by.Ticks);
+
+        public override DateTimeOffset GetUtcNow() =>
+            System.GetUtcNow() + TimeSpan.FromTicks(Interlocked.Read(ref _offsetTicks));
     }
 }

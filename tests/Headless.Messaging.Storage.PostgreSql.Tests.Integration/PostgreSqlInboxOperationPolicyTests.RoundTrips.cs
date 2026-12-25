@@ -63,8 +63,7 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests
         {
             // By name: comparing to the source itself would create it inside this callback, too late to be listened to.
             ShouldListenTo = static source => source.Name is "Npgsql" or "Tests.RoundTrips",
-            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                ActivitySamplingResult.AllDataAndRecorded,
+            Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
                 if (

@@ -57,7 +57,10 @@ services.AddMessagingProviderCapabilities(
   - Keep `persisted content == Serialize(Origin)` in both directions. A store that keeps the envelope in more than one form updates every form on `Refresh`.
 - **Persist `PreEntryFailures`.** `ChangeReceiveStateAsync` and `ChangeReceiveRetryStateAsync` write `MediumMessage.PreEntryFailures` with the rest of the state. Every received row handed to dispatch (inbox admission and the retry claim) carries it back. A store that drops it lets a fault that never clears reschedule forever.
 - **Failure text and fingerprint.** Store `MediumMessage.ExceptionInfo` and `MediumMessage.FailureFingerprint` on every state write, in the same guarded statement as the state. `StoreReceivedExceptionMessageAsync` and a row a retry claim cannot deserialize store `MessagingFailureFingerprints.Poison` when the message carries no fingerprint. Never derive a fingerprint from stored text.
-- **A failed redelivery never takes a running row.** `StoreReceivedExceptionMessageAsync` writes nothing and returns `false` when the stored row is terminal or a live lease holds it. Overwriting a leased row revokes the lease, so the running handler's success is lost and the message stays failed. Check the lease and write under the same lock or in one statement.
+- **A failed redelivery reports what it found.** `StoreReceivedExceptionMessageAsync` returns a `ReceivedExceptionStoreOutcome`. Read the existing row and write it under one lock or in one transaction, so the outcome describes the row the write met.
+  - `Stored`: a new row, or the overwrite of a row that no attempt holds and that records no outcome yet. Core dead-letters the message, answers a request's caller with a fault, and runs `OnTerminal`.
+  - `AlreadyFailed`: the row is `Failed` with no due time. Write nothing. Core dead-letters the message again, because the delivery that stored the row may have stopped before the broker took the message. It sends no second fault and does not run `OnTerminal` again.
+  - `Refused`: the row is `Succeeded`, a live lease holds it, or it is `Failed` with a due time and waits for its next attempt. Write nothing. Core commits the delivery. Never return `AlreadyFailed` here, because Core would dead-letter a message that a handler ran or will run. Overwriting a leased row revokes the lease, so the running handler's success is lost and the message stays failed.
 - **`ChangePublishStateToDelayedAsync`** takes the `MediumMessage` instances the caller holds, not bare IDs. The scheduler queue it flushes on shutdown holds rows this node claimed and unleased copies of rows another node may have claimed since.
   - Reset a leased copy's row to `Delayed` by releasing the generation the message holds.
   - Reset an unleased copy's row only while no attempt holds it and it is still at the generation the copy read.
@@ -75,6 +78,21 @@ services.AddMessagingProviderCapabilities(
   - Return a `SequenceBlock` when an earlier row of the same messaging version, consumer identity, and key is not terminal. Set `Wait` to the remaining time until that earliest blocking row is due on the store's own clock (`TimeSpan.Zero` when it is queued, running, or already due). Return `null` when the row has no key or nothing earlier blocks it.
   - Compare versions, keys, and identities ordinally, and answer from an indexed read.
   - The default returns `null`, so a store without it orders each key per host only.
+
+## Rows waiting for a runtime subscription
+
+A row without an inbox record belongs to a runtime subscription, which only some hosts attach. Two members keep such a row waiting until a host that attaches it takes over. Both decide on the store's clock.
+
+- **`GetReceivedMessagesOfNeedRetryAsync(lane, filter, cancellationToken)`** takes a `ReceivedRetryFilter`. Apply it inside the claim, before the batch limit, and compare identities ordinally. Write nothing to a row the filter leaves out. A `null` filter claims every due row, and an empty `ConsumerIdentities` is a filter that lists nobody. Claim a due row when one of these holds:
+  - Its consumer identity is in `ConsumerIdentities`.
+  - It has an inbox record and `LimitsInboxRows` is `false`.
+  - It has no inbox record and has been due for longer than `MissingSubscriptionTimeout`.
+- **`DeferReceivedMissingSubscriptionAsync(message, missingSubscriptionTimeout, delay, cancellationToken)`** ends the claim of a row whose subscription the host does not run. In one statement, end the lease, keep the status and the retry counters, and stamp the change marker. With a `delay`, also set the due time to the store's clock plus `delay`; with `null`, keep the due time. Copy the ended lease and the due time onto the message and return `true`. Write nothing and return `false` when any of these holds:
+  - The message's lease generation is no longer the row's.
+  - The row is terminal or has an inbox record.
+  - The row has been due for longer than `missingSubscriptionTimeout`.
+  - `delay` has a value, and the row was stored longer ago than `missingSubscriptionTimeout`. The delay moves the due time, so only the row's age still bounds the wait.
+- **After a refusal**, core ends the row as `Failed`, or leaves it alone when the lease was lost.
 
 ## Bulk received-row operations
 

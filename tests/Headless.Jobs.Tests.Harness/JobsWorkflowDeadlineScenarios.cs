@@ -126,7 +126,8 @@ public static class JobsWorkflowDeadlineScenarios
                 {
                     var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, probeCt);
                     return steps.Any(static s =>
-                            string.Equals(s.StepName, "s1", StringComparison.Ordinal) && s.Status == JobStatus.Succeeded
+                            string.Equals(s.StepName, "s1", StringComparison.Ordinal)
+                            && JobsScenarioReads.Success.Contains(s.Status)
                         )
                         && steps.Any(static s =>
                             JobContract.IsWorkflowWaitFunction(s.Function)

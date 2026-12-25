@@ -1868,8 +1868,6 @@ test-package-verifier: ## Run isolated positive and negative package-verifier fi
 # working tree is captured as a throwaway commit built through a temporary index (`git add -A`), so
 # uncommitted changes and untracked, non-ignored files (a new benchmark project) are both included
 # without touching the real index or the stash list. The worktree sits at its physical path, for the reason `prove` gives.
-# DOTNET_ROLL_FORWARD keeps the run on the target framework's runtime: the SDK's default for an executable is
-# LatestMajor, so a machine with a newer .NET would measure that one, or stop when BenchmarkDotNet does not know it.
 BENCH_AREA ?=
 BENCH_FILTER ?= *
 BENCH_JOB ?= short
@@ -1879,7 +1877,7 @@ BENCH_RUN = bench_run() { \
 	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")" && tree="$$(cd "$$tree" && pwd -P)" || return 1; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
-	(cd "$$tree" && $(RUNTIME_DEFAULTS) DOTNET_ROLL_FORWARD=LatestMinor $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
+	(cd "$$tree" && $(RUNTIME_DEFAULTS) $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
 	git worktree remove --force "$$tree" >/dev/null 2>&1 || rm -rf "$$tree"; return $$rc; }; \
 	working_tree_ref() { \
 	local head dir tree rc; head="$$(git rev-parse HEAD)" || return 1; \

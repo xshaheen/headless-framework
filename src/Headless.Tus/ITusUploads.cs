@@ -36,24 +36,29 @@ public interface ITusUploads
     ) => TryConsumeAsync(fileId, consume, new TusConsumeOptions(), cancellationToken);
 
     /// <summary>
-    /// Checks ownership as <c>FindAsync</c> does and holds the upload lock through processing and deletion.
+    /// Checks ownership as <c>FindAsync</c> does, reserves the upload for this call while the callback runs, and
+    /// removes the upload when the callback returns.
     /// </summary>
     /// <param name="fileId">The file id from the upload URL.</param>
     /// <param name="consume">
-    /// Receives the upload, a stream owned by this call, and the caller's cancellation token. Return normally to
-    /// remove the staged content, including after a final validation refusal. Throw to leave it for retry.
-    /// Do not keep or delete the upload in the callback.
+    /// Receives the upload, a stream owned by this call, and a token that fires with
+    /// <paramref name="cancellationToken"/> or when the reservation is lost. Return normally to remove the staged
+    /// content, including after a final validation refusal. Throw to leave it for retry under the retention deadline
+    /// it has. <see cref="TusUpload.DeleteAsync"/> and <see cref="TusUpload.KeepAsync"/> take effect at once.
     /// </param>
-    /// <param name="options">The endpoint and stream requirements.</param>
+    /// <param name="options">The endpoint, the stream requirements, and how long a dead consumer blocks the upload.</param>
     /// <param name="cancellationToken">Cancels opening and processing. Deletion after a normal return is independent.</param>
-    /// <returns>True after removal. False when missing, unfinished, busy, claimed by cleanup, or not the caller's.</returns>
-    /// <remarks>
-    /// The lock covers one process unless a shared provider is registered. Make external effects idempotent by
-    /// file id. A lease loss, crash or failed delete can leave processed content available again.
-    /// </remarks>
+    /// <returns>True after removal. False when missing, unfinished, busy, being removed, or not the caller's.</returns>
+    /// <remarks><inheritdoc cref="TryConsumeAsync{T}(string, Func{TusUpload, Stream, CancellationToken, Task{TusConsumeDecision{T}}}, TusConsumeOptions, CancellationToken)" path="/remarks"/></remarks>
     /// <exception cref="ArgumentNullException">A required argument or the endpoint name is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="TusConsumeOptions.ClaimDuration"/> is out of range.</exception>
     /// <exception cref="InvalidOperationException">No current HTTP request exists or the endpoint is undeclared.</exception>
-    /// <exception cref="NotSupportedException">The implementation cannot consume, read or delete uploads.</exception>
+    /// <exception cref="TusUploadClaimLostException">
+    /// The reservation was lost while the callback ran or before the upload was removed.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// The implementation or its store cannot consume, read, or delete uploads.
+    /// </exception>
     Task<bool> TryConsumeAsync(
         string fileId,
         Func<TusUpload, Stream, CancellationToken, Task> consume,
@@ -73,36 +78,54 @@ public interface ITusUploads
     ) => TryConsumeAsync(fileId, consume, new TusConsumeOptions(), cancellationToken);
 
     /// <summary>
-    /// Checks ownership as <c>FindAsync</c> does, holds the upload lock while the callback runs, and removes or
-    /// keeps the upload as the callback decides.
+    /// Checks ownership as <c>FindAsync</c> does, reserves the upload for this call while the callback runs, and
+    /// removes or keeps the upload as the callback decides.
     /// </summary>
     /// <typeparam name="T">The type of the callback's value.</typeparam>
     /// <param name="fileId">The file id from the upload URL.</param>
     /// <param name="consume">
-    /// Receives the upload, a stream owned by this call, and the caller's cancellation token. Return
+    /// Receives the upload, a stream owned by this call, and a token that fires with
+    /// <paramref name="cancellationToken"/> or when the reservation is lost. Return
     /// <see cref="TusConsumeDecision.Remove{T}"/> to remove the staged content, or
     /// <see cref="TusConsumeDecision.Keep{T}"/> to leave it for a later attempt under the retention deadline it
-    /// had. A thrown exception also leaves it, and propagates. Do not keep or delete the upload in the callback.
+    /// has. A thrown exception also leaves it, and propagates. <see cref="TusUpload.KeepAsync"/> clears the deadline
+    /// at once. <see cref="TusUpload.DeleteAsync"/> removes the upload at once, and the outcome is then
+    /// <see cref="TusConsumeOutcome.Removed"/> whatever the callback returns.
     /// </param>
-    /// <param name="options">The endpoint and stream requirements.</param>
+    /// <param name="options">The endpoint, the stream requirements, and how long a dead consumer blocks the upload.</param>
     /// <param name="cancellationToken">
     /// Cancels opening and processing. Once the callback returns, its decision is carried out regardless.
     /// </param>
     /// <returns>
     /// The callback's value with <see cref="TusConsumeOutcome.Removed"/> or <see cref="TusConsumeOutcome.Kept"/>.
-    /// <see cref="TusConsumeOutcome.Unavailable"/> when the upload is missing, unfinished, busy, claimed by
-    /// cleanup, or not the caller's.
+    /// <see cref="TusConsumeOutcome.Unavailable"/> when the upload is missing, unfinished, busy, being removed, or
+    /// not the caller's; the callback did not run.
     /// </returns>
     /// <remarks>
-    /// The lock covers one process unless a shared provider is registered. Make external effects idempotent by
-    /// file id. A lease loss, crash or failed delete can leave processed content available again. When the store
-    /// fails to restore the deadline of a kept upload, its exception propagates and the callback's value is lost.
+    /// <para>
+    /// The store holds the reservation, so it excludes other consumers and the expired-uploads cleanup on every host
+    /// that shares the store. It is renewed while the callback runs and ends by itself
+    /// <see cref="TusConsumeOptions.ClaimDuration"/> after its consumer dies. The upload keeps its retention deadline
+    /// throughout. A store that implements neither <see cref="ITusUploadClaimStore"/> nor
+    /// <see cref="ITusUploadLifecycleStore"/> holds the upload's file lock instead, which covers one process unless a
+    /// shared provider is registered.
+    /// </para>
+    /// <para>
+    /// Make external effects idempotent by file id. A lost reservation, a crash, or a failed delete can leave
+    /// processed content available again.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">A required argument or the endpoint name is null.</exception>
     /// <exception cref="InvalidOperationException">
     /// No current HTTP request exists, the endpoint is undeclared, or the callback returned a null decision.
     /// </exception>
-    /// <exception cref="NotSupportedException">The implementation cannot consume, read or delete uploads.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="TusConsumeOptions.ClaimDuration"/> is out of range.</exception>
+    /// <exception cref="TusUploadClaimLostException">
+    /// The reservation was lost while the callback ran or before its decision was carried out.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    /// The implementation or its store cannot consume, read, or delete uploads.
+    /// </exception>
     Task<TusConsumeResult<T>> TryConsumeAsync<T>(
         string fileId,
         Func<TusUpload, Stream, CancellationToken, Task<TusConsumeDecision<T>>> consume,

@@ -75,7 +75,7 @@ internal sealed class JobsRetryPipeline
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
         CancellationToken cancellationToken,
-        Func<bool>? isFatal = null,
+        Func<Exception, bool>? isFatal = null,
         Func<bool>? forceDefer = null
     )
     {
@@ -136,7 +136,7 @@ internal sealed class JobsRetryPipeline
         }
 
         var execution = args.Context.Properties.GetValue(_ExecutionKey, null!);
-        if (execution.IsFatal?.Invoke() == true)
+        if (execution.IsFatal?.Invoke(exception) == true)
         {
             return ValueTask.FromResult(false);
         }
@@ -230,7 +230,7 @@ internal sealed class JobsRetryPipeline
         bool canDefer,
         Func<int, CancellationToken, ValueTask> attempt,
         Func<int, Exception, TimeSpan, CancellationToken, ValueTask> onRetry,
-        Func<bool>? isFatal,
+        Func<Exception, bool>? isFatal,
         Func<bool>? forceDefer
     )
     {
@@ -246,7 +246,7 @@ internal sealed class JobsRetryPipeline
 
         public Func<int, Exception, TimeSpan, CancellationToken, ValueTask> OnRetry { get; } = onRetry;
 
-        public Func<bool>? IsFatal { get; } = isFatal;
+        public Func<Exception, bool>? IsFatal { get; } = isFatal;
 
         public Func<bool>? ForceDefer { get; } = forceDefer;
 

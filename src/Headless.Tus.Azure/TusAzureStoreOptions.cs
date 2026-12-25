@@ -94,8 +94,10 @@ public sealed class TusAzureStoreOptions
     /// <remarks>
     /// Defaults to <see langword="false"/> (partials are kept), matching <c>TusDiskStore</c>'s
     /// default. The tus spec allows partials to be reused for multiple final uploads, so only
-    /// enable this when clients never reuse partials. Deletion is best-effort: the final upload is
-    /// already durable when it runs, so individual failures are logged and do not fail the request.
+    /// enable this when clients never reuse partials. The final upload is already durable when the
+    /// deletion runs, so a failure is logged and does not fail the request. The final upload keeps a
+    /// mark until its partials are gone, and the expired-upload cleanup deletes what a failure or a
+    /// stopped process left.
     /// </remarks>
     public bool DeletePartialFilesOnConcat { get; set; }
 }

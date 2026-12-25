@@ -408,6 +408,165 @@ public static class JobsCompensationScenarios
         }
     }
 
+    /// <summary>
+    /// A node dies while it runs an undo. The recovery takes the undo back and charges the lost attempt, and a surviving
+    /// host then runs it once and the workflow ends compensated.
+    /// </summary>
+    public static async Task LostUndoAttemptIsChargedAndRunsAgainAsync(
+        IServiceProvider deadNode,
+        IServiceProvider survivor,
+        Func<Guid, CancellationToken, Task> lapseLeaseAsync,
+        ChainRootEndPath path,
+        CancellationToken ct
+    )
+    {
+        var (workflowId, undoId, probe) = await _LoseUndoAttemptAsync(
+            deadNode,
+            survivor,
+            lapseLeaseAsync,
+            path,
+            retries: 1,
+            ct
+        );
+
+        await survivor.GetRequiredService<IJobsHostScheduler>().StartAsync(ct);
+        await _WaitForStatusAsync(
+            survivor.GetRequiredService<IJobScheduler>(),
+            workflowId,
+            JobWorkflowStatus.Compensated,
+            ct
+        );
+
+        var store = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var undo = (await store.GetTimeJobByIdAsync(undoId, ct))!;
+        undo.Status.Should().BeOneOf(JobsScenarioReads.Success);
+        undo.RetryCount.Should().Be(1, "only the lost attempt was charged");
+        probe.Undos.Should().Equal("u1");
+        (await store.GetTimeJobAttemptsAsync(undoId, ct))
+            .Select(x => x.Outcome)
+            .Should()
+            .BeEquivalentTo([JobAttemptOutcome.Lost, JobAttemptOutcome.Succeeded]);
+    }
+
+    /// <summary>
+    /// A node dies while it runs the last attempt an undo has. The recovery only charges it, and the next host to claim
+    /// the undo fails it without running the handler, so the workflow ends with a failed compensation.
+    /// </summary>
+    public static async Task LostLastUndoAttemptFailsTheCompensationAsync(
+        IServiceProvider deadNode,
+        IServiceProvider survivor,
+        Func<Guid, CancellationToken, Task> lapseLeaseAsync,
+        ChainRootEndPath path,
+        CancellationToken ct
+    )
+    {
+        var (workflowId, undoId, probe) = await _LoseUndoAttemptAsync(
+            deadNode,
+            survivor,
+            lapseLeaseAsync,
+            path,
+            retries: 0,
+            ct
+        );
+
+        await survivor.GetRequiredService<IJobsHostScheduler>().StartAsync(ct);
+        await _WaitForStatusAsync(
+            survivor.GetRequiredService<IJobScheduler>(),
+            workflowId,
+            JobWorkflowStatus.CompensationFailed,
+            ct
+        );
+
+        var store = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var undo = (await store.GetTimeJobByIdAsync(undoId, ct))!;
+        undo.Status.Should().Be(JobStatus.Failed);
+        undo.RetryCount.Should().Be(1);
+        undo.FailureFingerprint.Should().Be(JobFailureFingerprints.RetryBudgetExhaustedByRecovery);
+        probe.Undos.Should().BeEmpty("no attempt was left to run the handler");
+    }
+
+    // Leaves what a node that died inside an undo leaves: a claimed, started undo whose lease then lapses. Recovers it
+    // through the manager call a host makes, and checks the row before any scheduler can claim it: the survivor's
+    // scheduler waits for a manual start.
+    private static async Task<(Guid WorkflowId, Guid UndoId, CompensationRunProbe Probe)> _LoseUndoAttemptAsync(
+        IServiceProvider deadNode,
+        IServiceProvider survivor,
+        Func<Guid, CancellationToken, Task> lapseLeaseAsync,
+        ChainRootEndPath path,
+        int retries,
+        CancellationToken ct
+    )
+    {
+        var store = deadNode.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var correlation = Guid.NewGuid().ToString("N");
+        var probe = CompensationTestModule.RegisterRun(correlation);
+        var builder = JobWorkflow
+            .Named("lost-undo-attempt")
+            .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+        builder
+            .Root.Named("s1")
+            .CompensateWith(
+                new CompUndoArgs(correlation, "u1"),
+                // Longer than any lapse, so the attempt is lost to the crash and never to its own timeout.
+                new JobCompensationOptions { Retries = retries, AttemptTimeout = TimeSpan.FromDays(1) }
+            );
+
+        // given: a failed workflow that published its undo
+        var workflowId = await deadNode.GetRequiredService<IJobScheduler>().EnqueueAsync(builder.Build(), ct);
+        var step = (await store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+        (await store.ArmStaticCompensationAsync(JobsLeaseTables.TimeJob(step.Id, step.Lease.Generation), step.Id, ct))
+            .Should()
+            .Be(JobCompensationArmOutcome.Armed);
+        await _SetStatusAsync(store, step, JobStatus.Failed, ct);
+        await _RunCompletionStepAsync(store, workflowId, ct);
+        var undoId = (await store.GetWorkflowCompensationsAsync(workflowId, false, 10, cancellationToken: ct))
+            .Should()
+            .ContainSingle()
+            .Which.UndoJobId!.Value;
+
+        // and: a node that claimed the undo, started its attempt, and died
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([undoId], ct)).Single();
+        var holder = claimed.Lease.Holder!;
+        var row = JobsLeaseTables.TimeJob(undoId, claimed.Lease.Generation);
+        (await store.OpenTimeJobAttemptAsync(row, holder, FixedInstants.LongPastUtc, ct)).Should().BeTrue();
+        await lapseLeaseAsync(undoId, ct);
+
+        // when: another host recovers what the dead node held
+        var manager = survivor.GetRequiredService<IInternalJobManager>();
+        var counts =
+            path == ChainRootEndPath.StalledLease
+                ? await manager.ReclaimStalledResources(ct)
+                : await manager.ReleaseDeadNodeResources(holder, ct);
+
+        // then: the undo waits for its next claim with the lost attempt charged, whatever budget it has left
+        counts.Released.Should().Be(1);
+        counts.MarkedFailed.Should().Be(0, "a recovery leaves a spent budget to the next claim");
+        var survivorStore = survivor.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var released = (await survivorStore.GetTimeJobByIdAsync(undoId, ct))!;
+        released.Status.Should().Be(JobStatus.Idle);
+        released.RetryCount.Should().Be(1);
+        released.AttemptStartedAt.Should().BeNull();
+        released.EligibleAt.Should().NotBeNull();
+        released.ExceptionMessage.Should().BeNull();
+        released.FailureFingerprint.Should().BeNull();
+        released
+            .Lease.State.Should()
+            .Be(path == ChainRootEndPath.StalledLease ? RowLeaseState.Abandoned : RowLeaseState.Revoked);
+        (await survivorStore.GetTimeJobAttemptsAsync(undoId, ct))
+            .Should()
+            .ContainSingle()
+            .Which.Outcome.Should()
+            .Be(JobAttemptOutcome.Lost);
+        (await survivor.GetRequiredService<IJobScheduler>().GetWorkflowAsync(workflowId, ct))!
+            .Status.Should()
+            .Be(JobWorkflowStatus.Compensating);
+
+        // and: a write the dead node still had in flight changes nothing
+        (await _WriteStatusAsync(store, claimed, JobStatus.Succeeded, ct)).Should().Be(0);
+
+        return (workflowId, undoId, probe);
+    }
+
     // -------------------------------------------------------------------------
     // 3. Undo read visibility & write refusal
     // -------------------------------------------------------------------------
@@ -1232,6 +1391,16 @@ public static class JobsCompensationScenarios
         CancellationToken ct
     )
     {
+        (await _WriteStatusAsync(store, claimed, status, ct)).Should().Be(1);
+    }
+
+    private static Task<int> _WriteStatusAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        TimeJobEntity claimed,
+        JobStatus status,
+        CancellationToken ct
+    )
+    {
         var state = new JobExecutionState
         {
             JobId = claimed.Id,
@@ -1240,7 +1409,7 @@ public static class JobsCompensationScenarios
             ClaimGeneration = claimed.Lease.Generation,
             Type = JobType.TimeJob,
         }.SetProperty(x => x.Status, status);
-        (await store.UpdateTimeJobAsync(state, ct)).Should().Be(1);
+        return store.UpdateTimeJobAsync(state, ct);
     }
 
     private static async Task _LapseAndReclaimToFailAsync(

@@ -109,6 +109,22 @@ public static class SqlAutonomousTransaction
         CancellationToken cancellationToken = default
     )
     {
+        return RetryUnlessAsync(operation, attempt, timeProvider, onRetry, neverRetry: null, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="attempt" /> like <see cref="RetryAsync{T}" />, but surfaces a fault <paramref name="neverRetry" />
+    /// accepts at once, even when it is transient.
+    /// </summary>
+    internal static ValueTask<T> RetryUnlessAsync<T>(
+        string operation,
+        Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
+        TimeProvider timeProvider,
+        Action<Exception, int>? onRetry,
+        Func<Exception, bool>? neverRetry,
+        CancellationToken cancellationToken
+    )
+    {
         Argument.IsNotNullOrWhiteSpace(operation);
         Argument.IsNotNull(attempt);
         Argument.IsNotNull(timeProvider);
@@ -117,17 +133,19 @@ public static class SqlAutonomousTransaction
         return SqlAutonomousTelemetry.IsEnabled
             ? SqlAutonomousTelemetry.ObserveAsync(
                 operation,
-                observer => _RetryAsync(attempt, timeProvider, onRetry, observer, cancellationToken),
+                observer => _RetryAsync(attempt, timeProvider, onRetry, neverRetry, observer, cancellationToken),
+                neverRetry,
                 timeProvider,
                 cancellationToken
             )
-            : _RetryAsync(attempt, timeProvider, onRetry, observer: null, cancellationToken);
+            : _RetryAsync(attempt, timeProvider, onRetry, neverRetry, observer: null, cancellationToken);
     }
 
     private static async ValueTask<T> _RetryAsync<T>(
         Func<SqlAutonomousAttempt, CancellationToken, Task<T>> attempt,
         TimeProvider timeProvider,
         Action<Exception, int>? onRetry,
+        Func<Exception, bool>? neverRetry,
         SqlAutonomousTelemetry.Observer? observer,
         CancellationToken cancellationToken
     )
@@ -151,7 +169,11 @@ public static class SqlAutonomousTransaction
                     },
                     ex =>
                     {
-                        if (current.CommitStarted || !RelationalTransientFaults.IsTransient(ex, cancellationToken))
+                        if (
+                            current.CommitStarted
+                            || !RelationalTransientFaults.IsTransient(ex, cancellationToken)
+                            || neverRetry?.Invoke(ex) == true
+                        )
                         {
                             return false;
                         }

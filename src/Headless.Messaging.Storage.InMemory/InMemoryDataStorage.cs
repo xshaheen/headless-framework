@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.Checks;
 using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
@@ -824,6 +825,55 @@ internal sealed partial class InMemoryDataStorage(
         return ValueTask.FromResult(false);
     }
 
+    public ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(message);
+        Argument.IsPositive(missingSubscriptionTimeout);
+        Argument.IsPositiveOrZero(delay);
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = new MessageLeaseIdentity(message.StorageId, message.Lease.Generation, message.Lane);
+
+        lock (_receivedUpsertLock)
+        {
+            if (!ReceivedMessages.TryGetValue(message.StorageId, out var current))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            lock (current)
+            {
+                var now = timeProvider.GetUtcNow();
+                if (
+                    current.InboxKey is not null
+                    || current.NextRetryAt is not { } due
+                    || now - due > missingSubscriptionTimeout
+                    // The delay moves the due time the limit counts from, so a row put back this way ends by its age.
+                    || (delay.HasValue && now - current.Added > missingSubscriptionTimeout)
+                    || !_TryReleaseLease(current, identity, now)
+                )
+                {
+                    return ValueTask.FromResult(false);
+                }
+
+                if (delay is { } retryDelay)
+                {
+                    current.NextRetryAt = now.Add(retryDelay);
+                }
+
+                _StampChange(current);
+                message.Lease = current.Lease;
+                message.NextRetryAt = current.NextRetryAt;
+
+                return ValueTask.FromResult(true);
+            }
+        }
+    }
+
     public ValueTask<bool> DeferReceivedInboxOrphanAsync(
         MediumMessage message,
         CancellationToken cancellationToken = default
@@ -1005,7 +1055,7 @@ internal sealed partial class InMemoryDataStorage(
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -1031,7 +1081,7 @@ internal sealed partial class InMemoryDataStorage(
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -1053,64 +1103,52 @@ internal sealed partial class InMemoryDataStorage(
 
         // Upsert on (Version, MessageId, ConsumerIdentity) — mirrors the SQL providers' MERGE / ON CONFLICT
         // semantics so broker redelivery doesn't accumulate duplicate rows. The terminal-row guard
-        // also matches: a Succeeded/Failed entry with no scheduled retry is left alone so a
-        // previously-succeeded row isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
+        // also matches: an entry that recorded an outcome is left alone so a previously-succeeded row
+        // isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
         //
-        // Lookup is O(1) via the secondary identity index, outside the per-write lock. The lock is
-        // still required to serialize "decided not found → insert" against another concurrent
-        // redelivery that made the same decision in the same micro-second — otherwise both would
-        // race to insert duplicate rows. Lock scope is intentionally narrow: existence check inside
-        // the lock so two losers fall through to the update branch.
-        MemoryMessage? existing = null;
-        if (
-            _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
-            && ReceivedMessages.TryGetValue(existingId, out var found)
-        )
-        {
-            existing = found;
-        }
-
+        // The lookup runs inside the lock, so two concurrent deliveries converge to one row, and a row deleted
+        // meanwhile is stored again instead of being judged from a copy nobody can read.
         lock (_receivedUpsertLock)
         {
-            // Re-check inside the lock so two concurrent inserts for the same identity converge to
-            // a single row. The first arrival reserves the index slot below; the second observes it
-            // here and takes the update branch.
             if (
-                existing is null
-                && _receivedIdentityIndex.TryGetValue(indexKey, out existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var foundUnderLock)
+                _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
+                && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
             {
-                existing = foundUnderLock;
-            }
-
-            if (existing is not null)
-            {
-                if (MessageTerminalState.IsTerminal(existing.StatusName, existing.NextRetryAt))
+                lock (existing)
                 {
-                    // Terminal — leave it alone.
-                    return ValueTask.FromResult(false);
+                    if (existing.StatusName is StatusName.Failed && existing.NextRetryAt is null)
+                    {
+                        // An earlier delivery recorded this failure, and may have stopped before the broker took the
+                        // message out.
+                        return ValueTask.FromResult(ReceivedExceptionStoreOutcome.AlreadyFailed);
+                    }
+
+                    // A succeeded row stays succeeded. A failed row between two attempts keeps the content that arrived
+                    // intact, which its next attempt runs. A leased row is running now: revoking its lease would drop
+                    // the outcome its attempt records later and leave a handled message failed.
+                    if (
+                        existing.StatusName is StatusName.Succeeded or StatusName.Failed
+                        || _HasLiveLease(existing, timeProvider.GetUtcNow())
+                    )
+                    {
+                        return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Refused);
+                    }
+
+                    // The retry counters stay, as in the relational stores.
+                    existing.StatusName = StatusName.Failed;
+                    existing.ExpiresAt = expiresAt;
+                    existing.NextRetryAt = null;
+                    existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
+                    existing.Origin = _CloneOrigin(message.Origin);
+                    existing.Content = content;
+                    existing.ExceptionInfo = exceptionInfo;
+                    existing.FailureFingerprint = failureFingerprint;
+                    existing.SequenceKey = null;
+                    _StampChange(existing);
+
+                    return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
                 }
-
-                if (_HasLiveLease(existing, timeProvider.GetUtcNow()))
-                {
-                    // An attempt is running this message. Revoking its lease would drop the outcome it records later
-                    // and leave a handled message failed.
-                    return ValueTask.FromResult(false);
-                }
-
-                existing.StatusName = StatusName.Failed;
-                existing.Retries = retries;
-                existing.ExpiresAt = expiresAt;
-                existing.NextRetryAt = null;
-                existing.Lease = RowLeaseRules.Revoke(existing.Lease).Next;
-                existing.Content = content;
-                existing.ExceptionInfo = exceptionInfo;
-                existing.FailureFingerprint = failureFingerprint;
-                existing.SequenceKey = null;
-                _StampChange(existing);
-
-                return ValueTask.FromResult(true);
             }
 
             var id = guidGenerator.Create();
@@ -1135,7 +1173,7 @@ internal sealed partial class InMemoryDataStorage(
             ReceivedMessages[id] = row;
             _receivedIdentityIndex[indexKey] = id;
 
-            return ValueTask.FromResult(true);
+            return ValueTask.FromResult(ReceivedExceptionStoreOutcome.Stored);
         }
     }
 
@@ -1175,34 +1213,16 @@ internal sealed partial class InMemoryDataStorage(
 
         var indexKey = (version, messageId!, consumerIdentity, message.Lane);
 
-        // Extend the same lock + check-then-insert/update pattern from
-        // StoreReceivedExceptionMessageAsync to the non-exception path. Without it, two concurrent
-        // StoreReceivedMessageAsync calls with the same (Version, MessageId, ConsumerIdentity) tuple both
-        // allocated distinct StorageIds, both wrote into ReceivedMessages, and both overwrote the
-        // index slot last-writer-wins. _ClaimMessagesOfNeedRetry then returned BOTH rows, running
-        // the consume executor twice. SQL providers enforce uniqueness via the DB constraint;
-        // InMemory must enforce it explicitly under the same lock the exception path uses.
-        MemoryMessage? existing = null;
-        if (
-            _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
-            && ReceivedMessages.TryGetValue(existingId, out var found)
-        )
-        {
-            existing = found;
-        }
-
+        // The SQL providers keep one row per identity through a unique constraint; this lock does it here. The lookup
+        // runs inside it for two reasons. Two concurrent deliveries converge to one row, where two rows would run the
+        // consumer twice. And a row deleted while this delivery waited is stored again, where refreshing the removed
+        // row would hand out a storage id that no claim can find and lose the delivery.
         lock (_receivedUpsertLock)
         {
             if (
-                existing is null
-                && _receivedIdentityIndex.TryGetValue(indexKey, out existingId)
-                && ReceivedMessages.TryGetValue(existingId, out var foundUnderLock)
+                _receivedIdentityIndex.TryGetValue(indexKey, out var existingId)
+                && ReceivedMessages.TryGetValue(existingId, out var existing)
             )
-            {
-                existing = foundUnderLock;
-            }
-
-            if (existing is not null)
             {
                 // Mirror the exception path's terminal-row guard: a Succeeded/Failed entry with no
                 // scheduled retry is left alone so a redelivery cannot overwrite a previously-
@@ -1476,7 +1496,7 @@ internal sealed partial class InMemoryDataStorage(
 
     public ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     )
     {
@@ -1487,7 +1507,7 @@ internal sealed partial class InMemoryDataStorage(
                     ReceivedMessages,
                     lane,
                     orphaned: false,
-                    consumerIdentities: consumerIdentities,
+                    mayClaim: filter is null ? null : (row, dueFor) => _MayClaim(filter, row, dueFor),
                     cancellationToken: cancellationToken
                 )
             );
@@ -1507,7 +1527,9 @@ internal sealed partial class InMemoryDataStorage(
                     ReceivedMessages,
                     lane,
                     orphaned: true,
-                    consumerIdentities: consumerIdentities,
+                    mayClaim: consumerIdentities is null
+                        ? null
+                        : (row, _) => consumerIdentities.Contains(row.ConsumerIdentity, StringComparer.Ordinal),
                     cancellationToken: cancellationToken
                 )
             );
@@ -1740,7 +1762,7 @@ internal sealed partial class InMemoryDataStorage(
         ConcurrentDictionary<Guid, MemoryMessage> source,
         MessageLane lane,
         bool? orphaned = null,
-        IReadOnlyCollection<string>? consumerIdentities = null,
+        Func<MemoryMessage, TimeSpan, bool>? mayClaim = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -1820,7 +1842,21 @@ internal sealed partial class InMemoryDataStorage(
             && candidate.Lane == lane
             && (!orphaned.HasValue || candidate.IsInboxOrphaned == orphaned.Value)
             && string.Equals(candidate.Version, version, StringComparison.Ordinal)
-            && consumerIdentities?.Contains(candidate.ConsumerIdentity, StringComparer.Ordinal) != false;
+            && mayClaim?.Invoke(candidate, now - due) != false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="filter"/> lets its host claim <paramref name="row"/>, which has been due for
+    /// <paramref name="dueFor"/>.
+    /// </summary>
+    private static bool _MayClaim(ReceivedRetryFilter filter, MemoryMessage row, TimeSpan dueFor)
+    {
+        if (filter.ConsumerIdentities.Contains(row.ConsumerIdentity, StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        return row.InboxKey is null ? dueFor > filter.MissingSubscriptionTimeout : !filter.LimitsInboxRows;
     }
 
     private static bool _IsSupportedLane(MessageLane lane)

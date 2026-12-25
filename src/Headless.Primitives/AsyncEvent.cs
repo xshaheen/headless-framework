@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Primitives.Internal;
 
@@ -42,9 +43,50 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     IDisposable AddHandler(Func<TEvent, CancellationToken, ValueTask> callback);
 
+    /// <summary>Adds an asynchronous handler that receives the event args.</summary>
+    /// <param name="callback">The handler to add.</param>
+    /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
+    /// <remarks>
+    /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
+    /// <see cref="SafeInvokeAsync"/> describe. An <see langword="async"/> lambda with one parameter binds to this overload.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
+    [OverloadResolutionPriority(1)] // An async lambda converts to the Task and the ValueTask overload alike.
+    IDisposable AddHandler(Func<TEvent, ValueTask> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler((args, _) => callback(args));
+    }
+
+    /// <summary>Adds an asynchronous handler that receives the event args and returns a <see cref="Task"/>.</summary>
+    /// <param name="callback">
+    /// The handler to add. A <see langword="null"/> task, as <c>args =&gt; service?.RunAsync(args)</c> returns when the
+    /// service is missing, counts as completed.
+    /// </param>
+    /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
+    /// <remarks>
+    /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
+    /// <see cref="SafeInvokeAsync"/> describe. A discard, <c>args =&gt; _ = RunAsync(args)</c>, returns the task and is awaited
+    /// too. To start work without awaiting it, use a block body, <c>args =&gt; { _ = RunAsync(args); }</c>, and let
+    /// <c>RunAsync</c> handle its own exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
+    IDisposable AddHandler(Func<TEvent, Task?> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler((args, _) => callback(args) is { } task ? new ValueTask(task) : default);
+    }
+
     /// <summary>Adds a synchronous handler that receives the event args.</summary>
     /// <param name="callback">The handler to add.</param>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
+    /// <remarks>
+    /// A lambda that calls a method returning <see cref="ValueTask{TResult}"/> without awaiting it binds to this overload,
+    /// and so does <c>args =&gt; service?.RunAsync(args)</c> when the method returns <see cref="ValueTask"/>. Nothing awaits
+    /// the call, and its exception is lost. Write such a handler as an <see langword="async"/> lambda instead.
+    /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     IDisposable AddHandler(Action<TEvent> callback);
 
@@ -143,6 +185,23 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
         Argument.IsNotNull(callback);
 
         return AddHandler((_, args, cancellationToken) => callback(args, cancellationToken));
+    }
+
+    /// <inheritdoc />
+    [OverloadResolutionPriority(1)] // The compiler reads the priority from the type the call goes through.
+    public IDisposable AddHandler(Func<TEvent, ValueTask> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler((_, args, _) => callback(args));
+    }
+
+    /// <inheritdoc />
+    public IDisposable AddHandler(Func<TEvent, Task?> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler((_, args, _) => callback(args) is { } task ? new ValueTask(task) : default);
     }
 
     /// <inheritdoc />

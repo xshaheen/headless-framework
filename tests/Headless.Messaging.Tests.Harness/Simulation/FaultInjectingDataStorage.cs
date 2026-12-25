@@ -22,7 +22,8 @@ public sealed class SimulatedStoreException(string message) : DbException(messag
 /// <summary>One storage fault the decorator applied, with what the store returned when the reply was the part lost.</summary>
 /// <param name="Fault">The fault as it was armed.</param>
 /// <param name="WithheldResult">
-/// For <see cref="StoreFaultKind.LoseReply"/>, the result the store committed and the caller never saw; otherwise null.
+/// For <see cref="StoreFaultKind.LoseReply"/> and <see cref="StoreFaultKind.Freeze"/>, the result the store committed and
+/// the caller never saw; otherwise null.
 /// </param>
 [PublicAPI]
 public sealed record AppliedStoreFault(StoreFault Fault, object? WithheldResult);
@@ -268,6 +269,26 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         return _RunAsync(
             StorageOperation.DeferReceivedInboxOrphan,
             () => Inner.DeferReceivedInboxOrphanAsync(message, cancellationToken),
+            cancellationToken
+        );
+    }
+
+    public ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _RunAsync(
+            StorageOperation.DeferReceivedMissingSubscription,
+            () =>
+                Inner.DeferReceivedMissingSubscriptionAsync(
+                    message,
+                    missingSubscriptionTimeout,
+                    delay,
+                    cancellationToken
+                ),
             cancellationToken
         );
     }
@@ -777,7 +798,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         MediumMessage message,
@@ -799,7 +820,7 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
-    public ValueTask<bool> StoreReceivedExceptionMessageAsync(
+    public ValueTask<ReceivedExceptionStoreOutcome> StoreReceivedExceptionMessageAsync(
         string name,
         string consumerIdentity,
         string content,
@@ -901,13 +922,13 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
 
     public ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     )
     {
         return _RunAsync(
             StorageOperation.GetReceivedMessagesOfNeedRetry,
-            () => Inner.GetReceivedMessagesOfNeedRetryAsync(lane, consumerIdentities, cancellationToken),
+            () => Inner.GetReceivedMessagesOfNeedRetryAsync(lane, filter, cancellationToken),
             cancellationToken
         );
     }
@@ -1091,6 +1112,12 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
     {
         try
         {
+            if (_faults.IsFrozen)
+            {
+                await _faults.FreezeAsync(cancellationToken).ConfigureAwait(false);
+                throw new SimulatedStoreException($"{operation} never reached the store, because its host is frozen.");
+            }
+
             var fault = _faults.TakeStoreFault(operation);
             if (fault is null)
             {
@@ -1107,6 +1134,13 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
                     var result = await call().ConfigureAwait(false);
                     _applied.Enqueue(new AppliedStoreFault(fault, result));
                     throw _Failure(fault, "committed, but its reply was lost");
+                }
+                case StoreFaultKind.Freeze:
+                {
+                    var result = await call().ConfigureAwait(false);
+                    _applied.Enqueue(new AppliedStoreFault(fault, result));
+                    await _faults.FreezeAsync(cancellationToken).ConfigureAwait(false);
+                    throw _Failure(fault, "committed, but its host froze before the reply");
                 }
                 case StoreFaultKind.Refuse when typeof(T) == typeof(bool):
                     _applied.Enqueue(new AppliedStoreFault(fault, WithheldResult: null));
