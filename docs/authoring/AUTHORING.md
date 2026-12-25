@@ -1,6 +1,56 @@
-# Documentation Templates
+# Documentation Authoring
 
-The rules for every `docs/llms` change live in [AGENTS.md](../../AGENTS.md#documentation): the reader, what stays out, guide shape and splitting, change routing, and the checks before commit. This file holds what only some changes need: the root README mirror, the compiled-examples harness, and the templates for a new guide, topic file, or package README.
+[AGENTS.md](../../AGENTS.md#documentation) says which change updates which file. This file holds what each surface owns, how to write a guide, the checks before commit, the root README mirror, the compiled-examples harness, and the templates.
+
+## Surfaces
+
+Each fact lives on one surface; the others link to it.
+
+| Surface | Reader | Owns |
+| --- | --- | --- |
+| `docs/llms/index.md` | A coding agent in a consumer app | Routing for the whole Headless family, and framework-wide invariants |
+| `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
+| `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
+| `README.md`, `README.ar.md` | Evaluators | Why Headless, first setup, the package catalog |
+
+## Write `docs/llms` for an agent in a consumer app
+
+The reader has the guide, the installed packages, and its own application's code. It has none of this repository's source, tests, scripts, or history, and it never changes the framework. So every sentence answers one of its questions:
+
+- **Choose:** which package, provider, or API fits the task, and what each choice costs.
+- **Wire:** what to install, register, configure, and deploy, in order.
+- **Call:** how application code uses the API, with the tempting wrong call named beside the right one.
+- **Observe:** what the application sees at run time: defaults, ordering, retries, exceptions, status codes, health checks, metrics, and deploy verbs.
+- **Verify:** how the agent proves the wiring works.
+- **Test:** how the application's own tests exercise the feature.
+
+A sentence that answers none of them goes, or moves to [AGENTS.md](../../AGENTS.md) or its linked references. That covers rules for code under `src/`, analyzer policy, test-harness internals, internal type names, PR and issue numbers, and the history of a change.
+
+- **Name the behavior, not the mechanism.** Keep one clause of why only when it changes a decision: "use `UseRedis`, because `UseInMemory` counts per process and N replicas admit N times the limit". Cut which internal tier a call takes or why the framework was built that way.
+- **Document the provider contract for the families a consumer may implement:** messaging transports and storage, jobs persistence, cache and distributed-lock storage, blob storage, SQL and schema dialects, the Coordination dead-owner reclaimer, and `IProblemDetailsCreator`. Give the interface, the rules each member keeps, and the public helpers it may call. A contract that still needs an internal type is a framework defect: report it in an issue, and leave the internal type out of the guide.
+- **End every setup recipe with a `**Verify:**` line** naming the observable proof: `check` or `describe` output, a readiness health check, a `resources provision` result, a log line, or a test assertion. A recipe without one says so: "**Verify:** no startup signal; the first call fails with `X` when the store is unreachable."
+- **Write each section in one Diátaxis mode**: recipes are how-to, option tables and behavior lists are reference, a short concept is explanation. Address the agent as "you", condition first, one instruction per sentence, the public symbol name instead of a paraphrase, periods over semicolons and em dashes.
+- **Prune for its context.** Cut what a capable model does by default and what it reads cheaply in the installed package: full member lists, dependency lists, XML doc text.
+- **Keep examples free of secrets and payloads.** Metrics and dashboard examples use bounded dimensions and state the authorization boundary. Name a provider SDK type an option passes through; never invent a lossy wrapper to hide it. Never call direct transport or external side effects exactly once.
+
+## Shape and split a guide
+
+- **Frontmatter.** A guide starts with `domain:` and `packages:`. `packages` lists only the packages with a `## Headless.*` section in that file, and every first-party package has exactly one such section across all guides.
+- **Order by the agent's decision path:** `# <Domain>` and a one-line summary, `## Orientation`, `## Agent Rules` (one exact rule per bullet, naming the right API and the tempting wrong one), concepts and decision tables, then one `## Headless.<Package>` section per package with setup, its Verify step, configuration, and runtime behavior.
+- **Keep anchors stable.** Never rename a `## Headless.<Package>` heading, because package READMEs link to it. When you rename or move another heading, update every link to it in `docs/llms/`, `src/*/README.md`, `README.md`, and `README.ar.md`.
+- **Split a guide past about 140 KB** into an entry file and topic files under `docs/llms/<domain>/`, each named by the task it serves. The entry keeps Orientation, Agent Rules, decision tables, the default setup with its Verify step, and a `## Topics` table whose **Read when** column names the task that triggers each file. A rule every task in the domain needs stays in the entry. Link into a topic from outside the domain by path and anchor; the index links to the entry only.
+- **Keep the index a router.** One row per domain guide, routed by task, framework-wide invariants only. Domain rules stay in their guide, however important.
+- **Keep one agent guide for the family.** The index also routes to the build SDK, web, and template docs, each owned by its own repository: link to them and never copy their rules here. The block that applications paste has three byte-identical copies, in `README.md`, `README.ar.md`, and `site/index.html`; change them together. An application keeps the block it pasted, so a moved `docs/llms/index.md` breaks it silently.
+
+## Before you commit a docs change
+
+1. Search every removed or renamed public name across `docs/llms/`, package READMEs, and both root READMEs.
+2. Check each changed link and anchor.
+3. Confirm each frontmatter package has one matching `## Headless.*` section, and each `src/Headless.*/README.md` links to exactly one guide.
+4. Compile changed C# samples. `tests/Headless.Docs.Examples.Tests.Unit` compiles every ```` ```csharp ```` block of the messaging, jobs, dashboards, and encryption guides and their topic files: run `make test-project TEST_PROJECT=Headless.Docs.Examples.Tests.Unit`. Mark a block ```` ```csharp no-compile ```` only for pseudo-code, a deliberately wrong example, or one that needs another assembly; never to silence a wrong block. [Compiled examples](#compiled-examples) covers how blocks compile and how to add a guide to the harness. Check samples in other guides against the current public API by hand.
+5. Confirm `README.md` and `README.ar.md` still list the same setup rows, catalog sections, and package links in the same order.
+
+When a docs rewrite conflicts with `main`, keep the branch's structure and port each change `main` made to the old text into the file that now owns that fact. A conflict resolved by taking either side whole drops a fact.
 
 ## Root READMEs
 
@@ -16,7 +66,7 @@ The catalog summary states the package count. Keep it equal to the catalog rows 
 - **Ambient names need no declaration.** A block may use the host objects and placeholder types its guide's prelude declares: `builder`, `services`, `app`, `configuration`, `provider`, `cancellationToken`/`ct`, plus per-guide names such as `setup` (inside `AddHeadlessMessaging`), `options` (inside `AddHeadlessJobs`), `scheduler`, and application types such as `OrderPlaced` or `AppDbContext`. The preludes live in the test project's `Preludes/` folder; add a name there rather than declaring setup the reader does not need. A block that declares a name itself uses its own.
 - **Usings.** The prelude imports what an ASP.NET Core project imports implicitly and the namespaces of the guide's Headless packages. Write every other namespace in the block (`Microsoft.EntityFrameworkCore`, `Polly`, `OpenTelemetry.Trace`, a broker client), because a reader copying the block needs it.
 - **`AddModule<X.MessagingModule>()` and `AddModule<X.JobsModule>()`.** The first module a block names sets the compilation's assembly name. When the block declares consumers or jobs, the generator must emit that module from them, and the block fails when it does not. Every other module the block names, and the first one when the block declares none, comes from an assembly it does not show and compiles against a stub.
-- **Opting out.** ```` ```csharp no-compile ```` is the only recognized marker, and the test reports each marked block as skipped. [AGENTS.md](../../AGENTS.md#keep-docsllms-current) says when a block may use it.
+- **Opting out.** ```` ```csharp no-compile ```` is the only recognized marker, and the test reports each marked block as skipped. [Before you commit a docs change](#before-you-commit-a-docs-change) says when a block may use it.
 
 To compile another guide, add it to the test project's `None` items and to the guide table in `DocExamplesCompileTests`, with a prelude for its ambient names.
 
