@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Primitives;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.AuditLog;
@@ -88,7 +89,9 @@ internal sealed class EfReadAuditLog<TContext>(IDbContextFactory<TContext> dbFac
             : entriesQuery.OrderBy(e => e.CreatedAt).ThenBy(e => e.Id);
 
         // One extra row tells whether another page exists without a second count query.
-        var entries = await ordered.Take(query.Size + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var entries = await context
+            .RunStatementAsync(ct => ordered.Take(query.Size + 1).ToListAsync(ct), cancellationToken)
+            .ConfigureAwait(false);
         string? continuationToken = null;
 
         if (entries.Count > query.Size)

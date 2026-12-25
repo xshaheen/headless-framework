@@ -557,6 +557,7 @@ If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.Add
 
 - Reads use a fresh context from the factory, with `AsNoTracking()`.
 - Writes commit through a fresh context the repository owns, so they do not join your outer transaction. To join, use [`unit.Settings`](#writing-settings-inside-a-unit-of-work).
+- **`EnableRetryOnFailure`.** The store retries a transient fault as your context's strategy says, except a command that ran past its timeout: that exception reaches you after one attempt, although Npgsql calls it transient. Raise the command timeout if a settings read or write needs longer. Your own queries on the same context keep EF Core's behavior.
 - Value uniqueness is a pair of filtered unique indexes: on (`Name`, `ProviderName`, `ProviderKey`) where the key is not null, and on (`Name`, `ProviderName`) where it is null. Global values (null key) stay unique on databases that treat nulls as distinct.
 
 ---

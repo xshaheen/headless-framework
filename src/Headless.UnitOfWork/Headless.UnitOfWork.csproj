@@ -5,8 +5,6 @@
     <RootNamespace>Headless.UnitOfWork</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
-    <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory.Tests.Unit" />
