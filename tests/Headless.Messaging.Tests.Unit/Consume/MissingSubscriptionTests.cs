@@ -32,7 +32,7 @@ public sealed class MissingSubscriptionTests : TestBase
     private static readonly TimeSpan _PastGrace = TimeSpan.FromMinutes(5);
 
     [Fact]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_hold_a_dead_hosts_message_until_another_host_attaches_its_subscription()
     {
         // given: the host that stored the message died, and the one still running never attaches the subscription
@@ -63,7 +63,7 @@ public sealed class MissingSubscriptionTests : TestBase
     }
 
     [Fact]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_fail_a_message_once_when_no_host_attaches_its_subscription_within_the_limit()
     {
         // given: two hosts poll, and neither has the subscription
@@ -305,7 +305,7 @@ public sealed class MissingSubscriptionTests : TestBase
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_not_spend_a_retry_when_the_subscription_detaches_between_immediate_retries(bool replaced)
     {
         // given: a stored message whose first attempt fails once its subscription detached. Its policy has one retry, so

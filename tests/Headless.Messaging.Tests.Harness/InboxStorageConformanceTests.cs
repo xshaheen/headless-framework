@@ -209,7 +209,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [InlineData(MessageLane.Bus, true)]
     [InlineData(MessageLane.Queue, false)]
     [InlineData(MessageLane.Queue, true)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_leave_a_due_row_without_an_inbox_record_to_a_host_that_runs_its_consumer(
         MessageLane lane,
         bool limitsInboxRows
@@ -244,7 +244,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [InlineData(MessageLane.Bus, true)]
     [InlineData(MessageLane.Queue, false)]
     [InlineData(MessageLane.Queue, true)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_let_any_host_claim_a_row_without_an_inbox_record_once_it_was_due_past_the_limit(
         MessageLane lane,
         bool limitsInboxRows
@@ -268,7 +268,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_put_a_row_back_with_its_due_time_when_its_subscription_detached(MessageLane lane)
     {
         // given - a claimed row stored two limits ago, whose attempt came due a minute ago
@@ -296,7 +296,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_put_a_row_back_later_when_its_host_still_runs_the_consumer_identity(MessageLane lane)
     {
         // given
@@ -332,7 +332,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_refuse_to_move_the_due_time_of_a_row_stored_past_the_limit(MessageLane lane)
     {
         // given - each earlier put-back moved the due time, so only the row's age still says how long it waited
@@ -361,7 +361,7 @@ public abstract class InboxStorageConformanceTests : TestBase
     [InlineData(MessageLane.Bus, true)]
     [InlineData(MessageLane.Queue, false)]
     [InlineData(MessageLane.Queue, true)]
-    [Guarantee("MSG-RETRY-12")]
+    [Guarantee("MSG-RETRY-13")]
     public async Task should_refuse_to_put_back_a_row_that_was_due_past_the_limit(MessageLane lane, bool delayed)
     {
         // given
