@@ -814,6 +814,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
     )
     {
         var random = new Random(seed);
+        // wall-clock: the crashes hit a real server while real hosts work, so their schedule runs on real time
         var started = TimeProvider.System.GetTimestamp();
         var slot = size.Duration / size.Crashes;
         var crashes = new List<(int, TimeSpan)>();
