@@ -553,7 +553,7 @@ The lease row stores progress as `progress bytea` plus `progress_contract varcha
 
 - The verbs are the shared relational store's (see [Headless.Fencing.Sql](#headlessfencingsql)). Two first grants of one key race safely: the loser rereads the committed row and decides again.
 - Sweep claims and purge batches skip a lease another sweeper is already claiming instead of waiting on it.
-- The autonomous path opens its own connection at READ COMMITTED and retries a transient fault raised before the commit (a deadlock or serialization failure, `40P01`, `40001`, or anything Npgsql reports as transient) up to 3 attempts with a jittered delay between them, never a fault from the commit; the enlisted path runs on the unit's own connection and transaction with no retry.
+- The autonomous path opens its own connection at READ COMMITTED and retries a transient fault raised before the commit (a deadlock or serialization failure, `40P01`, `40001`, or anything Npgsql reports as transient) up to 3 attempts with a jittered delay between them, never a fault from the commit or a statement that ran past `CommandTimeout`; the enlisted path runs on the unit's own connection and transaction with no retry.
 - The table and sequence are one schema step (`Fencing/1`) that `resources provision` applies through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies the step and fails fast when it is missing; see [Resource provisioning](utilities.md#resource-provisioning).
 
 ---

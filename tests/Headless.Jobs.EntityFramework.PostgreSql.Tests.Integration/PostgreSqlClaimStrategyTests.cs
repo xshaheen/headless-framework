@@ -1,13 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Sql;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Tests;
@@ -314,4 +317,141 @@ public abstract class PostgreSqlClaimRetryConformanceTestsBase<TFixture>(TFixtur
 
     protected override bool IsInjectedFailure(Exception exception) =>
         exception is PostgresException { SqlState: PostgresErrorCodes.DeadlockDetected };
+
+    [Fact]
+    public async Task a_claim_statement_that_ran_past_its_timeout_is_not_repeated()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync("claim-timeout", start: false, cancellationToken: ct);
+        var factory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var attempts = 0;
+
+        var claim = () =>
+            JobsClaimRetry.RunAsync(
+                "jobs.test_timeout",
+                factory,
+                async (attempt, token) =>
+                {
+                    attempts++;
+                    await using var claimTransaction = await JobsClaimTransaction<JobsDbContext>.CreateAsync(
+                        factory,
+                        attempt,
+                        token
+                    );
+                    await using var command = claimTransaction.DbContext.Database.GetDbConnection().CreateCommand();
+                    command.Transaction = claimTransaction.Transaction.GetDbTransaction();
+                    command.CommandText = "SELECT 1 FROM pg_sleep(30);";
+                    command.CommandTimeout = 1;
+
+                    return await command.ExecuteScalarAsync(token);
+                },
+                TimeProvider.System,
+                NullLogger.Instance,
+                ct
+            );
+
+        (await claim.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
+        attempts.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task loading_claimed_rows_does_not_repeat_a_load_that_ran_past_its_timeout(bool cron)
+    {
+        var ct = AbortToken;
+        // Only a load selects the culture, so the statements that grant the claim pass through.
+        var fault = new FirstCommandTimeoutInterceptor("culture");
+        await using var host = await Fixture.StartHostAsync(
+            "load-timeout",
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var id = cron ? await SeedOccurrenceAsync(host.Persistence, ct) : await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        Func<Task> load = cron
+            ? async () => await host.Persistence.AcquireImmediateCronOccurrencesAsync([id], ct)
+            : async () => await host.Persistence.AcquireImmediateTimeJobsAsync([id], ct);
+
+        await load.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task a_store_write_that_ran_past_its_timeout_is_not_replayed()
+    {
+        var ct = AbortToken;
+        var fault = new FirstCommandTimeoutInterceptor("UPDATE");
+        await using var host = await Fixture.StartHostAsync(
+            "store-timeout",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var id = await SeedTimeJobAsync(host.Persistence, ct);
+        fault.Arm();
+
+        var cancel = () => host.Persistence.RequestTimeJobCancellationAsync(id, ct);
+
+        await cancel.Should().ThrowAsync<NpgsqlException>();
+        fault.Commands.Should().Be(1);
+        (await host.Persistence.GetTimeJobByIdAsync(id, ct))!.Status.Should().Be(JobStatus.Idle);
+    }
+
+    /// <summary>
+    /// Fails the first command whose text contains <paramref name="marker" /> after <see cref="Arm" />, with the fault
+    /// Npgsql raises for a command that ran past its timeout, and counts every such command.
+    /// </summary>
+    private sealed class FirstCommandTimeoutInterceptor(string marker) : DbCommandInterceptor
+    {
+        private int _armed;
+        private int _commands;
+
+        public int Commands => Volatile.Read(ref _commands);
+
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _FailFirst(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            _FailFirst(command);
+
+            return ValueTask.FromResult(result);
+        }
+
+        private void _FailFirst(DbCommand command)
+        {
+            if (
+                Volatile.Read(ref _armed) == 1
+                && command.CommandText.Contains(marker, StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Increment(ref _commands) == 1
+            )
+            {
+                throw new NpgsqlException(
+                    "Exception while reading from stream",
+                    new TimeoutException("Timeout during reading attempt")
+                );
+            }
+        }
+    }
 }

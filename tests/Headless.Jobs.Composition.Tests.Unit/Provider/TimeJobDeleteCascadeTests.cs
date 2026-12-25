@@ -178,6 +178,25 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     }
 
     [Fact]
+    public async Task ef_remove_time_jobs_async_does_not_repeat_a_statement_that_ran_past_its_timeout()
+    {
+        await using var fixture = await EfFixture.CreateAsync();
+        var (sut, chain, logger) = await _SeedChainAsync(fixture);
+        var failure = new TransientDbException(new TimeoutException("Timeout during reading attempt"));
+        var attempts = 0;
+        // Only the first attempt fails, so an unwanted retry deletes the tree instead of waiting on a clock.
+        sut.OnTreeDeleteBeforeFirstDelete = () =>
+            Interlocked.Increment(ref attempts) == 1 ? throw failure : Task.CompletedTask;
+
+        var action = async () => await sut.RemoveTimeJobsAsync([chain[0].Id], AbortToken);
+
+        (await action.Should().ThrowAsync<TransientDbException>()).Which.Should().BeSameAs(failure);
+        attempts.Should().Be(1);
+        logger.RetryCount.Should().Be(0);
+        await _AssertRowsRemainAsync(sut, chain);
+    }
+
+    [Fact]
     public async Task ef_remove_time_jobs_async_with_no_ids_does_not_open_a_context()
     {
         await using var fixture = await EfFixture.CreateAsync();
@@ -362,7 +381,8 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
         }
     }
 
-    private sealed class TransientDbException : DbException
+    private sealed class TransientDbException(Exception? innerException = null)
+        : DbException("transient fault", innerException)
     {
         public override bool IsTransient => true;
     }
