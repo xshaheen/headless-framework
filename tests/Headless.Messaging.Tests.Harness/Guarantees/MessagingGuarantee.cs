@@ -151,6 +151,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "A body over its route's claim-check threshold is stored before the outbox write, the stored rows and the wire carry only its reference, and the consumer receives the whole message."
         ),
+        _Bound(
+            "MSG-PUB-13",
+            GuaranteeArea.Publish,
+            realSystem: true,
+            "A row of an additional outbox whose host died, before the relay or during the send, is sent from that outbox by another host once it is due and no live lease holds it, and the default outbox stays as it was."
+        ),
         // Dispatch and retry
         _Bound(
             "MSG-RETRY-01",
@@ -217,6 +223,12 @@ public static class MessagingGuarantees
             GuaranteeArea.DispatchRetry,
             realSystem: false,
             "A publish the transport refuses for good ends Failed after one send, whatever the retry strategy says, fires OnTerminal once with PermanentFailure, and does not hold up the messages beside it."
+        ),
+        _Bound(
+            "MSG-RETRY-12",
+            GuaranteeArea.DispatchRetry,
+            realSystem: true,
+            "A delayed row claimed by a host that then died is claimed again, once, by another host after the claim's lease ended and the row is a minute past due."
         ),
         // Leases and the storage clock
         _Bound(
@@ -310,6 +322,12 @@ public static class MessagingGuarantees
             realSystem: false,
             "A claimed body that is missing, malformed, or does not match its recorded length and SHA-256 ends the message without running the handler or spending a retry; a body read that fails is retried."
         ),
+        _Bound(
+            "MSG-CONSUME-12",
+            GuaranteeArea.Consume,
+            realSystem: false,
+            "When a host dies between a batch's success write and its failure write, another host charges only the failed members the spent attempt and then retries or ends them, and the successes stay."
+        ),
         // Settlement
         _Bound(
             "MSG-SETTLE-01",
@@ -364,6 +382,12 @@ public static class MessagingGuarantees
             GuaranteeArea.Settlement,
             realSystem: false,
             "A message recorded as poisoned on arrival is dead-lettered by its redelivery when the first delivery stopped or failed before the broker took it."
+        ),
+        _Bound(
+            "MSG-SETTLE-10",
+            GuaranteeArea.Settlement,
+            realSystem: true,
+            "A message whose host died after storing it and before acknowledging it is redelivered to another host, runs its handler once, and leaves no unsettled delivery."
         ),
         // Inbox
         _Bound(

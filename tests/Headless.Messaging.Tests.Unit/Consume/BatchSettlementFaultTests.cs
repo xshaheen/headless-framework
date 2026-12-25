@@ -11,6 +11,7 @@ using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using Tests.Guarantees;
 using Tests.Simulation;
 
 namespace Tests.Consume;
@@ -24,6 +25,12 @@ namespace Tests.Consume;
 public sealed class BatchSettlementFaultTests : TestBase
 {
     private static readonly TimeSpan _RetryDelay = TimeSpan.FromSeconds(5);
+
+    // Just above the worst-case publish burst startup accepts, so a test steps few polls to the end of a lease.
+    private static readonly TimeSpan _DispatchTimeout = TimeSpan.FromSeconds(40);
+
+    // Past every recovery a test steps to, and short of the quiet host's next retry pickup.
+    private static readonly TimeSpan _StuckWrite = TimeSpan.FromMinutes(5);
 
     private readonly BatchExecutionProbe _probe = new();
     private readonly StateWrites _states = new();
@@ -180,6 +187,90 @@ public sealed class BatchSettlementFaultTests : TestBase
         _states.Of(rows[0]).Should().Equal(StatusName.Succeeded);
         _states.Of(rows[2]).Should().Equal(StatusName.Succeeded);
         _SettledProbes(rows).Should().OnlyContain(static count => count == 1);
+    }
+
+    [Guarantee("MSG-CONSUME-12")]
+    [Fact]
+    public async Task should_run_only_the_failed_member_on_another_host_when_the_first_died_before_the_failure_write()
+    {
+        // given: a host that died after it stored the successes of m-1 and m-3 and before it stored m-2's failure
+        await using var dead = await _StartAsync();
+        await using var executor = _Executor(dead);
+        var stuck = await _DieBetweenTheWritesAsync(dead, executor);
+        var recovering = new BatchExecutionProbe();
+        await using var host = await _StartBesideAsync(dead, recovering);
+
+        // when, then: while the dead host's lease lasts, the other host leaves m-2 alone
+        await host.RunForAsync(_DispatchTimeout - PipelineHosts.PollInterval, AbortToken);
+        _Row(await _RowsAsync(host), "m-2").Retries.Should().Be(0);
+        recovering.Calls.Should().BeEmpty();
+
+        // when: the lease ends, and the delayed retry the spent attempt leads to falls due
+        await host.RunRetryPickupsUntilAsync(recovering.WhenCalledAsync(1), polls: 20, AbortToken);
+
+        // then: the handler ran m-2 alone, once, and m-2 carries the charge of the attempt the dead host spent
+        recovering.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-2");
+        var stored = await _RowsAsync(host);
+        var recovered = _Row(stored, "m-2");
+        recovered.StatusName.Should().Be(StatusName.Succeeded);
+        recovered.Retries.Should().Be(1);
+        recovered.LockedUntil.Should().BeNull();
+        stored.Should().HaveCount(3).And.OnlyContain(static row => row.StatusName == StatusName.Succeeded);
+        recovering.Terminal.Should().BeEmpty();
+
+        // then: nothing runs a second time, and the write that never landed is refused once it does
+        dead.Advance(_StuckWrite);
+        await host.WithinBoundAsync(stuck.Attempt, AbortToken);
+        recovering.Calls.Should().ContainSingle();
+        _probe.Calls.Should().ContainSingle();
+        var last = _Row(await _RowsAsync(host), "m-2");
+        last.StatusName.Should().Be(StatusName.Succeeded);
+        last.Retries.Should().Be(1);
+    }
+
+    [Guarantee("MSG-CONSUME-12")]
+    [Fact]
+    public async Task should_count_the_attempt_a_dead_host_spent_on_a_failed_member_toward_its_retry_budget()
+    {
+        // given: a policy of two attempts, and a host that died after it stored the successes of m-1 and m-3 and before
+        // it stored m-2's failure, so one attempt is left
+        await using var dead = await _StartAsync();
+        await using var executor = _Executor(dead);
+        var stuck = await _DieBetweenTheWritesAsync(dead, executor);
+        var recovering = new BatchExecutionProbe
+        {
+            Behavior = static (batch, _, _) =>
+            {
+                batch.Fail(batch.Messages[0], new TimeoutException("dependency still timed out"));
+                return ValueTask.CompletedTask;
+            },
+        };
+        await using var host = await _StartBesideAsync(dead, recovering);
+
+        // when: the dead host's lease ends, and m-2 fails again on the other host
+        await host.RunForAsync(_DispatchTimeout - PipelineHosts.PollInterval, AbortToken);
+        recovering.Calls.Should().BeEmpty("the dead host's lease lasts");
+        await host.RunRetryPickupsUntilAsync(recovering.WhenTerminalAsync(1), polls: 20, AbortToken);
+
+        // then: that was m-2's last attempt, so it ends Failed, and the batch's successes stay
+        recovering.Calls.Should().ContainSingle().Which.Ids.Should().Equal("m-2");
+        var stored = await _RowsAsync(host);
+        var ended = _Row(stored, "m-2");
+        ended.StatusName.Should().Be(StatusName.Failed);
+        ended.NextRetryAt.Should().BeNull();
+        ended.LockedUntil.Should().BeNull();
+        _Row(stored, "m-1").StatusName.Should().Be(StatusName.Succeeded);
+        _Row(stored, "m-3").StatusName.Should().Be(StatusName.Succeeded);
+
+        // then: it ends once, also after later pickups and once the write that never landed is refused
+        await host.RunForAsync(_RetryDelay * 2, AbortToken);
+        dead.Advance(_StuckWrite);
+        await host.WithinBoundAsync(stuck.Attempt, AbortToken);
+        recovering.Calls.Should().ContainSingle();
+        recovering.Terminal.Should().ContainSingle().Which.StorageId.Should().Be(ended.StorageId);
+        _probe.Calls.Should().ContainSingle();
+        _probe.Terminal.Should().BeEmpty();
+        _Row(await _RowsAsync(host), "m-2").StatusName.Should().Be(StatusName.Failed);
     }
 
     [Fact]
@@ -425,29 +516,88 @@ public sealed class BatchSettlementFaultTests : TestBase
         return SimulationHost.StartAsync(
             setup =>
             {
-                setup.AddModule<BatchExecutionModule>();
+                _Configure(setup, _probe, tune);
                 PipelineHosts.QuietRetryPickup(setup);
-                setup.Options.RetryPolicy.OnTerminal = _probe.RecordTerminalAsync;
-                setup.Tune(BatchExecutionConsumer.Identity, consumer =>
-                {
-                    consumer
-                        .Batch(10, TimeSpan.FromSeconds(2))
-                        .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
-                    tune?.Invoke(consumer);
-                });
             },
-            services =>
-            {
-                services.AddSingleton(_probe);
-                services.AddSingleton<IMessageStateObserver>(_states);
-                services.AddSingleton<IInboxTransactionRunner>(_runner);
-                services.ConfigureMessaging(messaging =>
-                    messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
-                );
-            },
+            services => _ConfigureServices(services, _probe),
             broker: null,
             AbortToken
         );
+    }
+
+    // A second host on the first one's store, whose retry pickup runs and whose handler calls its own probe records.
+    private Task<SimulationHost> _StartBesideAsync(SimulationHost running, BatchExecutionProbe probe)
+    {
+        return SimulationHost.StartBesideAsync(
+            running,
+            setup =>
+            {
+                _Configure(setup, probe, tune: null);
+                setup.Options.RetryProcessor.AdaptivePolling = false;
+                setup.Options.RetryProcessor.BaseInterval = PipelineHosts.PollInterval;
+            },
+            services => _ConfigureServices(services, probe),
+            AbortToken
+        );
+    }
+
+    private static void _Configure(
+        MessagingSetupBuilder setup,
+        BatchExecutionProbe probe,
+        Action<ConsumerTuningBuilder>? tune
+    )
+    {
+        setup.AddModule<BatchExecutionModule>();
+        setup.Options.RetryPolicy.OnTerminal = probe.RecordTerminalAsync;
+        setup.Options.RetryPolicy.DispatchTimeout = _DispatchTimeout;
+        setup.Tune(BatchExecutionConsumer.Identity, consumer =>
+        {
+            consumer
+                .Batch(10, TimeSpan.FromSeconds(2))
+                .FailurePolicy(policy => policy.Delayed(1, _RetryDelay, _RetryDelay));
+            tune?.Invoke(consumer);
+        });
+    }
+
+    private void _ConfigureServices(IServiceCollection services, BatchExecutionProbe probe)
+    {
+        services.AddSingleton(probe);
+        services.AddSingleton<IMessageStateObserver>(_states);
+        services.AddSingleton<IInboxTransactionRunner>(_runner);
+        services.ConfigureMessaging(messaging =>
+            messaging.Message<BatchExecutionOrder>(BatchExecutionOrder.Name, MessageLanes.Queue)
+        );
+    }
+
+    /// <summary>
+    /// Runs a batch of three whose handler fails m-2 on <paramref name="host"/>, and returns once the host is inside
+    /// the failure write with the success write already stored. The write never reaches the store in the time a test
+    /// takes to recover, and the attempt's lease renewal has ended by then, so what is stored is what a host that dies
+    /// at that point leaves. The returned attempt ends only once the clock passes <see cref="_StuckWrite"/>.
+    /// </summary>
+    private async Task<StuckExecution> _DieBetweenTheWritesAsync(SimulationHost host, BatchSubscribeExecutor executor)
+    {
+        _probe.Behavior = static (batch, _, _) =>
+        {
+            batch.Fail(batch.Messages[1], new TimeoutException("dependency timed out"));
+            return ValueTask.CompletedTask;
+        };
+        var rows = await _AdmitAsync(host, 3);
+        host.Faults.DelayStoreCommit(StorageOperation.ChangeReceiveRetryStates, _StuckWrite, onCall: 2);
+        var mark = host.Clock.WaitMark;
+
+        var attempt = executor.ExecuteAsync(_Batch(host, rows), AbortToken).AsTask();
+        await host.WhenWaitArmedAsync(mark, static due => due == _StuckWrite, AbortToken);
+
+        var stored = await _RowsAsync(host);
+        _Row(stored, "m-1").StatusName.Should().Be(StatusName.Succeeded);
+        _Row(stored, "m-3").StatusName.Should().Be(StatusName.Succeeded);
+        var orphan = _Row(stored, "m-2");
+        orphan.StatusName.Should().Be(StatusName.Scheduled);
+        orphan.Retries.Should().Be(0);
+        orphan.LockedUntil.Should().Be(host.Clock.GetUtcNow() + _DispatchTimeout);
+
+        return new StuckExecution(attempt);
     }
 
     // The executor under test, apart from the host's own: it reports to the recording circuit, and it may run on the
@@ -556,6 +706,9 @@ public sealed class BatchSettlementFaultTests : TestBase
 
         return page.Items;
     }
+
+    /// <summary>An execution still inside a write, wrapped so that awaiting its start does not read as awaiting its end.</summary>
+    private sealed record StuckExecution(Task Attempt);
 
     /// <summary>Every received-row state write that landed, in the order the executor reported them.</summary>
     private sealed class StateWrites : IMessageStateObserver

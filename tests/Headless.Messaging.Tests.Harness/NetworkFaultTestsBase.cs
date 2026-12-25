@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Testing;
 using Tests.Capabilities;
 using Tests.Guarantees;
+using Tests.Simulation;
 
 namespace Tests;
 
@@ -43,6 +45,43 @@ public sealed class NetworkFaultSession(
 }
 
 /// <summary>
+/// Two ways to one broker for whole hosts: over a link the test can cut, for the host that dies, and past that link, for
+/// the hosts that outlive it.
+/// </summary>
+/// <param name="link">The link <paramref name="overTheLink"/> connects through.</param>
+/// <param name="destination">A Queue-lane message name whose queue is empty and used by no other test.</param>
+/// <param name="overTheLink">Wires the transport of the host that dies.</param>
+/// <param name="pastTheLink">Wires the transport of the hosts that outlive it, with the same settings otherwise.</param>
+/// <param name="disposeResources">Disposes the link and any broker or proxy the leaf started.</param>
+[PublicAPI]
+public sealed class HostRoutes(
+    INetworkLink link,
+    string destination,
+    Action<MessagingSetupBuilder> overTheLink,
+    Action<MessagingSetupBuilder> pastTheLink,
+    Func<ValueTask> disposeResources
+) : IAsyncDisposable
+{
+    public INetworkLink Link { get; } = link;
+
+    public string Destination { get; } = destination;
+
+    public Action<MessagingSetupBuilder> OverTheLink { get; } = overTheLink;
+
+    public Action<MessagingSetupBuilder> PastTheLink { get; } = pastTheLink;
+
+    /// <summary>
+    /// How long the broker holds a delivery whose consumer went silent, as the leaf configured it; zero for a broker
+    /// that takes it back as soon as the connection closes.
+    /// </summary>
+    public required TimeSpan RedeliveryDelay { get; init; }
+
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    public ValueTask DisposeAsync() => disposeResources();
+}
+
+/// <summary>
 /// Network-fault invariants for broker-backed transports: the broker stays healthy and only the link fails, which
 /// is what a connection blip, a load balancer reset, or a cloud network event looks like to a client.
 /// </summary>
@@ -75,6 +114,13 @@ public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessio
     protected abstract ValueTask<NetworkFaultSession> CreateNetworkFaultSessionAsync(
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Opens the routes of <see cref="should_run_an_unacknowledged_delivery_once_on_another_host_when_its_host_died"/>,
+    /// with the broker's hold on a silent consumer's delivery set to a few seconds.
+    /// </summary>
+    protected virtual ValueTask<HostRoutes> CreateHostRoutesAsync(CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{ProviderName} opens no routes for whole hosts.");
 
     /// <summary>
     /// Every open connection is cut once and nothing publishes while the client reconnects; it must then consume and
@@ -152,6 +198,57 @@ public abstract class NetworkFaultTestsBase : TransportConsumerConformanceSessio
         await session.PublishUntilSucceededAsync(after, RecoveryWindow, AbortToken);
         var delivery = await _ReceiveUntilAsync(session, after.Id, RecoveryWindow);
         await session.Consumer.CommitAsync(delivery.SettlementValue, AbortToken);
+    }
+
+    /// <summary>
+    /// A host stores a delivery and dies before it acknowledges it: nothing of the host runs on, and its connection is
+    /// gone. The broker redelivers the message to another host, whose inbox already holds it, so that host acknowledges
+    /// the copy and runs the stored one, once. A third host then finds nothing left on the broker.
+    /// </summary>
+    [Guarantee("MSG-SETTLE-10")]
+    [Fact]
+    public virtual async Task should_run_an_unacknowledged_delivery_once_on_another_host_when_its_host_died()
+    {
+        RequireSupport(TransportConformanceScenario.UnacknowledgedDeliveryRecovery);
+
+        // given
+        await using var routes = await CreateHostRoutesAsync(AbortToken);
+        await using var dead = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.OverTheLink);
+        await dead.StartAsync(AbortToken);
+        dead.Faults.FreezeAfterStoreCommit(StorageOperation.AdmitReceivedMessage);
+        await dead.PublishAsync("stored-unacknowledged", AbortToken);
+        await dead.Faults.WhenFrozenAsync(AbortToken).WaitAsync(RecoveryWindow, AbortToken);
+        await routes.Link.CutAsync(AbortToken);
+
+        // when
+        await using (
+            var survivor = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.PastTheLink, dead.Store)
+        )
+        {
+            await survivor.StartAsync(AbortToken);
+
+            // then
+            await Eventually.UntilAsync(
+                async token => survivor.Admissions > 0 && await survivor.CountSucceededAsync(token) == 1,
+                timeout: RecoveryWindow,
+                cancellationToken: AbortToken
+            );
+            survivor.Handled.Should().Equal("stored-unacknowledged");
+        }
+
+        // and: the survivor's connection is closed, so a delivery it had not settled would come back within the window
+        await using var last = UnacknowledgedDeliveryHost.Create(routes.Destination, routes.PastTheLink, dead.Store);
+        await last.StartAsync(AbortToken);
+        await routes.TimeProvider.Delay(routes.RedeliveryDelay + TimeSpan.FromSeconds(3), AbortToken);
+        await last.PublishAsync("after", AbortToken);
+        await Eventually.UntilAsync(
+            async token => await last.CountSucceededAsync(token) == 2,
+            timeout: RecoveryWindow,
+            cancellationToken: AbortToken
+        );
+        last.Admissions.Should().Be(1, "the broker holds nothing but the message published last");
+        last.Handled.Should().Equal("after");
+        dead.Handled.Should().BeEmpty();
     }
 
     /// <summary>
