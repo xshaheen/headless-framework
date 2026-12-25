@@ -5,6 +5,7 @@ using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -66,18 +67,51 @@ public sealed class NotificationCallbackTokenTests : TestBase
         (await _GetDeliveryStatusAsync(app, sendId)).Should().Be(NotificationDeliveryStatus.Delivered);
     }
 
-    [Fact]
-    public async Task should_prefer_the_route_token_over_the_query_token()
+    [Theory]
+    [InlineData("/minimal/route/tok-route?token=tok-query")]
+    [InlineData("/mvc/token/route/tok-route?token=tok-query")]
+    public async Task should_prefer_the_route_token_over_the_query_token(string url)
     {
         await using var app = await _StartAppAsync();
         var routeSendId = await _InsertSendAsync(app, "tok-route");
         var querySendId = await _InsertSendAsync(app, "tok-query");
 
-        var statusCode = await _PostCallbackAsync(app, "/minimal/route/tok-route?token=tok-query");
+        var statusCode = await _PostCallbackAsync(app, url);
 
         statusCode.Should().Be(HttpStatusCode.OK);
         (await _GetDeliveryStatusAsync(app, routeSendId)).Should().Be(NotificationDeliveryStatus.Delivered);
         (await _GetDeliveryStatusAsync(app, querySendId)).Should().Be(NotificationDeliveryStatus.None);
+    }
+
+    [Fact]
+    public async Task should_prefer_the_token_the_action_passes_over_the_route_and_query_tokens()
+    {
+        await using var app = await _StartAppAsync();
+        var explicitSendId = await _InsertSendAsync(app, "tok-explicit");
+        var routeSendId = await _InsertSendAsync(app, "tok-route");
+        var querySendId = await _InsertSendAsync(app, "tok-query");
+
+        var statusCode = await _PostCallbackAsync(app, "/mvc/token/explicit/tok-route?token=tok-query");
+
+        statusCode.Should().Be(HttpStatusCode.OK);
+        (await _GetDeliveryStatusAsync(app, explicitSendId)).Should().Be(NotificationDeliveryStatus.Delivered);
+        (await _GetDeliveryStatusAsync(app, routeSendId)).Should().Be(NotificationDeliveryStatus.None);
+        (await _GetDeliveryStatusAsync(app, querySendId)).Should().Be(NotificationDeliveryStatus.None);
+    }
+
+    [Theory]
+    [InlineData(_MinimalApiPath)]
+    [InlineData(_MvcPath)]
+    public async Task should_leave_the_query_lookup_to_a_processor_that_replaces_the_default(string path)
+    {
+        var processor = new CapturingProcessor();
+        await using var app = await _StartAppAsync(processor: processor);
+
+        var statusCode = await _PostCallbackAsync(app, path + "?token=tok-a");
+
+        statusCode.Should().Be(HttpStatusCode.OK);
+        processor.Request!.CallbackToken.Should().BeNull();
+        processor.Request.QueryParameters.Should().Contain("token", "tok-a");
     }
 
     [Theory]
@@ -96,12 +130,21 @@ public sealed class NotificationCallbackTokenTests : TestBase
             .Contain(nameof(NotificationsOptions.CallbackTokenQueryParameter));
     }
 
-    private async Task<WebApplication> _StartAppAsync(Action<NotificationsOptions>? configure = null)
+    private async Task<WebApplication> _StartAppAsync(
+        Action<NotificationsOptions>? configure = null,
+        INotificationCallbackProcessor? processor = null
+    )
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
         builder.Services.AddSingleton<INotificationWebhookVerifier, TokenCopyingVerifier>();
+
+        if (processor is not null)
+        {
+            builder.Services.AddSingleton(processor);
+        }
+
         builder.Services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory();
@@ -198,4 +241,41 @@ public sealed class NotificationCallbackTokenTests : TestBase
             );
         }
     }
+
+    private sealed class CapturingProcessor : INotificationCallbackProcessor
+    {
+        public NotificationCallbackRequest? Request { get; private set; }
+
+        public ValueTask<NotificationCallbackResult> ProcessAsync(
+            NotificationCallbackRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Request = request;
+
+            return ValueTask.FromResult(
+                new NotificationCallbackResult { Outcome = NotificationCallbackOutcome.Applied }
+            );
+        }
+    }
+}
+
+[ApiController]
+[Route("mvc/token")]
+public sealed class TestNotificationTokenController : ControllerBase
+{
+#pragma warning disable ASP0018 // False positive: the callback endpoint reads the token from the route values.
+    [HttpPost("route/{token}")]
+    public Task<IActionResult> ReceiveWithRouteTokenAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(NotificationChannels.Sms, "twilio", cancellationToken: ct);
+
+    [HttpPost("explicit/{token}")]
+    public Task<IActionResult> ReceiveWithExplicitTokenAsync(CancellationToken ct) =>
+        this.ProcessNotificationCallbackAsync(
+            NotificationChannels.Sms,
+            "twilio",
+            callbackToken: "tok-explicit",
+            cancellationToken: ct
+        );
+#pragma warning restore ASP0018
 }

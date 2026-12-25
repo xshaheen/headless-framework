@@ -62,12 +62,9 @@ internal sealed class NotificationCallbackProcessor(
             );
         }
 
-        if (
-            string.IsNullOrWhiteSpace(request.CallbackToken)
-            && resolver.FindCallbackToken(request.QueryParameters) is { } queryToken
-        )
+        if (string.IsNullOrWhiteSpace(request.CallbackToken))
         {
-            request = request with { CallbackToken = queryToken };
+            request = request with { CallbackToken = resolver.FindCallbackToken(request.QueryParameters) };
         }
 
         var verification = await verifier.VerifyAndParseAsync(request, cancellationToken).ConfigureAwait(false);

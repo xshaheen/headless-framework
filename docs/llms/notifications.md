@@ -125,9 +125,9 @@ Recipient locale resolves in the same dispatch-time seam through the shared `IRe
 `NotificationsOptions.CallbackTokenQueryParameter` names the query parameter for the sender and the receiver: the sender appends the token to `CallbackBaseUrl` under that name, and the default processor reads it back. The processor takes the first non-blank token in this order and sets it as `NotificationCallbackRequest.CallbackToken` before it calls the verifier:
 
 1. The `CallbackToken` already on the request. The HTTP endpoints set it from the `callbackToken` argument (MVC only), then from the route value that `NotificationCallbackEndpointOptions.TokenRouteParameter` names.
-2. The `QueryParameters` entry with the configured name. An exact match wins over a name that differs only in case.
+2. The `QueryParameters` entry with the configured name, ignoring case. The HTTP endpoints join the values of a repeated parameter with commas, also when the names differ only in case, so a callback URL must carry the parameter once. If you call `ProcessAsync` yourself with both spellings as separate entries, a non-blank exact match wins.
 
-The token is untrusted until your verifier decides that the signature covers it. If you register your own `INotificationCallbackProcessor`, it receives no query token in `CallbackToken` and must read `QueryParameters` itself.
+When every source is blank, the verifier receives a `null` `CallbackToken`. The token is untrusted until your verifier decides that the signature covers it. If you register your own `INotificationCallbackProcessor`, it receives no query token in `CallbackToken` and must read `QueryParameters` itself.
 
 Links already sent keep the parameter name they were written with. After you change `CallbackTokenQueryParameter`, a callback to an older link no longer fills `CallbackToken`. A verifier that only copies that value then finds the send only through a `ProviderMessageId` that the send already stores.
 

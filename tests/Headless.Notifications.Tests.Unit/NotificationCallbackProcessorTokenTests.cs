@@ -39,6 +39,12 @@ public sealed class NotificationCallbackProcessorTokenTests : TestBase
         (await _GetTokenSeenByVerifierAsync(null, _Query(("token", "tok-1")))).Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_clear_a_blank_token_when_the_query_does_not_carry_one()
+    {
+        (await _GetTokenSeenByVerifierAsync(" ", queryParameters: null)).Should().BeNull();
+    }
+
     [Theory]
     [InlineData("tok-request", "tok-request")]
     [InlineData(" ", "tok-query")]
