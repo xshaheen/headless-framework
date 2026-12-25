@@ -94,6 +94,14 @@ public abstract class JobsInterruptedRunConformanceTests<TFixture>(TFixture fixt
             JobsInterruptedRunScenarios.SkippedStrandedChildCountsItsTakeoverAsync(backend, AbortToken)
         );
 
+    [Fact]
+    public virtual Task join_whose_release_was_lost_runs_once() =>
+        _RunAsync(backend => JobsInterruptedRunScenarios.JoinWhoseReleaseWasLostRunsOnceAsync(backend, AbortToken));
+
+    [Fact]
+    public virtual Task join_with_a_running_branch_stays_blocked() =>
+        _RunAsync(backend => JobsInterruptedRunScenarios.JoinWithARunningBranchStaysBlockedAsync(backend, AbortToken));
+
     private async Task _RunAsync(Func<IChainReclaimScenarioBackend, Task> scenario)
     {
         await using var deadHost = await fixture.StartHostAsync(

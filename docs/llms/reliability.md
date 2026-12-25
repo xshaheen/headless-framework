@@ -52,7 +52,7 @@ In configuration, the `FailurePolicy` section of a consumer or job takes those f
 
 ## Messaging and Jobs
 
-One policy type works for a message consumer and for a job. Both runtimes resolve it the same way, end a failure in the same `Failed` state, and report it once through a terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs). They differ in where a delayed retry waits.
+One policy type works for a message consumer and for a job. Both runtimes resolve it the same way, end a failure in the same `Failed` state, and report it at most once through a terminal callback (`OnTerminal` in Messaging, `OnExhausted` in Jobs). A crash can lose the callback, so the stored `Failed` row is the record. They differ in where a delayed retry waits.
 
 ### Where to set a policy
 

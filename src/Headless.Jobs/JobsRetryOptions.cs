@@ -14,11 +14,16 @@ namespace Headless.Jobs;
 public sealed class JobsRetryOptions
 {
     /// <summary>
-    /// Gets or sets the callback invoked once after each owned atomic transition of a run to <c>Failed</c>: the retry
-    /// budget ran out, a fail rule matched, cancellation the executor does not own ended the run, or crash recovery
-    /// found the budget already consumed. It is not invoked when the handler ends its own run with a
-    /// <see cref="TerminateExecutionException"/>, or when another node already wrote the terminal status.
+    /// Gets or sets the callback invoked at most once after each owned atomic transition of a run to <c>Failed</c>: the
+    /// retry budget ran out, a fail rule matched, the stored argument could not be deserialized, cancellation the
+    /// executor does not own ended the run, or crash recovery found the budget already consumed. It is not invoked
+    /// when the handler ends its own run with a <see cref="TerminateExecutionException"/>, or when another node already
+    /// wrote the terminal status.
     /// </summary>
+    /// <remarks>
+    /// The transition commits first. A process that dies before the callback never invokes it, and nothing replays it:
+    /// treat it as a notification, and the stored <c>Failed</c> run as the record.
+    /// </remarks>
     public Func<JobExhaustedContext, CancellationToken, Task>? OnExhausted { get; set; }
 
     /// <summary>
