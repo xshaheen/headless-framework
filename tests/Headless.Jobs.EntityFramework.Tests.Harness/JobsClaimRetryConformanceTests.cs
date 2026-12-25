@@ -396,7 +396,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
     private static readonly DateTimeOffset _PastDue = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // The peek returns the earliest row however far away it is, so a fixed future time needs no database clock.
-    private static readonly DateTime _FarFuture = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _FarFuture = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     protected static async Task<Guid> SeedTimeJobAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
