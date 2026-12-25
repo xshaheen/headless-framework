@@ -13,7 +13,7 @@ namespace Headless.Jobs.Infrastructure;
 /// </summary>
 internal sealed class JobsInsertIntent
 {
-    private readonly Dictionary<object, PropertyValues> _values = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, PropertyValues> _values = [with(ReferenceEqualityComparer.Instance)];
 
     private JobsInsertIntent() { }
 
