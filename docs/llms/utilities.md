@@ -1219,7 +1219,7 @@ Packages that ship a generated `ConfigurationSchema.json` (including `Headless.H
 }
 ```
 
-Set `<HeadlessMergedConfigurationSchemaPath>` in your `.csproj` to change the output path, or `<HeadlessMergeConfigurationSchema>false</HeadlessMergeConfigurationSchema>` to disable the merged file. Schemas carry types, defaults, enum values, `TimeSpan` patterns, and descriptions; FluentValidation rules still run at startup.
+Set `<HeadlessMergedConfigurationSchemaPath>` in your `.csproj` to change the output path, or `<HeadlessMergeConfigurationSchema>false</HeadlessMergeConfigurationSchema>` to disable the merged file. Schemas carry types, defaults, enum values, `TimeSpan` patterns, and descriptions; FluentValidation rules still run at startup. A `required` option, such as `CacheEntryOptions.Duration`, carries no default, so set its value yourself.
 
 **Verify:** build the consuming project and confirm `obj/headless.appsettings.schema.json` exists and contains the installed package's `Headless` section (for example `Headless:Emails:Mailkit`).
 
