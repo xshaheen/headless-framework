@@ -62,6 +62,7 @@ internal sealed class TusS3UploadEndpointHost : IAsyncDisposable
                 options.Bucket = storeOptions.Bucket;
                 options.Prefix = storeOptions.Prefix;
                 options.Provider = storeOptions.Provider;
+                options.PartSize = storeOptions.PartSize;
             });
             // The test runs each pass itself.
             tus.ConfigureExpiredUploadsCleanup(static options => options.Enabled = false);

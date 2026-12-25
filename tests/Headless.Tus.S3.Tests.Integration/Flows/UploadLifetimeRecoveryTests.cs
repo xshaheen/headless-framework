@@ -19,6 +19,7 @@ namespace Tests.Flows;
 /// </summary>
 public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : TestBase
 {
+    private const int _MiB = 1024 * 1024;
     private static readonly TimeSpan _Expiration = TimeSpan.FromHours(24);
 
     private readonly S3TestClient _client = backend.CreateClient();
@@ -30,6 +31,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     {
         Bucket = TusS3StoreFactory.Bucket,
         Prefix = $"lifetimes-{Guid.NewGuid():N}/",
+        PartSize = 5 * _MiB,
     };
 
     private TusS3RawObjects _raw = null!;
@@ -57,13 +59,19 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public virtual async Task should_remove_a_finished_upload_whose_process_stopped_after_its_record(bool isSealed)
+    [InlineData(300, false)]
+    [InlineData(300, true)]
+    [InlineData(6 * _MiB, false)]
+    [InlineData(6 * _MiB, true)]
+    public virtual async Task should_remove_a_finished_upload_whose_process_stopped_after_its_record(
+        int length,
+        bool isSealed
+    )
     {
-        // given - a process that stops once the completed record is written, before or after the state is sealed
+        // given - an upload of one write or of several parts, and a process that stops once the completed record is
+        // written, before or after the state is sealed
         var host = await _StartHostAsync(retention: TimeSpan.FromDays(2));
-        var content = Faker.Random.Bytes(300);
+        var content = Faker.Random.Bytes(length);
         var location = await host.CreateUploadAsync(content.Length, AbortToken);
         var fileId = TusS3TestHost.FileIdOf(location);
         var isRecorded = false;
@@ -75,6 +83,8 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
             return isSealed ? isSeal : isRecorded;
         });
         using (await host.PatchAsync(location, content, 0, AbortToken)) { }
+
+        _client.Gate.Count(S3Operation.CompleteMultipartUpload).Should().Be(length > _options.PartSize ? 1 : 0);
 
         // then - the record has the deadline, and the marker a pass finds it by
         _Restart();
@@ -163,6 +173,38 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     }
 
     [Fact]
+    public virtual async Task should_keep_the_finished_upload_when_two_requests_resume_its_completion()
+    {
+        // given - a completion that stopped before its record, and a first request that resumes it and is held at the
+        // state it writes
+        var host = await _StartHostAsync(retention: TimeSpan.FromHours(1));
+        var content = Faker.Random.Bytes(300);
+        var location = await host.CreateUploadAsync(content.Length, AbortToken);
+        var fileId = TusS3TestHost.FileIdOf(location);
+        _client.Gate.FailWhen(request => _IsWriteOf(request, _raw.Keys.CompletedRecord(fileId)));
+        using (await host.PatchAsync(location, content, 0, AbortToken)) { }
+
+        _Restart();
+        var deadline = _clock.GetUtcNow().AddHours(1);
+        _client.Gate.Arm(request => _IsWriteOf(request, _raw.Keys.Info(fileId)));
+        var first = _AppendOnAnotherHostAsync(fileId, content);
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // when - a second request on another host finishes the upload before the first goes on
+        await _AppendOnAnotherHostAsync(fileId, content);
+        _client.Gate.ReleaseOne();
+        var resumed = async () => await first;
+
+        // then - the first fails, and takes nothing from the finished upload
+        await resumed.Should().ThrowAsync<AmazonS3Exception>();
+        (await _raw.ReadFinishedObjectAsync(fileId, AbortToken)).Should().Equal(content);
+        (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.ExpiresAt.Should().Be(deadline);
+        (await _ListMarkersAsync()).Should().Equal(_raw.Keys.ExpiringMarker(fileId, deadline));
+        (await _raw.ReadStateAsync(fileId, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
     public virtual async Task should_write_the_marker_of_a_deadline_an_earlier_attempt_chose_before_the_record()
     {
         // given - a completion with a deadline that stopped before its record, and whose marker is gone
@@ -179,10 +221,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
         await _client.S3.DeleteObjectAsync(_options.Bucket, marker, AbortToken);
 
         // when - a caller outside any endpoint, so with no retention of its own, finishes the upload
-        await using (var body = new MemoryStream(content))
-        {
-            await _CreateStore().AppendDataAsync(fileId, body, AbortToken);
-        }
+        await _AppendOnAnotherHostAsync(fileId, content);
 
         // then - the deadline stays, and has its marker again
         (await _raw.ReadCompletedRecordAsync(fileId, AbortToken))!.ExpiresAt.Should().Be(deadline);
@@ -303,6 +342,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
             _clock,
             options =>
             {
+                options.MaxSize = 10 * _MiB;
                 options.Expiration = _Expiration;
                 options.FinishedUploadRetention = retention;
             },
@@ -315,6 +355,13 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     private TusS3Store _CreateStore()
     {
         return new TusS3Store(_client.S3, _options, loggerFactory: LoggerFactory, timeProvider: _clock);
+    }
+
+    /// <summary>Sends the bytes to a store of its own that no endpoint told how long to keep the upload.</summary>
+    private async Task _AppendOnAnotherHostAsync(string fileId, byte[] content)
+    {
+        await using var body = new MemoryStream(content);
+        await _CreateStore().AppendDataAsync(fileId, body, AbortToken);
     }
 
     /// <summary>Refuses every request after the first one <paramref name="isLast" /> matches, which goes through.</summary>

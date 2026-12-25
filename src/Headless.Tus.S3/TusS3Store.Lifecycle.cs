@@ -364,7 +364,8 @@ public sealed partial class TusS3Store
                 return false;
             }
 
-            // A committed state left behind would report the removed upload as finished until the next pass.
+            // A committed state left behind would keep the removed upload readable at the offset from before its final
+            // PATCH, so a client that re-sends that PATCH would get a success for content that is gone.
             List<string> workingSet = unfinished is null ? [] : [keys.Info(fileId)];
             await _DeleteUploadObjectsAsync(keys, fileId, workingSet).ConfigureAwait(false);
             await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
