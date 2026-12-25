@@ -53,6 +53,16 @@ internal sealed class UnitOfWorkSessionsFeature(
     {
         Argument.IsNotNull(unitOfWork);
         Argument.IsNotNull(request);
+
+        if (unitOfWork.Resource is { IsOwned: false })
+        {
+            // A replay must stay revoked when the unit fails. Only an owned unit has released the session by then: here
+            // the caller's transaction would still hold it, and the revocation would wait for it and be lost.
+            throw new InvalidOperationException(
+                "A session refresh needs a unit of work that owns its transaction. Open the unit with BeginAsync or RunAsync instead of enlisting a transaction you commit yourself, or call ISessionManager.RefreshAsync, which commits on its own."
+            );
+        }
+
         var enlisted = _Enlist(unitOfWork);
 
         if (!RefreshTokenProtector.TryParse(request.RefreshToken, out var parsed))
@@ -124,7 +134,7 @@ internal sealed class UnitOfWorkSessionsFeature(
             {
                 logger.LogRefreshTokenReuseDetected(session.SessionId);
                 _NotifyAfterCommit(unitOfWork, hook => hook.OnReuseDetectedAsync(session, CancellationToken.None));
-                unitOfWork.OnFailed(_ => _ReapplyReuseRevocationAsync(session, rotate.PresentedGeneration));
+                unitOfWork.OnFailed(_ => _ReapplyReuseRevocationAsync(session, rotate));
             }
 
             return _Refuse(rotated.FailureReason ?? SessionRefreshFailureReason.InvalidToken, session);
@@ -318,27 +328,23 @@ internal sealed class UnitOfWorkSessionsFeature(
             : await guard(context, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask _ReapplyReuseRevocationAsync(SessionRecord session, long presentedGeneration)
+    private async ValueTask _ReapplyReuseRevocationAsync(SessionRecord session, SessionStoreRotateRequest rotate)
     {
         // The unit may have rolled back the very rotation that made this token old; then nothing was replayed.
         var committed = await store.GetAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
 
-        if (committed is null || presentedGeneration >= committed.Session.Generation)
+        if (committed is null || rotate.PresentedGeneration >= committed.Session.Generation)
         {
             return;
         }
 
-        var revoked = await store
-            .RevokeAsync(
-                session.SessionId,
-                SessionRevocationReason.TokenReuse,
-                revocationDetail: null,
-                revokedBySubjectId: null,
-                CancellationToken.None
-            )
+        // Decided again on the committed session, where the token may still be within its grace window. Generations only
+        // grow, so this call can revoke the session but never rotate it.
+        var replayed = await store
+            .RotateAsync(rotate with { GracePolicy = SessionGracePolicy.Conflict }, CancellationToken.None)
             .ConfigureAwait(false);
 
-        if (revoked)
+        if (replayed.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
         {
             await _NotifyAsync(hook => hook.OnReuseDetectedAsync(session, CancellationToken.None))
                 .ConfigureAwait(false);

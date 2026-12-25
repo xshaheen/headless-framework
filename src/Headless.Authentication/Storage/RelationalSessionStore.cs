@@ -575,9 +575,21 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
             };
         }
 
+        var scopeChanged = request.ExpectedScope?.Matches(session) == false;
+
         // 4. Current generation presented -> atomic CAS increment with merged device & session metadata.
         if (request.PresentedGeneration == session.Generation)
         {
+            if (scopeChanged)
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
+                    Record = locked,
+                };
+            }
+
             var mergedDevice = AuthenticationJsonSerializer.MergeDeviceMetadata(
                 session.DeviceMetadata,
                 request.DeviceMetadata
@@ -664,7 +676,7 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
         // 5. Immediately preceding generation within grace window -> apply app grace policy.
         if (request.PresentedGeneration == session.Generation - 1 && request.GraceWindow > TimeSpan.Zero && withinGrace)
         {
-            if (request.GracePolicy == SessionGracePolicy.Conflict)
+            if (scopeChanged || request.GracePolicy == SessionGracePolicy.Conflict)
             {
                 return new SessionStoreRotateResult
                 {
@@ -1531,6 +1543,11 @@ internal sealed class RelationalSessionStore : IEnlistableSessionStore
     )
     {
         var (connection, transaction) = _RequireLive(unitOfWork);
+
+        if (graceWindow <= TimeSpan.Zero)
+        {
+            return false;
+        }
 
         await using var command = _Command(connection, transaction, _clockStatusSql);
         _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);

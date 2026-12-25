@@ -147,6 +147,13 @@ internal static class SessionRequests
             IdleLifetime = SqlPortable.Truncate(idle),
             GraceWindow = SqlPortable.Truncate(request.CustomGraceWindow ?? options.GraceWindow),
             GracePolicy = options.GracePolicy,
+            // The validators, the guard, and the idle lifetime above all depend on the scope that was read.
+            ExpectedScope = new SessionStoreExpectedScope
+            {
+                TenantId = session.TenantId,
+                AccountId = session.AccountId,
+                AccountType = session.AccountType,
+            },
             DeviceMetadata = request.DeviceMetadata,
             // Copied, because an in-memory unit applies the update at commit and the caller may have changed its
             // collection by then.

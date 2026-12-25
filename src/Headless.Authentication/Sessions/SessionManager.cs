@@ -103,7 +103,7 @@ internal sealed class SessionManager(
         // A replayed token revokes the chain whatever the validators would say, so it is recognized before they run: a
         // validator that refuses the account would otherwise hide a stolen token. Generations only grow, so an older one
         // can never rotate here, and with the Conflict policy the store reissues nothing either.
-        if (parsed.Generation < existing.Session.Generation)
+        if (_refreshValidators.Count > 0 && parsed.Generation < existing.Session.Generation)
         {
             var replayed = await _store
                 .RotateAsync(rotate with { GracePolicy = SessionGracePolicy.Conflict }, cancellationToken)

@@ -404,15 +404,119 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await using var second = await _BeginAsync(host);
         (await first.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
 
-        // Whether it is already waiting for the session or only starting when the first unit commits, it finds the
-        // session rotated.
         var racing = second.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+        racing.IsCompleted.Should().BeFalse();
         await first.CommitAsync(AbortToken);
         var loser = await racing;
         await second.CommitAsync(AbortToken);
 
         loser.FailureReason.Should().Be(SessionRefreshFailureReason.ConcurrentRefreshConflict);
         (await sessions.GetAsync(issued.Session.SessionId, AbortToken))!.Generation.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_not_revoke_on_rollback_when_the_token_is_within_grace_of_the_committed_session()
+    {
+        var log = new HookLog();
+        await using var host = await CreateHostAsync(
+            configureSessions: s => s.GraceWindow = TimeSpan.FromMinutes(5),
+            configureServices: services => services.AddSingleton(log)
+        );
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "grace-user"), AbortToken);
+        var oldToken = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        var current = await sessions.RefreshAsync(oldToken, AbortToken);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var rotated = await scope.Unit.Sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = current.RefreshToken! },
+                cancellationToken: AbortToken
+            );
+            rotated.Succeeded.Should().BeTrue();
+
+            // Two generations old only because of the rotation this unit is about to roll back.
+            (await scope.Unit.Sessions.RefreshAsync(oldToken, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await sessions.IsActiveAsync(issued.Session.SessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_rotate_a_session_whose_scope_changed_after_the_guard_read_it()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "switching-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var refused = await scope.Unit.Sessions.RefreshAsync(
+                request,
+                async (_, ct) =>
+                {
+                    await sessions.UpdateScopeAsync(
+                        new SessionScopeUpdateRequest
+                        {
+                            SessionId = sessionId,
+                            UpdateAccountId = true,
+                            AccountId = "other-account",
+                        },
+                        ct
+                    );
+
+                    return SessionRefreshValidationResult.Allow();
+                },
+                AbortToken
+            );
+            refused.FailureReason.Should().Be(SessionRefreshFailureReason.ConcurrentRefreshConflict);
+            refused.RefreshToken.Should().BeNull();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.Generation.Should().Be(1);
+        var retried = await sessions.RefreshAsync(request, AbortToken);
+        retried.Succeeded.Should().BeTrue();
+        retried.Session!.AccountId.Should().Be("other-account");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_run_the_guard_before_reissuing_a_token_within_grace(bool allow)
+    {
+        await using var host = await CreateHostAsync(configureSessions: s =>
+        {
+            s.GraceWindow = TimeSpan.FromMinutes(5);
+            s.GracePolicy = SessionGracePolicy.Reissue;
+        });
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "reissue-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+
+        await using var scope = await _BeginAsync(host);
+        var result = await scope.Unit.Sessions.RefreshAsync(
+            request,
+            (_, _) =>
+                Task.FromResult(
+                    allow ? SessionRefreshValidationResult.Allow() : SessionRefreshValidationResult.Reject("suspended")
+                ),
+            AbortToken
+        );
+        await scope.CommitAsync(AbortToken);
+
+        result.Succeeded.Should().Be(allow);
+        result.ReusedWithinGrace.Should().Be(allow);
+        result.FailureReason.Should().Be(allow ? null : SessionRefreshFailureReason.ValidationRejected);
     }
 
     [Fact]
@@ -894,6 +998,26 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await observed.CommitAsync(AbortToken);
 
         (await store.GetAsync(issued.ChallengeId, AbortToken)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_refuse_to_refresh_in_an_observed_unit()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var sessions = services.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession(host, "observed-user"), AbortToken);
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+
+        await using (var observed = await Fixture.EnlistObservedUnitAsync(factory, AbortToken))
+        {
+            var refresh = () => observed.Unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+            await refresh.Should().ThrowAsync<InvalidOperationException>().WithMessage("*owns its transaction*");
+            observed.Unit.IsRetryPrevented.Should().BeFalse();
+        }
+
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
     }
 
     [Fact]

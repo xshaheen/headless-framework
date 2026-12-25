@@ -70,6 +70,23 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     )
     {
         Argument.IsNotNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            // Generations only grow, so an older token under the Conflict policy can revoke the session but never rotate
+            // it. Like RevokeAsync it does not wait for the rotation lock, which a failed unit still holds while its
+            // OnFailed callbacks revoke a replayed session.
+            if (
+                request.GracePolicy == SessionGracePolicy.Conflict
+                && _committed.Find(request.SessionId) is { } stored
+                && request.PresentedGeneration < stored.Session.Generation
+            )
+            {
+                return _RotateLocked(_committed, request);
+            }
+        }
+
         using var rotation = await _rotations.LockAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         lock (_gate)
@@ -335,7 +352,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         CancellationToken cancellationToken
     )
     {
-        return _RunEnlisted(unitOfWork, rows => rows.Find(sessionId), cancellationToken);
+        return _RunEnlisted(unitOfWork, rows => rows.Find(sessionId), cancellationToken, sessionId);
     }
 
     public Task<bool> IsWithinGraceWindowEnlistedAsync(
@@ -348,9 +365,11 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         return _RunEnlisted(
             unitOfWork,
             rows =>
-                rows.Find(sessionId)?.Session.RotatedAt is { } rotatedAt
+                graceWindow > TimeSpan.Zero
+                && rows.Find(sessionId)?.Session.RotatedAt is { } rotatedAt
                 && rotatedAt + graceWindow >= _timeProvider.GetUtcNow(),
-            cancellationToken
+            cancellationToken,
+            sessionId
         );
     }
 
@@ -391,7 +410,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 string.Equals(rows.Find(sessionId)?.Session.Realm, requiredRealm, StringComparison.Ordinal)
                     ? _UpdateFactorProofsLocked(rows, sessionId, proofs, replace: false)
                     : null,
-            cancellationToken
+            cancellationToken,
+            sessionId
         );
     }
 
@@ -407,7 +427,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
         return _RunEnlisted(
             unitOfWork,
             rows => _UpdateFactorProofsLocked(rows, sessionId, proofs, replace: true),
-            cancellationToken
+            cancellationToken,
+            sessionId
         );
     }
 
@@ -426,7 +447,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
                 string.Equals(rows.Find(update.SessionId)?.Session.Realm, requiredRealm, StringComparison.Ordinal)
                     ? _UpdateScopeLocked(rows, update)
                     : null,
-            cancellationToken
+            cancellationToken,
+            update.SessionId
         );
     }
 
@@ -491,7 +513,8 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
     private Task<T> _RunEnlisted<T>(
         IUnitOfWork unitOfWork,
         Func<IRowView<SessionStoreRecord>, T> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? refreshedSessionId = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -499,6 +522,12 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
         lock (_gate)
         {
+            if (refreshedSessionId is { } sessionId)
+            {
+                // A session this unit already changed may have been rotated or revoked since, which a stale copy hides.
+                staged.Rebase(sessionId);
+            }
+
             return Task.FromResult(operation(staged));
         }
     }
@@ -584,8 +613,20 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
             };
         }
 
+        var scopeChanged = request.ExpectedScope?.Matches(session) == false;
+
         if (request.PresentedGeneration == session.Generation)
         {
+            if (scopeChanged)
+            {
+                return new SessionStoreRotateResult
+                {
+                    Succeeded = false,
+                    FailureReason = SessionRefreshFailureReason.ConcurrentRefreshConflict,
+                    Record = stored,
+                };
+            }
+
             var nextIdle = now + request.IdleLifetime;
 
             if (nextIdle > session.AbsoluteExpiresAt)
@@ -635,7 +676,7 @@ internal sealed class InMemorySessionStore : IEnlistableSessionStore, IDisposabl
 
         if (withinGrace)
         {
-            if (request.GracePolicy == SessionGracePolicy.Conflict)
+            if (scopeChanged || request.GracePolicy == SessionGracePolicy.Conflict)
             {
                 return new SessionStoreRotateResult
                 {
