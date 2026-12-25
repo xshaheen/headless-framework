@@ -99,6 +99,8 @@ internal sealed class AmazonSqsConsumerClient(
 
     // Orders every visibility change of this client: a heartbeat call that read a message as unsettled finishes before a
     // reject or release of that message is sent, so the extension can never land after it and hide the message again.
+    // Closing is the exception: it cancels the heartbeat and waits for no call the SDK leaves running. Such a call can
+    // still land after the final release and hide a message for one more visibility timeout.
 #pragma warning disable CA2213 // False positive: the shutdown budget runs _CloseAsync, which disposes it.
     private readonly SemaphoreSlim _visibilityGate = new(1, 1);
 #pragma warning restore CA2213
