@@ -20,15 +20,34 @@ public sealed partial class TusAzureStore : ITusTerminationStore
     /// A genuine Azure failure (anything other than not-found) is logged and <em>rethrown</em> so the
     /// caller does not mistake a failed deletion for success — a TUS <c>DELETE</c> must not report 204
     /// while the blob persists, and <c>RemoveExpiredFilesAsync</c> must not count an undeleted file.
+    /// <para>
+    /// A final upload whose partial uploads still have to be deleted loses them first, and stays when one of
+    /// them cannot be deleted, because its metadata is the only record of them. Finding that out costs one read
+    /// with <see cref="TusAzureStoreOptions.DeletePartialFilesOnConcat"/> when the request has not read the
+    /// upload yet, and nothing without it.
+    /// </para>
     /// </remarks>
     public async Task DeleteFileAsync(string fileId, CancellationToken cancellationToken)
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
+        var blobClient = _GetBlobClient(fileId);
+
+        // With the option off nothing writes a mark, so only what the request already read is worth a look: it may
+        // show one from before the option was turned off.
+        var file =
+            _memo.TryGet(blobClient.Name, out var read) ? read
+            : _options.DeletePartialFilesOnConcat
+                ? await _LoadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false)
+            : null;
+
+        if (file is { Metadata.DeletesPartials: true })
+        {
+            await _DeletePartialsAsync(file.Metadata, _tenantScope?.GetSegment()).ConfigureAwait(false);
+        }
 
         // Unconditional: a tus DELETE runs under the file lock and asks for the upload to go whatever
         // its state, so an ETag condition would only make a legitimate termination fail.
-        await _DeleteBlobAsync(_GetBlobClient(fileId), fileId, conditions: null, cancellationToken)
-            .ConfigureAwait(false);
+        await _DeleteBlobAsync(blobClient, fileId, conditions: null, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
