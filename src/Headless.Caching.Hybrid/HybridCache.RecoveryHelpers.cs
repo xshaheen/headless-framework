@@ -39,15 +39,17 @@ public sealed partial class HybridCache
         }
 
         // Capture the store-owned stamp while the generation still belongs to this write. A detached retry
-        // could otherwise read the stamp of a different value under the same key.
+        // could otherwise read the stamp of a different value under the same key. L1 holds the value by now, so a
+        // caller that cancels must not stop the L2 write that follows.
         CacheStoreEntry<object> current;
         try
         {
             current = await l1Store
-                .TryGetEntryAsync<object>(key, cancellationToken: cancellationToken)
+                .TryGetEntryAsync<object>(key, cancellationToken: CancellationToken.None)
                 .ConfigureAwait(false);
         }
-        catch (Exception exception) when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        catch (Exception exception)
+            when (!FactoryCacheCoordinator.IsCallerCancellation(exception, CancellationToken.None))
         {
             _logger.LogCacheStoreReadFailed(exception, key);
             return null;
@@ -139,8 +141,7 @@ public sealed partial class HybridCache
         string key,
         T? value,
         TimeSpan? expiration,
-        ScalarUpsertSnapshot? snapshot,
-        CancellationToken cancellationToken
+        ScalarUpsertSnapshot? snapshot
     )
     {
         if (RecoveryQueue is not { } queue || snapshot is not { } write)
@@ -162,7 +163,9 @@ public sealed partial class HybridCache
             (write.ConcurrencyStamp is not null || _L1GenerationHolds(key, write.Generation))
             && await l1Guard(ct).ConfigureAwait(false);
 
-        if (!_L1GenerationHolds(key, write.Generation) && !await isCurrent(cancellationToken).ConfigureAwait(false))
+        if (
+            !_L1GenerationHolds(key, write.Generation) && !await isCurrent(CancellationToken.None).ConfigureAwait(false)
+        )
         {
             return;
         }
