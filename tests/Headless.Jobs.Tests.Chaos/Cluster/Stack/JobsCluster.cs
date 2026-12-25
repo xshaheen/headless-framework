@@ -264,11 +264,9 @@ public sealed class JobsCluster : IAsyncDisposable
             _outages.Add(outage);
         }
 
-        var downtime = await Store.CrashDatabaseAsync().ConfigureAwait(false);
-
-        // Only the harness's own pool: the nodes must find their dead connections themselves.
-        Store.ClearPool(ConnectionString);
-        outage.AnsweredAt = Ledger.Now;
+        await Store.CrashDatabaseAsync(ConnectionString).ConfigureAwait(false);
+        var answeredAt = Ledger.Now;
+        outage.AnsweredAt = answeredAt;
 
         // real-wait: a node whose last beat failed may cross its self-fence a beat later, on its own real clock
         await Task.Delay(ClusterTimings.HeartbeatInterval * 2, cancellationToken).ConfigureAwait(false);
@@ -278,7 +276,7 @@ public sealed class JobsCluster : IAsyncDisposable
         await Task.WhenAll(fenced.Select(node => node.ReplaceIfFencedAsync(cancellationToken))).ConfigureAwait(false);
         outage.NodesReadyAt = Ledger.Now;
         Output(
-            $"{Ledger.Now.TotalSeconds:F1}s database back after {downtime.TotalSeconds:F1}s; {fenced.Count} node(s) had fenced themselves"
+            $"{Ledger.Now.TotalSeconds:F1}s database back after {(answeredAt - outage.StartedAt).TotalSeconds:F1}s; {fenced.Count} node(s) had fenced themselves"
         );
     }
 

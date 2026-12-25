@@ -59,16 +59,44 @@ public abstract class ClusterStoreFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// Kills the database server and starts it again, and returns how long it was unreachable. Every route leads to the
-    /// restarted server afterwards; the pools of the nodes keep the dead connections, as they would in production.
+    /// Kills the database server and starts it again, and returns once the database of
+    /// <paramref name="connectionString"/> opens. Every route leads to the restarted server afterwards; the pools of the
+    /// nodes keep the dead connections, as they would in production.
     /// </summary>
-    public Task<TimeSpan> CrashDatabaseAsync() =>
-        DatabaseServerCrash.KillAndRestartAsync(
-            DatabaseContainer,
-            container => DatabasePortCheck.StartAsync(container),
-            () => DatabaseHostPort,
-            [_Harness, .. _routes.SelectMany(routes => new[] { routes.Jobs, routes.Coordination })]
-        );
+    public async Task CrashDatabaseAsync(string connectionString)
+    {
+        await DatabaseServerCrash
+            .KillAndRestartAsync(
+                DatabaseContainer,
+                container => DatabasePortCheck.StartAsync(container),
+                () => DatabaseHostPort,
+                [_Harness, .. _routes.SelectMany(routes => new[] { routes.Jobs, routes.Coordination })]
+            )
+            .ConfigureAwait(false);
+
+        // SQL Server accepts connections before it has recovered its user databases, and opening one fails until then.
+        // wall-clock: bounds the recovery of a real server
+        var started = TimeProvider.System.GetTimestamp();
+
+        while (true)
+        {
+            // Only the harness's own pool, which also replays a failed open for a while: the nodes must find their dead
+            // connections themselves.
+            ClearPool(connectionString);
+
+            try
+            {
+                await using var connection = CreateConnection(connectionString);
+                await connection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+            catch (DbException) when (TimeProvider.System.GetElapsedTime(started) < TimeSpan.FromMinutes(2))
+            {
+                // real-wait: the database recovers on the server's own time
+                await Task.Delay(TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+    }
 
     /// <summary>
     /// Creates a fresh database for one scenario run and returns its connection string over the harness's own route.
