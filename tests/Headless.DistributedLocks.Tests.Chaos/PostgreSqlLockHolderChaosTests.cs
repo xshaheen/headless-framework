@@ -20,6 +20,10 @@ public sealed class PostgreSqlLockChaosFixture
         ICollectionFixture<PostgreSqlLockChaosFixture>
 {
     protected override bool ShareContainer => false;
+
+    // The crash scenarios kill this server, and every commit it acknowledged must outlive it.
+    protected override PostgreSqlBuilder ConfigureContainer(PostgreSqlBuilder builder) =>
+        builder.WithCommand([.. DatabaseServerCrash.PostgreSqlArguments]);
 }
 
 /// <summary>

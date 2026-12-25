@@ -16,6 +16,14 @@ namespace Tests;
 public static class DatabaseServerCrash
 {
     /// <summary>
+    /// The server arguments a PostgreSQL container needs before a scenario may crash it. The Testcontainers module turns
+    /// <c>synchronous_commit</c> off, so a killed server loses commits it had already acknowledged, and it hands out
+    /// sequence values again; no client can recover from either. The module's <c>fsync=off</c> may stay: only the
+    /// server dies, not the host whose page cache holds the log it wrote.
+    /// </summary>
+    public static IReadOnlyList<string> PostgreSqlArguments { get; } = ["-c", "synchronous_commit=on"];
+
+    /// <summary>
     /// Kills the server's container with no shutdown, starts it on the same data, and returns once every route leads to
     /// it again.
     /// </summary>

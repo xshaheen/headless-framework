@@ -72,6 +72,10 @@ public sealed class PostgreSqlChaosFixture : ChaosStackFixture
     {
         // A chaos run measures recovery under load, so its store keeps a server no other run shares.
         protected override bool ShareContainer => false;
+
+        // The crash scenarios kill this server, and every commit it acknowledged must outlive it.
+        protected override PostgreSqlBuilder ConfigureContainer(PostgreSqlBuilder builder) =>
+            builder.WithCommand([.. DatabaseServerCrash.PostgreSqlArguments]);
     }
 }
 
