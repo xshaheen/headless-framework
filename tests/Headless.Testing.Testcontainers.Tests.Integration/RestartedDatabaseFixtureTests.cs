@@ -16,7 +16,7 @@ namespace Tests;
 public sealed class RestartedDatabaseFixtureTests : TestBase
 {
     [Fact]
-    public async Task should_create_and_drop_databases_when_the_postgresql_server_restarted()
+    public async Task should_create_databases_when_the_postgresql_server_restarted()
     {
         // given
         await using var fixture = new PrivatePostgreSqlFixture();
@@ -27,13 +27,13 @@ public sealed class RestartedDatabaseFixtureTests : TestBase
         // when
         await fixture.CreateDatabaseAsync(database, AbortToken);
 
-        // then — the fixture drops the database as the test ends, and a failed drop fails the test
+        // then
         await using var connection = new NpgsqlConnection(fixture.ConnectionStringFor(database));
         (await _CurrentDatabaseAsync(connection, "SELECT current_database();")).Should().Be(database);
     }
 
     [Fact]
-    public async Task should_create_and_drop_databases_when_the_sql_server_restarted()
+    public async Task should_create_databases_when_the_sql_server_restarted()
     {
         // given
         await using var fixture = new PrivateSqlServerFixture();
@@ -44,9 +44,39 @@ public sealed class RestartedDatabaseFixtureTests : TestBase
         // when
         await fixture.CreateDatabaseAsync(database, AbortToken);
 
-        // then — the fixture drops the database as the test ends, and a failed drop fails the test
+        // then
         await using var connection = new SqlConnection(fixture.ConnectionStringFor(database));
         (await _CurrentDatabaseAsync(connection, "SELECT DB_NAME();")).Should().Be(database);
+    }
+
+    [Fact]
+    public async Task should_dispose_when_the_postgresql_server_stopped()
+    {
+        // given
+        var fixture = new PrivatePostgreSqlFixture();
+        await ((IAsyncLifetime)fixture).InitializeAsync();
+        await fixture.Container.StopAsync(AbortToken);
+
+        // when
+        var act = async () => await fixture.DisposeAsync();
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task should_dispose_when_the_sql_server_stopped()
+    {
+        // given
+        var fixture = new PrivateSqlServerFixture();
+        await ((IAsyncLifetime)fixture).InitializeAsync();
+        await fixture.Container.StopAsync(AbortToken);
+
+        // when
+        var act = async () => await fixture.DisposeAsync();
+
+        // then
+        await act.Should().NotThrowAsync();
     }
 
     private async Task _RestartAsync(IContainer container, PublishedPortCheck portCheck)

@@ -167,6 +167,15 @@ internal sealed class PostgreSqlDatabaseOwnership : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Releases the lock and leaves the databases, for a server that is removed with them. It never contacts the
+    /// server, which a test may have left stopped.
+    /// </summary>
+    public ValueTask ReleaseLockAsync()
+    {
+        return _lockConnection.DisposeAsync();
+    }
+
     private async Task _SweepDeadOwnersAsync(CancellationToken cancellationToken)
     {
         var owners = (await _ListOwnedDatabasesAsync(cancellationToken).ConfigureAwait(false))
