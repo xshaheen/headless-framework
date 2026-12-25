@@ -33,6 +33,7 @@ public sealed class TusFileSystemCapacityTests : TestBase
         _store = new TusFileSystemStore(
             new TusFileSystemStoreOptions { BaseDirectoryPath = _root.FullName, MinimumFreeBytes = floor },
             tenantScope: null,
+            lifetimeScope: null,
             fileIdProvider: null,
             fileLockProvider: null,
             LoggerFactory,

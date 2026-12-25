@@ -4,6 +4,7 @@ using System.IO.Pipelines;
 using System.Security.Cryptography;
 using Headless.Testing.Tests;
 using Headless.Tus.Internal;
+using tusdotnet.Interfaces;
 using tusdotnet.Models;
 using tusdotnet.Models.Concatenation;
 using tusdotnet.Stores;
@@ -18,13 +19,18 @@ public sealed class TusStampedStoreTests : TestBase
 
     private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("headless-tus-");
     private readonly TusDiskStore _inner;
+    private readonly TusUploadLifetimeScope _lifetimes = new();
+    private readonly TusUploadLifetime _lifetime = new(TimeSpan.FromHours(1), TimeSpan.FromHours(6));
     private readonly TusStampedStore _sut;
 
     public TusStampedStoreTests()
     {
         _inner = new TusDiskStore(_directory.FullName);
-        _sut = new TusStampedStore(_inner, _Caller);
+        _sut = _Stamped(_inner, _Caller);
     }
+
+    private TusStampedStore _Stamped(ITusStore inner, TusUploadStamp? caller) =>
+        new(inner, caller, _lifetimes, _lifetime);
 
     protected override async ValueTask DisposeAsyncCore()
     {
@@ -147,7 +153,7 @@ public sealed class TusStampedStoreTests : TestBase
     public async Task should_write_only_the_owner_for_the_default_endpoint_with_no_tenant()
     {
         // given - the default endpoint's name is empty
-        var sut = new TusStampedStore(_inner, new TusUploadStamp(string.Empty, "alice", TenantId: null));
+        var sut = _Stamped(_inner, new TusUploadStamp(string.Empty, "alice", TenantId: null));
 
         // when
         var fileId = await sut.CreateFileAsync(10, metadata: null, AbortToken);
@@ -175,7 +181,7 @@ public sealed class TusStampedStoreTests : TestBase
     public async Task should_not_create_an_upload_for_a_request_that_has_no_owner()
     {
         // given
-        var sut = new TusStampedStore(_inner, caller: null);
+        var sut = _Stamped(_inner, caller: null);
 
         // when
         var create = () => sut.CreateFileAsync(10, _ClientMetadata, AbortToken);
@@ -303,6 +309,47 @@ public sealed class TusStampedStoreTests : TestBase
         (await _sut.GetUploadOffsetAsync(final, AbortToken)).Should().Be(11);
     }
 
+    [Fact]
+    public async Task should_tell_the_store_the_endpoints_lifetime_in_every_call_that_can_create_or_finish_an_upload()
+    {
+        // given - a store that notes the lifetime each call runs under
+        var seen = new List<TusUploadLifetime?>();
+        var inner = (ITusPipelineStore)
+            Substitute.For(
+                [
+                    typeof(ITusPipelineStore),
+                    typeof(ITusCreationStore),
+                    typeof(ITusCreationDeferLengthStore),
+                    typeof(ITusChecksumStore),
+                ],
+                []
+            );
+        inner.AppendDataAsync(null, (Stream?)null, default).ReturnsForAnyArgs(_ => _Note(3L));
+        inner.AppendDataAsync(null, (PipeReader?)null, default).ReturnsForAnyArgs(_ => _Note(3L));
+        ((ITusCreationStore)inner).CreateFileAsync(0, null, default).ReturnsForAnyArgs(_ => _Note("id"));
+        ((ITusCreationDeferLengthStore)inner).SetUploadLengthAsync(null, 0, default).ReturnsForAnyArgs(_ => _Note(0));
+        ((ITusChecksumStore)inner).VerifyChecksumAsync(null, null, null, default).ReturnsForAnyArgs(_ => _Note(true));
+        var sut = _Stamped(inner, _Caller);
+
+        // when
+        await sut.CreateFileAsync(3, _ClientMetadata, AbortToken);
+        await sut.AppendDataAsync("id", Stream.Null, AbortToken);
+        await sut.AppendDataAsync("id", PipeReader.Create(Stream.Null), AbortToken);
+        await sut.SetUploadLengthAsync("id", 3, AbortToken);
+        await sut.VerifyChecksumAsync("id", "sha1", [], AbortToken);
+
+        // then - and nothing is left bound once a call returns
+        seen.Should().HaveCount(5).And.OnlyContain(lifetime => ReferenceEquals(lifetime, _lifetime));
+        _lifetimes.Current.Should().BeNull();
+
+        Task<T> _Note<T>(T result)
+        {
+            seen.Add(_lifetimes.Current);
+
+            return Task.FromResult(result);
+        }
+    }
+
     [Theory]
     [InlineData(nameof(TusStampedStore.SetUploadLengthAsync))]
     [InlineData(nameof(TusStampedStore.DeleteFileAsync))]
@@ -319,7 +366,7 @@ public sealed class TusStampedStoreTests : TestBase
     public async Task should_report_a_capability_the_wrapped_store_lacks(string member)
     {
         // given - a store that only creates uploads
-        var sut = new TusStampedStore(new CreationOnlyTusStore(_inner), _Caller);
+        var sut = _Stamped(new CreationOnlyTusStore(_inner), _Caller);
         var fileId = await sut.CreateFileAsync(10, _ClientMetadata, AbortToken);
 
         // when
