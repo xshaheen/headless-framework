@@ -37,6 +37,8 @@ internal static class JobsAttemptLedger
             .MaxAsync(attempt => (int?)attempt.Number, cancellationToken)
             .ConfigureAwait(false);
 
+        // A failed insert abandons the caller's whole transaction, so a savepoint around it would protect nothing.
+        dbContext.Database.AutoSavepointsEnabled = false;
         dbContext
             .Set<TAttempt>()
             .Add(
@@ -72,29 +74,33 @@ internal static class JobsAttemptLedger
 
         var set = dbContext.Set<TAttempt>();
         var ids = runs.Select(static run => run.RunId).Distinct().ToList();
-        var open = await set.AsNoTracking()
-            .Where(attempt => ids.Contains(attempt.RunId) && attempt.EndedAt == null)
-            .Select(attempt => attempt.RunId)
-            .Distinct()
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+        List<Guid> open = [];
 
-        if (open.Count != 0)
+        // Which runs had an open attempt matters only to insert for the others. One run needs no read for it: the
+        // update's row count answers.
+        if (insertWhenMissing && ids.Count > 1)
         {
-            await set.Where(attempt => open.Contains(attempt.RunId) && attempt.EndedAt == null)
-                .ExecuteUpdateAsync(
-                    setter =>
-                        setter
-                            .SetProperty(attempt => attempt.EndedAt, (DateTime?)end.EndedAt)
-                            .SetProperty(attempt => attempt.Outcome, (JobAttemptOutcome?)end.Outcome)
-                            .SetProperty(attempt => attempt.ExceptionMessage, end.ExceptionMessage)
-                            .SetProperty(attempt => attempt.FailureFingerprint, end.FailureFingerprint),
-                    cancellationToken
-                )
+            open = await set.AsNoTracking()
+                .Where(attempt => ids.Contains(attempt.RunId) && attempt.EndedAt == null)
+                .Select(attempt => attempt.RunId)
+                .Distinct()
+                .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        if (!insertWhenMissing)
+        var closed = await set.Where(attempt => ids.Contains(attempt.RunId) && attempt.EndedAt == null)
+            .ExecuteUpdateAsync(
+                setter =>
+                    setter
+                        .SetProperty(attempt => attempt.EndedAt, (DateTime?)end.EndedAt)
+                        .SetProperty(attempt => attempt.Outcome, (JobAttemptOutcome?)end.Outcome)
+                        .SetProperty(attempt => attempt.ExceptionMessage, end.ExceptionMessage)
+                        .SetProperty(attempt => attempt.FailureFingerprint, end.FailureFingerprint),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!insertWhenMissing || (ids.Count == 1 && closed != 0))
         {
             return;
         }

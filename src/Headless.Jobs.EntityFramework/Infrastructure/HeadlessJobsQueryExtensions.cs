@@ -4,6 +4,7 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 
+#pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock before the DateTimeOffset assignment.
 namespace Microsoft.EntityFrameworkCore;
 
 public static class HeadlessJobsQueryExtensions
@@ -71,15 +72,18 @@ public static class HeadlessJobsQueryExtensions
 
     /// <summary>
     /// Excludes workflow members currently inside an incompatibility backoff window so an incompatible host does not
-    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible.
+    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible. With no
+    /// <paramref name="storeNow"/>, the statement compares against the database clock itself.
     /// </summary>
     internal static IQueryable<TTimeJob> WhereNotIncompatibleBackedOff<TTimeJob>(
         this IQueryable<TTimeJob> q,
-        DateTimeOffset storeNow
+        DateTimeOffset? storeNow
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= storeNow);
+        return storeNow is { } now
+            ? q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= now)
+            : q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= DateTime.UtcNow);
     }
 
     /// <summary>
@@ -353,13 +357,14 @@ public static class HeadlessJobsQueryExtensions
 
     /// <summary>
     /// Workflow deadline gate: excludes forward workflow members (excluding undo jobs and the internal completion row)
-    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>.
+    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>,
+    /// or by the statement's own database clock when it is <see langword="null"/>.
     /// Translates on PostgreSQL, SQL Server, and SQLite.
     /// </summary>
     internal static IQueryable<TTimeJob> WhereWorkflowDeadlineNotExpired<TTimeJob>(
         this IQueryable<TTimeJob> q,
         DbContext dbContext,
-        DateTimeOffset storeNow
+        DateTimeOffset? storeNow
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
@@ -369,11 +374,15 @@ public static class HeadlessJobsQueryExtensions
         }
 
         var instances = dbContext.Set<JobWorkflowInstanceEntity>();
+        var expired = storeNow is { } now
+            ? instances.Where(wi => wi.DeadlineAt != null && wi.DeadlineAt <= now)
+            : instances.Where(wi => wi.DeadlineAt != null && wi.DeadlineAt <= DateTime.UtcNow);
+
         return q.Where(e =>
             e.WorkflowId == null
             || e.CompensationForStepId != null
             || e.Function == JobContract.WorkflowCompletionFunction
-            || !instances.Any(wi => wi.Id == e.WorkflowId && wi.DeadlineAt != null && wi.DeadlineAt <= storeNow)
+            || !expired.Any(wi => wi.Id == e.WorkflowId)
         );
     }
 

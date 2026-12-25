@@ -191,6 +191,31 @@ public abstract class JobsAttemptHistoryConformanceTests<TFixture>(TFixture fixt
             storeClosed.FailureFingerprint.Should().Be(JobFailureFingerprints.NodeNotAlive);
         });
 
+    /// <summary>One sweep closes the attempts that are open and inserts only for the runs that never recorded one.</summary>
+    [Fact]
+    public virtual Task a_sweep_of_several_runs_ends_each_with_exactly_one_closed_attempt() =>
+        _RunAsync("attempts-mixed", async (store, _, ct) =>
+        {
+            const string dead = "attempts-mixed@1";
+            var opened = Guid.NewGuid();
+            var neverOpened = Guid.NewGuid();
+            await _SeedRunningTimeJobAsync(opened, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+            await _SeedRunningTimeJobAsync(neverOpened, dead, lapsed: true, NodeDeathPolicy.MarkFailed, ct);
+            await _OpenTimeAttemptAsync(store, opened, dead, cancellationToken: ct);
+
+            (await store.ReleaseDeadNodeTimeJobResourcesAsync(dead, ct)).Total.Should().Be(2);
+
+            var closed = await _OnlyClosedAttemptAsync(store, opened, ct);
+            closed.Number.Should().Be(1);
+            closed.StartedAt.Should().Be(_StartedAt);
+            closed.Outcome.Should().Be(JobAttemptOutcome.Failed);
+
+            var inserted = await _OnlyClosedAttemptAsync(store, neverOpened, ct);
+            inserted.Number.Should().Be(1);
+            inserted.StartedAt.Should().BeNull("the store does not know when the lost attempt started");
+            inserted.Outcome.Should().Be(JobAttemptOutcome.Failed);
+        });
+
     [Fact]
     public virtual Task a_graceful_release_of_a_run_that_never_started_inserts_no_attempt() =>
         _RunAsync("attempts-release", async (store, owner, ct) =>

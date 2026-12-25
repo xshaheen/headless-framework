@@ -114,7 +114,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         {
             "read a job" => store.GetTimeJobByIdAsync(rows.TimeJob.Id, ct),
             "page jobs" => store.GetTimeJobsPaginatedAsync(null, 1, 10, ct),
-            "read the store clock" => store.GetEarliestTimeJobsAsync(ct),
+            "read the store clock" => store.ReleaseCompletedJoinAsync(rows.TimeJob.Id, ct),
             "peek due jobs" => store.GetEarliestTimeJobsAsync(ct),
             "requeue a job" => store.RequeueTimeJobAsync(rows.TimeJob.Id, traceParent: null, ct),
             "read why a requeue was refused" => store.RequeueTimeJobAsync(rows.TimeJob.Id, traceParent: null, ct),

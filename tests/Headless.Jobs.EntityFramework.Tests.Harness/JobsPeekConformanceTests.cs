@@ -111,6 +111,36 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         acquired.Select(x => x.Id).Should().Equal(dueId);
     }
 
+    /// <summary>
+    /// The incompatibility backoff ends on the store clock, for the peek and for the immediate acquire. A leading node
+    /// that judged it on its own clock would spin on a row another host has to run.
+    /// </summary>
+    [Fact]
+    public virtual async Task peek_and_immediate_acquire_end_an_incompatibility_backoff_on_the_store_clock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "backoff-lead",
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromMinutes(10), ct),
+            cancellationToken: ct
+        );
+        var endedId = Guid.NewGuid();
+        var backedOffId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(endedId, "backoff-lead", (int)JobStatus.Idle, null, ct);
+        await fixture.SeedTimeJobAsync(backedOffId, "backoff-lead", (int)JobStatus.Idle, null, ct);
+        await _SetBackoffOnStoreClockAsync(endedId, offsetSeconds: -1, ct);
+        await _SetBackoffOnStoreClockAsync(backedOffId, offsetSeconds: 300, ct);
+
+        // One statement, so both rows share one execution instant and fall in the same peek window.
+        await _SetExecutionTimeOnStoreClockAsync([endedId, backedOffId], offsetSeconds: 2, ct);
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+        await _SetExecutionTimeOnStoreClockAsync([endedId, backedOffId], offsetSeconds: -1, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([endedId, backedOffId], ct);
+
+        peek.Jobs.Select(x => x.Id).Should().Equal(endedId);
+        acquired.Select(x => x.Id).Should().Equal(endedId);
+    }
+
     /// <summary>A row this node already holds is skipped by peek, while a row with a lapsed foreign lease is returned.</summary>
     [Fact]
     public virtual async Task peek_skips_a_row_this_node_holds_and_returns_a_row_whose_foreign_lease_lapsed()
@@ -193,6 +223,13 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             [.. ids.Select((id, index) => (parameters[index], (object?)id))]
         );
     }
+
+    private Task _SetBackoffOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken ct) =>
+        fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"IncompatibleBackoffUntil\" = {fixture.UtcNowOffsetSqlExpression(offsetSeconds)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", id)
+        );
 
     private Task _SetLeaseExpiryOnStoreClockAsync(Guid id, int offsetSeconds, CancellationToken ct) =>
         fixture.ExecuteSqlAsync(

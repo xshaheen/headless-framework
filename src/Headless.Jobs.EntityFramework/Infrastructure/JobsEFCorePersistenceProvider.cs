@@ -511,7 +511,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
         else if (!needsTransaction)
         {
-            return await insert(dbContext, cancellationToken).ConfigureAwait(false);
+            // The insert may read the store clock first, so both run on one connection.
+            return await JobsHeldConnection
+                .RunAsync(dbContext, ct => insert(dbContext, ct), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var isReplay = false;
@@ -2750,6 +2753,59 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         await using var dbContext = await DbContextFactory
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
+
+        // The connection goes back to the pool before the load below, which opens its own context.
+        var granted = await JobsHeldConnection
+            .RunAsync(
+                dbContext,
+                ct => _GrantImmediateCronOccurrencesAsync(dbContext, occurrenceIds, status, owner, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (granted.Count == 0)
+        {
+            return [];
+        }
+
+        var grantedIds = granted.Select(x => x.Id).ToArray();
+
+        // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        return await JobsClaimRetry
+            .RunAsync(
+                JobsClaimRetry.LoadImmediateCronOccurrences,
+                DbContextFactory,
+                async (attempt, ct) =>
+                {
+                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
+
+                    return await loadContext
+                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
+                        .Include(x => x.CronJob)
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+                },
+                TimeProvider,
+                Logger,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<List<JobsGrantedRow>> _GrantImmediateCronOccurrencesAsync(
+        TDbContext dbContext,
+        Guid[] occurrenceIds,
+        JobStatus status,
+        string owner,
+        CancellationToken cancellationToken
+    )
+    {
         var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
@@ -2812,39 +2868,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             );
         }
 
-        if (granted.Count == 0)
-        {
-            return [];
-        }
-
-        var grantedIds = granted.Select(x => x.Id).ToArray();
-
-        // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
-        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
-        return await JobsClaimRetry
-            .RunAsync(
-                JobsClaimRetry.LoadImmediateCronOccurrences,
-                DbContextFactory,
-                async (attempt, ct) =>
-                {
-                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
-
-                    return await loadContext
-                        .Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .AsNoTracking()
-                        .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
-                        .Include(x => x.CronJob)
-                        .ToArrayAsync(ct)
-                        .ConfigureAwait(false);
-                },
-                TimeProvider,
-                Logger,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        return granted;
     }
 
     #endregion

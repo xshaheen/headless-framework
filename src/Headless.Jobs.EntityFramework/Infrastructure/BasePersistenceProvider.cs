@@ -846,7 +846,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // the sweep, the claim's compare-and-swap still lets only one of them take the row. The earlier bound is
         // written as one lower bound rather than an OR of two, so the store can start its ordered execution-time index
         // scan at the window instead of filtering every older row on the way there.
-        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        DateTimeOffset? hostNow = JobsStoreClock.IsTranslated(dbContext) ? null : TimeProvider.GetUtcNow();
         var nodeWindowStart = TimeProvider.GetUtcNow().UtcDateTime.AddSeconds(-1);
         var baseQuery = peekable
             .Where(x => x.ExecutionTime != null)
@@ -855,8 +855,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 >= (DateTime.UtcNow.AddSeconds(-1) < nodeWindowStart ? DateTime.UtcNow.AddSeconds(-1) : nodeWindowStart)
             )
             .WhereRunnable(RunFilter)
-            .WhereNotIncompatibleBackedOff(storeNow)
-            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
+            .WhereNotIncompatibleBackedOff(hostNow)
+            .WhereWorkflowDeadlineNotExpired(dbContext, hostNow)
             .WhereCanPeekUsingDatabaseClock()
             // A timed descendant surfaces here as its own candidate (excluded from the in-tree walk); the
             // parent gate keeps it out of the peek until its parent reached its matching terminal state.
@@ -3967,8 +3967,84 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // The connection goes back to the pool before the load below, which opens its own context.
+        var (granted, claimedByRoot) = await JobsHeldConnection
+            .RunAsync(
+                dbContext,
+                ct => _GrantImmediateTimeJobsAsync(dbContext, ids, status, owner, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (granted.Count == 0)
+        {
+            return [];
+        }
+
+        var acquiredRootIds = granted.Select(x => x.Id).ToArray();
+        var claimedDescendants = claimedByRoot.Values.Any(static claimed => claimed.Count > 1);
+
+        // Return the acquired jobs for immediate execution, with the non-timed in-tree subtree to MaxChainDepth
+        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection). The grant is durable, so a load
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        var acquired = await JobsClaimRetry
+            .RunAsync(
+                JobsClaimRetry.LoadImmediateTimeJobs,
+                DbContextFactory,
+                async (attempt, ct) =>
+                {
+                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
+                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                    attempt.MarkConnectionOpened();
+
+                    var roots = loadContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id));
+
+                    // Only claimed nodes may run, so roots the walk leased nothing under need no descendant read.
+                    return claimedDescendants
+                        ? await _LoadWithDescendantsAsync(roots, loadContext, ct).ConfigureAwait(false)
+                        : await roots
+                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+                },
+                TimeProvider,
+                Logger,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        var grantsById = granted.ToDictionary(x => x.Id);
+
+        // The hydrated tree may include nodes the lease walk stopped at; execute strictly the claimed set.
+        foreach (var root in acquired)
+        {
+            if (claimedByRoot.TryGetValue(root.Id, out var claimed))
+            {
+                TimeJobSubtreeOperations.PruneToClaimedSet(root, [.. claimed.Keys]);
+                JobsLeaseGrant.StampClaimedTree(root, claimed, grantsById[root.Id].ExpiresAt, owner);
+            }
+        }
+
+        return acquired;
+    }
+
+    private async Task<(
+        List<JobsGrantedRow> Granted,
+        Dictionary<Guid, Dictionary<Guid, long>> ClaimedByRoot
+    )> _GrantImmediateTimeJobsAsync(
+        TDbContext dbContext,
+        Guid[] ids,
+        JobStatus status,
+        string owner,
+        CancellationToken cancellationToken
+    )
+    {
         var jobs = dbContext.Set<TTimeJob>();
-        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        DateTimeOffset? hostNow = JobsStoreClock.IsTranslated(dbContext) ? null : TimeProvider.GetUtcNow();
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token the candidate was read at, so a row edited, rescheduled, or claimed since is left alone.
@@ -3988,8 +4064,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         )
                         .WhereRunnable(RunFilter)
                         .WhereNotClusterLimited(ClusterConcurrency)
-                        .WhereNotIncompatibleBackedOff(storeNow)
-                        .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
+                        .WhereNotIncompatibleBackedOff(hostNow)
+                        .WhereWorkflowDeadlineNotExpired(dbContext, hostNow)
                         .WhereCanAcquireUsingDatabaseClock(owner)
                         // Gate the immediate-acquire path too — a timed descendant is claimable only once its parent
                         // reached its matching terminal state. Roots (ParentId == null) pass trivially.
@@ -4004,7 +4080,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (candidates.Length == 0)
         {
-            return [];
+            return ([], []);
         }
 
         // LEASE-DEADLINE WRITE — stays AUTOCOMMIT, so the database clock that stamps the expiry is the statement's,
@@ -4059,7 +4135,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (granted.Count == 0)
         {
-            return [];
+            return ([], []);
         }
 
         // Lease every acquired root's non-timed subtree BEFORE returning it for execution. The executor runs a chain by
@@ -4078,51 +4154,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             )
             .ConfigureAwait(false);
 
-        var acquiredRootIds = granted.Select(x => x.Id).ToArray();
-
-        // Return the acquired jobs for immediate execution, with the non-timed in-tree subtree to MaxChainDepth
-        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection). The grant is durable, so a load
-        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
-        var acquired = await JobsClaimRetry
-            .RunAsync(
-                JobsClaimRetry.LoadImmediateTimeJobs,
-                DbContextFactory,
-                async (attempt, ct) =>
-                {
-                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-                    // Opened here, not by the query, so a query that ran past its timeout is told from a failed open.
-                    await loadContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    attempt.MarkConnectionOpened();
-
-                    return await _LoadWithDescendantsAsync(
-                            loadContext
-                                .Set<TTimeJob>()
-                                .AsNoTracking()
-                                .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id)),
-                            loadContext,
-                            ct
-                        )
-                        .ConfigureAwait(false);
-                },
-                TimeProvider,
-                Logger,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        var grantsById = granted.ToDictionary(x => x.Id);
-
-        // The hydrated tree may include nodes the lease walk stopped at; execute strictly the claimed set.
-        foreach (var root in acquired)
-        {
-            if (claimedByRoot.TryGetValue(root.Id, out var claimed))
-            {
-                TimeJobSubtreeOperations.PruneToClaimedSet(root, [.. claimed.Keys]);
-                JobsLeaseGrant.StampClaimedTree(root, claimed, grantsById[root.Id].ExpiresAt, owner);
-            }
-        }
-
-        return acquired;
+        return (granted, claimedByRoot);
     }
 
     public async Task<bool> UpdateTimeJobProgressAsync(
