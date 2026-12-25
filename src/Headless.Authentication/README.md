@@ -18,5 +18,5 @@ dotnet add package Headless.Authentication
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
 - [Authentication guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#headlessauthentication)
-- [Writing challenges and sessions inside a unit of work](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#writing-challenges-and-sessions-inside-a-unit-of-work)
+- [Writing challenges, sessions, and TOTP inside a unit of work](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#writing-challenges-sessions-and-totp-inside-a-unit-of-work)
 - [Where Headless fits with OAuth 2.0 and OIDC](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#where-headless-fits-with-oauth-20-and-oidc)
