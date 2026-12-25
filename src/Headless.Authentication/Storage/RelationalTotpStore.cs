@@ -4,6 +4,7 @@ using System.Data.Common;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
+using Headless.UnitOfWork;
 
 namespace Headless.Authentication;
 
@@ -14,11 +15,14 @@ namespace Headless.Authentication;
 /// parent-first (<c>Authenticators -&gt; RecoveryCodes</c>) lock order.
 /// </summary>
 #pragma warning disable CA2100 // SQL text comes from ISqlDialect over validated schema/table names; all values are parameters.
-internal sealed class RelationalTotpStore : ITotpStore
+internal sealed class RelationalTotpStore : IEnlistableTotpStore
 {
+    private const string _Operation = "TOTP authenticator";
+
     private readonly ISqlDialect _dialect;
     private readonly RelationalAuthenticationOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly string _packageName;
     private readonly string _authenticatorsTable;
     private readonly string _recoveryCodesTable;
     private readonly AuthenticatorColumns _a;
@@ -38,11 +42,17 @@ internal sealed class RelationalTotpStore : ITotpStore
     private readonly string _countRecoveryCodesSql;
     private readonly string _deleteAuthenticatorSql;
 
-    public RelationalTotpStore(ISqlDialect dialect, RelationalAuthenticationOptions options, TimeProvider timeProvider)
+    public RelationalTotpStore(
+        ISqlDialect dialect,
+        RelationalAuthenticationOptions options,
+        TimeProvider timeProvider,
+        string packageName
+    )
     {
         _dialect = Argument.IsNotNull(dialect);
         _options = Argument.IsNotNull(options);
         _timeProvider = Argument.IsNotNull(timeProvider);
+        _packageName = Argument.IsNotNullOrWhiteSpace(packageName);
 
         _authenticatorsTable = dialect.Qualify(options.Schema, options.AuthenticatorsTableName);
         _recoveryCodesTable = dialect.Qualify(options.Schema, options.RecoveryCodesTableName);
@@ -177,21 +187,7 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunReadAsync(
             "auth.totp.get",
-            async (connection, ct) =>
-            {
-                await using var command = _Command(connection, transaction: null, _getSql);
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                return await reader.ReadAsync(ct).ConfigureAwait(false)
-                    ? _ReadAuthenticator(reader, offset: 0, storeNow: _ReadDateTimeOffset(reader, 8))
-                    : null;
-            },
+            (connection, ct) => _GetAsync(connection, transaction: null, subjectId, ct),
             cancellationToken
         );
     }
@@ -330,43 +326,17 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunAsync(
             "auth.totp.confirm",
-            async (connection, transaction, ct) =>
-            {
-                DateTimeOffset? confirmedAt = null;
-
-                await using (var confirmCmd = _Command(connection, transaction, _confirmSql))
-                {
-                    _dialect.AddParameter(
-                        confirmCmd,
-                        "SubjectId",
-                        SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                        subjectId
-                    );
-                    _dialect.AddParameter(confirmCmd, "EnrollmentId", SqlColumnType.Guid, enrollmentId);
-                    _dialect.AddParameter(confirmCmd, "MatchedStep", SqlColumnType.Int64, matchedStep);
-                    _dialect.AddDuration(confirmCmd, "SetupLifetime", SqlPortable.Truncate(setupLifetime));
-
-                    await using var reader = await confirmCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                    if (
-                        await reader.ReadAsync(ct).ConfigureAwait(false)
-                        && Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) != 0
-                    )
-                    {
-                        confirmedAt = _ReadDateTimeOffset(reader, 1);
-                    }
-                }
-
-                if (confirmedAt is null)
-                {
-                    return null;
-                }
-
-                await _ReplaceRecoveryCodesCoreAsync(connection, transaction, subjectId, recoveryCodeHashes, ct)
-                    .ConfigureAwait(false);
-
-                return confirmedAt;
-            },
+            (connection, transaction, ct) =>
+                _ConfirmAsync(
+                    connection,
+                    transaction,
+                    subjectId,
+                    enrollmentId,
+                    matchedStep,
+                    recoveryCodeHashes,
+                    setupLifetime,
+                    ct
+                ),
             cancellationToken
         );
     }
@@ -383,22 +353,8 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunAsync(
             "auth.totp.advance_step",
-            async (connection, transaction, ct) =>
-            {
-                await using var command = _Command(connection, transaction, _advanceStepSql);
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-                _dialect.AddParameter(command, "EnrollmentId", SqlColumnType.Guid, enrollmentId);
-                _dialect.AddParameter(command, "Step", SqlColumnType.Int64, step);
-
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                return await reader.ReadAsync(ct).ConfigureAwait(false)
-                    && Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) != 0;
-            },
+            (connection, transaction, ct) =>
+                _AdvanceStepAsync(connection, transaction, subjectId, enrollmentId, step, ct),
             cancellationToken
         );
     }
@@ -413,59 +369,8 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunAsync(
             "auth.totp.consume_recovery_code",
-            async (connection, transaction, ct) =>
-            {
-                string? tenantId = null;
-                Guid? enrollmentId = null;
-
-                await using (var lockCmd = _Command(connection, transaction, _lockConfirmedForConsumeSql))
-                {
-                    _dialect.AddParameter(
-                        lockCmd,
-                        "SubjectId",
-                        SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                        subjectId
-                    );
-
-                    await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                    if (await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        tenantId = await reader.IsDBNullAsync(0, ct).ConfigureAwait(false) ? null : reader.GetString(0);
-                        enrollmentId = reader.GetGuid(1);
-                    }
-                }
-
-                if (enrollmentId is null)
-                {
-                    return null;
-                }
-
-                await using var deleteCmd = _Command(connection, transaction, _deleteSingleRecoveryCodeSql);
-                _dialect.AddParameter(
-                    deleteCmd,
-                    "SubjectId",
-                    SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-                _dialect.AddParameter(
-                    deleteCmd,
-                    "CodeHash",
-                    SqlColumnType.FixedBinary(TotpFieldLimits.RecoveryCodeHashBytes),
-                    codeHash
-                );
-
-                var affected = await deleteCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                return affected == 1
-                    ? new TotpRecoveryCodeConsumeResult
-                    {
-                        SubjectId = subjectId,
-                        TenantId = tenantId,
-                        EnrollmentId = enrollmentId.Value,
-                    }
-                    : null;
-            },
+            (connection, transaction, ct) =>
+                _ConsumeRecoveryCodeAsync(connection, transaction, subjectId, codeHash, ct),
             cancellationToken
         );
     }
@@ -481,35 +386,8 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunAsync(
             "auth.totp.replace_recovery_codes",
-            async (connection, transaction, ct) =>
-            {
-                var confirmed = false;
-
-                await using (var lockCmd = _Command(connection, transaction, _lockConfirmedSql))
-                {
-                    _dialect.AddParameter(
-                        lockCmd,
-                        "SubjectId",
-                        SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                        subjectId
-                    );
-
-                    await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    confirmed =
-                        await reader.ReadAsync(ct).ConfigureAwait(false)
-                        && !await reader.IsDBNullAsync(0, ct).ConfigureAwait(false);
-                }
-
-                if (!confirmed)
-                {
-                    return false;
-                }
-
-                await _ReplaceRecoveryCodesCoreAsync(connection, transaction, subjectId, codeHashes, ct)
-                    .ConfigureAwait(false);
-
-                return true;
-            },
+            (connection, transaction, ct) =>
+                _ReplaceRecoveryCodesAsync(connection, transaction, subjectId, codeHashes, ct),
             cancellationToken
         );
     }
@@ -543,21 +421,327 @@ internal sealed class RelationalTotpStore : ITotpStore
 
         return _RunAsync(
             "auth.totp.disable",
-            async (connection, transaction, ct) =>
-            {
-                await using var deleteAuth = _Command(connection, transaction, _deleteAuthenticatorSql);
-                _dialect.AddParameter(
-                    deleteAuth,
-                    "SubjectId",
-                    SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-
-                var deleted = await deleteAuth.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                return deleted > 0;
-            },
+            (connection, transaction, ct) => _DisableAsync(connection, transaction, subjectId, ct),
             cancellationToken
         );
+    }
+
+    public void ValidateEnlistment(IUnitOfWork unitOfWork)
+    {
+        var (connection, _) = _RequireLive(unitOfWork);
+
+        RelationalEnlistment.RequireSameDatabase(
+            unitOfWork,
+            this,
+            static store => store._dialect.CreateConnection(store._options.ConnectionString),
+            connection,
+            _packageName,
+            _Operation
+        );
+    }
+
+    public async Task<TotpAuthenticatorStoreRecord?> GetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _GetAsync(connection, transaction, subjectId, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DateTimeOffset?> TryConfirmEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        Guid enrollmentId,
+        long matchedStep,
+        IReadOnlyList<ReadOnlyMemory<byte>> recoveryCodeHashes,
+        TimeSpan setupLifetime,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _ConfirmAsync(
+                connection,
+                transaction,
+                subjectId,
+                enrollmentId,
+                matchedStep,
+                recoveryCodeHashes,
+                setupLifetime,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> TryAdvanceStepEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        Guid enrollmentId,
+        long step,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _AdvanceStepAsync(connection, transaction, subjectId, enrollmentId, step, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<TotpRecoveryCodeConsumeResult?> TryConsumeRecoveryCodeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        ReadOnlyMemory<byte> codeHash,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _ConsumeRecoveryCodeAsync(connection, transaction, subjectId, codeHash, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> ReplaceRecoveryCodesEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        IReadOnlyList<ReadOnlyMemory<byte>> codeHashes,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _ReplaceRecoveryCodesAsync(connection, transaction, subjectId, codeHashes, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> DisableEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _DisableAsync(connection, transaction, subjectId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
+    {
+        return RelationalEnlistment.RequireLive(
+            unitOfWork,
+            _dialect.ConnectionType,
+            _dialect.TransactionType,
+            _packageName,
+            _Operation
+        );
+    }
+
+    private async Task<DateTimeOffset?> _ConfirmAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string subjectId,
+        Guid enrollmentId,
+        long matchedStep,
+        IReadOnlyList<ReadOnlyMemory<byte>> recoveryCodeHashes,
+        TimeSpan setupLifetime,
+        CancellationToken ct
+    )
+    {
+        DateTimeOffset? confirmedAt = null;
+
+        await using (var confirmCmd = _Command(connection, transaction, _confirmSql))
+        {
+            _dialect.AddParameter(
+                confirmCmd,
+                "SubjectId",
+                SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+                subjectId
+            );
+            _dialect.AddParameter(confirmCmd, "EnrollmentId", SqlColumnType.Guid, enrollmentId);
+            _dialect.AddParameter(confirmCmd, "MatchedStep", SqlColumnType.Int64, matchedStep);
+            _dialect.AddDuration(confirmCmd, "SetupLifetime", SqlPortable.Truncate(setupLifetime));
+
+            await using var reader = await confirmCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            if (
+                await reader.ReadAsync(ct).ConfigureAwait(false)
+                && Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) != 0
+            )
+            {
+                confirmedAt = _ReadDateTimeOffset(reader, 1);
+            }
+        }
+
+        if (confirmedAt is null)
+        {
+            return null;
+        }
+
+        await _ReplaceRecoveryCodesCoreAsync(connection, transaction, subjectId, recoveryCodeHashes, ct)
+            .ConfigureAwait(false);
+
+        return confirmedAt;
+    }
+
+    private async Task<bool> _AdvanceStepAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string subjectId,
+        Guid enrollmentId,
+        long step,
+        CancellationToken ct
+    )
+    {
+        await using var command = _Command(connection, transaction, _advanceStepSql);
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+            subjectId
+        );
+        _dialect.AddParameter(command, "EnrollmentId", SqlColumnType.Guid, enrollmentId);
+        _dialect.AddParameter(command, "Step", SqlColumnType.Int64, step);
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false)
+            && Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) != 0;
+    }
+
+    private async Task<TotpRecoveryCodeConsumeResult?> _ConsumeRecoveryCodeAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string subjectId,
+        ReadOnlyMemory<byte> codeHash,
+        CancellationToken ct
+    )
+    {
+        string? tenantId = null;
+        Guid? enrollmentId = null;
+
+        await using (var lockCmd = _Command(connection, transaction, _lockConfirmedForConsumeSql))
+        {
+            _dialect.AddParameter(
+                lockCmd,
+                "SubjectId",
+                SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+                subjectId
+            );
+
+            await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                tenantId = await reader.IsDBNullAsync(0, ct).ConfigureAwait(false) ? null : reader.GetString(0);
+                enrollmentId = reader.GetGuid(1);
+            }
+        }
+
+        if (enrollmentId is null)
+        {
+            return null;
+        }
+
+        await using var deleteCmd = _Command(connection, transaction, _deleteSingleRecoveryCodeSql);
+        _dialect.AddParameter(
+            deleteCmd,
+            "SubjectId",
+            SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+            subjectId
+        );
+        _dialect.AddParameter(
+            deleteCmd,
+            "CodeHash",
+            SqlColumnType.FixedBinary(TotpFieldLimits.RecoveryCodeHashBytes),
+            codeHash
+        );
+
+        var affected = await deleteCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+        return affected == 1
+            ? new TotpRecoveryCodeConsumeResult
+            {
+                SubjectId = subjectId,
+                TenantId = tenantId,
+                EnrollmentId = enrollmentId.Value,
+            }
+            : null;
+    }
+
+    private async Task<bool> _ReplaceRecoveryCodesAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string subjectId,
+        IReadOnlyList<ReadOnlyMemory<byte>> codeHashes,
+        CancellationToken ct
+    )
+    {
+        var confirmed = false;
+
+        await using (var lockCmd = _Command(connection, transaction, _lockConfirmedSql))
+        {
+            _dialect.AddParameter(
+                lockCmd,
+                "SubjectId",
+                SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+                subjectId
+            );
+
+            await using var reader = await lockCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            confirmed =
+                await reader.ReadAsync(ct).ConfigureAwait(false)
+                && !await reader.IsDBNullAsync(0, ct).ConfigureAwait(false);
+        }
+
+        if (!confirmed)
+        {
+            return false;
+        }
+
+        await _ReplaceRecoveryCodesCoreAsync(connection, transaction, subjectId, codeHashes, ct).ConfigureAwait(false);
+
+        return true;
+    }
+
+    private async Task<bool> _DisableAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string subjectId,
+        CancellationToken ct
+    )
+    {
+        await using var deleteAuth = _Command(connection, transaction, _deleteAuthenticatorSql);
+        _dialect.AddParameter(
+            deleteAuth,
+            "SubjectId",
+            SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+            subjectId
+        );
+
+        var deleted = await deleteAuth.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return deleted > 0;
+    }
+
+    private async Task<TotpAuthenticatorStoreRecord?> _GetAsync(
+        DbConnection connection,
+        DbTransaction? transaction,
+        string subjectId,
+        CancellationToken ct
+    )
+    {
+        await using var command = _Command(connection, transaction, _getSql);
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(TotpFieldLimits.SubjectIdMaxLength),
+            subjectId
+        );
+
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await reader.ReadAsync(ct).ConfigureAwait(false)
+            ? _ReadAuthenticator(reader, offset: 0, storeNow: _ReadDateTimeOffset(reader, 8))
+            : null;
     }
 
     private void _BindPendingParameters(DbCommand command, TotpStorePendingRequest request)

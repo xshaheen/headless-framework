@@ -983,6 +983,172 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
     }
 
     [Fact]
+    public async Task should_confirm_a_totp_setup_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        var recovery = services.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        const string subjectId = "totp-unit-confirm";
+        var setup = await totp.BeginSetupAsync(_MakeSetup(subjectId), AbortToken);
+        var code = _CodeNow(host, setup.SharedKey);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken)).Succeeded.Should().BeTrue();
+
+            // The unit sees its own confirmation.
+            (await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken))
+                .FailureReason.Should()
+                .Be(TotpConfirmFailureReason.AlreadyConfirmed);
+            await scope.Unit.RollbackAsync();
+        }
+
+        var pending = await totp.GetStatusAsync(subjectId, AbortToken);
+        pending.IsEnrolled.Should().BeFalse();
+        pending.HasPendingSetup.Should().BeTrue();
+
+        TotpConfirmResult confirmed;
+        await using (var scope = await _BeginAsync(host))
+        {
+            confirmed = await scope.Unit.Totp.ConfirmSetupAsync(subjectId, code, AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        var status = await totp.GetStatusAsync(subjectId, AbortToken);
+        status.IsEnrolled.Should().BeTrue();
+        status.RemainingRecoveryCodes.Should().Be(confirmed.RecoveryCodes.Count).And.Be(10);
+        (await _UseRecoveryCodeAsync(recovery, subjectId, confirmed.RecoveryCodes[0])).Succeeded.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_record_a_totp_code_as_used_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var verifier = services.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        const string subjectId = "totp-unit-verify";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var used = await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+            used.Succeeded.Should().BeTrue();
+            used.Subject!.TenantId.Should().Be("t1");
+            used.Subject.Proofs.Should().ContainSingle(x => x.Method == AuthenticationMethodNames.Totp);
+
+            // The same code cannot approve two actions in one unit.
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(CredentialVerificationFailureReason.ReplayDetected);
+            await scope.Unit.RollbackAsync();
+        }
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await verifier.VerifyAsync(credential, new CredentialVerificationContext(), AbortToken))
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.ReplayDetected);
+    }
+
+    [Fact]
+    public async Task should_accept_a_totp_code_in_only_one_of_two_open_units()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        const string subjectId = "totp-unit-race";
+        var (sharedKey, _) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new TotpCredential { SubjectId = subjectId, Code = _CodeNow(host, sharedKey) };
+
+        await using var first = await _BeginAsync(host);
+        await using var second = await _BeginAsync(host);
+        (await first.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+
+        // The first unit still holds the row, so this call can only answer once that unit commits.
+        var waiting = second.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+        waiting.IsCompleted.Should().BeFalse();
+        await first.CommitAsync(AbortToken);
+
+        (await waiting).FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+    }
+
+    [Fact]
+    public async Task should_consume_a_recovery_code_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        const string subjectId = "totp-unit-recovery";
+        var (_, recoveryCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+        var credential = new RecoveryCodeCredential { SubjectId = subjectId, Code = recoveryCodes[0] };
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
+            (await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken)).Succeeded.Should().BeFalse();
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(10);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            var used = await scope.Unit.Totp.VerifyAsync(credential, cancellationToken: AbortToken);
+            used.Subject!.Proofs.Should().ContainSingle(x => x.Method == AuthenticationMethodNames.RecoveryCode);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task should_regenerate_recovery_codes_and_disable_totp_only_when_the_unit_commits()
+    {
+        await using var host = await CreateHostAsync();
+        await using var services = host.Services.CreateAsyncScope();
+        var totp = services.ServiceProvider.GetRequiredService<ITotpService>();
+        var recovery = services.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        const string subjectId = "totp-unit-disable";
+        var (_, oldCodes) = await _EnrollAsync(host, services.ServiceProvider, subjectId);
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().HaveCount(10);
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+
+            // The unit sees its own delete.
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeFalse();
+            (await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().BeNull();
+            await scope.Unit.RollbackAsync();
+        }
+
+        (await _UseRecoveryCodeAsync(recovery, subjectId, oldCodes[0])).Succeeded.Should().BeTrue();
+
+        IReadOnlyList<string>? newCodes;
+        await using (var scope = await _BeginAsync(host))
+        {
+            newCodes = await scope.Unit.Totp.RegenerateRecoveryCodesAsync(subjectId, AbortToken);
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await _UseRecoveryCodeAsync(recovery, subjectId, oldCodes[1])).Succeeded.Should().BeFalse();
+        (await _UseRecoveryCodeAsync(recovery, subjectId, newCodes![0])).Succeeded.Should().BeTrue();
+
+        await using (var scope = await _BeginAsync(host))
+        {
+            (await scope.Unit.Totp.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+            await scope.CommitAsync(AbortToken);
+        }
+
+        (await totp.GetStatusAsync(subjectId, AbortToken)).IsEnrolled.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_refuse_a_unit_the_store_cannot_join()
     {
         await using var host = await CreateHostAsync();
@@ -992,10 +1158,12 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         var issueChallenge = () => scope.Unit.Challenges.IssueAsync(_MakeOtp("wrong@example.com"), AbortToken);
         var revokeSessions = () =>
             scope.Unit.Sessions.RevokeAllForSubjectAsync("wrong-user", cancellationToken: AbortToken);
+        var disableTotp = () => scope.Unit.Totp.DisableAsync("wrong-user", AbortToken);
 
         // The message names the package whose configuration the unit does not match.
         await issueChallenge.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         await revokeSessions.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
+        await disableTotp.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Headless.Authentication.*");
         scope.Unit.IsRetryPrevented.Should().BeFalse();
     }
 
@@ -1006,13 +1174,16 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
         await using var scope = await _BeginAsync(host);
         var challenges = scope.Unit.Challenges;
         var sessions = scope.Unit.Sessions;
+        var totp = scope.Unit.Totp;
         await scope.CommitAsync(AbortToken);
 
         var issueChallenge = () => challenges.IssueAsync(_MakeOtp("late@example.com"), AbortToken);
         var issueSession = () => sessions.IssueAsync(_MakeSession(host, "late-user"), AbortToken);
+        var disableTotp = () => totp.DisableAsync("late-user", AbortToken);
 
         await issueChallenge.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
         await issueSession.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
+        await disableTotp.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Completed*");
     }
 
     [Fact]
@@ -1064,9 +1235,11 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
 
         var issueChallenge = () => scope.Unit.Challenges.IssueAsync(_MakeOtp(" padded "), AbortToken);
         var issueSession = () => scope.Unit.Sessions.IssueAsync(_MakeSession(host, " padded "), AbortToken);
+        var disableTotp = () => scope.Unit.Totp.DisableAsync(" ", AbortToken);
 
         await issueChallenge.Should().ThrowAsync<ArgumentException>();
         await issueSession.Should().ThrowAsync<ArgumentException>();
+        await disableTotp.Should().ThrowAsync<ArgumentException>();
     }
 
     private Task<TestHostScope> _CreateRefreshHostAsync(HookLog log) =>
@@ -1090,6 +1263,45 @@ public abstract partial class AuthenticationConformanceTests<TFixture>
             log.Entries.Add($"guard {context.Session.SessionId}");
             return Task.FromResult(SessionRefreshValidationResult.Allow());
         };
+
+    private static async Task<(string SharedKey, IReadOnlyList<string> RecoveryCodes)> _EnrollAsync(
+        TestHostScope host,
+        IServiceProvider services,
+        string subjectId
+    )
+    {
+        var totp = services.GetRequiredService<ITotpService>();
+        var setup = await totp.BeginSetupAsync(_MakeSetup(subjectId), AbortToken);
+        var confirmed = await totp.ConfirmSetupAsync(subjectId, _CodeNow(host, setup.SharedKey), AbortToken);
+        confirmed.Succeeded.Should().BeTrue();
+
+        // Confirming used the current time step, so move on for the next code to be acceptable.
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+
+        return (setup.SharedKey, confirmed.RecoveryCodes);
+    }
+
+    private static TotpSetupRequest _MakeSetup(string subjectId) =>
+        new()
+        {
+            SubjectId = subjectId,
+            AccountLabel = "unit@example.com",
+            TenantId = "t1",
+        };
+
+    private static string _CodeNow(TestHostScope host, string sharedKey) =>
+        TotpAlgorithm.ComputeCode(sharedKey, host.TimeProvider.GetUtcNow());
+
+    private static Task<CredentialVerificationResult> _UseRecoveryCodeAsync(
+        ICredentialVerifier<RecoveryCodeCredential> verifier,
+        string subjectId,
+        string code
+    ) =>
+        verifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = code },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
 
     private Task<TestUnit> _BeginAsync(TestHostScope host) =>
         Fixture.BeginUnitAsync(host.Services.GetRequiredService<IUnitOfWorkFactory>(), AbortToken);
