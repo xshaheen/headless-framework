@@ -147,6 +147,7 @@
                 "DemandMaster",
                 "PreferReplica",
                 "DemandReplica",
+                "PreferAny",
                 "NoRedirect",
                 "NoScriptCache",
                 "CommandRetryAlways",
@@ -161,7 +162,7 @@
             },
             {
               "type": "string",
-              "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
+              "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|PreferAny|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|PreferAny|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
             }
           ],
           "description": "Gets or sets the StackExchange.Redis command flags applied to all read operations (for example CommandFlags.PreferReplica to route reads to replicas). Defaults to CommandFlags.None (primary node reads).",
@@ -331,6 +332,7 @@
                         "DemandMaster",
                         "PreferReplica",
                         "DemandReplica",
+                        "PreferAny",
                         "NoRedirect",
                         "NoScriptCache",
                         "CommandRetryAlways",
@@ -345,7 +347,7 @@
                     },
                     {
                       "type": "string",
-                      "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
+                      "pattern": "^(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|PreferAny|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever)(,\\s*(None|FireAndForget|PreferMaster|DemandMaster|PreferReplica|DemandReplica|PreferAny|NoRedirect|NoScriptCache|CommandRetryAlways|CommandRetryConnection|CommandRetryReadOnly|CommandRetryWriteChecked|CommandRetryWriteLastWins|CommandRetryWriteAccumulating|CommandRetryServerAdmin|CommandRetryNever))*$"
                     }
                   ],
                   "description": "Gets or sets the StackExchange.Redis command flags applied to all read operations (for example CommandFlags.PreferReplica to route reads to replicas). Defaults to CommandFlags.None (primary node reads).",
