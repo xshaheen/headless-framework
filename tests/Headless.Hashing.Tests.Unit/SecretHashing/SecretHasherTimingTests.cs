@@ -53,6 +53,7 @@ public sealed class SecretHasherTimingTests
 
     private static double _Measure(Action action)
     {
+        // wall-clock: the test compares the CPU time of two verifications
         var start = Stopwatch.GetTimestamp();
         action();
 

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Threading.Channels;
 using Headless.Coordination;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -17,7 +16,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
     {
         // given
         var store = new FakeMembershipStore { ThrowOnRegister = true };
-        var timeProvider = new RetryTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var (sut, _, _) = _CreateSut(store, timeProvider: timeProvider);
         using var serviceLifetime = sut;
 
@@ -37,7 +36,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // given
         var store = new FakeMembershipStore { ThrowOnRegister = true };
         var options = new CoordinationOptions { MembershipLostBehavior = MembershipLostBehavior.StopMembershipOnly };
-        var timeProvider = new RetryTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var (sut, _, membership) = _CreateSut(store, options, timeProvider);
         using var serviceLifetime = sut;
 
@@ -57,16 +56,13 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // given: the first attempt fails on a store error, then another caller registers and the node fences itself
         // before the retry fires
         var store = new FakeMembershipStore { FailingRegistrations = 1 };
-        var timeProvider = new RetryTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         using var logs = new RecordingLoggerProvider();
         var logger = logs.CreateLogger<MembershipHeartbeatBackgroundService>();
         var (sut, _, membership) = _CreateSut(store, timeProvider: timeProvider, logger: logger);
         using var serviceLifetime = sut;
         await sut.StartAsync(AbortToken);
-        var retryDelay = await timeProvider
-            .RetryDelays.Reader.ReadAsync(AbortToken)
-            .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        var retryDelay = await timeProvider.WaitForTimerAsync(AbortToken);
         var identity = await membership.RegisterAsync(AbortToken);
         // The registration also releases the beat loop, and its first beat renews the lease. A fail-stop spares a lease
         // renewed after it looked, so one that overlaps that beat would leave the node a member.
@@ -334,7 +330,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             MembershipLostBehavior = MembershipLostBehavior.StopMembershipOnly,
         };
         var store = new FakeMembershipStore();
-        var timeProvider = new BeatDelayTimeProvider(options.HeartbeatInterval);
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var (sut, _, membership) = _CreateSut(store, options, timeProvider);
         using var serviceLifetime = sut;
 
@@ -347,11 +343,11 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         // a fence the real loop would never see.
         for (var interval = 0; interval < 10; interval++)
         {
-            await timeProvider.WaitForNextBeatParkAsync();
+            await timeProvider.WaitForTimerAsync(options.HeartbeatInterval, AbortToken);
             timeProvider.Advance(options.HeartbeatInterval);
         }
 
-        await timeProvider.WaitForNextBeatParkAsync();
+        await timeProvider.WaitForTimerAsync(options.HeartbeatInterval, AbortToken);
 
         // then: 10s of startup, well past DeadThreshold, and the loop kept the node a member
         store.Heartbeats.Should().HaveCountGreaterThan(10);
@@ -434,7 +430,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         var store = new FakeMembershipStore();
         var participant = new ControlledDrainParticipant();
         var options = new CoordinationOptions();
-        var timeProvider = new BeatDelayTimeProvider(options.HeartbeatInterval);
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var (sut, _, membership) = _CreateSut(store, options, timeProvider, participants: [participant]);
         using var serviceLifetime = sut;
         await sut.StartingAsync(AbortToken);
@@ -464,7 +460,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         var store = new FakeMembershipStore();
         var participant = new ControlledDrainParticipant();
         var options = new CoordinationOptions();
-        var timeProvider = new BeatDelayTimeProvider(options.HeartbeatInterval);
+        var timeProvider = new TimerSignalingFakeTimeProvider();
         var (sut, _, membership) = _CreateSut(store, options, timeProvider, participants: [participant]);
         using var serviceLifetime = sut;
         await sut.StartingAsync(AbortToken);
@@ -639,15 +635,12 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
         return (sut, timeProvider, membership);
     }
 
-    private static async Task _AdvanceRegistrationRetriesAsync(RetryTimeProvider timeProvider)
+    private static async Task _AdvanceRegistrationRetriesAsync(TimerSignalingFakeTimeProvider timeProvider)
     {
         // Wait for each retry timer to exist before advancing; background startup may be delayed on CI.
         for (var i = 0; i < 4; i++)
         {
-            var delay = await timeProvider
-                .RetryDelays.Reader.ReadAsync(AbortToken)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+            var delay = await timeProvider.WaitForTimerAsync(AbortToken);
             timeProvider.Advance(delay);
         }
     }
@@ -657,7 +650,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
     /// park runs exactly one more beat and never moves the clock before the loop's timer exists.
     /// </summary>
     private static async Task _AdvanceBeatsAsync(
-        BeatDelayTimeProvider timeProvider,
+        TimerSignalingFakeTimeProvider timeProvider,
         TimeSpan interval,
         FakeMembershipStore store,
         int targetHeartbeats
@@ -667,7 +660,7 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
 
         for (var i = 0; i < beats; i++)
         {
-            await timeProvider.WaitForNextBeatParkAsync();
+            await timeProvider.WaitForTimerAsync(interval, AbortToken);
             timeProvider.Advance(interval);
         }
 
@@ -692,39 +685,6 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             _called.TrySetResult();
 
             return IgnoreCancellation ? _drained.Task : _drained.Task.WaitAsync(cancellationToken);
-        }
-    }
-
-    private sealed class RetryTimeProvider : FakeTimeProvider
-    {
-        public Channel<TimeSpan> RetryDelays { get; } = Channel.CreateUnbounded<TimeSpan>();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            RetryDelays.Writer.TryWrite(dueTime);
-            return timer;
-        }
-    }
-
-    // Counts the beat loop's parks: each one is a delay of exactly one heartbeat interval, while the fence timer is
-    // armed for the fence budget instead.
-    private sealed class BeatDelayTimeProvider(TimeSpan heartbeatInterval) : FakeTimeProvider
-    {
-        private readonly Channel<bool> _parks = Channel.CreateUnbounded<bool>();
-
-        public Task WaitForNextBeatParkAsync() => _parks.Reader.ReadAsync(AbortToken).Bounded();
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-
-            if (dueTime == heartbeatInterval)
-            {
-                _parks.Writer.TryWrite(true);
-            }
-
-            return timer;
         }
     }
 

@@ -182,8 +182,9 @@ public abstract class ConsumerClientTestsBase : TestBase
             AbortToken
         );
 
-        // Allow some time for listening to start
-        await Task.Delay(100, AbortToken);
+        // The client signals that it listens; WhenAny also ends the wait for a listener that stopped on its own.
+        var ready = consumer.WaitUntilReadyAsync(AbortToken).AsTask();
+        await Task.WhenAny(ready, listeningTask).Bounded();
 
         // when
         await cts.CancelAsync();

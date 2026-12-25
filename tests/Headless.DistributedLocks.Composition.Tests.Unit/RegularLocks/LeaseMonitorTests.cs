@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -207,11 +208,12 @@ public sealed class LeaseMonitorTests : TestBase
         // strong-root the monitor for the lifetime of MonitoringTask, defeating this invariant).
         // The lease is long enough that the loss deadline cannot end the loop inside the test's advances, so only
         // the dead weak reference can.
-        var timeProvider = new CadenceTimeProvider(TimeSpan.FromSeconds(1));
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var cadence = TimeSpan.FromSeconds(1);
         var handle = new FakeLeaseHandle(timeProvider)
         {
             LeaseDuration = TimeSpan.FromHours(1),
-            MonitoringCadence = TimeSpan.FromSeconds(1),
+            MonitoringCadence = cadence,
         };
         var monitoringTask = _CreateMonitorAndDropReference(handle, timeProvider);
 
@@ -221,8 +223,7 @@ public sealed class LeaseMonitorTests : TestBase
         // cadence wait (FakeTimeProvider.Advance fires only timers already registered), and the loop then either
         // re-arms it (the monitor is still reachable) or exits (it is not), so each pass waits for exactly one of the
         // two instead of sleeping. In production real time always advances.
-        var armed = timeProvider.CadenceTicks.Reader;
-        await armed.ReadAsync(AbortToken).AsTask().Bounded();
+        await timeProvider.WhenTimerCreated(cadence).Bounded();
 
         for (var attempt = 0; attempt < 50 && !monitoringTask.IsCompleted; attempt++)
         {
@@ -230,9 +231,9 @@ public sealed class LeaseMonitorTests : TestBase
             GC.WaitForPendingFinalizers();
             GC.Collect(2, GCCollectionMode.Forced, blocking: true);
 
+            var rearmed = timeProvider.WatchForTimer(cadence);
             timeProvider.Advance(TimeSpan.FromSeconds(2));
 
-            var rearmed = armed.ReadAsync(AbortToken).AsTask();
             _ = await Task.WhenAny(monitoringTask, rearmed).Bounded();
         }
 

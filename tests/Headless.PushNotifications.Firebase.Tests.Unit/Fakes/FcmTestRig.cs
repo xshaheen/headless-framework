@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Headless.PushNotifications.Firebase;
 using Headless.PushNotifications.Firebase.Internal;
+using Headless.Testing;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -26,7 +27,7 @@ internal sealed class FcmTestRig : IDisposable
 
     public string InstanceName { get; } = "test-" + Guid.NewGuid().ToString("N");
 
-    public RecordingTimeProvider Time { get; } = new();
+    public TimerSignalingFakeTimeProvider Time { get; } = new(new DateTimeOffset(2026, 9, 27, 12, 0, 0, TimeSpan.Zero));
 
     public FakeFcmHttpHandler Http { get; }
 

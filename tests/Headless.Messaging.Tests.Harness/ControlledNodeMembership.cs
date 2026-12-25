@@ -3,6 +3,7 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Headless.Coordination;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -24,6 +25,8 @@ public sealed class ControlledNodeMembership : INodeMembership
     );
 
     private IReadOnlyList<NodeLivenessSnapshot> _snapshot = [];
+    private int _snapshotReads;
+    private int _handledEvents;
 
     public NodeIdentity? Identity { get; private set; }
 
@@ -31,6 +34,27 @@ public sealed class ControlledNodeMembership : INodeMembership
     public string ClusterName { get; set; } = CoordinationOptions.DefaultClusterName;
 
     public CancellationToken LocalMembershipLostToken => CancellationToken.None;
+
+    /// <summary>How many times the liveness snapshot was read, which a reconcile loop does once per pass.</summary>
+    public int SnapshotReads => Volatile.Read(ref _snapshotReads);
+
+    /// <summary>Waits until the liveness snapshot was read <paramref name="count"/> times in total.</summary>
+    public Task WaitForSnapshotReadsAsync(int count, CancellationToken cancellationToken)
+    {
+        return Eventually.UntilAsync(() => SnapshotReads >= count, cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    /// Waits until watchers finished handling <paramref name="count"/> events in total. A watcher asks for the next
+    /// event only once it handled the one before.
+    /// </summary>
+    public Task WaitForHandledEventsAsync(int count, CancellationToken cancellationToken)
+    {
+        return Eventually.UntilAsync(
+            () => Volatile.Read(ref _handledEvents) >= count,
+            cancellationToken: cancellationToken
+        );
+    }
 
     /// <summary>Sets the local identity used to stamp <c>Owner</c> when leasing a row.</summary>
     public NodeIdentity SetIdentity(string nodeId, long incarnation = 1)
@@ -133,6 +157,7 @@ public sealed class ControlledNodeMembership : INodeMembership
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref _snapshotReads);
 
         lock (_gate)
         {
@@ -149,6 +174,7 @@ public sealed class ControlledNodeMembership : INodeMembership
         await foreach (var membershipEvent in _events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
             yield return membershipEvent;
+            Interlocked.Increment(ref _handledEvents);
         }
     }
 }

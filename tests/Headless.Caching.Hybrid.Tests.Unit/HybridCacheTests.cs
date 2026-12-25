@@ -4,21 +4,11 @@ using Headless.Caching;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class HybridCacheTests : HybridCacheTestBase
 {
-    private readonly TimerSignalingTimeProvider _clock;
-
-    public HybridCacheTests()
-    {
-        _clock = new TimerSignalingTimeProvider(FakeTime);
-    }
-
-    protected override TimeProvider DefaultClock => _clock;
-
     #region GetOrAddAsync - Basic
 
     [Fact]
@@ -776,7 +766,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var published = _SignalOnPublish(publisher);
-        var softTimerArmed = _clock.WatchForTimer(options.FactorySoftTimeout);
+        var softTimerArmed = FakeTime.WatchForTimer(options.FactorySoftTimeout);
 
         // when — the caller soft-times-out, then the detached factory completes and writes through the store
         var timedOutTask = cache
@@ -1589,16 +1579,14 @@ public sealed class HybridCacheTests : HybridCacheTestBase
 }
 
 /// <summary>
-/// Shared fixture base for <see cref="HybridCache"/> unit tests: owns a <see cref="FakeTimeProvider"/>, creates
+/// Shared fixture base for <see cref="HybridCache"/> unit tests: owns a <see cref="TimerSignalingFakeTimeProvider"/>, creates
 /// tracked L1/L2 stores and hybrid caches, and disposes every created resource in reverse order at teardown.
 /// </summary>
 public abstract class HybridCacheTestBase : TestBase
 {
     private readonly List<object> _disposables = [];
 
-    protected FakeTimeProvider FakeTime { get; } = new();
-
-    protected virtual TimeProvider DefaultClock => FakeTime;
+    protected TimerSignalingFakeTimeProvider FakeTime { get; } = new();
 
     protected static IHybridCacheBackplane CreateNoopBackplane()
     {
@@ -1629,7 +1617,7 @@ public abstract class HybridCacheTestBase : TestBase
     protected IInMemoryCache CreateLocalCache(TimeProvider? timeProvider = null, InMemoryCacheOptions? options = null)
     {
         var cache = new InMemoryCache(
-            timeProvider ?? DefaultClock,
+            timeProvider ?? FakeTime,
             options ?? new InMemoryCacheOptions { CloneValues = true }
         );
         _disposables.Add(cache);
@@ -1642,7 +1630,7 @@ public abstract class HybridCacheTestBase : TestBase
     )
     {
         var inner = new InMemoryCache(
-            timeProvider ?? DefaultClock,
+            timeProvider ?? FakeTime,
             options ?? new InMemoryCacheOptions { CloneValues = true }
         );
         _disposables.Add(inner);
@@ -1665,7 +1653,7 @@ public abstract class HybridCacheTestBase : TestBase
             backplane ?? CreateNoopBackplane(),
             options ?? new HybridCacheOptions(),
             logger: logger,
-            timeProvider: timeProvider ?? DefaultClock,
+            timeProvider: timeProvider ?? FakeTime,
             eventsConfig: eventsConfig
         );
         _disposables.Add(cache);
@@ -1685,7 +1673,7 @@ public abstract class HybridCacheTestBase : TestBase
         CacheEventsConfig? eventsConfig = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = CreateRemoteAdapter(clock);
         var publisher = backplane ?? CreateNoopBackplane();
@@ -1705,7 +1693,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new TogglableRemoteCache(clock);
         _disposables.Add(l2);
@@ -1726,7 +1714,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new GatedRemoteCache(clock);
         _disposables.Add(l2);
@@ -1740,7 +1728,7 @@ public abstract class HybridCacheTestBase : TestBase
         TimeProvider? timeProvider = null
     )
     {
-        var clock = timeProvider ?? DefaultClock;
+        var clock = timeProvider ?? FakeTime;
         var l1 = CreateLocalCache(clock);
         var l2 = new ThrowingReadRemoteCache(clock);
         _disposables.Add(l2);
@@ -1772,7 +1760,7 @@ public abstract class HybridCacheTestBase : TestBase
         DateTime? createdAt = null
     )
     {
-        var now = (timeProvider ?? DefaultClock).GetUtcNow().UtcDateTime;
+        var now = (timeProvider ?? FakeTime).GetUtcNow().UtcDateTime;
         await ((IFactoryCacheStore)store).SetEntryAsync(
             key,
             new CacheStoreEntryWrite<T>

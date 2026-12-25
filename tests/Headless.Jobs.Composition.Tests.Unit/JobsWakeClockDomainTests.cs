@@ -687,6 +687,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         /// Pass-through over <see cref="FakeTimeProvider"/> that records armed timers so virtual time advances only
         /// to timers the scheduler loop has actually scheduled.
         /// </summary>
+        // create-timer: tracks rearms and the next live due time, which the shared clock does not expose
         private sealed class ObservedNodeClock(FakeTimeProvider inner) : TimeProvider
         {
             private readonly Lock _gate = new();
