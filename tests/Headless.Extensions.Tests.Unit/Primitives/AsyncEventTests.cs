@@ -399,6 +399,30 @@ public sealed class AsyncEventTests : TestBase
         waitedForHandler.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_treat_null_task_as_completed(bool declaresOnlyOriginalOverloads)
+    {
+        // given
+        TaskCompletionSource? missingService = null;
+        IAsyncEvent<TestEventArgs> asyncEvent = declaresOnlyOriginalOverloads
+            ? new MinimalAsyncEvent()
+            : new AsyncEvent<TestEventArgs>();
+        var nextRan = false;
+        using var _1 = asyncEvent.AddHandler(_ => missingService?.Task.WaitAsync(AbortToken));
+        using var _2 = asyncEvent.AddHandler(_ => nextRan = true);
+
+        // when
+        var exception = await Record.ExceptionAsync(() =>
+            asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask()
+        );
+
+        // then
+        exception.Should().BeNull();
+        nextRan.Should().BeTrue();
+    }
+
     // An async void handler rethrows its exception on the context it started on, or on the thread pool, where it ends
     // the test process. Recording it here keeps a regression a failed assertion.
     private sealed class RecordingSynchronizationContext : SynchronizationContext

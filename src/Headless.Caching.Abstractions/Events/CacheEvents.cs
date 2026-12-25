@@ -41,7 +41,7 @@ public static class CacheEvents
             return NoOpDisposable.Instance;
         }
 
-        public IDisposable AddHandler(Func<TEvent, Task> callback)
+        public IDisposable AddHandler(Func<TEvent, Task?> callback)
         {
             Argument.IsNotNull(callback);
             return NoOpDisposable.Instance;

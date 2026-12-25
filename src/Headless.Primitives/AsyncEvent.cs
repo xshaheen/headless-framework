@@ -60,18 +60,23 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     }
 
     /// <summary>Adds an asynchronous handler that receives the event args and returns a <see cref="Task"/>.</summary>
-    /// <param name="callback">The handler to add.</param>
+    /// <param name="callback">
+    /// The handler to add. A <see langword="null"/> task, as <c>args =&gt; service?.RunAsync(args)</c> returns when the
+    /// service is missing, counts as completed.
+    /// </param>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <remarks>
     /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
-    /// <see cref="SafeInvokeAsync"/> describe.
+    /// <see cref="SafeInvokeAsync"/> describe. A discard, <c>args =&gt; _ = RunAsync(args)</c>, returns the task and is awaited
+    /// too. To start work without awaiting it, use a block body, <c>args =&gt; { _ = RunAsync(args); }</c>, and handle its
+    /// exceptions there.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
-    IDisposable AddHandler(Func<TEvent, Task> callback)
+    IDisposable AddHandler(Func<TEvent, Task?> callback)
     {
         Argument.IsNotNull(callback);
 
-        return AddHandler((args, _) => new ValueTask(callback(args)));
+        return AddHandler((args, _) => callback(args) is { } task ? new ValueTask(task) : default);
     }
 
     /// <summary>Adds a synchronous handler that receives the event args.</summary>
@@ -191,11 +196,11 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
     }
 
     /// <inheritdoc />
-    public IDisposable AddHandler(Func<TEvent, Task> callback)
+    public IDisposable AddHandler(Func<TEvent, Task?> callback)
     {
         Argument.IsNotNull(callback);
 
-        return AddHandler((_, args, _) => new ValueTask(callback(args)));
+        return AddHandler((_, args, _) => callback(args) is { } task ? new ValueTask(task) : default);
     }
 
     /// <inheritdoc />
