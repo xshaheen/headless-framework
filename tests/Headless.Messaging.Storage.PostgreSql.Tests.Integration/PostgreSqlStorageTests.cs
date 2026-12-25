@@ -382,7 +382,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6", "7", "8");
     }
 
     [Fact]
@@ -1103,8 +1103,8 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
     [Theory]
     [InlineData(
-        "idx_messaging_received_version_next_retry_at",
-        "version,intent_type,next_retry_at",
+        "idx_messaging_received_retry_pickup",
+        "version,intent_type,is_inbox_orphaned,next_retry_at",
         "next_retry_at",
         "IS NOT NULL"
     )]
@@ -1166,7 +1166,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    [InlineData("messaging_received", "idx_messaging_received_version_next_retry_at")]
+    [InlineData("messaging_received", "idx_messaging_received_retry_pickup")]
     [InlineData("messaging_published", "idx_messaging_published_version_next_retry_at")]
     public async Task should_use_partial_indexes_in_retry_pickup_query_plan(string tableSuffix, string nextRetryIndex)
     {
@@ -1211,6 +1211,9 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         // index, but on small tables it may pick a seq scan even after seeding — the assertion
         // we care about is "the planner has a usable index", not "the planner picks it for 50
         // rows".
+        var orphanFilter = string.Equals(tableSuffix, "messaging_received", StringComparison.Ordinal)
+            ? """AND "is_inbox_orphaned" = FALSE"""
+            : string.Empty;
         var explainSql = $"""
             SET LOCAL enable_seqscan = off;
             EXPLAIN (ANALYZE, FORMAT JSON)
@@ -1220,6 +1223,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
               AND "intent_type" = @IntentType
               AND "next_retry_at" IS NOT NULL
               AND "next_retry_at" <= now()
+              {orphanFilter}
             LIMIT 200
             """;
 

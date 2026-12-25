@@ -21,6 +21,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string SequenceIndexStepVersion = "5";
     public const string TrimIndexesStepVersion = "6";
     public const string ContentSearchRemovalStepVersion = "7";
+    public const string RetryPickupStepVersion = "8";
 
     // The additional outbox has no sequence-index step, so its later steps are one number behind.
     public const string OutboxTrimIndexesStepVersion = "5";
@@ -135,6 +136,17 @@ internal static class PostgreSqlMessagingSchemaContribution
             )
         );
 
+        if (inbox)
+        {
+            steps.Add(
+                new SchemaStep(
+                    RetryPickupStepVersion,
+                    "Key the received retry index on the orphan flag, so neither retry pickup reads the other's backlog.",
+                    _RetryPickupSql(schema)
+                )
+            );
+        }
+
         return new SchemaContribution(
             feature: inbox ? Feature : OutboxFeature,
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -144,6 +156,22 @@ internal static class PostgreSqlMessagingSchemaContribution
             exportOnly: exportOnly,
             objects: objects
         );
+    }
+
+    private static string _RetryPickupSql(string schema)
+    {
+        // Ordinary and orphaned rows are claimed by separate pickups, each of which names the flag. Without the flag in
+        // the key, a pickup looks up every due row of the other kind before it finds its own. The new index is built
+        // before the old one is dropped for the reason the trim step gives.
+        var received = _Table(schema, "MessagingReceived");
+        var replaced = PostgreSqlDialect.Instance.Qualify(schema, "idx_messaging_received_version_next_retry_at");
+
+        return $"""
+            CREATE INDEX IF NOT EXISTS "idx_messaging_received_retry_pickup" ON {received} ("version","intent_type","is_inbox_orphaned","next_retry_at")
+                INCLUDE ("retries","lease_state","lease_expires_at") WHERE "next_retry_at" IS NOT NULL;
+            DROP INDEX IF EXISTS {replaced};
+
+            """;
     }
 
     private static string _TrimIndexesSql(string schema, bool inbox)
