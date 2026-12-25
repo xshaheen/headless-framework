@@ -609,13 +609,17 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
 
                 var consumerIdentity = message.Origin.GetConsumerIdentity();
 
-                // No host ran this row's subscription within MissingSubscriptionTimeout, so the claim is there to end
-                // the row. A busy consumer or an open circuit must not put it back: that moves the due time the limit
-                // counts from, and the row would start its whole wait again.
+                // This host cannot run the row's subscription, so its dispatch only ends the row, or puts it back when it
+                // may still wait. A busy consumer or an open circuit of another message under the same identity says
+                // nothing about it, and must not defer it: that moves the due time the limit counts from, and a circuit's
+                // probe would be spent on a message no handler runs.
                 if (
                     message.InboxKey is null
                     && filter is not null
-                    && !filter.ConsumerIdentities.Contains(consumerIdentity, StringComparer.Ordinal)
+                    && (
+                        !filter.ConsumerIdentities.Contains(consumerIdentity, StringComparer.Ordinal)
+                        || _consumerResolver?.TryGetStoredMessageExecutor(message, out _) == false
+                    )
                 )
                 {
                     healthy.Add(message);

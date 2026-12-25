@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.Checks;
 using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
@@ -831,6 +832,9 @@ internal sealed partial class InMemoryDataStorage(
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(message);
+        Argument.IsPositive(missingSubscriptionTimeout);
+        Argument.IsPositiveOrZero(delay);
         cancellationToken.ThrowIfCancellationRequested();
         var identity = new MessageLeaseIdentity(message.StorageId, message.Lease.Generation, message.Lane);
 

@@ -205,6 +205,7 @@ A [runtime subscription](consumers.md#runtime-subscriptions) exists only on the 
 - **One identity, several message names.** A host that runs the identity for another message name cannot run this one. It puts the message back at each retry poll and logs EventId 4162 `MessageWaitsForSubscription`. On such a host the message also ends once it was stored longer ago than the limit. When you share one explicit `Identity` between subscriptions, attach all of them on every host that attaches one.
 - **Finding them.** A waiting row is `Scheduled` or `Failed`, holds no lease, and has a `NextRetryAt` in the past. It counts in the [backlog](observability.md#outbox-and-inbox-backlog), so an oldest pending age that keeps growing while handlers succeed points at a subscription no host attaches.
 - **Every host needs the same value.** The first host whose limit passes ends the message.
+- **An outage counts too.** The wait runs while every host is down, and a restarted host can poll before it calls `SubscribeAsync`. Set the limit above the longest outage your messages must survive.
 - **Class consumers** keep an inbox record and follow [Orphaned inbox rows](#orphaned-inbox-rows) instead.
 
 ```csharp

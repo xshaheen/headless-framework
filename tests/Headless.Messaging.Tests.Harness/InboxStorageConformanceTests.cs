@@ -418,6 +418,32 @@ public abstract class InboxStorageConformanceTests : TestBase
         await _AssertStillClaimedAsync(storage, owned, owned.NextRetryAt);
     }
 
+    [Fact]
+    public async Task should_reject_a_put_back_whose_limit_or_delay_means_nothing()
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        await _SeedDueNonInboxRowAsync(storage, MessageLane.Bus, "live.consumer");
+        var claimed = await _ClaimAsync(storage, MessageLane.Bus, "live.consumer");
+
+        // when
+        var withoutLimit = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(claimed, TimeSpan.Zero, delay: null, AbortToken);
+        var negativeDelay = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(
+                claimed,
+                _WaitLimit,
+                TimeSpan.FromSeconds(-1),
+                AbortToken
+            );
+
+        // then
+        await withoutLimit.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await negativeDelay.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await _AssertStillClaimedAsync(storage, claimed, claimed.NextRetryAt);
+    }
+
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]

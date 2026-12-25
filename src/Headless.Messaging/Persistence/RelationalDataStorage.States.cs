@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
 using Headless.Sql;
@@ -1283,6 +1284,10 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(message);
+        Argument.IsPositive(missingSubscriptionTimeout);
+        Argument.IsPositiveOrZero(delay);
+
         var leaseTable = _t.ReceivedLease;
         var write = _Write(
             set: delay.HasValue ? _deferReceivedRetrySet : _t.StampChange,
