@@ -26,8 +26,8 @@ internal sealed class RecurringJobDeclaration
         TakesArguments = takesArguments;
         _serializeRequest = serializeRequest;
         CronExpression = cronExpression;
-        // A copy, so a caller that keeps mutating its interval array after the call does not change the declaration.
-        Options = options is null ? null : options with { RetryIntervals = options.RetryIntervals?.ToArray() };
+        // A copy, so a caller that keeps mutating its delay array after the call does not change the declaration.
+        Options = options is null ? null : options with { RetryDelays = options.RetryDelays?.ToArray() };
     }
 
     /// <summary>The key, unique within the app, that the seeded row's identity derives from.</summary>

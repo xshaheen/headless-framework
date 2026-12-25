@@ -324,7 +324,7 @@ public sealed class JobsDispatcherTests : TestBase
             FunctionName = functionName,
             Type = JobType.TimeJob,
             ExecutionTime = _ScheduledAt,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = function,

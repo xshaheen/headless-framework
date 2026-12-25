@@ -194,7 +194,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
             ExecutionTime = _EarliestMissed,
             RecoveredFromUtc = recoveredFrom,
             Retries = retries,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             CachedDelegate = function,
         };

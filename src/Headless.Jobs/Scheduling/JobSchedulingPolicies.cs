@@ -67,7 +67,7 @@ internal sealed class JobSchedulingPolicies
             new JobOptions
             {
                 Retries = call?.Retries,
-                RetryIntervals = call?.RetryIntervals,
+                RetryDelays = call?.RetryDelays,
                 OnNodeDeath = call?.OnNodeDeath,
             }
         );
@@ -101,7 +101,7 @@ internal sealed class JobSchedulingPolicies
             {
                 Description = call?.Description,
                 Retries = call?.Retries,
-                RetryIntervals = call?.RetryIntervals,
+                RetryDelays = call?.RetryDelays,
                 Culture = culture,
                 UICulture = uiCulture,
                 OnNodeDeath = NodeDeathPolicy.Retry,
@@ -111,30 +111,30 @@ internal sealed class JobSchedulingPolicies
 
     /// <summary>
     /// Resolves the options a scheduling call stores. A call that supplies a retry count keeps it, with only its own
-    /// intervals; otherwise the job's failure policy is flattened into the stored count and intervals, and a call's own
-    /// intervals, when supplied, replace the flattened ones.
+    /// retry delays; otherwise the job's failure policy is flattened into the stored count and delays, and a call's own
+    /// delays, when supplied, replace the flattened ones.
     /// </summary>
     internal JobOptions Resolve(JobFunctionDescriptor descriptor, JobOptions? call)
     {
         var function = _byFunction.GetValueOrDefault(descriptor.FunctionName)
             ?? (descriptor.RequestType is { } requestType ? _byRequest.GetValueOrDefault(requestType) : null);
         int retries;
-        int[]? retryIntervals;
+        TimeSpan[]? retryDelays;
         if (call?.Retries is { } callRetries)
         {
             retries = callRetries;
-            retryIntervals = call.RetryIntervals?.ToArray();
+            retryDelays = call.RetryDelays?.ToArray();
         }
         else
         {
-            (retries, var flattenedIntervals) = _FlattenedFailurePolicy(descriptor.FunctionName);
-            retryIntervals = call?.RetryIntervals?.ToArray() ?? flattenedIntervals;
+            (retries, var flattenedDelays) = _FlattenedFailurePolicy(descriptor.FunctionName);
+            retryDelays = call?.RetryDelays?.ToArray() ?? flattenedDelays;
         }
 
         var result = (call ?? _defaults) with
         {
             Retries = retries,
-            RetryIntervals = retryIntervals,
+            RetryDelays = retryDelays,
             OnNodeDeath = call?.OnNodeDeath ?? function?.OnNodeDeath ?? _defaults.OnNodeDeath ?? NodeDeathPolicy.Retry,
             // The idempotency window is per call by contract: it is never inherited from host/function policy
             // (Snapshot rejects it there), so only the call's own key and TTL survive resolution.
@@ -142,20 +142,23 @@ internal sealed class JobSchedulingPolicies
             IdempotencyTtl = call?.IdempotencyTtl,
         };
         _ValidateOptions(result);
-        return result;
+
+        // Only after validation: cutting a delay a few ticks below zero makes it a valid zero.
+        return result with
+        {
+            RetryDelays = _ToStoredPrecision(retryDelays),
+        };
     }
 
     /// <summary>
-    /// Flattens <paramref name="policy"/> into the retry count and per-retry intervals a job row stores: the immediate
-    /// plus the delayed retries, with <c>0</c> seconds for each immediate retry and then each delayed retry's delay
+    /// Flattens <paramref name="policy"/> into the retry count and retry delays a job row stores: the immediate
+    /// plus the delayed retries, with zero for each immediate retry and then each delayed retry's delay
     /// before jitter.
     /// </summary>
     /// <remarks>
-    /// The row stores whole seconds, so a delay with a fractional second rounds up rather than down: a retry may wait a
-    /// little longer than declared, never shorter, and a sub-second delay never collapses into an immediate retry.
     /// Jitter cannot be stored per row, so the stored delay is the deterministic base delay.
     /// </remarks>
-    internal static (int Retries, int[]? RetryIntervals) Flatten(FailurePolicyDefinition policy)
+    internal static (int Retries, TimeSpan[]? RetryDelays) Flatten(FailurePolicyDefinition policy)
     {
         var retries = policy.ImmediateRetries + policy.DelayedRetries;
         if (retries == 0)
@@ -163,31 +166,38 @@ internal sealed class JobSchedulingPolicies
             return (0, null);
         }
 
-        var intervals = new int[retries];
+        var delays = new TimeSpan[retries];
         for (var delayedAttempt = 1; delayedAttempt <= policy.DelayedRetries; delayedAttempt++)
         {
-            var delay = policy.GetDelayedRetryBaseDelay(delayedAttempt);
-
-            // The delay is capped at 24 hours, so the rounded-up second count fits an int.
-            intervals[policy.ImmediateRetries + delayedAttempt - 1] = (int)(
-                (delay.Ticks + TimeSpan.TicksPerSecond - 1) / TimeSpan.TicksPerSecond
-            );
+            delays[policy.ImmediateRetries + delayedAttempt - 1] = policy.GetDelayedRetryBaseDelay(delayedAttempt);
         }
 
-        return (retries, intervals);
+        return (retries, delays);
+    }
+
+    // PostgreSQL keeps an interval to the microsecond, so a finer delay would read back different from the one a repeated
+    // compensation registration carries, and the store would refuse the repeat as a conflict.
+    private static TimeSpan[]? _ToStoredPrecision(TimeSpan[]? delays)
+    {
+        for (var i = 0; i < delays?.Length; i++)
+        {
+            delays[i] -= TimeSpan.FromTicks(delays[i].Ticks % TimeSpan.TicksPerMicrosecond);
+        }
+
+        return delays;
     }
 
     internal static JobOptions Snapshot(JobOptions options)
     {
         Argument.IsNotNull(options);
         _ValidateOptions(options);
-        if (options.Retries is not null || options.RetryIntervals is not null)
+        if (options.Retries is not null || options.RetryDelays is not null)
         {
             throw new ArgumentException(
-                "Startup job policies do not accept retries or retry intervals: a job's retries come from its "
+                "Startup job policies do not accept retries or retry delays: a job's retries come from its "
                     + "FailurePolicy. Declare one with [Job(FailurePolicy = typeof(...))], replace it with "
                     + "Tune(...).FailurePolicy(...), or set the host default with DefaultFailurePolicy(...). A "
-                    + "scheduling call's WithRetries and WithRetryIntervals still override the stored retries.",
+                    + "scheduling call's WithRetries and WithRetryDelays still override the stored retries.",
                 nameof(options)
             );
         }
@@ -214,14 +224,14 @@ internal sealed class JobSchedulingPolicies
 
     // A hand-built scheduler without a registry takes the policy of an undeclared job on a host without a default:
     // no retries.
-    private (int Retries, int[]? RetryIntervals) _FlattenedFailurePolicy(string functionName) =>
+    private (int Retries, TimeSpan[]? RetryDelays) _FlattenedFailurePolicy(string functionName) =>
         _registry?.GetFlattenedFailurePolicy(functionName) ?? Flatten(FailurePolicyDefinition.None);
 
     private static void _ValidateOptions(JobOptions options)
     {
-        if (options.Retries < 0 || options.RetryIntervals?.Any(interval => interval < 0) == true)
+        if (options.Retries < 0 || options.RetryDelays?.Any(static delay => delay < TimeSpan.Zero) == true)
         {
-            throw new ArgumentException("Job retries and retry intervals must be non-negative.", nameof(options));
+            throw new ArgumentException("Job retries and retry delays must be non-negative.", nameof(options));
         }
 
         if (options.OnNodeDeath is { } policy && !Enum.IsDefined(policy))

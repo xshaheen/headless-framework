@@ -393,6 +393,26 @@ public sealed class RabbitMqMessagingOptionsValidatorTests : TestBase
         _validator.Validate(options).IsValid.Should().BeTrue();
     }
 
+    public static readonly TheoryData<TimeSpan, bool> MessageLifetimes = new()
+    {
+        { TimeSpan.FromTicks(-1), false },
+        { TimeSpan.Zero, true },
+        { TimeSpan.FromDays(3650), true },
+        { TimeSpan.FromDays(3650) + TimeSpan.FromMilliseconds(1), false },
+    };
+
+    [Theory]
+    [MemberData(nameof(MessageLifetimes))]
+    public void should_accept_message_lifetime_only_when_the_broker_accepts_it(TimeSpan lifetime, bool valid)
+    {
+        var options = _CreateValidOptions();
+        options.QueueArguments.MessageLifetime = lifetime;
+
+        var result = _validator.Validate(options);
+
+        result.IsValid.Should().Be(valid);
+    }
+
     private static RabbitMqMessagingOptions _CreateValidOptions()
     {
         return new RabbitMqMessagingOptions

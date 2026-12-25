@@ -39,7 +39,9 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         requeued.ExecutedAt.Should().BeNull();
         requeued.ElapsedTime.Should().Be(0);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
-        requeued.RetryIntervals.Should().Equal(5, 10, 20);
+        requeued
+            .RetryDelays.Should()
+            .Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
 
         await JobsScenarioClaims.ClaimDueAsync(persistence, x => x.Id == job.Id, ct);
     }
@@ -402,7 +404,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             ExceptionMessage = "boom",
             Retries = 3,
             RetryCount = 3,
-            RetryIntervals = [5, 10, 20],
+            RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20)],
         };
 
     private static TimeJobEntity _KeyedCandidate() =>

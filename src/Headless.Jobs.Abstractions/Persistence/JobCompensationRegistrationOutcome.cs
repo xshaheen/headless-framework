@@ -75,8 +75,8 @@ public sealed record JobCompensationRegistrationRequest
     /// <summary>Frozen retry budget.</summary>
     public required int Retries { get; init; }
 
-    /// <summary>Frozen retry delay intervals in seconds.</summary>
-    public int[]? RetryIntervals { get; init; }
+    /// <summary>Frozen delay before each retry.</summary>
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>Frozen formatting culture tag.</summary>
     public string? Culture { get; init; }

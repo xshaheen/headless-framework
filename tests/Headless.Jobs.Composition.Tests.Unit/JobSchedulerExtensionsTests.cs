@@ -38,7 +38,7 @@ public sealed class JobSchedulerExtensionsTests : TestBase
                 captured = options;
                 options
                     .WithRetries(0)
-                    .WithRetryIntervals(2, 5)
+                    .WithRetryDelays(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5))
                     .WithNodeDeathPolicy(NodeDeathPolicy.Skip)
                     .WithCorrelationId("correlation")
                     .WithCausationId("cause")
@@ -52,7 +52,7 @@ public sealed class JobSchedulerExtensionsTests : TestBase
         actual.Should().BeSameAs(expected);
         (await actual).Should().Be(await expected);
         callbackCount.Should().Be(1);
-        captured!.WithRetries(9).WithRetryIntervals(99);
+        captured!.WithRetries(9).WithRetryDelays(TimeSpan.FromSeconds(99));
         var call = scheduler.ReceivedCalls().Should().ContainSingle().Which;
         call.GetMethodInfo().Name.Should().Be(methodName);
         call.GetMethodInfo().GetGenericArguments().Should().Equal(typed ? typeof(Request) : typeof(CleanupJob));
@@ -71,7 +71,7 @@ public sealed class JobSchedulerExtensionsTests : TestBase
                 new JobOptions
                 {
                     Retries = 0,
-                    RetryIntervals = [2, 5],
+                    RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)],
                     OnNodeDeath = NodeDeathPolicy.Skip,
                     CorrelationId = "correlation",
                     CausationId = "cause",

@@ -18,7 +18,7 @@ public sealed class KafkaConfigurationSchemaTests : TestBase
     {
         KafkaMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Kafka");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Messaging.Kafka", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Kafka/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -136,21 +136,5 @@ public sealed class KafkaConfigurationSchemaTests : TestBase
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:Kafka:Servers*")
             .WithMessage("*Headless:Messaging:Kafka:MaxDeliveryCount*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

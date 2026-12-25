@@ -11,14 +11,12 @@ namespace Tests;
 
 public sealed class Argon2ConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_argon2_schema_defaults_and_payloads()
     {
         Argon2idHashOptions.SectionPath.Should().Be("Headless:SecretHasher:Argon2id");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Hashing.Argon2", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Hashing.Argon2/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -124,21 +122,5 @@ public sealed class Argon2ConfigurationSchemaTests
         bareServices.AddHeadlessSecretHasher(setup => setup.UseArgon2id());
         using var bareProvider = bareServices.BuildServiceProvider();
         bareProvider.GetRequiredService<IOptions<Argon2idHashOptions>>().Value.MemorySize.Should().Be(19_456);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

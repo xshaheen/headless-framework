@@ -122,7 +122,7 @@ public interface IPaymobCashInBroker
     /// </summary>
     /// <param name="request">
     /// Payment key request including the order ID, integration ID, billing data, amount in cents,
-    /// and expiration period in seconds.
+    /// and how long the key stays valid.
     /// </param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     /// <returns>

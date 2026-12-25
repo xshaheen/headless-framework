@@ -13,7 +13,7 @@ public class CronJobEntity : BaseJobEntity
     {
         var clone = (CronJobEntity)MemberwiseClone();
         clone.Request = Request?.ToArray();
-        clone.RetryIntervals = RetryIntervals?.ToArray();
+        clone.RetryDelays = RetryDelays?.ToArray();
         return clone;
     }
 
@@ -117,10 +117,10 @@ public class CronJobEntity : BaseJobEntity
     public virtual int Retries { get; set; }
 
     /// <summary>
-    /// Optional per-retry delay intervals in seconds. When shorter than the retry count, the last interval
-    /// is repeated for remaining retries.
+    /// Optional delay before each retry. When there are fewer delays than retries, the last one repeats for the
+    /// remaining retries.
     /// </summary>
-    public virtual int[]? RetryIntervals { get; set; }
+    public virtual TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>
     /// Policy applied to this cron job's occurrences when their owning node dies. Propagated to each

@@ -17,7 +17,7 @@ public sealed class RedisCacheConfigurationSchemaTests
     {
         RedisCacheOptions.SectionPath.Should().Be("Headless:Caching:Redis");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Caching.Redis", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Caching.Redis/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -176,21 +176,5 @@ public sealed class RedisCacheConfigurationSchemaTests
             .Contain(static failure =>
                 failure.Contains("Headless:Caching:Redis:sessions:TagMarkerRefreshWindow", StringComparison.Ordinal)
             );
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

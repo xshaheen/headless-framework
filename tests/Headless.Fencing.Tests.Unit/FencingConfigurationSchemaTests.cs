@@ -15,8 +15,6 @@ namespace Tests;
 
 public sealed class FencingConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_fencing_root_schema_and_payloads()
     {
@@ -317,7 +315,7 @@ public sealed class FencingConfigurationSchemaTests
 
     private async Task<string> _ReadSchemaAsync(string packageName)
     {
-        var path = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var path = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(path).Should().BeTrue($"schema must exist at {path}");
         return await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken);
     }
@@ -328,21 +326,5 @@ public sealed class FencingConfigurationSchemaTests
         {
             property.Value.GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace(property.Name);
         }
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

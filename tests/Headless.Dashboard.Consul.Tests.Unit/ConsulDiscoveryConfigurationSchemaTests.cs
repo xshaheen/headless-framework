@@ -12,14 +12,12 @@ namespace Tests;
 
 public sealed class ConsulDiscoveryConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_consul_discovery_schema_contents_defaults_and_payloads()
     {
         ConsulDiscoveryOptions.SectionPath.Should().Be("Headless:Dashboard:Consul");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Dashboard.Consul", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Dashboard.Consul/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -107,21 +105,5 @@ public sealed class ConsulDiscoveryConfigurationSchemaTests
         options.DiscoveryServerHostName.Should().Be("consul.internal");
         options.NodeName.Should().Be("orders-api");
         options.Scheme.Should().Be("https");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

@@ -20,7 +20,7 @@ public sealed class AwsConfigurationSchemaTests : TestBase
     {
         AmazonSqsMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Aws");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Messaging.Aws", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Aws/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -206,21 +206,5 @@ public sealed class AwsConfigurationSchemaTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         provider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value.Region.Should().Be("cn-northwest-1");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

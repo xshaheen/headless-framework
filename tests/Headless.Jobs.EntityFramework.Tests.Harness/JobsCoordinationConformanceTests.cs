@@ -1866,7 +1866,21 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         await persistence.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
-            [_SeedDefinition("seeded-retries", "0 */5 * * * *", retries: 5, retryIntervals: [0, 0, 30, 60, 120])],
+            [
+                _SeedDefinition(
+                    "seeded-retries",
+                    "0 */5 * * * *",
+                    retries: 5,
+                    retryDelays:
+                    [
+                        TimeSpan.Zero,
+                        TimeSpan.Zero,
+                        TimeSpan.FromSeconds(30),
+                        TimeSpan.FromSeconds(60),
+                        TimeSpan.FromSeconds(120),
+                    ]
+                ),
+            ],
             ct
         );
         var created = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
@@ -1874,21 +1888,37 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         // A redeploy with a changed policy, and one that also moves the schedule, must leave the seeded retries alone.
         await persistence.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
-            [_SeedDefinition("seeded-retries", "0 */5 * * * *", retries: 1, retryIntervals: [10])],
+            [_SeedDefinition("seeded-retries", "0 */5 * * * *", retries: 1, retryDelays: [TimeSpan.FromSeconds(10)])],
             ct
         );
         await persistence.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
-            [_SeedDefinition("seeded-retries", "0 */10 * * * *", retries: 1, retryIntervals: [10])],
+            [_SeedDefinition("seeded-retries", "0 */10 * * * *", retries: 1, retryDelays: [TimeSpan.FromSeconds(10)])],
             ct
         );
         var reseeded = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
 
         created.Retries.Should().Be(5);
-        created.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        created
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
         reseeded.Expression.Should().Be("0 */10 * * * *");
         reseeded.Retries.Should().Be(5);
-        reseeded.RetryIntervals.Should().Equal(0, 0, 30, 60, 120);
+        reseeded
+            .RetryDelays.Should()
+            .Equal(
+                TimeSpan.Zero,
+                TimeSpan.Zero,
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromSeconds(120)
+            );
     }
 
     [Fact]
@@ -1983,7 +2013,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         string expression,
         string? timeZoneId = null,
         int retries = 0,
-        int[]? retryIntervals = null
+        TimeSpan[]? retryDelays = null
     ) =>
         CronSeedDefinition.ForCronFunction(
             JobsSeedId.DefaultOwner,
@@ -1994,7 +2024,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             CronOverlapPolicy.Allow,
             timeZoneId: timeZoneId,
             retries: retries,
-            retryIntervals: retryIntervals
+            retryDelays: retryDelays
         );
 
     private sealed class ConcurrentCronInsertGate : DbCommandInterceptor

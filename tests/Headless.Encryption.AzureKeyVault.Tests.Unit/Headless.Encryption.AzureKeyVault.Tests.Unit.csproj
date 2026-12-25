@@ -4,6 +4,9 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Azure.Security.KeyVault.Keys" />
     <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />

@@ -33,7 +33,10 @@ public sealed partial class TusS3Store
     /// <exception cref="TusStoreException">
     /// The metadata is malformed, or the length needs parts larger than <see cref="TusS3StoreOptions.MaxPartSize"/>.
     /// </exception>
-    /// <exception cref="AmazonS3Exception">An upload with the generated id already exists (412).</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The file id provider returned the id of an upload that is already finished.
+    /// </exception>
+    /// <exception cref="AmazonS3Exception">An upload in progress already has the generated id (412).</exception>
     public Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         return _CreateAsync(uploadLength, metadata, concat: null, cancellationToken);
@@ -49,6 +52,10 @@ public sealed partial class TusS3Store
     /// <exception cref="TusStoreException">
     /// The metadata is malformed, or the length needs parts larger than <see cref="TusS3StoreOptions.MaxPartSize"/>.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The file id provider returned the id of an upload that is already finished.
+    /// </exception>
+    /// <exception cref="AmazonS3Exception">An upload in progress already has the generated id (412).</exception>
     public Task<string> CreatePartialFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         return _CreateAsync(uploadLength, metadata, new TusS3ConcatInfo(TusS3ConcatKind.Partial), cancellationToken);
@@ -70,7 +77,7 @@ public sealed partial class TusS3Store
             // tusdotnet passes -1 for Upload-Defer-Length; storing it would report a real length on HEAD.
             long? length = uploadLength >= 0 ? uploadLength : null;
             var partSize = TusS3PartSize.ForUpload(length, _options);
-            var fileId = TusS3Keys.EnsureValid(await _fileIdProvider.CreateId(metadata).ConfigureAwait(false));
+            var fileId = await _CreateFileIdAsync(keys, metadata, cancellationToken).ConfigureAwait(false);
             var window = _lifetimeScope?.Current?.Expiration;
             var now = _timeProvider.GetUtcNow();
 
@@ -113,6 +120,28 @@ public sealed partial class TusS3Store
 
             throw;
         }
+    }
+
+    /// <summary>Asks the id provider for the id of a new upload, and refuses one that a finished upload has.</summary>
+    /// <exception cref="InvalidOperationException">A finished upload already has the id.</exception>
+    private async Task<string> _CreateFileIdAsync(TusS3Keys keys, string? metadata, CancellationToken cancellationToken)
+    {
+        var fileId = TusS3Keys.EnsureValid(await _fileIdProvider.CreateId(metadata).ConfigureAwait(false));
+
+        // An id provider the application wrote can hand out an id twice. The new upload's state would hide the finished
+        // upload that has it, and finishing or removing the new one would replace or delete that upload. The ids the
+        // store generates itself never repeat, so they do not pay for the read.
+        if (
+            !ReferenceEquals(_fileIdProvider, _DefaultFileIdProvider)
+            && await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false) is not null
+        )
+        {
+            throw new InvalidOperationException(
+                $"The file id provider returned '{fileId}' for a new upload, but a finished upload already has that id."
+            );
+        }
+
+        return fileId;
     }
 
     // tusdotnet validates the header before calling the store, but a direct caller may not; HEAD echoes the stored

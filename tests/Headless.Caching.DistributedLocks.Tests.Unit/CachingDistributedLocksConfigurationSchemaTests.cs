@@ -17,12 +17,7 @@ public sealed class CachingDistributedLocksConfigurationSchemaTests
     {
         CacheFactoryLockOptions.SectionPath.Should().Be("Headless:Caching:DistributedLocks");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Caching.DistributedLocks",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Caching.DistributedLocks/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -126,21 +121,5 @@ public sealed class CachingDistributedLocksConfigurationSchemaTests
 
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredService<CacheFactoryLockOptions>().ResourcePrefix.Should().Be("cache:factory:");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

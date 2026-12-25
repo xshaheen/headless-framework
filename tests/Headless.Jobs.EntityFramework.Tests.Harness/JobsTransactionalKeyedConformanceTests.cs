@@ -27,13 +27,13 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
             var originalPolicy = new JobOptions
             {
                 Retries = 3,
-                RetryIntervals = [5, 10],
+                RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
                 OnNodeDeath = NodeDeathPolicy.Retry,
             };
             var replacementPolicy = new JobOptions
             {
                 Retries = 5,
-                RetryIntervals = [17, 29],
+                RetryDelays = [TimeSpan.FromSeconds(17), TimeSpan.FromSeconds(29)],
                 OnNodeDeath = NodeDeathPolicy.Skip,
             };
             Guid? originalId = null;
@@ -146,13 +146,13 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                 var originalPolicy = new JobOptions
                 {
                     Retries = 3,
-                    RetryIntervals = [5],
+                    RetryDelays = [TimeSpan.FromSeconds(5)],
                     OnNodeDeath = NodeDeathPolicy.Retry,
                 };
                 var replacementPolicy = new JobOptions
                 {
                     Retries = 7,
-                    RetryIntervals = [19],
+                    RetryDelays = [TimeSpan.FromSeconds(19)],
                     OnNodeDeath = NodeDeathPolicy.MarkFailed,
                 };
                 var first = await _ScheduleAsync(host.Scheduler, key, "first", AbortToken, policy: originalPolicy);

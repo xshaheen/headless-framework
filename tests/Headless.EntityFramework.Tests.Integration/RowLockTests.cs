@@ -5,9 +5,11 @@ using Headless;
 using Headless.EntityFramework;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
+using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using Tests.RowLocks;
 using IsolationLevel = System.Data.IsolationLevel;
 
@@ -498,9 +500,12 @@ public abstract class RowLockTests<TFixture>(TFixture fixture) : TestBase
         return (await query.ToListAsync(AbortToken)).ConvertAll(x => x.Id);
     }
 
-    protected async Task<RowLockDbContext> BeginAsync(IsolationLevel isolation = IsolationLevel.ReadCommitted)
+    protected async Task<RowLockDbContext> BeginAsync(
+        IsolationLevel isolation = IsolationLevel.ReadCommitted,
+        bool pooled = true
+    )
     {
-        var db = Fixture.CreateContext();
+        var db = Fixture.CreateContext(pooled);
         await db.Database.BeginTransactionAsync(isolation, AbortToken);
 
         return db;
@@ -564,7 +569,9 @@ public abstract class RowLockTests<TFixture>(TFixture fixture) : TestBase
         bool commit = false
     )
     {
-        await using var db = await BeginAsync();
+        // SQL Server keeps the timeout on the session, and the pool resets a session only with its next request. The reset
+        // then runs under that timeout and fails on any lock it meets, so the session must end with this method.
+        await using var db = await BeginAsync(pooled: false);
         await db.Database.ExecuteSqlRawAsync(Fixture.ShortestLockTimeoutSql, AbortToken);
 
         try
@@ -607,7 +614,8 @@ public interface IRowLockFixture
     /// <summary>Counts the sessions of this database that wait for a lock, as a column named <c>Value</c>.</summary>
     string BlockedSessionsSql { get; }
 
-    RowLockDbContext CreateContext();
+    /// <summary>Creates a context; without pooling its session ends when the context is disposed.</summary>
+    RowLockDbContext CreateContext(bool pooled = true);
 }
 
 [UsedImplicitly]
@@ -623,10 +631,13 @@ public sealed class PostgreSqlRowLockFixture : HeadlessPostgreSqlFixture, IRowLo
         WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
         """;
 
-    public RowLockDbContext CreateContext()
+    public RowLockDbContext CreateContext(bool pooled = true)
     {
         return new(
-            new DbContextOptionsBuilder<RowLockDbContext>().UseNpgsql(ConnectionString).UsePostgreSqlRowLocks().Options
+            new DbContextOptionsBuilder<RowLockDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(ConnectionString) { Pooling = pooled }.ConnectionString)
+                .UsePostgreSqlRowLocks()
+                .Options
         );
     }
 
@@ -650,11 +661,11 @@ public abstract class SqlServerRowLockFixture(bool rowVersioning) : HeadlessSqlS
     public string BlockedSessionsSql =>
         "SELECT COUNT(*) AS [Value] FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND blocking_session_id <> 0";
 
-    public RowLockDbContext CreateContext()
+    public RowLockDbContext CreateContext(bool pooled = true)
     {
         return new(
             new DbContextOptionsBuilder<RowLockDbContext>()
-                .UseSqlServer(ConnectionString)
+                .UseSqlServer(new SqlConnectionStringBuilder(ConnectionString) { Pooling = pooled }.ConnectionString)
                 .UseSqlServerRowLocks()
                 .Options
         );

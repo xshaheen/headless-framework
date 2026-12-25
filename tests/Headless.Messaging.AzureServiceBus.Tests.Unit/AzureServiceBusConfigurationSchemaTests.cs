@@ -18,12 +18,7 @@ public sealed class AzureServiceBusConfigurationSchemaTests : TestBase
     {
         AzureServiceBusMessagingOptions.SectionPath.Should().Be("Headless:Messaging:AzureServiceBus");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.AzureServiceBus",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.AzureServiceBus/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -166,21 +161,5 @@ public sealed class AzureServiceBusConfigurationSchemaTests : TestBase
         act.Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:AzureServiceBus:PrefetchCount*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

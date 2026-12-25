@@ -166,7 +166,7 @@ public sealed class JoinDecisionTests : TestBase
             FunctionName = "join",
             Type = JobType.TimeJob,
             ExecutionTime = _Now,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             JoinPolicy = policy,

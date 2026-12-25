@@ -63,7 +63,7 @@ export interface Run {
   /** The retries the run may take after its first attempt. */
   retries: number
   /** The wait, in seconds, before each retry; the last one repeats for any retry past the list. */
-  retryIntervals?: number[] | null
+  retryDelaySeconds?: number[] | null
   correlationId?: string
   causationId?: string
   traceId?: string

@@ -12,14 +12,12 @@ namespace Tests;
 
 public sealed class RateLimitingDashboardConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_rate_limiting_dashboard_schema_contents_and_payloads()
     {
         RateLimitingDashboardOptions.SectionPath.Should().Be("Headless:RateLimiting:Dashboard");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.RateLimiting.Dashboard", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.RateLimiting.Dashboard/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -105,21 +103,5 @@ public sealed class RateLimitingDashboardConfigurationSchemaTests
         using var invalidProvider = invalidServices.BuildServiceProvider();
         var act = () => invalidProvider.GetRequiredService<IOptions<RateLimitingDashboardOptions>>().Value;
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:RateLimiting:Dashboard:OperatePolicy*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

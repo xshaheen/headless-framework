@@ -10,7 +10,6 @@ namespace Tests;
 
 public sealed class MailkitConfigurationSchemaTests : IDisposable
 {
-    private readonly string _repoRoot = _FindRepoRoot();
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"headless-mailkit-schema-{Guid.NewGuid():N}");
 
     public MailkitConfigurationSchemaTests()
@@ -31,7 +30,7 @@ public sealed class MailkitConfigurationSchemaTests : IDisposable
     {
         MailkitSmtpOptions.SectionPath.Should().Be("Headless:Emails:Mailkit");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Emails.Mailkit", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Emails.Mailkit/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -179,12 +178,12 @@ public sealed class MailkitConfigurationSchemaTests : IDisposable
     [Fact]
     public async Task should_pack_schema_and_build_transitive_targets_and_emit_consumer_merged_schema()
     {
-        var mailkitCsproj = Path.Combine(_repoRoot, "src", "Headless.Emails.Mailkit", "Headless.Emails.Mailkit.csproj");
+        var mailkitCsproj = RepositoryFiles.FullPath("src/Headless.Emails.Mailkit/Headless.Emails.Mailkit.csproj");
         var packOut = Path.Combine(_tempDir, "pack");
 
         var packResult = await _RunDotNetAsync(
             ["pack", mailkitCsproj, "-c", "Release", "--no-build", "-nologo", "-o", packOut],
-            _repoRoot,
+            Path.GetDirectoryName(mailkitCsproj)!,
             TestContext.Current.CancellationToken
         );
         packResult.ExitCode.Should().Be(0, packResult.CombinedOutput);
@@ -288,22 +287,6 @@ public sealed class MailkitConfigurationSchemaTests : IDisposable
 
         await process.WaitForExitAsync(cancellationToken);
         return new ProcessResult(process.ExitCode, await stdoutTask + Environment.NewLine + await stderrTask);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 
     private readonly record struct ProcessResult(int ExitCode, string CombinedOutput);

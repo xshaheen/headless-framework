@@ -183,7 +183,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         var store = _Create();
         var reporting = _TimeJob(JobStatus.Idle, _Base);
         reporting.Retries = 3;
-        reporting.RetryIntervals = [10, 30, 60];
+        reporting.RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
         var silent = _TimeJob(JobStatus.Succeeded, _Base);
         await store.AddTimeJobsAsync([reporting, silent], AbortToken);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([reporting.Id], AbortToken))
@@ -199,7 +199,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         )
             .Should()
             .BeTrue();
-        var cron = await _AddCronJobAsync(store, "report.build", retries: 2, retryIntervals: [5]);
+        var cron = await _AddCronJobAsync(store, "report.build", retries: 2, retryDelays: [TimeSpan.FromSeconds(5)]);
         var occurrence = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base);
 
         // when
@@ -210,11 +210,13 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         // then
         reported.ProgressUpdatedAt.Should().NotBeNull();
         reported.Retries.Should().Be(3);
-        reported.RetryIntervals.Should().Equal(10, 30, 60);
+        reported
+            .RetryDelays.Should()
+            .Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
         neverReported.ProgressUpdatedAt.Should().BeNull();
-        neverReported.RetryIntervals.Should().BeNull();
+        neverReported.RetryDelays.Should().BeNull();
         occurrenceRun.Retries.Should().Be(2);
-        occurrenceRun.RetryIntervals.Should().Equal(5);
+        occurrenceRun.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -911,7 +913,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         string function,
         int retries = 0,
-        int[]? retryIntervals = null,
+        TimeSpan[]? retryDelays = null,
         string? correlationId = null
     )
     {
@@ -921,7 +923,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             Function = function,
             CorrelationId = correlationId,
             Retries = retries,
-            RetryIntervals = retryIntervals,
+            RetryDelays = retryDelays,
             Expression = "0 0 * * * *",
             ReconciledThroughUtc = _Base,
             NextDueUtc = _Base.AddHours(2),

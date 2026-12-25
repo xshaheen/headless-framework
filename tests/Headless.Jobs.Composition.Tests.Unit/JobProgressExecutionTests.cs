@@ -153,7 +153,7 @@ public sealed class JobProgressExecutionTests : TestBase
                 Function = _Function,
                 ExecutionTime = time.GetUtcNow().UtcDateTime,
                 Retries = retries,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
             };
             (await store.AddTimeJobsAsync([job], AbortToken)).Should().Be(1);
             return new Harness(services, time, store, manager, options, job, hub);
@@ -172,7 +172,7 @@ public sealed class JobProgressExecutionTests : TestBase
                 Status = claimed.Status,
                 RetryCount = claimed.RetryCount,
                 Retries = claimed.Retries,
-                RetryIntervals = claimed.RetryIntervals,
+                RetryDelays = claimed.RetryDelays,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
             };

@@ -373,7 +373,7 @@ internal sealed partial class RelationalDataStorage
             StatusName.Failed,
             exceptionInfo,
             message.FailureFingerprint ?? MessagingFailureFingerprints.Poison,
-            ExpiresAfter: TimeSpan.FromSeconds(Options.FailedMessageExpiredAfter),
+            ExpiresAfter: Options.FailedMessageRetention,
             DueAfter: null,
             // Written terminal, so it never holds its key.
             SequenceKey: null

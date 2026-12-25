@@ -166,7 +166,7 @@ public sealed class JobsModuleApiTests : TestBase
         var reporting = JobsModuleNode.IdleJob(now);
         var silent = JobsModuleNode.FailedJob(now);
         silent.Retries = 3;
-        silent.RetryIntervals = [10, 30, 60];
+        silent.RetryDelays = [TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
         await host.Store.AddTimeJobsAsync([reporting, silent], AbortToken);
         var claimed = (await host.Store.AcquireImmediateTimeJobsAsync([reporting.Id], AbortToken))
             .Should()
@@ -192,11 +192,11 @@ public sealed class JobsModuleApiTests : TestBase
         neverReported.TryGetProperty("progressUpdatedAt", out _).Should().BeFalse();
         neverReported.GetProperty("retries").GetInt32().Should().Be(3);
         neverReported
-            .GetProperty("retryIntervals")
+            .GetProperty("retryDelaySeconds")
             .EnumerateArray()
-            .Select(static interval => interval.GetInt32())
+            .Select(static delay => delay.GetDouble())
             .Should()
-            .Equal(10, 30, 60);
+            .Equal(0.5, 30, 60);
     }
 
     [Fact]

@@ -385,11 +385,7 @@ internal sealed partial class RelationalDataStorage
                             poisonMessages.Select(static message => message.StorageId).ToArray()
                         );
                         _dialect.AddParameter(command, "StatusName", _StatusType, nameof(StatusName.Failed));
-                        _dialect.AddDuration(
-                            command,
-                            "ExpiresAfter",
-                            TimeSpan.FromSeconds(Options.FailedMessageExpiredAfter)
-                        );
+                        _dialect.AddDuration(command, "ExpiresAfter", Options.FailedMessageRetention);
                         _dialect.AddParameter(
                             command,
                             "PoisonFingerprint",

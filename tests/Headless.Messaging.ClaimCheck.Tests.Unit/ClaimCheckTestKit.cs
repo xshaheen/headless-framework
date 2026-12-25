@@ -23,8 +23,7 @@ internal sealed class ClaimCheckTestKit
 
     public ClaimCheckOptions Options { get; } = new() { Container = Container, Retention = TimeSpan.FromDays(40) };
 
-    public MessagingOptions Messaging { get; } =
-        new() { FailedMessageExpiredAfter = (int)TimeSpan.FromDays(15).TotalSeconds };
+    public MessagingOptions Messaging { get; } = new() { FailedMessageRetention = TimeSpan.FromDays(15) };
 
     public ServiceCollection Services { get; } = new();
 

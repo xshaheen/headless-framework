@@ -109,7 +109,7 @@ When the handler succeeds but writing `Succeeded` throws, for example during a s
 
 ### Terminal failure
 
-A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. There is no separate dead-letter status. It stays until `FailedMessageExpiredAfter` (15 days by default, counted from the terminal write) expires. An operator re-executes it from the Messaging dashboard. A re-executed request runs as a plain Queue message and answers no caller (see [Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew)).
+A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. There is no separate dead-letter status. It stays until `FailedMessageRetention` (15 days by default, counted from the terminal write) expires. An operator re-executes it from the Messaging dashboard. A re-executed request runs as a plain Queue message and answers no caller (see [Deadlines](request-reply.md#deadlines-timeouts-and-clock-skew)).
 
 `RetryPolicy.OnTerminal` fires once per terminal consume outcome, only on the node whose terminal write wins:
 

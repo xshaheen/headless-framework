@@ -145,7 +145,7 @@ public sealed class CrashRecoveryExhaustionTests : TestBase
             ExecutionTime = _ScheduledAt,
             Retries = retries,
             RetryCount = retryCount,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,
             CachedDelegate = function,

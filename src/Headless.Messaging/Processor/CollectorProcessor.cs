@@ -54,7 +54,7 @@ internal sealed class CollectorProcessor : IProcessor
         _logger = logger;
         _serviceProvider = serviceProvider;
         _timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
-        _waitingInterval = TimeSpan.FromSeconds(options.Value.CollectorCleaningInterval);
+        _waitingInterval = options.Value.CleanupInterval;
 
         var tableNames = _serviceProvider.GetRequiredService<IStorageTableNames>();
 
