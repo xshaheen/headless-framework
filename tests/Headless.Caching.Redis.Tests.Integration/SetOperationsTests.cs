@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Microsoft.Extensions.Time.Testing;
+using StackExchange.Redis;
 
 namespace Tests;
 
@@ -214,6 +215,44 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
 
         var ttl = await database.KeyTimeToLiveAsync(key);
         ttl.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_report_a_set_as_absent_when_every_member_expired_but_its_key_remains()
+    {
+        // given - a member already expired on Redis's clock, under a key Redis has not dropped yet
+        await FlushAsync();
+        using var cache = CreateCache();
+        var database = Fixture.ConnectionMultiplexer.GetDatabase();
+        var key = Faker.Random.AlphaNumeric(10);
+        await database.SortedSetAddAsync(key, "expired", score: 1);
+        await database.KeyExpireAsync(key, TimeSpan.FromMinutes(5));
+
+        // when
+        var exists = await cache.ExistsAsync(key, AbortToken);
+        var expiration = await cache.GetExpirationAsync(key, AbortToken);
+        var expired = await cache.ExpireAsync(key, AbortToken);
+
+        // then
+        exists.Should().BeFalse();
+        expiration.Should().BeNull();
+        expired.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_fail_instead_of_reporting_absence_when_the_key_holds_a_type_the_cache_never_writes()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await Fixture.ConnectionMultiplexer.GetDatabase().HashSetAsync(key, "field", "value");
+
+        // when
+        var act = async () => await cache.ExistsAsync(key, AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
     }
 
     private sealed record TestSetObject
