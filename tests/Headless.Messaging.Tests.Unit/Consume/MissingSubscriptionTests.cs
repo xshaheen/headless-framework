@@ -349,7 +349,11 @@ public sealed class MissingSubscriptionTests : TestBase
             waiting.StatusName.Should().Be(StatusName.Scheduled);
             waiting.Retries.Should().Be(0);
             await _SubscribeAsync(host, next, _Identity);
-            await host.RunRetryPickupAsync(_PastGrace, AbortToken);
+
+            // The row is unlocked before the dispatch that put it back returns, and a poll in between finds the
+            // consumer busy and puts the row off. The row is due one dispatch grace after the failed attempt, and
+            // each poll on the way there waits for running dispatches, so that one is over by then.
+            await host.RunRetryPickupsUntilAsync(next.WhenCompletedAsync("m-1", 1), polls: 60, AbortToken);
         }
 
         await host.WithinBoundAsync(next.WhenCompletedAsync("m-1", 1), AbortToken);
