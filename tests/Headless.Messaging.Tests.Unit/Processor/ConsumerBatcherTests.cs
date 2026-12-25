@@ -116,6 +116,28 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_count_the_messages_of_one_consumer_that_wait_in_a_batch()
+    {
+        // given
+        var sut = _CreateSut();
+        var consumer = _Descriptor(maxSize: 5, maxWait: TimeSpan.FromSeconds(2));
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(0, "nothing arrived yet");
+
+        // when: two messages gather in batches of two tenants
+        await sut.EnqueueAsync(_Message("m-1", tenantId: "acme"), consumer, AbortToken);
+        await sut.EnqueueAsync(_Message("m-2", tenantId: "globex"), consumer, AbortToken);
+
+        // then: both count for their consumer only, until their batches start
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(2);
+        sut.BufferedOf(CircuitBreakerKeys.For(consumer.Lane, "orders.other")).Should().Be(0);
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        await _executor.NextAsync();
+        await _executor.NextAsync();
+        sut.BufferedOf(consumer.CircuitBreakerKey).Should().Be(0);
+        await _StopAsync(sut);
+    }
+
+    [Fact]
     public async Task should_not_close_before_the_wait_nor_extend_it_for_a_message_arriving_just_before_it_ends()
     {
         // given
