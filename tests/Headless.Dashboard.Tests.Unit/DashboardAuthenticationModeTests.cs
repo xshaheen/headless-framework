@@ -84,6 +84,36 @@ public sealed class DashboardAuthenticationModeTests : TestBase
         await _ShouldNameTheModesAsync(act);
     }
 
+    [Theory]
+    [InlineData("section")]
+    [InlineData("configuration")]
+    public async Task should_not_start_when_the_configured_mode_is_empty(string overload)
+    {
+        var act = () =>
+            _StartAsync(
+                overload,
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [$"{_Section}:Mode"] = "" },
+                static _ => { }
+            );
+
+        await _ShouldNameTheModesAsync(act);
+    }
+
+    [Theory]
+    [InlineData("section")]
+    [InlineData("configuration")]
+    public async Task should_not_start_when_the_configured_name_is_no_mode(string overload)
+    {
+        var act = () =>
+            _StartAsync(
+                overload,
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [$"{_Section}:Mode"] = "None" },
+                static _ => { }
+            );
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage($"*{_Section}:Mode*");
+    }
+
     private static async Task _ShouldNameTheModesAsync(Func<Task> start)
     {
         var failures = (await start.Should().ThrowAsync<OptionsValidationException>()).Which.Failures;

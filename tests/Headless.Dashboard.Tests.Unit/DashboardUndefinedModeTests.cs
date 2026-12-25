@@ -148,6 +148,19 @@ public sealed class DashboardUndefinedModeTests : TestBase
     }
 
     [Theory]
+    [InlineData(AuthMode.Basic)]
+    [InlineData(AuthMode.ApiKey)]
+    public void should_match_no_session_when_a_credential_mode_has_no_credential(AuthMode mode)
+    {
+        var session = new ClaimsPrincipal(new ClaimsIdentity("test"));
+
+        CredentialFingerprint
+            .IsCurrent(new EphemeralDataProtectionProvider(), _Name, new AuthConfig { Mode = mode }, session)
+            .Should()
+            .BeFalse();
+    }
+
+    [Theory]
     [MemberData(nameof(UndefinedModes))]
     public async Task should_refuse_forwarding(AuthMode? mode)
     {
