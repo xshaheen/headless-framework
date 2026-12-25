@@ -956,7 +956,9 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_read_every_store_provider_in_one_cache_call_when_batch_read_is_cached()
     {
         // given
-        var cache = Substitute.For<IRemoteCache>();
+        var cache = Substitute.For<ICache>();
+        // A cache that does not say it has a memory tier, such as a decorator over a remote one.
+        cache.Events.Returns(CacheEvents.NoOp);
         var store = new FeatureValueStore(
             _definitionManager,
             Substitute.For<IFeatureValueRecordRepository>(),
@@ -1018,6 +1020,8 @@ public sealed class FeatureManagerTests : TestBase
     {
         // given the tenant overrides the feature, so no read ever fills the edition's entry
         var cache = Substitute.For<ICache>();
+        var events = Substitute.For<ICacheEvents>();
+        cache.Events.Returns(events);
         var store = new FeatureValueStore(
             _definitionManager,
             Substitute.For<IFeatureValueRecordRepository>(),
@@ -1051,7 +1055,11 @@ public sealed class FeatureManagerTests : TestBase
         // then
         result.Value.Should().Be("tenant-value");
         result.Provider!.Name.Should().Be(TenantFeatureValueProvider.ProviderName);
-        cache.ReceivedCalls().Should().ContainSingle();
+        cache
+            .ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name.StartsWith("Get", StringComparison.Ordinal))
+            .Should()
+            .Be(1);
     }
 
     [Fact]

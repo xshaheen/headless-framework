@@ -1209,7 +1209,7 @@ public sealed class SettingManager(
     /// <summary>
     /// Reads the cached entry of every store-backed provider in <paramref name="chain"/> in one cache call, indexed
     /// like the chain; <see langword="null"/> when fewer than two providers read the default store's cache, or that
-    /// cache has an in-process tier.
+    /// cache is known to have an in-process tier.
     /// </summary>
     /// <remarks>
     /// With a distributed cache each provider read is a network round trip, and the walk would otherwise make one per
@@ -1239,7 +1239,7 @@ public sealed class SettingManager(
             // An in-process tier answers a warm read for free, and the walk stops at the first provider with a value. The
             // batch would also ask for the providers after it, whose entries nobody loads, and so go to the remote tier on
             // every read.
-            if (!store.ReadsRemoteCache)
+            if (store.HasInProcessCache)
             {
                 return null;
             }
@@ -1285,8 +1285,8 @@ public sealed class SettingManager(
     /// <summary>
     /// Reads the cached entries of every store-backed provider in <paramref name="chain"/> for
     /// <paramref name="settings"/> in one cache call, indexed like the chain and keyed by setting name;
-    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache has an
-    /// in-process tier.
+    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
+    /// to have an in-process tier.
     /// </summary>
     private static async Task<PrefetchedProvider?[]?> _ReadCachedChainAsync(
         IReadOnlyList<ISettingValueReadProvider> chain,
@@ -1315,7 +1315,7 @@ public sealed class SettingManager(
             }
 
             // An in-process tier makes the batch the dearer read, as in the single-setting overload.
-            if (!store.ReadsRemoteCache)
+            if (store.HasInProcessCache)
             {
                 return null;
             }

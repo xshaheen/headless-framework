@@ -148,7 +148,7 @@ public sealed class ProductService(ICache cache, IProductRepository repository)
 | Type | Use |
 | --- | --- |
 | `ICache` | Every cache operation. See the operation notes below. |
-| `ICache<T>` | The same operations bound to one value type, over the default `ICache`. `IsRemote` says whether every read is a network round trip, with no in-process tier. |
+| `ICache<T>` | The same operations bound to one value type, over the default `ICache`. |
 | `IInMemoryCache` | The L1 tier. Adds no members. |
 | `IRemoteCache` | The L2 tier. Adds `GetWithExpirationAsync<T>` and `GetAllWithExpirationAsync<T>`, which return values with their remaining TTL in one round trip. |
 | `ICacheProvider` | Resolves named instances and role keys: `GetCache(name)`, `GetCacheOrNull(name)`, `RegisteredNames`. |

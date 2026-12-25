@@ -747,8 +747,12 @@ public sealed class SettingValueStore(
         return records.ConvertAll(x => x.Name);
     }
 
-    /// <summary>Whether every cache read is a network round trip, with no in-process tier to answer a warm one.</summary>
-    internal bool ReadsRemoteCache => cache.IsRemote;
+    /// <summary>
+    /// Whether the cache is known to put a memory tier in front of the remote one: it reports that tier in
+    /// <see cref="ICacheEvents.Memory"/>, which only a hybrid cache has. A cache that reports none counts as remote,
+    /// because an unneeded batch costs one read while an unneeded walk costs one per provider.
+    /// </summary>
+    internal bool HasInProcessCache => cache.Events.Memory is not null;
 
     /// <summary>
     /// Reads the cached values of several (name, provider, key) entries in one cache call, without loading misses.

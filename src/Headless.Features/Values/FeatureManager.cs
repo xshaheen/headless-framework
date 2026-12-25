@@ -1028,8 +1028,8 @@ public sealed class FeatureManager(
     /// <summary>
     /// Reads the cached entries of every built-in store provider in <paramref name="chain"/> for
     /// <paramref name="features"/> in one cache call, indexed like the chain and keyed by feature name;
-    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache has an
-    /// in-process tier.
+    /// <see langword="null"/> when fewer than two providers read the default store's cache, or that cache is known
+    /// to have an in-process tier.
     /// </summary>
     /// <remarks>
     /// With a distributed cache each provider read is a network round trip, and the walk would otherwise make one per
@@ -1068,7 +1068,7 @@ public sealed class FeatureManager(
             // An in-process tier answers a warm read for free, and the walk stops at the first provider with a value. The
             // batch would also ask for the providers after it, whose entries nobody loads, and so go to the remote tier on
             // every read.
-            if (!store.ReadsRemoteCache)
+            if (store.HasInProcessCache)
             {
                 return null;
             }

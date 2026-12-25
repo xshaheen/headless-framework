@@ -26,14 +26,6 @@ public interface ICache<T>
     ICacheEvents Events => CacheEvents.NoOp;
 
     /// <summary>
-    /// Gets a value indicating whether every read is a network round trip: the underlying cache is an
-    /// <see cref="IRemoteCache"/> with no in-process tier in front of it. Batch keys you may not need only when this is
-    /// <see langword="true"/>: a cache with an in-process tier serves a warm key for free, and asks the remote tier
-    /// again on each read for a key nobody ever fills. The default implementation returns <see langword="false"/>.
-    /// </summary>
-    bool IsRemote => false;
-
-    /// <summary>
     /// Gets a value from cache, or creates it using the factory if not found.
     /// Uses keyed locking to prevent cache stampedes (multiple concurrent factory executions for the same key).
     /// </summary>
@@ -333,9 +325,6 @@ public sealed class Cache<T>(ICache cache) : ICache<T>
     public CacheEntryOptions? DefaultEntryOptions => cache.DefaultEntryOptions;
 
     public ICacheEvents Events => cache.Events;
-
-    /// <inheritdoc />
-    public bool IsRemote => cache is IRemoteCache;
 
     public ValueTask<CacheValue<T>> GetOrAddAsync(
         string key,

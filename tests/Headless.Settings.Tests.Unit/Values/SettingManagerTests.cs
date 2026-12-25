@@ -1140,7 +1140,7 @@ public sealed class SettingManagerTests : TestBase
     )
     {
         // given the user overrides the setting, so no read ever fills the tenant's or the global entry
-        var (sut, cache) = _CreateStoreChain(out var userKey, out _, out _, isRemote: false);
+        var (sut, cache) = _CreateStoreChain(out var userKey, out _, out _, hasMemoryTier: true);
         cache
             .GetAsync(userKey, AbortToken)
             .Returns(new CacheValue<SettingValueCacheItem>(new SettingValueCacheItem("user-value"), hasValue: true));
@@ -1288,12 +1288,13 @@ public sealed class SettingManagerTests : TestBase
         out string userKey,
         out string tenantKey,
         out string globalKey,
-        bool isRemote = true
+        bool hasMemoryTier = false
     )
     {
         const string settingName = "TestSetting";
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
-        cache.IsRemote.Returns(isRemote);
+        var events = hasMemoryTier ? Substitute.For<ICacheEvents>() : CacheEvents.NoOp;
+        cache.Events.Returns(events);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,
@@ -1333,7 +1334,7 @@ public sealed class SettingManagerTests : TestBase
         var theme = new SettingDefinition("App.Theme");
         var secret = new SettingDefinition("App.Secret", isEncrypted: true);
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
-        cache.IsRemote.Returns(true);
+        cache.Events.Returns(CacheEvents.NoOp);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,

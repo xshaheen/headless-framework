@@ -48,9 +48,6 @@ public sealed class ScopedCache<T> : ICache<T>
     /// </summary>
     public ICacheEvents Events => CacheEvents.NoOp;
 
-    /// <inheritdoc />
-    public bool IsRemote => _cache is IRemoteCache;
-
     private string _Prefix()
     {
         return $"{_scopeProvider()}:";
