@@ -545,10 +545,10 @@ internal sealed class BatchSubscribeExecutor(
 
             // Opened in the frame that awaits the handler, so the tenant reaches the middleware, the handler, and the
             // runner's own writes; set inside an awaited helper, it would end before the handler ran.
-            using var tenantScope =
-                run.TenantId is not null && _PropagatesTenant(descriptor)
-                    ? attemptServices.GetService<ICurrentTenant>()?.Change(run.TenantId)
-                    : null;
+            // A batch without a tenant opens a scope too, because the batcher's own context may carry one.
+            using var tenantScope = _PropagatesTenant(descriptor)
+                ? attemptServices.GetService<ICurrentTenant>()?.Change(run.TenantId)
+                : null;
 
 #pragma warning disable CA2000 // False positive: the finally below disposes it on every path; the catch filters read it, so it lives outside the try.
             renewal = MessageLeaseRenewal.StartMany(

@@ -3,7 +3,9 @@
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Retry;
+using Headless.MultiTenancy;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -484,6 +486,50 @@ public sealed class RetryHelperTests : TestBase
                         .Any(e => string.Equals(e.Name, "ExecutedThresholdCallbackFailed", StringComparison.Ordinal)),
                 because: "a cooperative-callback OCE during shutdown must not log ExecutedThresholdCallbackFailed"
             );
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task should_run_on_terminal_with_no_tenant_when_the_envelope_names_none(string? headerValue)
+    {
+        // given: the message ends inside a caller that runs under a tenant of its own
+        var currentTenant = new TestCurrentTenant { Id = "ambient" };
+        await using var services = new ServiceCollection()
+            .AddSingleton<ICurrentTenant>(currentTenant)
+            .BuildServiceProvider();
+        var seen = "not run";
+        var policy = _Policy(maxRetryAttempts: 1);
+        policy.OnTerminal = (_, _) =>
+        {
+            seen = currentTenant.Id;
+            return Task.CompletedTask;
+        };
+        var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = "m1",
+            [Headers.TenantId] = headerValue,
+        };
+
+        // when
+        await RetryHelper.RunOnTerminalAsync(
+            policy,
+            new Message(headers, null),
+            MessageLane.Bus,
+            Guid.NewGuid(),
+            retryCount: 0,
+            new InvalidOperationException("orig"),
+            services,
+            MessageType.Subscribe,
+            MessageTerminalReason.RetriesExhausted,
+            Substitute.For<ILogger>(),
+            TimeProvider.System,
+            AbortToken
+        );
+
+        // then
+        seen.Should().BeNull();
+        currentTenant.Id.Should().Be("ambient");
     }
 
     private static RetryPolicyOptions _Policy(int maxRetryAttempts)

@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Reliability;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -981,7 +982,8 @@ public sealed class RetryBehaviorTests : TestBase
             retries: 0,
             schedulerOptions: new SchedulerOptionsBuilder
             {
-                LeaseDuration = TimeSpan.FromMinutes(5),
+                // Less than two cadences, so the first failed renewal leaves no confirmed lease to try again on.
+                LeaseDuration = TimeSpan.FromMilliseconds(150),
                 LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
             },
             functionName: "LongJob",
@@ -1121,6 +1123,239 @@ public sealed class RetryBehaviorTests : TestBase
             blockedRenewal.TrySetResult(JobLeaseRenewalResult.Active);
             await runCts.CancelAsync();
             await execution.Bounded();
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_the_job_running_when_a_renewal_fails_while_the_last_confirmed_lease_is_safe()
+    {
+        // given: renewals 100 s apart on a 300 s lease; the first one inside the run fails, as a dropped connection does
+        var run = _StartRenewingJob(call => call == 2 ? throw new IOException("connection dropped") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when
+        await run.AdvanceToNextRenewalAsync();
+
+        // then: the failure at 100 s leaves 200 s of lease, so the job still runs and the next renewal confirms it
+        run.Execution.IsCompleted.Should().BeFalse();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLost.Should().BeFalse();
+        run.Sut.Context.Status.Should().Be(JobStatus.DueDone);
+    }
+
+    [Fact]
+    public async Task should_measure_the_lease_from_the_last_confirmed_renewal_when_renewals_fail_again()
+    {
+        // given: calls 2 and 4 fail; call 3 between them confirms the lease again
+        var run = _StartRenewingJob(call => call is 2 or 4 ? throw new IOException("connection dropped") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when: 100 s fails, 200 s confirms, 300 s fails
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+
+        // then: the second failure is one interval after a confirmation, not three after the start
+        run.Token.IsCancellationRequested.Should().BeFalse();
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_before_the_lease_can_lapse_when_every_renewal_fails()
+    {
+        // given
+        var run = _StartRenewingJob(call => call > 1 ? throw new IOException("store unreachable") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        // when: the failure at 200 s, after which the next renewal would come as the 300 s lease lapses
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Clock.GetElapsedTime(run.StartedAt).Should().BeLessThan(run.LeaseDuration);
+        run.Token.IsCancellationRequested.Should().BeTrue();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
+        run.RenewalCalls.Should().Be(3);
+        await run.Sut.Manager.DidNotReceiveWithAnyArgs().UpdateTickerAsync(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_when_the_store_reports_the_lease_lost_after_a_failed_renewal()
+    {
+        // given
+        var run = _StartRenewingJob(call =>
+            call switch
+            {
+                2 => throw new IOException("connection dropped"),
+                3 => Task.FromResult(JobLeaseRenewalResult.Lost),
+                _ => _Confirmed,
+            }
+        );
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalUnmatched);
+    }
+
+    [Fact]
+    public async Task should_cancel_the_job_at_once_when_a_renewal_is_cancelled_by_the_store()
+    {
+        // given: a renewal the store gave up on is one that did not complete in time, not one that failed
+        var run = _StartRenewingJob(call => call == 2 ? throw new OperationCanceledException("timed out") : _Confirmed);
+        await run.WaitUntilRunningAsync();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
+        run.RenewalCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_stop_waiting_for_a_silent_store_before_the_lease_lapses_when_the_last_renewal_failed()
+    {
+        // given: the error leaves 100 ms of lease at the next attempt, and that attempt never gets an answer. The answer
+        // is awaited on the system clock, so a wait of a whole 100 s interval would run past the limit of Bounded.
+        var silent = new TaskCompletionSource<JobLeaseRenewalResult>();
+        var run = _StartRenewingJob(
+            call =>
+                call switch
+                {
+                    2 => throw new IOException("connection dropped"),
+                    3 => silent.Task,
+                    _ => _Confirmed,
+                },
+            leaseDuration: TimeSpan.FromSeconds(200.1)
+        );
+        await run.WaitUntilRunningAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Token.IsCancellationRequested.Should().BeFalse();
+
+        // when
+        run.Clock.Advance(run.RenewalInterval);
+
+        // then
+        await run.Execution.Bounded();
+        run.Sut.Context.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalTimedOut);
+        silent.SetResult(JobLeaseRenewalResult.Active);
+    }
+
+    [Fact]
+    public async Task should_warn_once_per_window_when_renewals_fail_while_the_lease_is_safe()
+    {
+        // given: renewals 20 s apart, so two failures fall inside the one-minute window
+        var logger = new CapturingLogger<JobsExecutionTaskHandler>();
+        var run = _StartRenewingJob(
+            call => call is 2 or 3 ? throw new IOException("connection dropped") : _Confirmed,
+            leaseDuration: TimeSpan.FromSeconds(100),
+            renewalInterval: TimeSpan.FromSeconds(20),
+            logger: logger
+        );
+        await run.WaitUntilRunningAsync();
+
+        // when
+        await run.AdvanceToNextRenewalAsync();
+        await run.AdvanceToNextRenewalAsync();
+        run.Finish.SetResult();
+        await run.Execution.Bounded();
+
+        // then
+        logger.Entries.Count(x => x.EventId == 3141 && x.Level == LogLevel.Warning).Should().Be(1);
+        logger.Entries.Count(x => x.EventId == 3142 && x.Level == LogLevel.Debug).Should().Be(1);
+    }
+
+    private static readonly Task<JobLeaseRenewalResult> _Confirmed = Task.FromResult(JobLeaseRenewalResult.Active);
+
+    // A job that runs until its token is cancelled or the test finishes it, on a clock only the test moves. The first
+    // renewal call is the check before the handler starts.
+    private RenewingJob _StartRenewingJob(
+        Func<int, Task<JobLeaseRenewalResult>> answer,
+        TimeSpan? leaseDuration = null,
+        TimeSpan? renewalInterval = null,
+        ILogger<JobsExecutionTaskHandler>? logger = null
+    )
+    {
+        var run = new RenewingJob
+        {
+            LeaseDuration = leaseDuration ?? TimeSpan.FromSeconds(300),
+            RenewalInterval = renewalInterval ?? TimeSpan.FromSeconds(100),
+        };
+        run.Sut = _CreateFixture(
+            [0],
+            retries: 0,
+            schedulerOptions: new SchedulerOptionsBuilder
+            {
+                LeaseDuration = run.LeaseDuration,
+                LeaseRenewalInterval = run.RenewalInterval,
+            },
+            timeProvider: run.Clock,
+            logger: logger,
+            functionName: "LongJob",
+            cachedDelegate: async (_, _, token) =>
+            {
+                run.Token = token;
+                run.Started.TrySetResult();
+                await run.Finish.Task.WaitAsync(token);
+            }
+        );
+        run.Sut.Manager.RenewLeaseAsync(default!, AbortToken).ReturnsForAnyArgs(_ => answer(++run.RenewalCalls));
+        run.StartedAt = run.Clock.GetTimestamp();
+        run.Execution = run.Sut.Handler.ExecuteTaskAsync(run.Sut.Context, isDue: true, cancellationToken: AbortToken);
+
+        return run;
+    }
+
+    private sealed class RenewingJob
+    {
+        public required TimeSpan LeaseDuration { get; init; }
+
+        public required TimeSpan RenewalInterval { get; init; }
+
+        public TimerSignalingFakeTimeProvider Clock { get; } = new();
+
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Fixture Sut { get; set; } = null!;
+
+        public Task Execution { get; set; } = null!;
+
+        public long StartedAt { get; set; }
+
+        public CancellationToken Token { get; set; }
+
+        public int RenewalCalls { get; set; }
+
+        // The first renewal is only due once the loop has armed its wait, which it does beside the handler.
+        public async Task WaitUntilRunningAsync()
+        {
+            await Started.Task.Bounded();
+            await Clock.WhenTimerCreated(RenewalInterval).Bounded();
+        }
+
+        // Moves one cadence, then waits until the loop either arms the wait for the renewal after this one or gives up.
+        public async Task AdvanceToNextRenewalAsync()
+        {
+            var nextWait = Clock.WatchForTimer(RenewalInterval);
+            Clock.Advance(RenewalInterval);
+            await Task.WhenAny(nextWait, Execution).Bounded();
         }
     }
 

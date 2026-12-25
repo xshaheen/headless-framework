@@ -210,7 +210,10 @@ public sealed class TransportConsumerConformanceSession(
 
         try
         {
-            await listening.WaitAsync(timeout, TimeProvider, cancellationToken).ConfigureAwait(false);
+            // Bounded on the system clock, not the session's. A simulator's clock moves to the nearest pending wait once
+            // no client is listening, and a client stops counting as listening just before its task completes, so a
+            // simulated window can run out on a listener that has already ended.
+            await listening.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException) when (!listening.IsCompleted)
         {

@@ -121,6 +121,16 @@ public static class SetupJobs
             schedulerOptionsBuilder.LeaseDuration > TimeSpan.Zero,
             "SchedulerOptionsBuilder.LeaseDuration must be greater than TimeSpan.Zero."
         );
+        // A zero or negative wait makes the fallback loop spin on the store, or stops the host when the timer refuses it.
+        Ensure.True(
+            schedulerOptionsBuilder.FallbackIntervalChecker > TimeSpan.Zero,
+            "SchedulerOptionsBuilder.FallbackIntervalChecker must be greater than zero."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.DeadNodeReconcileInterval is not { } reconcileInterval
+                || reconcileInterval > TimeSpan.Zero,
+            "SchedulerOptionsBuilder.DeadNodeReconcileInterval must be greater than zero when it is set."
+        );
         _ = schedulerOptionsBuilder.ResolveCancellationObservationInterval();
         Ensure.True(
             schedulerOptionsBuilder.ProgressReportInterval > TimeSpan.Zero

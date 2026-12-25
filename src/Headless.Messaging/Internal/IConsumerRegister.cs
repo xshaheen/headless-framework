@@ -438,7 +438,8 @@ internal sealed partial class ConsumerRegister(
         try
         {
             // Nothing waits for the establishment hooks under the restart gate, for the reason a rebuild gives.
-            _ = await _StartSubscriptionsAsync(added).ConfigureAwait(false);
+            await _StartWithoutFlow(async () => _ = await _StartSubscriptionsAsync(added).ConfigureAwait(false))
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
             when ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
@@ -960,6 +961,26 @@ internal sealed partial class ConsumerRegister(
                 .Select(CircuitBreakerKeys.For)
                 .Distinct(StringComparer.Ordinal)
         );
+    }
+
+    /// <summary>
+    /// Queues <paramref name="start"/> without the caller's execution context. A consumer loop outlives a caller that
+    /// starts it while the host runs, such as the request that adds a runtime subscription or the delivery that closes
+    /// a circuit, so it must not keep that caller's ambient tenant, culture, activity, or log scopes and lend them to
+    /// every later message. The host's own start keeps its context, which belongs to no request.
+    /// </summary>
+    private static Task _StartWithoutFlow(Func<Task> start)
+    {
+        // SuppressFlow throws when the caller already suppressed flow; the start then captures nothing anyway.
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            return Task.Run(start);
+        }
+
+        using (ExecutionContext.SuppressFlow())
+        {
+            return Task.Run(start);
+        }
     }
 
     /// <summary>
@@ -1743,7 +1764,8 @@ internal sealed partial class ConsumerRegister(
         {
             // Nothing waits for the establishment hooks under the restart gate: a hook that attaches a runtime
             // subscription restarts the clients again, and that restart needs the gate this one holds.
-            _ = await _StartSubscriptionsAsync().ConfigureAwait(false);
+            await _StartWithoutFlow(async () => _ = await _StartSubscriptionsAsync().ConfigureAwait(false))
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
             when ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
@@ -1911,21 +1933,21 @@ internal sealed partial class ConsumerRegister(
         var snapshot = handle.SnapshotClients();
         ConcurrentBag<Exception> failures = [];
 
-        await Task.WhenAll(
-                snapshot.Select(async client =>
-                {
-                    try
-                    {
-                        await client.ResumeAsync(CancellationToken.None).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.ResumeConsumerClientFailed(ex, handle.SubscriptionName);
-                        failures.Add(ex);
-                    }
-                })
-            )
-            .ConfigureAwait(false);
+        // Some transports start their deliveries again on resume, so a resume leaves the caller's context like a start.
+        await _StartWithoutFlow(() => Task.WhenAll(snapshot.Select(resumeAsync))).ConfigureAwait(false);
+
+        async Task resumeAsync(IConsumerClient client)
+        {
+            try
+            {
+                await client.ResumeAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.ResumeConsumerClientFailed(ex, handle.SubscriptionName);
+                failures.Add(ex);
+            }
+        }
 
         if (failures.IsEmpty)
         {
