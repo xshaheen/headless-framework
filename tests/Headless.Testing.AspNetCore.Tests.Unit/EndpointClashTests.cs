@@ -16,6 +16,8 @@ using Microsoft.AspNetCore.Mvc.ActionConstraints;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Matching;
+using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -50,6 +52,8 @@ public sealed class EndpointClashTests : TestBase
     [InlineData("/files/{name}.{ext}", "/files/{file}.{type}", "/files/a.b")]
     [InlineData("/a/{id:int:min(1)}", "/a/{key:min(1):int}", "/a/5")]
     [InlineData("/all/{*path}", "/all/{**rest}", "/all/a/b")]
+    [InlineData("/a/{id:int}", "/a/{key:INT}", "/a/5")]
+    [InlineData("/a/{id:int}", "/a/{key:int:int}", "/a/5")]
     public async Task should_report_routes_that_match_the_same_path(string first, string second, string path)
     {
         await using var app = await _StartAsync(app =>
@@ -68,6 +72,7 @@ public sealed class EndpointClashTests : TestBase
     [InlineData("/a/{id}", "/a/{*rest}", "/a/5")]
     [InlineData("/a/{id}", "/a/new", "/a/new")]
     [InlineData("/a/{id}", "/b/{id}", "/a/5")]
+    [InlineData("/a/{id:regex(^\\d$)}", "/a/{id:regex(^\\D$)}", "/a/5")]
     public async Task should_pass_routes_that_routing_tells_apart(string first, string second, string path)
     {
         await using var app = await _StartAsync(app =>
@@ -310,6 +315,75 @@ public sealed class EndpointClashTests : TestBase
         _ShouldPass(app);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_pass_endpoints_that_a_policy_of_the_application_tells_apart(bool alsoBuildsNodes)
+    {
+        await using var app = await _StartAsync(
+            static app =>
+            {
+                app.MapGet("/a", static () => "1").WithMetadata(new VersionAttribute("1"));
+                app.MapGet("/a", static () => "2").WithMetadata(new VersionAttribute("2"));
+            },
+            services =>
+                services.AddSingleton<MatcherPolicy>(
+                    alsoBuildsNodes ? new TwoPhaseVersionPolicy() : new VersionPolicy()
+                )
+        );
+
+        await _ShouldAnswerAsync(app, HttpMethod.Get, "/a?version=1", "1");
+        await _ShouldAnswerAsync(app, HttpMethod.Get, "/a?version=2", "2");
+        _ShouldPass(app);
+    }
+
+    [Fact]
+    public async Task should_report_endpoints_that_share_the_empty_state_of_a_policy_of_the_application()
+    {
+        await using var app = await _StartAsync(
+            static app =>
+            {
+                app.MapGet("/a", static () => "one");
+                app.MapGet("/a", static () => "two");
+            },
+            static services => services.AddSingleton<MatcherPolicy, EmptyStatePolicy>()
+        );
+
+        await _ShouldBeAmbiguousAsync(app, HttpMethod.Get, "/a");
+        _Failure(app).Should().Contain("GET /a; GET /a");
+    }
+
+    [Fact]
+    public async Task should_pass_a_catch_all_with_a_required_value_beside_that_literal()
+    {
+        await using var app = await _StartAsync(static app =>
+        {
+            var pattern = RoutePatternFactory.Parse(
+                "/{*path}",
+                defaults: null,
+                parameterPolicies: null,
+                requiredValues: new { path = "foo" }
+            );
+            app.Map(pattern, static () => "rest");
+            app.Map("/foo", static () => "literal");
+        });
+
+        await _ShouldAnswerAsync(app, HttpMethod.Get, "/foo", "literal");
+        _ShouldPass(app);
+    }
+
+    [Fact]
+    public async Task should_name_the_display_name_an_endpoint_was_given()
+    {
+        await using var app = await _StartAsync(static app =>
+        {
+            app.MapGet("/a", static () => "one").WithDisplayName("Orders v1");
+            app.MapGet("/a", static () => "two").WithDisplayName("Orders v2");
+        });
+
+        _Failure(app).Should().Contain("GET /a (Orders v1); GET /a (Orders v2)");
+    }
+
     [Fact]
     public async Task should_leave_out_endpoints_that_do_not_take_part_in_matching()
     {
@@ -533,6 +607,53 @@ public sealed class EndpointClashTests : TestBase
         [HttpGet("/constrained")]
         [Version("2")]
         public string Two() => "two";
+    }
+
+    // Chooses by the request, as an application's own header or query policy does.
+    private class VersionPolicy : MatcherPolicy, IEndpointSelectorPolicy
+    {
+        public override int Order => 0;
+
+        public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints) =>
+            endpoints.Any(static x => x.Metadata.GetMetadata<VersionAttribute>() is not null);
+
+        public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
+        {
+            for (var index = 0; index < candidates.Count; index++)
+            {
+                var version = candidates[index].Endpoint.Metadata.GetMetadata<VersionAttribute>()?.Version;
+                candidates.SetValidity(index, httpContext.Request.Query["version"] == version);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class TwoPhaseVersionPolicy : VersionPolicy, INodeBuilderPolicy
+    {
+        bool INodeBuilderPolicy.AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints) => false;
+
+        public IReadOnlyList<PolicyNodeEdge> GetEdges(IReadOnlyList<Endpoint> endpoints) => [new("any", endpoints)];
+
+        public PolicyJumpTable BuildJumpTable(int exitDestination, IReadOnlyList<PolicyJumpTableEdge> edges) =>
+            new SingleTable(edges[0].Destination);
+    }
+
+    private sealed class EmptyStatePolicy : MatcherPolicy, INodeBuilderPolicy
+    {
+        public override int Order => 0;
+
+        public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints) => true;
+
+        public IReadOnlyList<PolicyNodeEdge> GetEdges(IReadOnlyList<Endpoint> endpoints) => [new("", endpoints)];
+
+        public PolicyJumpTable BuildJumpTable(int exitDestination, IReadOnlyList<PolicyJumpTableEdge> edges) =>
+            new SingleTable(edges[0].Destination);
+    }
+
+    private sealed class SingleTable(int destination) : PolicyJumpTable
+    {
+        public override int GetDestination(HttpContext httpContext) => destination;
     }
 
     [AttributeUsage(AttributeTargets.Method)]

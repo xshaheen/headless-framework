@@ -563,15 +563,16 @@ public void should_map_only_valid_endpoints()
 - A parameter's name, default, and `?` do not separate two routes, and neither does the case of a literal.
 - Endpoints that routing tells apart pass: by verb, `RequireHost`, `Accepts`, `WithOrder`, a different constraint, an MVC action constraint, or a `MatcherPolicy` the application registers.
 - A JSON and a form variant of one route pass, although a request without a `Content-Type` header still answers 500 there.
-- Constraints that overlap, such as `{id:int}` and `{id:long}`, are not reported, although `/a/5` answers 500. Check them by hand.
+- Constraints that overlap, such as `{id:int}` and `{id:long}`, are not reported, although `/a/5` answers 500. The same goes for segments that mix text and a parameter, such as `pre{x:int}` and `pre{x}`, and for one constraint written in two ways, such as `range(1,10)` and `range(1, 10)`. Check them by hand.
 - Dynamic endpoints, such as `MapDynamicControllerRoute`, are not checked.
 
 ### Messages without a validator
 
-`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, and messages without properties are left out.
+`RequireValidators(assemblies)` names each Mediator request, command, and query of those assemblies that has a public readable property and no registered `IValidator<T>`. Pass the assemblies that declare the messages. Notifications, stream messages, messages without such a property, and abstract, open generic, private nested, or file-local types are left out.
 
 - Pass a type to `AllowWithoutValidator` only when any value of its properties is acceptable. The failure lists one type per line, so you can copy the first list from it.
 - An allowed type that has a validator now, has no properties, or is no message of the named assemblies fails the test. Remove it.
+- An open generic validator, registered as `typeof(IValidator<>)`, counts for every message, also for one that its type constraints exclude.
 - The check proves that a validator is registered, not that it runs. Keep one test that sends an invalid request and expects 422.
 
 ### Request binding

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using System.Reflection;
 using FluentValidation;
 using Headless.Testing.AspNetCore;
@@ -28,10 +29,10 @@ public sealed class RequireValidatorsTests : TestBase
                 string.Join(
                     Environment.NewLine + "  ",
                     "",
-                    typeof(ArchiveOrder),
-                    typeof(CreateOrder),
-                    typeof(FindOrder),
-                    typeof(RenameOrder)
+                    _NameOf<ArchiveOrder>(),
+                    _NameOf<CreateOrder>(),
+                    _NameOf<FindOrder>(),
+                    _NameOf<RenameOrder>()
                 )
             );
     }
@@ -48,7 +49,7 @@ public sealed class RequireValidatorsTests : TestBase
         _Failure(app, static options => options.RequireValidators(_Messages))
             .Should()
             .Contain("3 message(s)")
-            .And.NotContain(typeof(CreateOrder).ToString());
+            .And.NotContain(_NameOf<CreateOrder>());
     }
 
     [Fact]
@@ -83,8 +84,8 @@ public sealed class RequireValidatorsTests : TestBase
             )
             .Should()
             .Contain("3 type(s) passed to AllowWithoutValidator that need no entry")
-            .And.Contain($"  {typeof(CreateOrder)}")
-            .And.Contain($"  {typeof(GetServerTime)}")
+            .And.Contain($"  {_NameOf<CreateOrder>()}")
+            .And.Contain($"  {_NameOf<GetServerTime>()}")
             .And.Contain("  System.String")
             .And.NotContain("without a validator.");
     }
@@ -97,7 +98,7 @@ public sealed class RequireValidatorsTests : TestBase
         _Failure(app, static options => options.AllowWithoutValidator(typeof(CreateOrder)))
             .Should()
             .Contain("1 type(s) passed to AllowWithoutValidator")
-            .And.Contain(typeof(CreateOrder).ToString());
+            .And.Contain(_NameOf<CreateOrder>());
     }
 
     [Fact]
@@ -122,6 +123,38 @@ public sealed class RequireValidatorsTests : TestBase
         types.Should().Throw<ArgumentNullException>();
     }
 
+    [Fact]
+    public async Task should_reject_a_null_element()
+    {
+        await using var app = await _StartAsync();
+
+        var assemblies = () =>
+            EndpointAssertions.ShouldBeValid(app.Services, static x => x.RequireValidators(_Messages, null!));
+        var types = () =>
+            EndpointAssertions.ShouldBeValid(app.Services, static x =>
+                x.AllowWithoutValidator(typeof(CreateOrder), null!)
+            );
+
+        assemblies.Should().Throw<ArgumentException>().Which.ParamName.Should().Be("assemblies");
+        types.Should().Throw<ArgumentException>().Which.ParamName.Should().Be("messageTypes");
+    }
+
+    [Fact]
+    public async Task should_not_count_the_validator_of_a_base_type()
+    {
+        await using var app = await _StartAsync(static services =>
+            services.AddScoped<IValidator<OrderRequest>, OrderRequestValidator>()
+        );
+
+        _Failure(app, static options => options.RequireValidators(_Messages))
+            .Should()
+            .Contain("4 message(s)")
+            .And.Contain(_NameOf<ArchiveOrder>());
+    }
+
+    // The failure writes a nested type as C# does.
+    private static string _NameOf<T>() => typeof(T).ToString().Replace('+', '.');
+
     private static string _Failure(WebApplication app, Action<EndpointAssertionOptions> configure)
     {
         var act = () => EndpointAssertions.ShouldBeValid(app.Services, configure);
@@ -142,27 +175,45 @@ public sealed class RequireValidatorsTests : TestBase
         return app;
     }
 
-    private sealed record CreateOrder(string Name) : IRequest<Guid>;
+    internal sealed record CreateOrder(string Name) : IRequest<Guid>;
 
-    private sealed record RenameOrder(string Name) : ICommand<Guid>;
+    internal sealed record RenameOrder(string Name) : ICommand<Guid>;
 
-    private sealed record FindOrder(string Name) : IQuery<Guid>;
+    internal sealed record FindOrder(string Name) : IQuery<Guid>;
 
     // Its only property is inherited.
-    private sealed record ArchiveOrder : OrderRequest;
+    internal sealed record ArchiveOrder : OrderRequest;
 
-    private abstract record OrderRequest : IRequest
+    internal abstract record OrderRequest : IRequest
     {
         public Guid Id { get; init; }
     }
 
-    private sealed record GetServerTime : IRequest<DateTimeOffset>
+    internal sealed record GetServerTime : IRequest<DateTimeOffset>
     {
         public static int Version => 1;
 
         public string? Zone { private get; init; }
 
         public override string ToString() => Zone ?? "UTC";
+    }
+
+    // Mediator cannot name either type, so neither can have a handler.
+    private sealed record Hidden(string Name) : IRequest<Guid>;
+
+    private static class Outer
+    {
+        internal sealed record HiddenByItsParent(string Name) : IRequest<Guid>;
+    }
+
+    internal sealed class Indexed : IRequest<Guid>
+    {
+        public string this[int index] => index.ToString(CultureInfo.InvariantCulture);
+    }
+
+    internal readonly ref struct Borrowed : IRequest<Guid>
+    {
+        public int Id => 1;
     }
 
     private sealed record Import<T>(T Item) : IRequest<Guid>;
@@ -172,4 +223,8 @@ public sealed class RequireValidatorsTests : TestBase
     private sealed record ListOrders(string Name) : IStreamRequest<Guid>;
 
     private sealed class CreateOrderValidator : AbstractValidator<CreateOrder>;
+
+    private sealed class OrderRequestValidator : AbstractValidator<OrderRequest>;
 }
+
+file sealed record FileLocalOrder(string Name) : IRequest<Guid>;

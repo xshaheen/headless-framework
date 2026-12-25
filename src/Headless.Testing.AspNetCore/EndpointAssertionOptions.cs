@@ -22,13 +22,14 @@ public sealed class EndpointAssertionOptions
     /// <param name="assemblies">The assemblies that declare the messages.</param>
     /// <returns>These options.</returns>
     /// <remarks>
-    /// Notifications, stream messages, and abstract or open generic types are left out. An assembly is named instead of
+    /// Notifications, stream messages, and abstract, open generic, private nested, or file-local types are left out. An assembly is named instead of
     /// read from the endpoints, because a request that a handler creates itself appears in no endpoint.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="assemblies"/> has a <see langword="null"/> element.</exception>
     public EndpointAssertionOptions RequireValidators(params Assembly[] assemblies)
     {
-        Argument.IsNotNull(assemblies);
+        Argument.HasNoNulls(assemblies);
 
         ValidatedAssemblies.UnionWith(assemblies);
 
@@ -43,9 +44,10 @@ public sealed class EndpointAssertionOptions
     /// no message of an assembly passed to <see cref="RequireValidators"/>.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="messageTypes"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="messageTypes"/> has a <see langword="null"/> element.</exception>
     public EndpointAssertionOptions AllowWithoutValidator(params Type[] messageTypes)
     {
-        Argument.IsNotNull(messageTypes);
+        Argument.HasNoNulls(messageTypes);
 
         AllowedTypes.UnionWith(messageTypes);
 

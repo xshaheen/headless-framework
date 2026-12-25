@@ -138,13 +138,13 @@ public static class EndpointAssertions
             report,
             "message(s) without a validator. Register an IValidator<T>, or pass the type to AllowWithoutValidator when "
                 + "any value is acceptable",
-            missing.Select(static x => x.ToString())
+            missing.Select(_FullNameOf)
         );
         _Report(
             report,
             "type(s) passed to AllowWithoutValidator that need no entry, because each has a validator, has no "
                 + "properties, or is no message of an assembly passed to RequireValidators. Remove them",
-            stale.Select(static x => x.ToString())
+            stale.Select(_FullNameOf)
         );
 
         if (report.Length > 0)
@@ -749,10 +749,20 @@ public static class EndpointAssertions
             return $"{_Describe(endpoint)} ({name[(handler + separator.Length)..]})";
         }
 
-        return endpoint.Metadata.GetMetadata<ActionDescriptor>() is null
-            ? _Describe(endpoint)
-            : $"{_Describe(endpoint)} ({name})";
+        // The default name of a lambda repeats the verb and the route, which the description already has.
+        var isDefault =
+            name.Length == 0
+            || (
+                endpoint is RouteEndpoint { RoutePattern.RawText: { } route }
+                && endpoint.Metadata.GetMetadata<ActionDescriptor>() is null
+                && name.EndsWith(route, StringComparison.Ordinal)
+            );
+
+        return isDefault ? _Describe(endpoint) : $"{_Describe(endpoint)} ({name})";
     }
+
+    // The name as C# writes it, so a reader can copy it into typeof.
+    private static string _FullNameOf(Type type) => type.ToString().Replace('+', '.');
 
     [DoesNotReturn]
     private static void _Fail(string message)

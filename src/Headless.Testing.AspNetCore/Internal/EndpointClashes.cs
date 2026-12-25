@@ -78,18 +78,17 @@ internal sealed class EndpointClashes(IServiceProvider services)
                 return false;
             }
 
-            if (policy is INodeBuilderPolicy node)
-            {
-                if (node.AppliesToEndpoints(pair) && !node.GetEdges(pair).Any(_HoldsBoth))
-                {
-                    return false;
-                }
-            }
-            else if (
-                policy is IEndpointSelectorPolicy selector
-                && !_IsHeadless(policy)
-                && selector.AppliesToEndpoints(pair)
+            if (
+                policy is INodeBuilderPolicy node
+                && node.AppliesToEndpoints(pair)
+                && !node.GetEdges(pair).Any(x => _HoldsBoth(policy, x))
             )
+            {
+                return false;
+            }
+
+            // Routing asks a policy that implements both interfaces in both phases, so the first answer is not enough.
+            if (policy is IEndpointSelectorPolicy selector && !_IsHeadless(policy) && selector.AppliesToEndpoints(pair))
             {
                 // It chooses by the request, as MVC action constraints do, so the pair may be told apart.
                 return false;
@@ -99,18 +98,20 @@ internal sealed class EndpointClashes(IServiceProvider services)
         return true;
     }
 
-    // Counts instead of looking for the pair, because a policy may put a replacement on the edge. The content-type policy
-    // uses the empty state for a request without a content type and puts every endpoint there, so that edge is no clash
-    // between a JSON and a form variant of one route.
-    private static bool _HoldsBoth(PolicyNodeEdge edge)
+    // Counts instead of looking for the pair, because a policy may put a replacement on the edge. ASP.NET Core's
+    // content-type policy uses the empty state for a request without a content type and puts every endpoint there, so that
+    // edge is no clash between a JSON and a form variant of one route. In an application's policy it is a state like any
+    // other.
+    private static bool _HoldsBoth(MatcherPolicy policy, PolicyNodeEdge edge)
     {
-        return edge.State is not "" && edge.Endpoints.Distinct().Skip(1).Any();
+        return (edge.State is not "" || policy.GetType().Assembly != typeof(MatcherPolicy).Assembly)
+            && edge.Endpoints.Distinct().Skip(1).Any();
     }
 
     // A Headless policy that only selects wraps the endpoint that is left and never chooses between two.
     private static bool _IsHeadless(MatcherPolicy policy)
     {
-        return policy.GetType().Assembly.GetName().Name?.StartsWith("Headless.", StringComparison.Ordinal) is true;
+        return policy.GetType().Assembly.GetName().Name?.StartsWith("Headless.Api", StringComparison.Ordinal) is true;
     }
 
     // What matching reads from a pattern. A parameter's name, its default, and whether it is optional are left out:
@@ -140,6 +141,8 @@ internal sealed class EndpointClashes(IServiceProvider services)
                 .. parameter
                     .ParameterPolicies.Select(static x => x.Content)
                     .OfType<string>()
+                    .Select(_NormalizeConstraint)
+                    .Distinct(StringComparer.Ordinal)
                     .Order(StringComparer.Ordinal),
                 .. parameter.ParameterPolicies.Select(static x => x.ParameterPolicy).OfType<object>(),
             ],
@@ -147,11 +150,23 @@ internal sealed class EndpointClashes(IServiceProvider services)
         };
     }
 
-    // Routing matches a parameter with a required value, such as a conventional route's {controller}, as that literal.
+    // Routing looks a constraint up without regard to case. Its arguments keep theirs: \d and \D are different patterns.
+    private static string _NormalizeConstraint(string constraint)
+    {
+        var arguments = constraint.IndexOf('(', StringComparison.Ordinal);
+
+        return arguments < 0
+            ? constraint.ToUpperInvariant()
+            : constraint[..arguments].ToUpperInvariant() + constraint[arguments..];
+    }
+
+    // Routing matches a parameter with a required value, such as a conventional route's {controller}, as that literal. It
+    // ignores the required value of a catch-all.
     private static string? _RequiredValueOf(RoutePattern pattern, RoutePatternParameterPart parameter)
     {
         return
-            pattern.RequiredValues.TryGetValue(parameter.Name, out var value)
+            !parameter.IsCatchAll
+            && pattern.RequiredValues.TryGetValue(parameter.Name, out var value)
             && !ReferenceEquals(value, RoutePattern.RequiredValueAny)
             && Convert.ToString(value, CultureInfo.InvariantCulture) is { Length: > 0 } text
             ? text
