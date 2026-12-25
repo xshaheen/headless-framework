@@ -561,7 +561,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     public async Task should_evict_from_an_l2_that_is_not_an_entry_store_when_the_duration_is_not_positive(int seconds)
     {
         // given — an L2 with only the ICache contract, which rejects a negative expiration
-        using var store = new InMemoryCache(DefaultClock, new InMemoryCacheOptions());
+        using var store = new InMemoryCache(FakeTime, new InMemoryCacheOptions());
         var l2 = Substitute.For<IRemoteCache>();
         l2.UpsertAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
             .Returns(call =>
