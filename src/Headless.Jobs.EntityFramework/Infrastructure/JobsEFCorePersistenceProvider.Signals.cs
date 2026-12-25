@@ -3948,29 +3948,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var distinctIds = ids.Distinct().ToArray();
         var provider = dbContext.Database.ProviderName;
-        var entity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
-        var tableName = entity.GetTableName()!;
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sqlHelper = dbContext.GetService<ISqlGenerationHelper>();
-        var table = sqlHelper.DelimitIdentifier(tableName, entity.GetSchema());
+        var jobs = JobsEntityTable.For<TTimeJob>(dbContext);
+        var table = jobs.Name;
+        var leaseCols = JobsLeaseColumns.For(jobs);
 
-        string Col(string prop) => sqlHelper.DelimitIdentifier(entity.FindProperty(prop)!.GetColumnName(store)!);
-        var leaseCols = JobsLeaseColumns.Create(entity, store, sqlHelper);
-
-        var idCol = Col(nameof(TimeJobEntity.Id));
-        var parentCol = Col(nameof(TimeJobEntity.ParentId));
-        var workflowCol = Col(nameof(TimeJobEntity.WorkflowId));
-        var funcCol = Col(nameof(TimeJobEntity.Function));
-        var statusCol = Col(nameof(TimeJobEntity.Status));
-        var runCondCol = Col(nameof(TimeJobEntity.RunCondition));
-        var decPathCol = Col(nameof(TimeJobEntity.DecisionPath));
-        var execTimeCol = Col(nameof(TimeJobEntity.ExecutionTime));
-        var cancelCol = Col(nameof(TimeJobEntity.CancelRequested));
-        var sigNameCol = Col(nameof(TimeJobEntity.SignalName));
-        var sigVerCol = Col(nameof(TimeJobEntity.SignalVersion));
-        var sigOccCol = Col(nameof(TimeJobEntity.SignalOccurrence));
-        var timeoutCol = Col(nameof(TimeJobEntity.WaitTimeoutTicks));
-        var armedAtCol = Col(nameof(TimeJobEntity.WaitArmedAt));
+        var idCol = jobs.Column(nameof(TimeJobEntity.Id));
+        var parentCol = jobs.Column(nameof(TimeJobEntity.ParentId));
+        var workflowCol = jobs.Column(nameof(TimeJobEntity.WorkflowId));
+        var funcCol = jobs.Column(nameof(TimeJobEntity.Function));
+        var statusCol = jobs.Column(nameof(TimeJobEntity.Status));
+        var runCondCol = jobs.Column(nameof(TimeJobEntity.RunCondition));
+        var decPathCol = jobs.Column(nameof(TimeJobEntity.DecisionPath));
+        var execTimeCol = jobs.Column(nameof(TimeJobEntity.ExecutionTime));
+        var cancelCol = jobs.Column(nameof(TimeJobEntity.CancelRequested));
+        var sigNameCol = jobs.Column(nameof(TimeJobEntity.SignalName));
+        var sigVerCol = jobs.Column(nameof(TimeJobEntity.SignalVersion));
+        var sigOccCol = jobs.Column(nameof(TimeJobEntity.SignalOccurrence));
+        var timeoutCol = jobs.Column(nameof(TimeJobEntity.WaitTimeoutTicks));
+        var armedAtCol = jobs.Column(nameof(TimeJobEntity.WaitArmedAt));
 
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
