@@ -120,6 +120,7 @@ public static class SetupTusFileSystem
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads in a folder of their own once the
             // application's tenancy setup scopes uploads by tenant.
             provider.GetRequiredService<TusTenantScope>(),
+            provider.GetRequiredService<TusUploadLifetimeScope>(),
             provider.GetService<ITusFileIdProvider>(),
             // The lock the upload endpoints take, so the expired-uploads pass never deletes an upload being written.
             provider.GetService<ITusFileLockProvider>(),

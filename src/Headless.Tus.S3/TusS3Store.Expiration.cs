@@ -402,7 +402,7 @@ public sealed partial class TusS3Store
             }
 
             var workingSet = await _ListWorkingSetAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false);
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet, CancellationToken.None).ConfigureAwait(false);
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet).ConfigureAwait(false);
         }
 #pragma warning disable CA1031 // The upload is claimed as gone, so the next pass finds it again and finishes the removal.
         catch (Exception e)
@@ -427,7 +427,7 @@ public sealed partial class TusS3Store
             var objectKeys = await _ListWorkingSetAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false);
 
             // A finished object or record under the id belongs to a completed upload and stays.
-            await _DeleteObjectKeysAsync(objectKeys, CancellationToken.None).ConfigureAwait(false);
+            await _DeleteObjectKeysAsync(objectKeys).ConfigureAwait(false);
 
             _logger.LogS3OrphanWorkingSetRemoved(fileId, objectKeys.Count);
         }

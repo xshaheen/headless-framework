@@ -13,6 +13,9 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
     // lock for the few file operations it needs; a cleanup pass never holds it across an observer call.
     private static readonly TimeSpan _RetentionLockRetryDelay = TimeSpan.FromMilliseconds(20);
 
+    // Starts a retention file that holds the endpoint's retention, not yet a deadline.
+    private const string _PendingRetentionPrefix = "pending ";
+
     /// <summary>How many times setting a deadline or changing a claim tries the retention lock before it gives up.</summary>
     internal int RetentionLockAttempts { get; init; } = 50;
 
@@ -412,6 +415,50 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
         return "retention:" + fileId;
     }
 
+    /// <summary>
+    /// Makes the retention file of an unfinished upload say what the current request's endpoint asks for, before the
+    /// request stores anything that could finish the upload. A process that stops between the last byte and the exact
+    /// deadline then leaves an upload a cleanup pass still removes.
+    /// </summary>
+    /// <remarks>
+    /// It needs no retention lock: the file is changed under that lock only for a finished upload, and the request holds
+    /// the upload lock, so nothing finishes this one meanwhile. A file that already holds a deadline stays as it is.
+    /// </remarks>
+    private async Task _MarkRetentionPendingAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        if (_lifetimeScope?.Current is not { } lifetime)
+        {
+            return;
+        }
+
+        var path = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RetentionExtension);
+        var stored = await TusFileSystemPaths.ReadOptionalAsync(path, cancellationToken).ConfigureAwait(false);
+        var pending = lifetime.FinishedUploadRetention is { } retention
+            ? _PendingRetentionPrefix + retention.ToString("c", CultureInfo.InvariantCulture)
+            : null;
+
+        if (
+            string.Equals(stored, pending, StringComparison.Ordinal)
+            || stored?.StartsWith(_PendingRetentionPrefix, StringComparison.Ordinal) is false
+        )
+        {
+            return;
+        }
+
+        if (pending is null)
+        {
+            File.Delete(path);
+
+            return;
+        }
+
+        await TusFileSystemPaths.WriteAtomicallyAsync(path, pending, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The removal deadline of an upload the caller knows is finished: the recorded one, or, when the process that
+    /// finished it stopped before recording it, the data file's last write plus the pending retention.
+    /// </summary>
     private static async Task<DateTimeOffset?> _ReadDeadlineAsync(
         string folder,
         string fileId,
@@ -424,6 +471,22 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        if (text?.StartsWith(_PendingRetentionPrefix, StringComparison.Ordinal) is true)
+        {
+            var data = new FileInfo(Path.Combine(folder, fileId));
+
+            return
+                data.Exists
+                && TimeSpan.TryParseExact(
+                    text[_PendingRetentionPrefix.Length..],
+                    "c",
+                    CultureInfo.InvariantCulture,
+                    out var retention
+                )
+                ? TusUploadLifetime.After(new DateTimeOffset(data.LastWriteTimeUtc, TimeSpan.Zero), retention)
+                : null;
+        }
 
         return DateTimeOffset.TryParseExact(
             text,
