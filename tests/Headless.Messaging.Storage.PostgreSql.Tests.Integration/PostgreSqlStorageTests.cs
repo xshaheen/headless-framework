@@ -1615,6 +1615,24 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+        // The planner weighs the rows and statistics it finds, and on a nearly empty table several indexes cost almost
+        // the same, so rows other tests left behind could decide the plan. This mix outweighs them: mostly finished
+        // rows, a delayed backlog that is mostly not due, and a few queued ones. The rollback removes it.
+        await connection.ExecuteAsync(
+            new CommandDefinition(
+                """
+                INSERT INTO headless.messaging_published ("id","version","name","content","intent_type","retries","added","expires_at","status_name","message_id")
+                SELECT gen_random_uuid(), 'v1', 'plan-test', '{}', (g % 2)::smallint, 0, now(),
+                       now() + (g * seed.step - seed.lag) * interval '1 second', seed.status, 'plan-' || seed.status || g
+                FROM (VALUES ('Succeeded', 5000, 17, 1000), ('Delayed', 1000, 30, 60), ('Queued', 200, 10, 3600))
+                    AS seed(status, amount, step, lag), generate_series(1, seed.amount) g;
+                ANALYZE headless.messaging_published;
+                """,
+                transaction: transaction,
+                cancellationToken: AbortToken
+            )
+        );
         await connection.ExecuteAsync(
             new CommandDefinition(
                 "SET LOCAL enable_seqscan = off;",
