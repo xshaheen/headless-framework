@@ -45,7 +45,7 @@ public abstract partial class DataStorageTestsBase
             (await GetStoredVersionAsync(storageId, AbortToken)).Should().Be("v1");
         }
 
-        (await _PickUpAsync(storage)).Should().Contain(rows.All);
+        _ShouldTakeEach(rows, await _PickUpAsync(storage));
     }
 
     public virtual async Task should_leave_rows_of_another_stored_version_until_the_upgrade_statements_run()
@@ -68,7 +68,10 @@ public abstract partial class DataStorageTestsBase
         }
 
         // then: nothing takes them, and an operator neither sees nor dispatches one
-        (await _PickUpAsync(storage)).Should().NotIntersectWith(rows.All);
+        var untouched = await _PickUpAsync(storage);
+        untouched.Retried.Should().NotIntersectWith(rows.All);
+        untouched.Scheduled.Should().NotIntersectWith(rows.All);
+        untouched.Claimed.Should().NotIntersectWith(rows.All);
         (await ((IMessageRevocationStorage)storage).RevokeAsync(revocable, AbortToken))
             .Should()
             .Be(MessageRevocationResult.NotFound);
@@ -87,7 +90,7 @@ public abstract partial class DataStorageTestsBase
         (await operations.DispatchNowAsync(_DispatchRequest(operated, expectedDueAt), AbortToken))
             .Outcome.Should()
             .Be(InboxOperationOutcome.Applied);
-        (await _PickUpAsync(storage)).Should().Contain(rows.All);
+        _ShouldTakeEach(rows, await _PickUpAsync(storage));
     }
 
     public virtual async Task should_not_block_a_keyed_row_behind_an_earlier_row_of_another_version()
@@ -164,28 +167,44 @@ public abstract partial class DataStorageTestsBase
     private static ScheduledDeliveryOperationRequest _DispatchRequest(Guid storageId, DateTimeOffset expectedDueAt) =>
         new(Guid.NewGuid(), storageId, expectedDueAt, "upgrade", _Operator());
 
+    private static void _ShouldTakeEach(PendingRows rows, PickedUpRows taken)
+    {
+        taken.Retried.Should().Contain([rows.Published, rows.Received]);
+        taken.Scheduled.Should().Contain(rows.Delayed);
+        taken.Claimed.Should().Contain(rows.Delayed);
+    }
+
     /// <summary>
-    /// Takes what every pickup path finds: published retries, received retries, and due delayed rows, which the
-    /// scheduler claims and a store without that claim hands to a callback.
+    /// Takes what every pickup path finds. The callback path for delayed rows runs before the claim, because it leaves
+    /// a row delayed while a claim leases it, so each path shows on its own whether it finds the row.
     /// </summary>
-    private static async Task<IReadOnlyList<Guid>> _PickUpAsync(IDataStorage storage)
+    private static async Task<PickedUpRows> _PickUpAsync(IDataStorage storage)
     {
         var published = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
         var received = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-        var delayed = new List<MediumMessage>(
-            await ((IDelayedMessageClaimStorage)storage).ClaimDelayedMessagesAsync(AbortToken)
-        );
+        var scheduled = new List<Guid>();
         await storage.ScheduleMessagesOfDelayedAsync(
             (_, messages) =>
             {
-                delayed.AddRange(messages);
+                scheduled.AddRange(messages.Select(message => message.StorageId));
                 return ValueTask.CompletedTask;
             },
             AbortToken
         );
+        var claimed = await ((IDelayedMessageClaimStorage)storage).ClaimDelayedMessagesAsync(AbortToken);
 
-        return [.. published.Concat(received).Concat(delayed).Select(message => message.StorageId)];
+        return new PickedUpRows(
+            [.. published.Concat(received).Select(message => message.StorageId)],
+            scheduled,
+            [.. claimed.Select(message => message.StorageId)]
+        );
     }
+
+    private sealed record PickedUpRows(
+        IReadOnlyList<Guid> Retried,
+        IReadOnlyList<Guid> Scheduled,
+        IReadOnlyList<Guid> Claimed
+    );
 
     private sealed record PendingRows(Guid Published, Guid Received, Guid Delayed)
     {
