@@ -38,6 +38,21 @@ public sealed class RangeTests
         action.Should().Throw<InvalidOperationException>();
     }
 
+    [Fact]
+    public void should_create_a_range_when_the_factory_infers_its_type()
+    {
+        Ranges.Create(1, 31).Should().Be(new Range<int>(1, 31));
+    }
+
+    [Fact]
+    public void should_resolve_file_and_range_to_dotnet_when_the_primitives_namespace_is_imported()
+    {
+        // This file imports System, System.IO, and Headless.Primitives and has no alias, so a Headless type that takes
+        // one of these names again stops it from compiling.
+        "headless"[new Range(0, 4)].Should().Be("head");
+        File.Exists("").Should().BeFalse();
+    }
+
     #endregion
 
     #region Value Inclusive Has

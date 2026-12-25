@@ -6,7 +6,6 @@ using Headless.EntityFramework;
 using Headless.Primitives;
 using Headless.Serializer;
 using AccountId = Headless.Primitives.AccountId;
-using File = Headless.Primitives.File;
 using MoneyAmount = Headless.Primitives.MoneyAmount;
 using Month = Headless.Primitives.Month;
 using UserId = Headless.Primitives.UserId;
@@ -22,7 +21,7 @@ public static class HeadlessModelConfigurationBuilderExtensions
     /// <summary>
     /// Registers default column precision rules and value converters for the Headless primitive types
     /// (<c>MoneyAmount</c>, <c>Month</c>, <c>UserId</c>, <c>AccountId</c>, <c>LocalizedText</c>,
-    /// <c>ExtraProperties</c>, <c>File</c>, <c>Image</c>) and configures <see cref="decimal"/> precision
+    /// <c>ExtraProperties</c>, <c>StoredFile</c>, <c>StoredImage</c>) and configures <see cref="decimal"/> precision
     /// and <see cref="Enum"/> string storage globally.
     /// </summary>
     /// <param name="b">The model configuration builder from <c>ConfigureConventions</c>.</param>
@@ -57,10 +56,10 @@ public static class HeadlessModelConfigurationBuilderExtensions
         b.Properties<MoneyAmount>().HaveConversion<MoneyAmountValueConverter>().HavePrecision(32, 10);
         b.Properties<UserId>().HaveConversion<UserIdValueConverter>();
         b.Properties<AccountId>().HaveConversion<AccountIdValueConverter>();
-        // File and Image carry mutable members (Container, Metadata), so they need a deep comparer for an in-place
-        // change to be saved. A structural one avoids serializing the value on every change-detection pass.
-        b.Properties<File>().HaveConversion<JsonValueConverter<File>, FileValueComparer>();
-        b.Properties<Image>().HaveConversion<JsonValueConverter<Image>, ImageValueComparer>();
+        // StoredFile and StoredImage carry mutable members (Container, Metadata), so they need a deep comparer for an
+        // in-place change to be saved. A structural one avoids serializing the value on every change-detection pass.
+        b.Properties<StoredFile>().HaveConversion<JsonValueConverter<StoredFile>, FileValueComparer>();
+        b.Properties<StoredImage>().HaveConversion<JsonValueConverter<StoredImage>, ImageValueComparer>();
         b.Properties<LocalizedText>().HaveConversion<LocalizedTextValueConverter, LocalizedTextValueComparer>();
         b.Properties<ExtraProperties>().HaveConversion<ExtraPropertiesValueConverter, ExtraPropertiesValueComparer>();
     }

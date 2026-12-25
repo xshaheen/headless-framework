@@ -4,10 +4,10 @@ using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Headless.Primitives;
 
-/// <summary>A stored <see cref="File"/> that is an image, adding image-specific metadata (caption and pixel dimensions).</summary>
+/// <summary>A <see cref="StoredFile"/> that is an image, adding image-specific metadata (caption and pixel dimensions).</summary>
 [PublicAPI]
 [ComplexType]
-public sealed class Image : File
+public sealed class StoredImage : StoredFile
 {
     /// <summary>A brief description of the image, intended for display as a caption or alt text.</summary>
     public string? Caption { get; init; }

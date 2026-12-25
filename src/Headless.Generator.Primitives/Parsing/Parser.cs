@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using Headless.Generator.Primitives.Diagnostics;
 using Headless.Generator.Primitives.Extensions;
+using Headless.Generator.Primitives.Helpers;
 using Headless.Generator.Primitives.Models;
 using Headless.Generator.Primitives.Shared;
 using Headless.SourceGenerators;
@@ -289,7 +290,7 @@ internal static class Parser
                 case "SerializationFormatAttribute":
                     serializationAttr = attr;
                     break;
-                case "StringLengthAttribute":
+                case AbstractionConstants.PrimitiveLengthAttribute:
                     stringLengthAttr = attr;
                     break;
                 case "IdPrefixAttribute":
@@ -340,7 +341,7 @@ internal static class Parser
             serializationFormat = serializationAttr.ConstructorArguments[0].Value?.ToString();
         }
 
-        // StringLengthAttribute
+        // PrimitiveLengthAttribute
         StringLengthInfo? stringLengthInfo = null;
 
         if (underlyingType == PrimitiveUnderlyingType.String && stringLengthAttr?.ConstructorArguments.Length >= 3)
