@@ -32,16 +32,20 @@ internal static class TusFileSystemPaths
     public const string ClaimExtension = ".claim";
 
     /// <summary>
-    /// A committed removal of a finished upload: from here on the upload is being removed. Empty when a cleanup pass
-    /// committed it, and not empty when a consumer did, for whom no observer is told.
+    /// A committed removal: from here on the upload is being removed, whatever its deadline or expiry says. A removal
+    /// writes this file first and deletes it last, so one that stops part-way is found and finished. Empty when a
+    /// cleanup pass committed it and the observers are still to be told; any text says that nobody is.
     /// </summary>
     public const string RemovingExtension = ".removing";
 
     /// <summary>The bytes reserved for an upload whose length is deferred.</summary>
     public const string ReservedExtension = ".reserved";
 
-    /// <summary>The sidecars this store adds, which tusdotnet's own delete does not remove.</summary>
-    public static readonly string[] OwnSidecars = [RetentionExtension, ClaimExtension, ReservedExtension];
+    /// <summary>
+    /// Where a chunk with a declared checksum starts, from before its first byte is stored until its verification
+    /// answers. The bytes past it do not count as received.
+    /// </summary>
+    public const string UnverifiedExtension = ".unverified";
 
     public static string Sidecar(string folder, string fileId, string extension)
     {
@@ -106,11 +110,19 @@ internal static class TusFileSystemPaths
     }
 
     /// <summary>
-    /// Writes <paramref name="content"/> to a temporary file and moves it over <paramref name="path"/>, so a crash
-    /// leaves either the old content or the new one, never a torn file.
+    /// Writes a sidecar of an existing upload through a temporary file that is moved over it, so a crash leaves either
+    /// the old content or the new one, never a torn file.
     /// </summary>
-    public static async Task WriteAtomicallyAsync(string path, string content, CancellationToken cancellationToken)
+    /// <returns><see langword="false"/> when the upload was deleted meanwhile; then the sidecar is not left behind.</returns>
+    public static async Task<bool> TryWriteSidecarAsync(
+        string folder,
+        string fileId,
+        string extension,
+        string content,
+        CancellationToken cancellationToken
+    )
     {
+        var path = Sidecar(folder, fileId, extension);
         var temporary = $"{path}.tmp-{Guid.NewGuid():N}";
 
         try
@@ -118,12 +130,60 @@ internal static class TusFileSystemPaths
             await File.WriteAllTextAsync(temporary, content, cancellationToken).ConfigureAwait(false);
             File.Move(temporary, path, overwrite: true);
         }
+        catch (FileNotFoundException)
+        {
+            // Only a delete of the whole upload removes another call's temporary file.
+            return false;
+        }
         catch
         {
             File.Delete(temporary);
 
             throw;
         }
+
+        // A delete removes the data file before it looks for sidecars: while the data file is there, such a delete still
+        // finds this one, and once it is gone, this one may have come too late.
+        if (File.Exists(Path.Combine(folder, fileId)))
+        {
+            return true;
+        }
+
+        File.Delete(path);
+
+        return false;
+    }
+
+    /// <summary>
+    /// Deletes every file of an upload: the data file first, then its sidecars and what a stopped write left of their
+    /// temporary files, and the commitment to the removal last, so a delete that stops part-way is found again.
+    /// </summary>
+    public static void DeleteUpload(string folder, string fileId)
+    {
+        if (!Directory.Exists(folder))
+        {
+            return;
+        }
+
+        File.Delete(Path.Combine(folder, fileId));
+
+        var removing = fileId + RemovingExtension;
+
+        foreach (var path in Directory.EnumerateFiles(folder, fileId + ".*"))
+        {
+            var name = Path.GetFileName(path);
+
+            // The pattern ignores case on some systems, and an id from a custom provider may differ from another by case.
+            if (
+                name.StartsWith(fileId + ".", StringComparison.Ordinal)
+                && !string.Equals(name, removing, StringComparison.Ordinal)
+            )
+            {
+                File.Delete(path);
+            }
+        }
+
+        File.Delete(Path.Combine(folder, removing));
     }
 
     /// <summary>Reads a sidecar, or <see langword="null"/> when it does not exist.</summary>

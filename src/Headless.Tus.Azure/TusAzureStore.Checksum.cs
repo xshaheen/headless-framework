@@ -7,7 +7,6 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
 using Headless.Tus.Models;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Helpers;
 using tusdotnet.Interfaces;
@@ -56,46 +55,6 @@ public sealed partial class TusAzureStore : ITusChecksumStore
      *    every offset read reports it, so a verification that throws or never finishes cannot leave
      *    unverified bytes counted as uploaded. The next append discards the unverified chunk first.
      */
-
-    // The trailer name tusdotnet looks for, compared the way it compares it (ordinal).
-    private const string _UploadChecksumTrailer = "Upload-Checksum";
-
-    /// <summary>
-    /// Whether tusdotnet will call <c>VerifyChecksumAsync</c> for the chunk the current request has just read,
-    /// against an <c>Upload-Checksum</c> trailer. Called after the body is read, when the trailers have arrived.
-    /// </summary>
-    /// <remarks>
-    /// Mirrors tusdotnet's own decision: a declared trailer that arrived with a value is verified; a declared trailer
-    /// with no value is verified (as a discard) only when the client disconnected. A request that declares the
-    /// trailer and then sends none is never verified, so marking its chunk would leave a finished upload reported
-    /// short forever. Without an <c>IHttpContextAccessor</c> the store cannot see the request and reports
-    /// <see langword="false"/>.
-    /// </remarks>
-    private bool _AwaitsTrailerVerification(CancellationToken requestToken)
-    {
-        var request = _httpContextAccessor?.HttpContext?.Request;
-
-        if (
-            request
-                ?.GetDeclaredTrailers()
-                .Any(static name => string.Equals(name, _UploadChecksumTrailer, StringComparison.Ordinal))
-            is not true
-        )
-        {
-            return false;
-        }
-
-        if (
-            request.SupportsTrailers()
-            && request.CheckTrailersAvailable()
-            && !string.IsNullOrEmpty(request.GetTrailer(_UploadChecksumTrailer).FirstOrDefault())
-        )
-        {
-            return true;
-        }
-
-        return requestToken.IsCancellationRequested;
-    }
 
     /// <summary>
     /// Rolls back a checksum-trailer chunk whose verification never accepted it (it threw, or the process stopped

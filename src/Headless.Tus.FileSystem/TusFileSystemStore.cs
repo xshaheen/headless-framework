@@ -8,6 +8,7 @@ using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using tusdotnet.Extensions.Store;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
 using tusdotnet.Models;
@@ -125,62 +126,26 @@ public sealed partial class TusFileSystemStore
 
     /// <inheritdoc />
     /// <exception cref="TusStoreException">Thrown when the upload does not exist.</exception>
-    public async Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
+    public Task<long> AppendDataAsync(string fileId, Stream stream, CancellationToken cancellationToken)
     {
-        var folder = _CurrentFolder(create: false);
-        var store = _StoreFor(folder);
-        await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
-        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
-
-        var scanGeneration = _CaptureSeededScanGeneration();
-
-        try
-        {
-            var written = await store.AppendDataAsync(fileId, stream, cancellationToken).ConfigureAwait(false);
-
-            if (!_TryRecordAppendedBytes(folder, fileId, written, scanGeneration))
-            {
-                // A cold-start or refusal-triggered scan may have already observed these bytes on disk; sync
-                // idempotently from FileInfo.Length rather than subtracting written a second time.
-                _SyncOffsetFromDisk(folder, fileId);
-            }
-
-            return written;
-        }
-        catch
-        {
-            _SyncOffsetFromDisk(folder, fileId);
-            throw;
-        }
+        return _AppendAsync(
+            fileId,
+            stream.GetUploadChecksumInfo() is not null,
+            store => store.AppendDataAsync(fileId, stream, cancellationToken),
+            cancellationToken
+        );
     }
 
     /// <inheritdoc />
     /// <exception cref="TusStoreException">Thrown when the upload does not exist.</exception>
-    public async Task<long> AppendDataAsync(string fileId, PipeReader pipeReader, CancellationToken cancellationToken)
+    public Task<long> AppendDataAsync(string fileId, PipeReader pipeReader, CancellationToken cancellationToken)
     {
-        var folder = _CurrentFolder(create: false);
-        var store = _StoreFor(folder);
-        await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
-        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
-
-        var scanGeneration = _CaptureSeededScanGeneration();
-
-        try
-        {
-            var written = await store.AppendDataAsync(fileId, pipeReader, cancellationToken).ConfigureAwait(false);
-
-            if (!_TryRecordAppendedBytes(folder, fileId, written, scanGeneration))
-            {
-                _SyncOffsetFromDisk(folder, fileId);
-            }
-
-            return written;
-        }
-        catch
-        {
-            _SyncOffsetFromDisk(folder, fileId);
-            throw;
-        }
+        return _AppendAsync(
+            fileId,
+            pipeReader.GetUploadChecksumInfo() is not null,
+            store => store.AppendDataAsync(fileId, pipeReader, cancellationToken),
+            cancellationToken
+        );
     }
 
     /// <inheritdoc />
@@ -196,9 +161,13 @@ public sealed partial class TusFileSystemStore
     }
 
     /// <inheritdoc />
-    public Task<long> GetUploadOffsetAsync(string fileId, CancellationToken cancellationToken)
+    /// <remarks>A chunk whose declared checksum was not verified yet does not count.</remarks>
+    public async Task<long> GetUploadOffsetAsync(string fileId, CancellationToken cancellationToken)
     {
-        return _Current().GetUploadOffsetAsync(fileId, cancellationToken);
+        var folder = _CurrentFolder(create: false);
+        var stored = await _StoreFor(folder).GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+
+        return await _ReadOffsetAsync(folder, fileId, stored, cancellationToken).ConfigureAwait(false);
     }
 
     #endregion
@@ -273,7 +242,7 @@ public sealed partial class TusFileSystemStore
             return;
         }
 
-        var offset = await store.GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var offset = await GetUploadOffsetAsync(fileId, cancellationToken).ConfigureAwait(false);
 
         if (uploadLength < offset)
         {
@@ -285,6 +254,8 @@ public sealed partial class TusFileSystemStore
             );
         }
 
+        // Bytes nobody verified must neither finish the upload nor count against the length it declares.
+        await _DropUnverifiedBytesAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
         await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
 
         if (uploadLength == offset)
@@ -303,18 +274,30 @@ public sealed partial class TusFileSystemStore
     #region Readable, termination, checksum
 
     /// <inheritdoc />
-    public Task<ITusFile> GetFileAsync(string fileId, CancellationToken cancellationToken)
+    /// <remarks>The content ends at the upload offset, before a chunk whose declared checksum was not verified.</remarks>
+    public async Task<ITusFile> GetFileAsync(string fileId, CancellationToken cancellationToken)
     {
-        return _Current().GetFileAsync(fileId, cancellationToken);
+        var folder = _CurrentFolder(create: false);
+        var file = await _StoreFor(folder).GetFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+
+        return await _ReadUnverifiedStartAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } start
+            ? new TusVerifiedFile(file, start)
+            : file;
     }
 
     /// <inheritdoc />
-    /// <remarks>Also removes the retention deadline and free-space reservation this store keeps beside the upload.</remarks>
+    /// <remarks>
+    /// Removes every file stored for the upload. A delete that stops part-way is finished by the next cleanup pass,
+    /// which tells no <see cref="ITusUploadObserver"/> that the upload expired.
+    /// </remarks>
+    /// <exception cref="TimeoutException">
+    /// Thrown, with nothing deleted, when another call kept the upload's retention lock throughout.
+    /// </exception>
     public async Task DeleteFileAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
 
-        await _DeleteAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
+        await _CommitAndDeleteAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -324,14 +307,27 @@ public sealed partial class TusFileSystemStore
     }
 
     /// <inheritdoc />
-    public Task<bool> VerifyChecksumAsync(
+    public async Task<bool> VerifyChecksumAsync(
         string fileId,
         string algorithm,
         byte[] checksum,
         CancellationToken cancellationToken
     )
     {
-        return _Current().VerifyChecksumAsync(fileId, algorithm, checksum, cancellationToken);
+        var folder = _CurrentFolder(create: false);
+        var matches = await _StoreFor(folder)
+            .VerifyChecksumAsync(fileId, algorithm, checksum, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Only an answer settles the chunk: its bytes now count, or tusdotnet already cut them off.
+        File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.UnverifiedExtension));
+
+        if (!matches)
+        {
+            await _RecordTruncationAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return matches;
     }
 
     #endregion
@@ -374,7 +370,8 @@ public sealed partial class TusFileSystemStore
     {
         Argument.IsNotNullOrEmpty(partialFiles);
 
-        var store = _StoreFor(_CurrentFolder(create: true));
+        var folder = _CurrentFolder(create: true);
+        var store = _StoreFor(folder);
 
         // tusdotnet checks the partials of a client's request; these hold for a direct caller too.
         foreach (var partial in partialFiles)
@@ -392,7 +389,7 @@ public sealed partial class TusFileSystemStore
                 throw new TusStoreException($"File {partial} is not a partial file");
             }
 
-            if (!await _IsFinishedAsync(store, partial, cancellationToken).ConfigureAwait(false))
+            if (!await _IsFinishedAsync(folder, partial, cancellationToken).ConfigureAwait(false))
             {
                 throw new TusStoreException($"Partial file {partial} is incomplete");
             }
@@ -411,7 +408,34 @@ public sealed partial class TusFileSystemStore
     {
         if (!await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false))
         {
-            throw new TusStoreException($"File {fileId} does not exist");
+            throw _Missing(fileId);
+        }
+    }
+
+    private static TusStoreException _Missing(string fileId)
+    {
+        return new TusStoreException($"File {fileId} does not exist");
+    }
+
+    /// <summary>
+    /// Writes a sidecar of an unfinished upload for a call that holds the upload lock. A delete by somebody who does not
+    /// hold it leaves the call where any call for a missing upload ends.
+    /// </summary>
+    private static async Task _WriteSidecarAsync(
+        string folder,
+        string fileId,
+        string extension,
+        string content,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !await TusFileSystemPaths
+                .TryWriteSidecarAsync(folder, fileId, extension, content, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            throw _Missing(fileId);
         }
     }
 
@@ -453,30 +477,5 @@ public sealed partial class TusFileSystemStore
                 new TusDiskStore(path, deletePartialFilesOnConcat: false, TusDiskBufferSize.Default, fileIdProvider),
             _fileIdProvider
         );
-    }
-
-    /// <summary>Removes an upload: tusdotnet's files, then this store's sidecars, then a cleanup claim last.</summary>
-    private async Task _DeleteAsync(string folder, string fileId, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await _StoreFor(folder).DeleteFileAsync(fileId, cancellationToken).ConfigureAwait(false);
-
-            foreach (var extension in TusFileSystemPaths.OwnSidecars)
-            {
-                File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, extension));
-            }
-
-            // Last: tusdotnet removes the data file first, so a delete that stops part-way leaves this file, and the
-            // next pass finds it and removes what is left.
-            File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension));
-        }
-        finally
-        {
-            if (!File.Exists(Path.Combine(folder, fileId)))
-            {
-                _RecordUploadRemoved(folder, fileId);
-            }
-        }
     }
 }

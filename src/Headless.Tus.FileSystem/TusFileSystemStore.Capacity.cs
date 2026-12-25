@@ -223,8 +223,10 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
         if (reservation is not null && uploadLength < 0)
         {
             await TusFileSystemPaths
-                .WriteAtomicallyAsync(
-                    TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.ReservedExtension),
+                .TryWriteSidecarAsync(
+                    folder,
+                    fileId,
+                    TusFileSystemPaths.ReservedExtension,
                     reservation.Bytes.ToString(CultureInfo.InvariantCulture),
                     cancellationToken
                 )
@@ -371,6 +373,21 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
             {
                 _SetTrackedUploadLocked(key, uploadLength, currentOffset);
             }
+        }
+    }
+
+    /// <summary>
+    /// Counts the bytes a truncation gave back as owed again. A full upload is no longer tracked, so its length is read
+    /// from disk.
+    /// </summary>
+    private async Task _RecordTruncationAsync(string folder, string fileId, CancellationToken cancellationToken)
+    {
+        if (
+            _options.MinimumFreeBytes is not null
+            && await _ReadUploadOwedAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } entry
+        )
+        {
+            _RecordUploadLengthSet(folder, fileId, entry.Declared, entry.Offset);
         }
     }
 

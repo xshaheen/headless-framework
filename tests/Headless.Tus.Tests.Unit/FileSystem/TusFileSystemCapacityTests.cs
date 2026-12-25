@@ -87,6 +87,42 @@ public sealed class TusFileSystemCapacityTests : TestBase
         (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_owe_again_the_bytes_an_unaccepted_chunk_gives_back(bool stoppedBeforeVerification)
+    {
+        // given - an upload of 600 bytes that all arrived in one chunk with a declared checksum
+        var store = _Store();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 1)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        _accessor.HttpContext = TusTrailerRequest.Create("sha1 AAAA");
+
+        await using (var body = new MemoryStream(new byte[600]))
+        {
+            await store.AppendDataAsync(fileId, body, AbortToken);
+        }
+
+        _free -= 600;
+
+        // when - the checksum does not match, or it was never verified and the next append drops the chunk
+        if (stoppedBeforeVerification)
+        {
+            _accessor.HttpContext = null;
+            await store.AppendDataAsync(fileId, Stream.Null, AbortToken);
+        }
+        else
+        {
+            (await store.VerifyChecksumAsync(fileId, "sha1", new byte[20], AbortToken)).Should().BeFalse();
+        }
+
+        _free += 600;
+
+        // then - the upload owes its 600 bytes again, so 300 more is the most that fits beside the first reservation
+        (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 299)).Should().BeNull();
+    }
+
     [Fact]
     public async Task should_keep_a_deferred_uploads_reservation_until_it_is_removed()
     {

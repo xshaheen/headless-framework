@@ -40,7 +40,7 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                     return false;
                 }
 
-                return await _IsFinishedAsync(_StoreFor(folder), fileId, cancellationToken).ConfigureAwait(false)
+                return await _IsFinishedAsync(folder, fileId, cancellationToken).ConfigureAwait(false)
                     && await _TryWriteClaimAsync(folder, fileId, claimToken, duration, cancellationToken)
                         .ConfigureAwait(false);
             },
@@ -125,11 +125,15 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                         return false;
                     }
 
-                    await TusFileSystemPaths
-                        .WriteAtomicallyAsync(removing, commitment, cancellationToken)
+                    return await TusFileSystemPaths
+                        .TryWriteSidecarAsync(
+                            folder,
+                            fileId,
+                            TusFileSystemPaths.RemovingExtension,
+                            commitment,
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
-
-                    return true;
                 },
                 cancellationToken
             )
@@ -148,7 +152,7 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
             return false;
         }
 
-        await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+        _DeleteCommitted(folder, fileId);
 
         return true;
     }
@@ -196,7 +200,7 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
         return held is not null && held.Token == claimToken;
     }
 
-    private async Task<bool> _TryWriteClaimAsync(
+    private Task<bool> _TryWriteClaimAsync(
         string folder,
         string fileId,
         Guid claimToken,
@@ -204,20 +208,15 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
         CancellationToken cancellationToken
     )
     {
-        var path = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.ClaimExtension);
         var claim = new UploadClaim(claimToken, _timeProvider.GetUtcNow() + duration);
 
-        await TusFileSystemPaths.WriteAtomicallyAsync(path, claim.ToString(), cancellationToken).ConfigureAwait(false);
-
-        if (File.Exists(Path.Combine(folder, fileId)))
-        {
-            return true;
-        }
-
-        // The application's own delete takes no retention lock, so it may have removed the upload since the check.
-        File.Delete(path);
-
-        return false;
+        return TusFileSystemPaths.TryWriteSidecarAsync(
+            folder,
+            fileId,
+            TusFileSystemPaths.ClaimExtension,
+            claim.ToString(),
+            cancellationToken
+        );
     }
 
     private static async Task<UploadClaim?> _ReadClaimAsync(
