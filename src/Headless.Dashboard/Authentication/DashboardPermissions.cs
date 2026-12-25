@@ -17,18 +17,22 @@ namespace Headless.Dashboard;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Under <see cref="AuthMode.Host"/>, each module's view, operate, and payload policies
+/// Under <see cref="DashboardAuthenticationMode.Host"/>, each module's view, operate, and payload policies
 /// (<see cref="DashboardModuleCatalog.GetPolicy"/>) are evaluated against the session's copied claims; a
 /// <see langword="null"/> policy is the host's default policy. A module may be operated, or its payloads read, only by
 /// a user who may also view it. Basic and API-key authentication share one credential
-/// for every module, so an authenticated user may view and operate everything, and <see cref="AuthMode.Anonymous"/>
-/// opens everything to everyone. An unset or undefined mode opens nothing.
+/// for every module, so an authenticated user may view and operate everything, and
+/// <see cref="DashboardAuthenticationMode.Anonymous"/> opens everything to everyone. An unset or undefined mode opens
+/// nothing.
 /// </para>
 /// <para>
 /// One evaluation runs each distinct policy once, so modules that inherit the shell's policies cost one check.
 /// </para>
 /// </remarks>
-internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOptionsMonitor<AuthConfig> auth)
+internal sealed class DashboardPermissions(
+    DashboardModuleCatalog catalog,
+    IOptionsMonitor<DashboardAuthenticationOptions> auth
+)
 {
     /// <summary>How a refused sign-in names the host's default policy, which has no name of its own.</summary>
     internal const string DefaultPolicyLabel = "the host's default policy";
@@ -52,7 +56,7 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
         var config = auth.Get(_Name);
         var access = new Dictionary<string, DashboardModuleAccess>(catalog.ModuleIds.Count, StringComparer.Ordinal);
 
-        if (config.Mode != AuthMode.Host)
+        if (config.Mode != DashboardAuthenticationMode.Host)
         {
             var open = _IsOpen(config.Mode, user);
             foreach (var id in catalog.ModuleIds)
@@ -97,7 +101,7 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
     {
         var config = auth.Get(_Name);
 
-        if (config.Mode != AuthMode.Host)
+        if (config.Mode != DashboardAuthenticationMode.Host)
         {
             return _IsOpen(config.Mode, user);
         }
@@ -151,10 +155,10 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
 
         switch (config.Mode)
         {
-            case AuthMode.Anonymous:
+            case DashboardAuthenticationMode.Anonymous:
                 return _Everything(authenticated: true, name: null);
 
-            case AuthMode.Host:
+            case DashboardAuthenticationMode.Host:
             {
                 var session = await DashboardHostSession.AuthenticateAsync(context, _Name).ConfigureAwait(false);
                 if (session is not { Succeeded: true, Principal: { } principal })
@@ -181,8 +185,8 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
                 };
             }
 
-            case AuthMode.Basic
-            or AuthMode.ApiKey:
+            case DashboardAuthenticationMode.Basic
+            or DashboardAuthenticationMode.ApiKey:
             {
                 var session = await DashboardHostSession.AuthenticateAsync(context, _Name).ConfigureAwait(false);
                 if (session is { Succeeded: true, Principal: { } principal })
@@ -329,12 +333,12 @@ internal sealed class DashboardPermissions(DashboardModuleCatalog catalog, IOpti
     }
 
     // The modes without policies of their own grant every module or none.
-    private static bool _IsOpen(AuthMode? mode, ClaimsPrincipal user)
+    private static bool _IsOpen(DashboardAuthenticationMode? mode, ClaimsPrincipal user)
     {
         return mode switch
         {
-            AuthMode.Anonymous => true,
-            AuthMode.Basic or AuthMode.ApiKey => _IsAuthenticated(user),
+            DashboardAuthenticationMode.Anonymous => true,
+            DashboardAuthenticationMode.Basic or DashboardAuthenticationMode.ApiKey => _IsAuthenticated(user),
             _ => false,
         };
     }
@@ -432,18 +436,21 @@ internal static class DashboardShellAccess
             var operate = endpoint.Metadata.OfType<DashboardOperateMetadata>().LastOrDefault();
             var module = operate?.ModuleId ?? moduleId;
             var config = endpoint
-                .ApplicationServices.GetRequiredService<IOptionsMonitor<AuthConfig>>()
+                .ApplicationServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
                 .Get(SetupDashboard.AuthenticationName);
             var session = DashboardHostSession.SchemeName(SetupDashboard.AuthenticationName);
-            var peer = config.Mode == AuthMode.Anonymous ? null : _FindPeer(endpoint.ApplicationServices, module);
+            var peer =
+                config.Mode == DashboardAuthenticationMode.Anonymous
+                    ? null
+                    : _FindPeer(endpoint.ApplicationServices, module);
 
             switch (config.Mode)
             {
-                case AuthMode.Anonymous:
+                case DashboardAuthenticationMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());
                     break;
 
-                case AuthMode.Host:
+                case DashboardAuthenticationMode.Host:
                     endpoint.Metadata.Add(
                         new AuthorizationPolicyBuilder(_Schemes(peer, session))
                             .RequireAuthenticatedUser()
@@ -452,8 +459,8 @@ internal static class DashboardShellAccess
                     );
                     break;
 
-                case AuthMode.Basic
-                or AuthMode.ApiKey:
+                case DashboardAuthenticationMode.Basic
+                or DashboardAuthenticationMode.ApiKey:
                 {
                     // The session cookie serves the browser; the credential header still serves scripts.
                     endpoint.Metadata.Add(

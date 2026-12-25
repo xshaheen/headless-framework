@@ -19,11 +19,11 @@ namespace Headless.Dashboard;
 /// </summary>
 /// <remarks>
 /// Each dashboard registers its authentication under its own name, so two dashboards in one host keep independent
-/// modes and credentials. The name selects the named <see cref="AuthConfig"/> options instance and the keyed
-/// <see cref="IAuthService"/>, and names the authentication scheme and authorization policy registered with them:
-/// the scheme checks the dashboard's own credential through that service, and the policy requires a user the scheme
-/// signed in. A dashboard's endpoints carry that policy under Basic or API key authentication. The name also names
-/// the host-mode session: the cookie scheme <c>{name}.Session</c> and the policies <c>{name}.View</c> and
+/// modes and credentials. The name selects the named <see cref="DashboardAuthenticationOptions"/> options instance and
+/// the keyed <see cref="IAuthService"/>, and names the authentication scheme and authorization policy registered with
+/// them: the scheme checks the dashboard's own credential through that service, and the policy requires a user the
+/// scheme signed in. A dashboard's endpoints carry that policy under Basic or API key authentication. The name also
+/// names the host-mode session: the cookie scheme <c>{name}.Session</c> and the policies <c>{name}.View</c> and
 /// <c>{name}.Operate</c>, which require a session whose user passes the host's view and operate policies.
 /// </remarks>
 [PublicAPI]
@@ -32,7 +32,7 @@ public static class SetupDashboardAuthentication
     extension(IServiceCollection services)
     {
         /// <summary>
-        /// Binds the <see cref="AuthConfig"/> named <paramref name="name"/> from the
+        /// Binds the <see cref="DashboardAuthenticationOptions"/> named <paramref name="name"/> from the
         /// <c>Headless:Dashboard:Authentication:{name}</c> configuration section with startup validation and registers
         /// the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>. Named instances read only their own
         /// sub-section and never inherit values from the default section.
@@ -44,18 +44,24 @@ public static class SetupDashboardAuthentication
         {
             Argument.IsNotNullOrWhiteSpace(name);
 
-            var sectionPath = ConfigurationPath.Combine(AuthConfig.SectionPath, name);
-            services.Configure<AuthConfig, AuthConfigValidator>(sectionPath, name);
+            var sectionPath = ConfigurationPath.Combine(DashboardAuthenticationOptions.SectionPath, name);
+            services.Configure<DashboardAuthenticationOptions, DashboardAuthenticationOptionsValidator>(
+                sectionPath,
+                name
+            );
 
             return _AddDashboardAuthenticationCore(services, name);
         }
 
         /// <summary>
-        /// Binds the <see cref="AuthConfig"/> named <paramref name="name"/> from <paramref name="configuration"/> with
-        /// startup validation and registers the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>.
+        /// Binds the <see cref="DashboardAuthenticationOptions"/> named <paramref name="name"/> from
+        /// <paramref name="configuration"/> with startup validation and registers the scoped <see cref="IAuthService"/>
+        /// keyed by <paramref name="name"/>.
         /// </summary>
         /// <param name="name">The dashboard's authentication name: the options name and the service key.</param>
-        /// <param name="configuration">The configuration section to bind into <see cref="AuthConfig"/>.</param>
+        /// <param name="configuration">
+        /// The configuration section to bind into <see cref="DashboardAuthenticationOptions"/>.
+        /// </param>
         /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException"><paramref name="name"/> is <see langword="null"/>, empty, or white space.</exception>
@@ -64,48 +70,63 @@ public static class SetupDashboardAuthentication
             Argument.IsNotNullOrWhiteSpace(name);
             Argument.IsNotNull(configuration);
 
-            services.Configure<AuthConfig, AuthConfigValidator>(configuration, name);
+            services.Configure<DashboardAuthenticationOptions, DashboardAuthenticationOptionsValidator>(
+                configuration,
+                name
+            );
 
             return _AddDashboardAuthenticationCore(services, name);
         }
 
         /// <summary>
-        /// Configures the <see cref="AuthConfig"/> named <paramref name="name"/> with startup validation and registers
-        /// the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>.
+        /// Configures the <see cref="DashboardAuthenticationOptions"/> named <paramref name="name"/> with startup
+        /// validation and registers the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>.
         /// </summary>
         /// <param name="name">The dashboard's authentication name: the options name and the service key.</param>
-        /// <param name="setupAction">The delegate that configures <see cref="AuthConfig"/>.</param>
-        /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
-        /// <exception cref="ArgumentException"><paramref name="name"/> is <see langword="null"/>, empty, or white space.</exception>
-        public IServiceCollection AddDashboardAuthentication(string name, Action<AuthConfig> setupAction)
-        {
-            Argument.IsNotNullOrWhiteSpace(name);
-            Argument.IsNotNull(setupAction);
-
-            services.Configure<AuthConfig, AuthConfigValidator>(setupAction, name);
-
-            return _AddDashboardAuthenticationCore(services, name);
-        }
-
-        /// <summary>
-        /// Configures the <see cref="AuthConfig"/> named <paramref name="name"/> using the service provider with
-        /// startup validation and registers the scoped <see cref="IAuthService"/> keyed by <paramref name="name"/>.
-        /// </summary>
-        /// <param name="name">The dashboard's authentication name: the options name and the service key.</param>
-        /// <param name="setupAction">The delegate that configures <see cref="AuthConfig"/> using the service provider.</param>
+        /// <param name="setupAction">The delegate that configures <see cref="DashboardAuthenticationOptions"/>.</param>
         /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
         /// <exception cref="ArgumentException"><paramref name="name"/> is <see langword="null"/>, empty, or white space.</exception>
         public IServiceCollection AddDashboardAuthentication(
             string name,
-            Action<AuthConfig, IServiceProvider> setupAction
+            Action<DashboardAuthenticationOptions> setupAction
         )
         {
             Argument.IsNotNullOrWhiteSpace(name);
             Argument.IsNotNull(setupAction);
 
-            services.Configure<AuthConfig, AuthConfigValidator>(setupAction, name);
+            services.Configure<DashboardAuthenticationOptions, DashboardAuthenticationOptionsValidator>(
+                setupAction,
+                name
+            );
+
+            return _AddDashboardAuthenticationCore(services, name);
+        }
+
+        /// <summary>
+        /// Configures the <see cref="DashboardAuthenticationOptions"/> named <paramref name="name"/> using the service
+        /// provider with startup validation and registers the scoped <see cref="IAuthService"/> keyed by
+        /// <paramref name="name"/>.
+        /// </summary>
+        /// <param name="name">The dashboard's authentication name: the options name and the service key.</param>
+        /// <param name="setupAction">
+        /// The delegate that configures <see cref="DashboardAuthenticationOptions"/> using the service provider.
+        /// </param>
+        /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is <see langword="null"/>, empty, or white space.</exception>
+        public IServiceCollection AddDashboardAuthentication(
+            string name,
+            Action<DashboardAuthenticationOptions, IServiceProvider> setupAction
+        )
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+            Argument.IsNotNull(setupAction);
+
+            services.Configure<DashboardAuthenticationOptions, DashboardAuthenticationOptionsValidator>(
+                setupAction,
+                name
+            );
 
             return _AddDashboardAuthenticationCore(services, name);
         }
@@ -156,7 +177,7 @@ public static class SetupDashboardAuthentication
     /// <c>POST api/auth/session</c>, <c>POST api/auth/sign-out</c>, and <c>GET auth/sign-in</c>.
     /// </summary>
     /// <remarks>
-    /// Under <see cref="AuthMode.Host"/>, <see cref="RequireDashboardAuthentication{TBuilder}"/> and
+    /// Under <see cref="DashboardAuthenticationMode.Host"/>, <see cref="RequireDashboardAuthentication{TBuilder}"/> and
     /// <see cref="RequireDashboardOperation{TBuilder}"/> accept only a dashboard session, and these endpoints are the
     /// only way to get one: <c>api/auth/session</c> exchanges the host's credential, such as a bearer token, and
     /// <c>auth/sign-in</c> signs in the host user, challenging the host's sign-in when there is none. A dashboard that
@@ -194,10 +215,11 @@ public static class SetupDashboardAuthentication
     /// a SignalR hub runs and the host's fallback policy never decides a dashboard request.
     /// </summary>
     /// <remarks>
-    /// The mode of the <see cref="AuthConfig"/> named <paramref name="authenticationName"/> decides the rule when the
-    /// host builds its endpoints: <see cref="AuthMode.Anonymous"/> allows anonymous access; Basic and API key modes require
-    /// a user the dashboard's authentication scheme signed in with the dashboard's own credential, and refuse any other
-    /// request with <c>401</c>. Under <see cref="AuthMode.Host"/>, it requires a dashboard session whose user passes
+    /// The mode of the <see cref="DashboardAuthenticationOptions"/> named <paramref name="authenticationName"/> decides
+    /// the rule when the host builds its endpoints: <see cref="DashboardAuthenticationMode.Anonymous"/> allows
+    /// anonymous access; Basic and API key modes require a user the dashboard's authentication scheme signed in with
+    /// the dashboard's own credential, and refuse any other request with <c>401</c>. Under
+    /// <see cref="DashboardAuthenticationMode.Host"/>, it requires a dashboard session whose user passes
     /// <see cref="DashboardHostAuthenticationOptions.ViewPolicy"/>, or the host's default policy when it is empty, and
     /// answers <c>401</c> without a session and <c>403</c> when the policy refuses; the host's own sign-in does not
     /// open the endpoint, so the dashboard must map <see cref="MapDashboardAuthEndpoints"/> to issue that session. Put
@@ -228,15 +250,15 @@ public static class SetupDashboardAuthentication
 
             switch (auth.Mode)
             {
-                case AuthMode.Anonymous:
+                case DashboardAuthenticationMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());
                     break;
-                case AuthMode.Host:
+                case DashboardAuthenticationMode.Host:
                     endpoint.Metadata.Add(
                         new AuthorizeAttribute(DashboardHostSession.ViewPolicyName(authenticationName))
                     );
                     break;
-                case AuthMode.Basic or AuthMode.ApiKey:
+                case DashboardAuthenticationMode.Basic or DashboardAuthenticationMode.ApiKey:
                     endpoint.Metadata.Add(new DashboardEndpointMetadata(authenticationName));
                     endpoint.Metadata.Add(new AuthorizeAttribute(authenticationName));
                     break;
@@ -253,9 +275,10 @@ public static class SetupDashboardAuthentication
     /// <paramref name="authenticationName"/>. Apply it beside <see cref="RequireDashboardAuthentication{TBuilder}"/>.
     /// </summary>
     /// <remarks>
-    /// Under <see cref="AuthMode.Host"/>, the session's user must also pass <see cref="DashboardHostAuthenticationOptions.OperatePolicy"/>, or the view policy when it is empty, and is
+    /// Under <see cref="DashboardAuthenticationMode.Host"/>, the session's user must also pass
+    /// <see cref="DashboardHostAuthenticationOptions.OperatePolicy"/>, or the view policy when it is empty, and is
     /// refused with <c>403</c> otherwise. Other modes add nothing: Basic and API key share one credential for viewing
-    /// and operating, and <see cref="AuthMode.Anonymous"/> is open.
+    /// and operating, and <see cref="DashboardAuthenticationMode.Anonymous"/> is open.
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder, such as a route handler.</typeparam>
     /// <param name="builder">The operator-action endpoints.</param>
@@ -281,12 +304,14 @@ public static class SetupDashboardAuthentication
 
             switch (auth.Mode)
             {
-                case AuthMode.Host:
+                case DashboardAuthenticationMode.Host:
                     endpoint.Metadata.Add(
                         new AuthorizeAttribute(DashboardHostSession.OperatePolicyName(authenticationName))
                     );
                     break;
-                case AuthMode.Anonymous or AuthMode.Basic or AuthMode.ApiKey:
+                case DashboardAuthenticationMode.Anonymous
+                or DashboardAuthenticationMode.Basic
+                or DashboardAuthenticationMode.ApiKey:
                     break;
                 default:
                     throw UndefinedMode(authenticationName);
@@ -303,22 +328,27 @@ public static class SetupDashboardAuthentication
     internal static InvalidOperationException UndefinedMode(string authenticationName)
     {
         return new InvalidOperationException(
-            $"Dashboard authentication '{authenticationName}': {AuthConfigValidator.ModeRequiredMessage}"
+            $"Dashboard authentication '{authenticationName}': {DashboardAuthenticationOptionsValidator.ModeRequiredMessage}"
         );
     }
 
-    private static AuthConfig _GetRegisteredConfig(EndpointBuilder endpoint, string authenticationName)
+    private static DashboardAuthenticationOptions _GetRegisteredConfig(
+        EndpointBuilder endpoint,
+        string authenticationName
+    )
     {
         _EnsureRegistered(endpoint.ApplicationServices, authenticationName);
 
-        return endpoint.ApplicationServices.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(authenticationName);
+        return endpoint
+            .ApplicationServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(authenticationName);
     }
 
     private static void _EnsureRegistered(IServiceProvider services, string authenticationName)
     {
-        // An unconfigured name reads as a default AuthConfig that no validator checks. AddDashboardAuthentication
-        // registers a scheme under every name it configures, so a missing scheme means a typo or a missing
-        // registration, and the endpoint must fail closed with an error that says so.
+        // An unconfigured name reads as a default DashboardAuthenticationOptions that no validator checks.
+        // AddDashboardAuthentication registers a scheme under every name it configures, so a missing scheme means a
+        // typo or a missing registration, and the endpoint must fail closed with an error that says so.
         var schemes = services.GetRequiredService<IOptions<AuthenticationOptions>>().Value;
         if (!schemes.SchemeMap.ContainsKey(authenticationName))
         {
@@ -335,7 +365,7 @@ public static class SetupDashboardAuthentication
         // TryAdd keeps a consumer's own IAuthService registered under the same key ahead of this default.
         services.TryAddKeyedScoped<IAuthService>(name, static (serviceProvider, key) =>
             new AuthService(
-                serviceProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get((string)key!),
+                serviceProvider.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>().Get((string)key!),
                 serviceProvider.GetRequiredService<ILogger<AuthService>>()
             )
         );

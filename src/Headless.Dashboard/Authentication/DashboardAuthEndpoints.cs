@@ -89,10 +89,10 @@ internal static class DashboardAuthEndpoints
             );
         }
 
-        if (auth.Mode != AuthMode.Host)
+        if (auth.Mode != DashboardAuthenticationMode.Host)
         {
             // Basic and API key send their credential on every request, so an anonymous call has no session to report.
-            var open = auth.Mode == AuthMode.Anonymous;
+            var open = auth.Mode == DashboardAuthenticationMode.Anonymous;
             return Results.Json(
                 new AuthInfoResponse(
                     mode,
@@ -153,12 +153,15 @@ internal static class DashboardAuthEndpoints
     {
         var auth = _Config(context, authenticationName);
 
-        if (_IsShell(authenticationName) && auth.Mode is AuthMode.Basic or AuthMode.ApiKey)
+        if (
+            _IsShell(authenticationName)
+            && auth.Mode is DashboardAuthenticationMode.Basic or DashboardAuthenticationMode.ApiKey
+        )
         {
             return await _ExchangeCredentialAsync(context, authenticationName, auth).ConfigureAwait(false);
         }
 
-        if (auth.Mode != AuthMode.Host)
+        if (auth.Mode != DashboardAuthenticationMode.Host)
         {
             return Results.NotFound();
         }
@@ -181,7 +184,7 @@ internal static class DashboardAuthEndpoints
     private static async Task<IResult> _ExchangeCredentialAsync(
         HttpContext context,
         string authenticationName,
-        AuthConfig auth
+        DashboardAuthenticationOptions auth
     )
     {
         var result = await context
@@ -226,7 +229,11 @@ internal static class DashboardAuthEndpoints
     {
         var mode = _Config(context, authenticationName).Mode;
         var signsIn =
-            mode == AuthMode.Host || (_IsShell(authenticationName) && mode is AuthMode.Basic or AuthMode.ApiKey);
+            mode == DashboardAuthenticationMode.Host
+            || (
+                _IsShell(authenticationName)
+                && mode is DashboardAuthenticationMode.Basic or DashboardAuthenticationMode.ApiKey
+            );
 
         if (!signsIn)
         {
@@ -240,7 +247,7 @@ internal static class DashboardAuthEndpoints
     private static async Task<IResult> _SignInAsync(HttpContext context, string authenticationName)
     {
         var auth = _Config(context, authenticationName);
-        if (auth.Mode != AuthMode.Host)
+        if (auth.Mode != DashboardAuthenticationMode.Host)
         {
             return Results.NotFound();
         }
@@ -410,9 +417,11 @@ internal static class DashboardAuthEndpoints
         return false;
     }
 
-    private static AuthConfig _Config(HttpContext context, string authenticationName)
+    private static DashboardAuthenticationOptions _Config(HttpContext context, string authenticationName)
     {
-        return context.RequestServices.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(authenticationName);
+        return context
+            .RequestServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(authenticationName);
     }
 
     private static bool _IsShell(string authenticationName)

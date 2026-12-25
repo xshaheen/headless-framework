@@ -42,7 +42,7 @@ public sealed class SetupTests : TestBase
             .Be(HeadlessStorageDefaults.Schema);
         provider.GetRequiredService<IDataStorage>().Should().BeOfType<RelationalDataStorage>();
 
-        var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
         options.ConnectionString.Should().Be("Host=localhost;Database=test");
     }
 
@@ -166,7 +166,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         provider
-            .GetRequiredService<IOptions<PostgreSqlOptions>>()
+            .GetRequiredService<IOptions<PostgreSqlMessagingOptions>>()
             .Value.ConnectionString.Should()
             .Be("Host=localhost;Database=shared");
     }
@@ -187,7 +187,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         provider
-            .GetRequiredService<IOptions<PostgreSqlOptions>>()
+            .GetRequiredService<IOptions<PostgreSqlMessagingOptions>>()
             .Value.ConnectionString.Should()
             .Be("Host=localhost;Database=own");
     }
@@ -206,7 +206,7 @@ public sealed class SetupTests : TestBase
 
         await using var provider = services.BuildServiceProvider();
 
-        var act = () => provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var act = () => provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddPostgreSqlSql(connectionString)*");
     }
@@ -216,7 +216,7 @@ public sealed class SetupTests : TestBase
     {
         var setup = new MessagingSetupBuilder(new ServiceCollection(), new MessagingOptions());
 
-        var act = () => setup.UsePostgreSql((Action<PostgreSqlOptions>)null!);
+        var act = () => setup.UsePostgreSql((Action<PostgreSqlMessagingOptions>)null!);
 
         act.Should().Throw<ArgumentNullException>();
     }

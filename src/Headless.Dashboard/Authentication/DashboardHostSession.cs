@@ -13,8 +13,8 @@ namespace Headless.Dashboard;
 
 /// <summary>
 /// The dashboard's own session: a cookie scheme per dashboard, issued from a host user's identities and claims under
-/// <see cref="AuthMode.Host"/>, or, for the dashboard shell, from a Basic or API-key credential, with an idle timeout,
-/// an absolute lifetime, and optional revalidation.
+/// <see cref="DashboardAuthenticationMode.Host"/>, or, for the dashboard shell, from a Basic or API-key credential,
+/// with an idle timeout, an absolute lifetime, and optional revalidation.
 /// </summary>
 /// <remarks>
 /// The absolute expiry, the last revalidation time, and the host schemes that authenticated the user live in the
@@ -88,7 +88,7 @@ internal static class DashboardHostSession
 
         services
             .AddOptions<CookieAuthenticationOptions>(scheme)
-            .Configure<IOptionsMonitor<AuthConfig>>(
+            .Configure<IOptionsMonitor<DashboardAuthenticationOptions>>(
                 (cookie, configs) => _ConfigureCookie(cookie, authenticationName, configs.Get(authenticationName).Host)
             );
     }
@@ -236,7 +236,9 @@ internal static class DashboardHostSession
         // The configured credential is read on every validation, not captured with the cookie options, so a session
         // issued for a password or key the host no longer configures ends at its next request.
         var services = context.HttpContext.RequestServices;
-        var auth = services.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(authenticationName);
+        var auth = services
+            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
+            .Get(authenticationName);
         if (
             !CredentialFingerprint.IsCurrent(
                 services.GetRequiredService<IDataProtectionProvider>(),

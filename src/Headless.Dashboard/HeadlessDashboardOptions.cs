@@ -67,7 +67,7 @@ public sealed class HeadlessDashboardOptions
     public DashboardForwardingOptions Forwarding { get; set; } = new();
 
     /// <summary>The authentication mode the builder chose, so validation can refuse settings that mode cannot honor.</summary>
-    internal AuthMode? AuthMode { get; set; }
+    internal DashboardAuthenticationMode? AuthMode { get; set; }
 }
 
 /// <summary>Validates <see cref="HeadlessDashboardOptions"/> when the host starts.</summary>

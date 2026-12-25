@@ -6,7 +6,7 @@ using Npgsql;
 
 namespace Tests;
 
-public sealed class PostgreSqlOptionsTests : TestBase
+public sealed class PostgreSqlMessagingOptionsTests : TestBase
 {
     [Fact]
     public void should_allow_setting_connection_string()
@@ -15,7 +15,7 @@ public sealed class PostgreSqlOptionsTests : TestBase
         const string connectionString = "Host=localhost;Database=test";
 
         // when
-        var options = new PostgreSqlOptions { ConnectionString = connectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = connectionString };
 
         // then
         options.ConnectionString.Should().Be(connectionString);
@@ -28,7 +28,7 @@ public sealed class PostgreSqlOptionsTests : TestBase
         var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=test");
 
         // when
-        var options = new PostgreSqlOptions { DataSource = dataSource };
+        var options = new PostgreSqlMessagingOptions { DataSource = dataSource };
 
         // then
         options.DataSource.Should().BeSameAs(dataSource);
@@ -39,7 +39,7 @@ public sealed class PostgreSqlOptionsTests : TestBase
     public void should_allow_null_connection_string()
     {
         // when
-        var options = new PostgreSqlOptions { ConnectionString = null };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = null };
 
         // then
         options.ConnectionString.Should().BeNull();
@@ -49,7 +49,7 @@ public sealed class PostgreSqlOptionsTests : TestBase
     public void should_allow_null_data_source()
     {
         // when
-        var options = new PostgreSqlOptions { DataSource = null };
+        var options = new PostgreSqlMessagingOptions { DataSource = null };
 
         // then
         options.DataSource.Should().BeNull();

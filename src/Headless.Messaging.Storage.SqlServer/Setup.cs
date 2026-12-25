@@ -27,10 +27,11 @@ public static class SetupMessagingSqlServer
     extension(MessagingSetupBuilder setup)
     {
         /// <summary>
-        /// Configures SQL Server storage, binding <see cref="SqlServerOptions"/> from the
-        /// <see cref="SqlServerOptions.SectionPath"/> (<c>Headless:Messaging:Storage:SqlServer</c>) configuration
-        /// section when <see cref="IConfiguration"/> is registered and falling back to the connection registered by
-        /// <c>AddSqlServerSql</c> when <see cref="SqlServerOptions.ConnectionString"/> is not set.
+        /// Configures SQL Server storage, binding <see cref="SqlServerMessagingOptions"/> from the
+        /// <see cref="SqlServerMessagingOptions.SectionPath"/> (<c>Headless:Messaging:Storage:SqlServer</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered and falling back to the connection
+        /// registered by <c>AddSqlServerSql</c> when <see cref="SqlServerMessagingOptions.ConnectionString"/> is not
+        /// set.
         /// </summary>
         /// <returns>The setup builder for chaining.</returns>
         /// <remarks>
@@ -41,13 +42,13 @@ public static class SetupMessagingSqlServer
         {
             return _AddSqlServerStorageCore(setup, services =>
                 services
-                    .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
+                    .AddOptions<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>()
                     .Configure<IServiceProvider>(
                         (options, serviceProvider) =>
                         {
                             serviceProvider
                                 .GetService<IConfiguration>()
-                                ?.GetSection(SqlServerOptions.SectionPath)
+                                ?.GetSection(SqlServerMessagingOptions.SectionPath)
                                 .Bind(options);
                         }
                     )
@@ -57,7 +58,7 @@ public static class SetupMessagingSqlServer
                             options.ConnectionString ??= serviceProvider.GetSqlServerConnectionString();
                         }
                     )
-                    .TrackConfigurationSection(SqlServerOptions.SectionPath)
+                    .TrackConfigurationSection(SqlServerMessagingOptions.SectionPath)
             );
         }
 
@@ -72,38 +73,42 @@ public static class SetupMessagingSqlServer
         }
 
         /// <summary>Configures SQL Server message storage from a configuration section.</summary>
-        /// <param name="configuration">Configuration containing <see cref="SqlServerOptions"/> values.</param>
+        /// <param name="configuration">Configuration containing <see cref="SqlServerMessagingOptions"/> values.</param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
         public MessagingSetupBuilder UseSqlServer(IConfiguration configuration)
         {
             Argument.IsNotNull(configuration);
             return _AddSqlServerStorageCore(setup, services =>
-                services.AddOptions<SqlServerOptions, SqlServerOptionsValidator>().BindSection(configuration)
+                services
+                    .AddOptions<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>()
+                    .BindSection(configuration)
             );
         }
 
         /// <summary>Configures SQL Server message storage with an options action.</summary>
-        /// <param name="configure">Action that configures <see cref="SqlServerOptions"/>.</param>
+        /// <param name="configure">Action that configures <see cref="SqlServerMessagingOptions"/>.</param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-        public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions> configure)
+        public MessagingSetupBuilder UseSqlServer(Action<SqlServerMessagingOptions> configure)
         {
             Argument.IsNotNull(configure);
             return _AddSqlServerStorageCore(setup, services =>
-                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+                services.Configure<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>(configure)
             );
         }
 
         /// <summary>Configures SQL Server message storage with access to the service provider.</summary>
-        /// <param name="configure">Action that configures <see cref="SqlServerOptions"/> using resolved services.</param>
+        /// <param name="configure">
+        /// Action that configures <see cref="SqlServerMessagingOptions"/> using resolved services.
+        /// </param>
         /// <returns>The setup builder for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
-        public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions, IServiceProvider> configure)
+        public MessagingSetupBuilder UseSqlServer(Action<SqlServerMessagingOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
             return _AddSqlServerStorageCore(setup, services =>
-                services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
+                services.Configure<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>(configure)
             );
         }
     }
@@ -111,15 +116,16 @@ public static class SetupMessagingSqlServer
     extension(OutboxStorageBuilder outbox)
     {
         /// <summary>
-        /// Stores this additional outbox's published rows in SQL Server, binding <see cref="SqlServerOptions"/> from
-        /// the <c>Headless:Messaging:Storage:SqlServer:{name}</c> configuration section. Named outboxes read only
-        /// their own sub-section and never inherit values from the default section.
+        /// Stores this additional outbox's published rows in SQL Server, binding
+        /// <see cref="SqlServerMessagingOptions"/> from the <c>Headless:Messaging:Storage:SqlServer:{name}</c>
+        /// configuration section. Named outboxes read only their own sub-section and never inherit values from the
+        /// default section.
         /// </summary>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
         public MessagingSetupBuilder UseSqlServer()
         {
-            var sectionPath = ConfigurationPath.Combine(SqlServerOptions.SectionPath, outbox.Name);
+            var sectionPath = ConfigurationPath.Combine(SqlServerMessagingOptions.SectionPath, outbox.Name);
             return AddSqlServerOutboxCore(outbox, options => options.BindSection(sectionPath));
         }
 
@@ -135,7 +141,7 @@ public static class SetupMessagingSqlServer
         }
 
         /// <summary>Stores this additional outbox's published rows in SQL Server, configured from a section.</summary>
-        /// <param name="configuration">Configuration containing <see cref="SqlServerOptions"/> values.</param>
+        /// <param name="configuration">Configuration containing <see cref="SqlServerMessagingOptions"/> values.</param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
@@ -146,22 +152,24 @@ public static class SetupMessagingSqlServer
         }
 
         /// <summary>Stores this additional outbox's published rows in SQL Server, configured by a delegate.</summary>
-        /// <param name="configure">Action that configures <see cref="SqlServerOptions"/>.</param>
+        /// <param name="configure">Action that configures <see cref="SqlServerMessagingOptions"/>.</param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
-        public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions> configure)
+        public MessagingSetupBuilder UseSqlServer(Action<SqlServerMessagingOptions> configure)
         {
             Argument.IsNotNull(configure);
             return AddSqlServerOutboxCore(outbox, options => options.Configure(configure));
         }
 
         /// <summary>Stores this additional outbox's published rows in SQL Server, configured with resolved services.</summary>
-        /// <param name="configure">Action that configures <see cref="SqlServerOptions"/> using resolved services.</param>
+        /// <param name="configure">
+        /// Action that configures <see cref="SqlServerMessagingOptions"/> using resolved services.
+        /// </param>
         /// <returns>The messaging setup builder, for chaining.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
         /// <exception cref="InvalidOperationException">This outbox already has a storage.</exception>
-        public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions, IServiceProvider> configure)
+        public MessagingSetupBuilder UseSqlServer(Action<SqlServerMessagingOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
             return AddSqlServerOutboxCore(outbox, options => options.Configure<IServiceProvider>(configure));
@@ -169,12 +177,12 @@ public static class SetupMessagingSqlServer
     }
 
     /// <summary>
-    /// Registers an additional SQL Server outbox whose <see cref="SqlServerOptions"/> live under the builder's own
-    /// options name. The EF-context outbox reuses it with options read from the context.
+    /// Registers an additional SQL Server outbox whose <see cref="SqlServerMessagingOptions"/> live under the builder's
+    /// own options name. The EF-context outbox reuses it with options read from the context.
     /// </summary>
     internal static MessagingSetupBuilder AddSqlServerOutboxCore(
         OutboxStorageBuilder outbox,
-        Action<OptionsBuilder<SqlServerOptions>> configureOptions
+        Action<OptionsBuilder<SqlServerMessagingOptions>> configureOptions
     )
     {
         var optionsName = outbox.OptionsName;
@@ -182,7 +190,7 @@ public static class SetupMessagingSqlServer
         var setup = outbox.UseStorage(serviceProvider =>
         {
             var options = Options.Create(
-                serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get(optionsName)
+                serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>().Get(optionsName)
             );
             var storageOptions = serviceProvider.GetRequiredService<IOptions<MessagingStorageOptions>>();
             var tableNames = new RelationalStorageTableNames(SqlServerDialect.Instance, storageOptions);
@@ -207,13 +215,15 @@ public static class SetupMessagingSqlServer
         // The schema is feature-owned and shared by every outbox, so an outbox on SQL Server validates it against
         // SQL Server's rules even when the primary storage is another provider.
         setup.Services.AddOptions<MessagingStorageOptions, SqlServerMessagingStorageOptionsValidator>();
-        var optionsBuilder = setup.Services.AddOptions<SqlServerOptions, SqlServerOptionsValidator>(optionsName);
+        var optionsBuilder = setup.Services.AddOptions<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>(
+            optionsName
+        );
         configureOptions(optionsBuilder);
         // The host's deploy script describes every database the host writes to, so it carries the outbox's steps too;
         // the host's runner only exports them, because the outbox's own runner applies them.
         setup.Services.AddHeadlessSchemaContribution(serviceProvider =>
             SqlServerMessagingSchemaContribution.CreateOutbox(
-                serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get(optionsName),
+                serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>().Get(optionsName),
                 serviceProvider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value,
                 exportOnly: true
             )
@@ -221,7 +231,8 @@ public static class SetupMessagingSqlServer
         SqlServerMessagingStorageHealthCheck.Add(
             setup.Services,
             SqlServerMessagingStorageHealthCheck.OutboxCheckName(outboxName),
-            serviceProvider => serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get(optionsName)
+            serviceProvider =>
+                serviceProvider.GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>().Get(optionsName)
         );
 
         return setup;
@@ -237,7 +248,7 @@ public static class SetupMessagingSqlServer
                 configureOptions,
                 // Bound from configuration or a delegate, so the switch is known only once the provider is built.
                 isTransactionalInboxEnabled: sp =>
-                    sp.GetRequiredService<IOptions<SqlServerOptions>>().Value.EnableTransactionalInbox,
+                    sp.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.EnableTransactionalInbox,
                 inboxRunnerFactory: _CreateInboxRunner
             )
         );
@@ -247,13 +258,13 @@ public static class SetupMessagingSqlServer
     private static AdoNetInboxTransactionRunner _CreateInboxRunner(IServiceProvider serviceProvider) =>
         AdoNetInboxTransactionRunner.Create(
             serviceProvider,
-            serviceProvider.GetRequiredService<IOptions<SqlServerOptions>>().Value.CreateConnection,
+            serviceProvider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.CreateConnection,
             static (unitOfWorkFactory, connection, transaction) =>
                 unitOfWorkFactory.Enlist((SqlConnection)connection, (SqlTransaction)transaction)
         );
 
     /// <summary>Registers the SQL Server storage; the raw and EF-context paths differ only in how the inbox runs.</summary>
-    /// <param name="configureOptions">Registers <see cref="SqlServerOptions"/>.</param>
+    /// <param name="configureOptions">Registers <see cref="SqlServerMessagingOptions"/>.</param>
     /// <param name="isTransactionalInboxEnabled">Whether the storage declares the <c>Transactional</c> inbox guarantee.</param>
     /// <param name="inboxRunnerFactory">The attempt runner, or <see langword="null"/> when the path registers none.</param>
     internal sealed class SqlServerMessagesOptionsExtension(
@@ -292,7 +303,7 @@ public static class SetupMessagingSqlServer
             services.AddSingleton(sp =>
                 RelationalDataStorage.Create(
                     sp,
-                    sp.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
+                    sp.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.ToStorage(),
                     sp.GetRequiredService<IStorageTableNames>(),
                     SequentialGuidType.SqlServer
                 )
@@ -303,14 +314,14 @@ public static class SetupMessagingSqlServer
             // messaging bootstrapper starts; the provider runs no DDL of its own.
             services.AddHeadlessSchemaContribution(sp =>
                 SqlServerMessagingSchemaContribution.Create(
-                    sp.GetRequiredService<IOptions<SqlServerOptions>>().Value,
+                    sp.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value,
                     sp.GetRequiredService<IOptions<MessagingStorageOptions>>().Value
                 )
             );
             SqlServerMessagingStorageHealthCheck.Add(
                 services,
                 SqlServerMessagingStorageHealthCheck.PrimaryCheckName,
-                sp => sp.GetRequiredService<IOptions<SqlServerOptions>>().Value
+                sp => sp.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value
             );
         }
     }

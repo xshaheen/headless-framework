@@ -10,7 +10,7 @@ internal sealed class StaticDiscovery : INodeDiscoveryProvider
 {
     private Listing _listing = new([]);
 
-    public void Set(params Node[] nodes) => Volatile.Write(ref _listing, new Listing(nodes));
+    public void Set(params DashboardNode[] nodes) => Volatile.Write(ref _listing, new Listing(nodes));
 
     /// <summary>
     /// Completes when <see cref="GetNodesAsync"/> returns the entries set last. A read that returned them before this
@@ -18,7 +18,7 @@ internal sealed class StaticDiscovery : INodeDiscoveryProvider
     /// </summary>
     public Task WhenReadAsync() => Volatile.Read(ref _listing).Read.Task;
 
-    public Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    public Task<IList<DashboardNode>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
     {
         var listing = Volatile.Read(ref _listing);
         listing.Read.TrySetResult();
@@ -26,7 +26,7 @@ internal sealed class StaticDiscovery : INodeDiscoveryProvider
         return Task.FromResult(listing.Nodes);
     }
 
-    public Task<Node?> GetNodeAsync(
+    public Task<DashboardNode?> GetNodeAsync(
         string nodeName,
         string? ns = null,
         CancellationToken cancellationToken = default
@@ -38,9 +38,9 @@ internal sealed class StaticDiscovery : INodeDiscoveryProvider
         );
 
     // One object holds the entries and their signal, so a read cannot see the one without completing the other.
-    private sealed class Listing(IList<Node> nodes)
+    private sealed class Listing(IList<DashboardNode> nodes)
     {
-        public IList<Node> Nodes { get; } = nodes;
+        public IList<DashboardNode> Nodes { get; } = nodes;
 
         public TaskCompletionSource Read { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }

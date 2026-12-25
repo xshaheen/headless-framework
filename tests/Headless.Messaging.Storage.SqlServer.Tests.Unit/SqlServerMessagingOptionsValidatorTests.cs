@@ -6,15 +6,15 @@ using Headless.Testing.Tests;
 
 namespace Tests;
 
-public sealed class SqlServerOptionsValidatorTests : TestBase
+public sealed class SqlServerMessagingOptionsValidatorTests : TestBase
 {
-    private readonly SqlServerOptionsValidator _validator = new();
+    private readonly SqlServerMessagingOptionsValidator _validator = new();
 
     [Fact]
     public void should_fail_when_connection_string_and_db_context_are_both_missing()
     {
         // given
-        var options = new SqlServerOptions { ConnectionString = null! };
+        var options = new SqlServerMessagingOptions { ConnectionString = null! };
 
         // when
         var result = _validator.Validate(options);
@@ -28,7 +28,7 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
     public void should_fail_when_connection_string_is_empty()
     {
         // given
-        var options = new SqlServerOptions { ConnectionString = "" };
+        var options = new SqlServerMessagingOptions { ConnectionString = "" };
 
         // when
         var result = _validator.Validate(options);
@@ -41,7 +41,7 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
     public void should_fail_when_connection_string_is_whitespace()
     {
         // given
-        var options = new SqlServerOptions { ConnectionString = "   " };
+        var options = new SqlServerMessagingOptions { ConnectionString = "   " };
 
         // when
         var result = _validator.Validate(options);
@@ -54,7 +54,7 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
     public void should_succeed_when_connection_string_is_provided()
     {
         // given
-        var options = new SqlServerOptions { ConnectionString = "Server=localhost;Database=test" };
+        var options = new SqlServerMessagingOptions { ConnectionString = "Server=localhost;Database=test" };
 
         // when
         var result = _validator.Validate(options);
@@ -67,7 +67,7 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
     public void should_return_success_result_type()
     {
         // given
-        var options = new SqlServerOptions { ConnectionString = "Server=localhost" };
+        var options = new SqlServerMessagingOptions { ConnectionString = "Server=localhost" };
 
         // when
         var result = _validator.Validate(options);
@@ -80,7 +80,7 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
     public void should_fail_when_lease_holder_max_length_is_too_small_for_node_identity_tags()
     {
         // given
-        var options = new SqlServerOptions
+        var options = new SqlServerMessagingOptions
         {
             ConnectionString = "Server=localhost",
             LeaseHolderMaxLength = DataStorageConstants.MinimumLeaseHolderMaxLength - 1,
@@ -91,6 +91,6 @@ public sealed class SqlServerOptionsValidatorTests : TestBase
 
         // then
         result.IsValid.Should().BeFalse();
-        result.Errors.Should().Contain(e => e.PropertyName == nameof(SqlServerOptions.LeaseHolderMaxLength));
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(SqlServerMessagingOptions.LeaseHolderMaxLength));
     }
 }

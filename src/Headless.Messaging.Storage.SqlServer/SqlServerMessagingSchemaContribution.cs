@@ -29,7 +29,7 @@ internal static class SqlServerMessagingSchemaContribution
         "Replace the status and added indexes with ones a finished message writes less to, and drop the indexes no query needs.";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
-    public static SchemaContribution Create(SqlServerOptions options, MessagingStorageOptions storageOptions)
+    public static SchemaContribution Create(SqlServerMessagingOptions options, MessagingStorageOptions storageOptions)
     {
         var schema = storageOptions.Schema;
         var connectionString = options.ConnectionString;
@@ -96,7 +96,7 @@ internal static class SqlServerMessagingSchemaContribution
     /// host's runner only exports; the outbox's own runner applies the other.
     /// </summary>
     public static SchemaContribution CreateOutbox(
-        SqlServerOptions options,
+        SqlServerMessagingOptions options,
         MessagingStorageOptions storageOptions,
         bool exportOnly = false
     )

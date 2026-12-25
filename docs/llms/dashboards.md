@@ -29,7 +29,7 @@ Read [jobs.md](jobs.md) for Headless Jobs and [messaging.md](messaging.md) for H
 - Call `HttpContext.SignOutHeadlessDashboardAsync()` for the shell, and `SignOutHeadlessDashboardAsync(name)` for a dashboard a host writes, from the host's own sign-out, so dashboard sessions end with the application session.
 - The shell's document replaces any `Content-Security-Policy` header already on its response. Add the sources a module or the host needs through `ConfigureContentSecurityPolicy`, never by loosening the policy in host middleware.
 - Never put production credentials or API keys in source, examples, logs, URLs, or frontend storage.
-- `WithNoAuth()` and `AuthMode.Anonymous` make a dashboard public. Use them only in an isolated development environment.
+- `WithNoAuth()` and `DashboardAuthenticationMode.Anonymous` make a dashboard public. Use them only in an isolated development environment.
 
 ## Choosing an authentication mode
 
@@ -192,7 +192,7 @@ Correlation flows on its own: a message a running job publishes takes the run's 
 
 Options validate at startup; invalid host options fail with `OptionsValidationException`.
 
-`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `AuthConfig.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`AuthConfig.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+`WithHostAuthentication(Action<DashboardHostAuthenticationOptions>? configure = null)` sets a `DashboardHostAuthenticationOptions`. A dashboard a host writes reads the same type from `DashboardAuthenticationOptions.Host`; `AddDashboardAuthentication(name)` binds `Headless:Dashboard:Authentication:{name}` (`DashboardAuthenticationOptions.SectionPath`) in isolation. `Headless.Dashboard` and the discovery and module packages (`Headless.Dashboard.Consul`, `Headless.Dashboard.Coordination`, `Headless.Dashboard.K8s`, `Headless.Cluster.Dashboard`, `Headless.DevInbox.Dashboard`, `Headless.Jobs.Dashboard`, `Headless.Leases.Dashboard`, `Headless.RateLimiting.Dashboard`, `Headless.Sequences.Dashboard`) ship generated `ConfigurationSchema.json` files for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 | Option | Default | Description |
 | --- | --- | --- |

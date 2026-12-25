@@ -28,7 +28,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     public const string OutboxContentSearchRemovalStepVersion = "6";
 
     /// <summary>Creates the contribution of the primary storage: the inbox, its history, and the published table.</summary>
-    public static SchemaContribution Create(PostgreSqlOptions options, MessagingStorageOptions storageOptions)
+    public static SchemaContribution Create(PostgreSqlMessagingOptions options, MessagingStorageOptions storageOptions)
     {
         return _Create(options, storageOptions, inbox: true, exportOnly: false);
     }
@@ -40,7 +40,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     /// host's runner only exports; the outbox's own runner applies the other.
     /// </summary>
     public static SchemaContribution CreateOutbox(
-        PostgreSqlOptions options,
+        PostgreSqlMessagingOptions options,
         MessagingStorageOptions storageOptions,
         bool exportOnly = false
     )
@@ -49,7 +49,7 @@ internal static class PostgreSqlMessagingSchemaContribution
     }
 
     private static SchemaContribution _Create(
-        PostgreSqlOptions options,
+        PostgreSqlMessagingOptions options,
         MessagingStorageOptions storageOptions,
         bool inbox,
         bool exportOnly

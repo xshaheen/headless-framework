@@ -10,12 +10,16 @@ namespace Headless.Dashboard;
 public interface INodeDiscoveryProvider
 {
     /// <summary>Returns all registered messaging nodes, optionally scoped to a namespace.</summary>
-    Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default);
+    Task<IList<DashboardNode>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Returns the node registered under <paramref name="nodeName"/>, or <see langword="null"/> if not found.
     /// </summary>
-    Task<Node?> GetNodeAsync(string nodeName, string? ns = null, CancellationToken cancellationToken = default);
+    Task<DashboardNode?> GetNodeAsync(
+        string nodeName,
+        string? ns = null,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Registers the current node with the discovery backend so that peer dashboards can find it.
@@ -40,7 +44,7 @@ public interface INodeDiscoveryProvider
     /// Returns all messaging services/nodes within the given namespace.
     /// The default implementation throws <see cref="NotSupportedException"/>.
     /// </summary>
-    Task<IList<Node>> ListServicesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    Task<IList<DashboardNode>> ListServicesAsync(string? ns = null, CancellationToken cancellationToken = default)
     {
         throw new NotSupportedException();
     }

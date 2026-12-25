@@ -23,14 +23,14 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
     private static readonly XNamespace _ShowPlanNs = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
     private readonly string _schema = $"retention_{Guid.NewGuid():N}";
     private string _table = null!;
-    private SqlServerOptions _sqlServerOptions = null!;
+    private SqlServerMessagingOptions _sqlServerOptions = null!;
     private RelationalDataStorage _storage = null!;
 
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
         var messagingOptions = Options.Create(new MessagingOptions());
-        _sqlServerOptions = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        _sqlServerOptions = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         var tableNames = TestStorageOptions.TableNames(_schema);
         _table = tableNames.GetReceivedTableName();
         _storage = new RelationalDataStorage(

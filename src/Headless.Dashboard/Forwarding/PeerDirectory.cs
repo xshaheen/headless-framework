@@ -132,7 +132,7 @@ internal sealed class PeerDirectory(
     private async Task<IReadOnlyList<DiscoveredPeer>> _ReadAsync(CancellationToken cancellationToken)
     {
         var discovery = services.GetRequiredService<INodeDiscoveryProvider>();
-        IList<Node> nodes;
+        IList<DashboardNode> nodes;
 
         try
         {
@@ -179,14 +179,14 @@ internal sealed class PeerDirectory(
         return peers;
     }
 
-    private static DiscoveredPeerInstance _InstanceOf(Node node) =>
+    private static DiscoveredPeerInstance _InstanceOf(DashboardNode node) =>
         new(
             node.Address,
             node.Port,
             node.Tags?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? []
         );
 
-    private static Uri? _AddressOf(Node node)
+    private static Uri? _AddressOf(DashboardNode node)
     {
         var address =
             node.Port > 0

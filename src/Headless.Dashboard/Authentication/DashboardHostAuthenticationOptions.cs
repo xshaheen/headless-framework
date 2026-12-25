@@ -9,8 +9,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// Configures a dashboard under <see cref="AuthMode.Host"/>: which host policies let a user view and operate it, how
-/// a host user who is not signed in is sent to sign in, and how long the dashboard's own session lasts.
+/// Configures a dashboard under <see cref="DashboardAuthenticationMode.Host"/>: which host policies let a user view and
+/// operate it, how a host user who is not signed in is sent to sign in, and how long the dashboard's own session lasts.
 /// </summary>
 /// <remarks>
 /// <para>

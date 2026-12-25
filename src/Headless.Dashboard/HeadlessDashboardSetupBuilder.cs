@@ -51,7 +51,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// </summary>
     public IServiceCollection Services { get; }
 
-    internal AuthConfig Auth { get; } = new();
+    internal DashboardAuthenticationOptions Auth { get; } = new();
 
     internal bool AuthConfigured { get; private set; }
 
@@ -90,7 +90,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
         var host = new DashboardHostAuthenticationOptions();
         configure(host);
 
-        Auth.Mode = AuthMode.Host;
+        Auth.Mode = DashboardAuthenticationMode.Host;
         Auth.Host = host;
         AuthConfigured = true;
 
@@ -117,7 +117,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
         Argument.IsNotNullOrWhiteSpace(username);
         Argument.IsNotNullOrWhiteSpace(password);
 
-        Auth.Mode = AuthMode.Basic;
+        Auth.Mode = DashboardAuthenticationMode.Basic;
         Auth.BasicCredentials = $"{username}:{password}".ToBase64();
         AuthConfigured = true;
 
@@ -139,7 +139,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNullOrWhiteSpace(apiKey);
 
-        Auth.Mode = AuthMode.ApiKey;
+        Auth.Mode = DashboardAuthenticationMode.ApiKey;
         Auth.ApiKey = apiKey;
         AuthConfigured = true;
 
@@ -153,7 +153,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder WithNoAuth()
     {
-        Auth.Mode = AuthMode.Anonymous;
+        Auth.Mode = DashboardAuthenticationMode.Anonymous;
         AuthConfigured = true;
 
         return this;

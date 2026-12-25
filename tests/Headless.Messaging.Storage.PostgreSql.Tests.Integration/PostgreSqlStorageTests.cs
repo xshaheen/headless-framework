@@ -63,7 +63,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
     private IMessageSerializer? _serializer;
-    private IOptions<PostgreSqlOptions>? _postgreSqlOptions;
+    private IOptions<PostgreSqlMessagingOptions>? _postgreSqlOptions;
     private IOptions<MessagingOptions>? _messagingOptions;
 
     /// <inheritdoc />
@@ -218,7 +218,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
     private IDataStorage _CreateStorage(
         TimeProvider timeProvider,
-        PostgreSqlOptions? storageOptions = null,
+        PostgreSqlMessagingOptions? storageOptions = null,
         IOptions<MessagingOptions>? messagingOptions = null
     )
     {
@@ -251,15 +251,18 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             CommandTimeout = 5,
         }.ConnectionString;
 
-        return _CreateStorage(TimeProvider.System, new PostgreSqlOptions { ConnectionString = connectionString });
+        return _CreateStorage(
+            TimeProvider.System,
+            new PostgreSqlMessagingOptions { ConnectionString = connectionString }
+        );
     }
 
     /// <summary>
     /// Resolves the connection settings the storage under test is built on. The EF Core leaf reads them from a context
     /// registration instead.
     /// </summary>
-    protected virtual IOptions<PostgreSqlOptions> ResolveStorageOptions() =>
-        Options.Create(new PostgreSqlOptions { ConnectionString = fixture.ConnectionString });
+    protected virtual IOptions<PostgreSqlMessagingOptions> ResolveStorageOptions() =>
+        Options.Create(new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString });
 
     /// <summary>Gets the database the suite runs against.</summary>
     protected PostgreSqlTestFixture Fixture => fixture;

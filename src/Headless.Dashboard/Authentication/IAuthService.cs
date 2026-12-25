@@ -16,7 +16,7 @@ namespace Headless.Dashboard;
 public interface IAuthService
 {
     /// <summary>
-    /// Authenticates the HTTP request against the configured <see cref="AuthMode"/>.
+    /// Authenticates the HTTP request against the configured <see cref="DashboardAuthenticationMode"/>.
     /// </summary>
     /// <param name="context">The HTTP context whose headers and user principal are inspected.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
@@ -92,11 +92,11 @@ public sealed class AuthInfo
     /// <summary>
     /// Gets the active authentication mode for this dashboard, or <see langword="null"/> when none is configured.
     /// </summary>
-    public AuthMode? Mode { get; init; }
+    public DashboardAuthenticationMode? Mode { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether authentication is enabled when <see cref="Mode"/> is not
-    /// <see cref="AuthMode.Anonymous"/>.
+    /// <see cref="DashboardAuthenticationMode.Anonymous"/>.
     /// </summary>
     public bool IsEnabled { get; init; }
 }

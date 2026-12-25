@@ -24,7 +24,7 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
     {
         // given: a database at the steps the previous build shipped
         var schema = $"msg_upgrade_{Guid.NewGuid():N}"[..24];
-        var options = new PostgreSqlOptions { ConnectionString = fixture.ConnectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString };
         var current = TestMessagingSchema.Contribution(options, schema);
         var shipped = new SchemaContribution(
             current.Feature,
