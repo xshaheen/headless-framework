@@ -161,7 +161,7 @@ internal static class ChainRunConditionRules
         string? signalOccurrence = null,
         long? waitTimeoutTicks = null,
         DateTimeOffset? waitArmedAt = null,
-        DateTime? executionTime = null,
+        DateTime? scheduledAt = null,
         Guid? joinId = null,
         JoinPolicy? joinPolicy = null
     )
@@ -198,11 +198,9 @@ internal static class ChainRunConditionRules
                 throw createError("Workflow wait node cannot supply WaitArmedAt at enqueue.");
             }
 
-            if (executionTime is not null)
+            if (scheduledAt is not null)
             {
-                throw createError(
-                    "Workflow wait node cannot supply ExecutionTime at enqueue; arming sets its due time."
-                );
+                throw createError("Workflow wait node cannot supply ScheduledAt at enqueue; arming sets its due time.");
             }
 
             if (resultName is not null || resultVersion is not null)

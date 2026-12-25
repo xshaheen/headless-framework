@@ -2,7 +2,7 @@
 
 namespace Headless.Jobs;
 
-/// <summary>The runs whose execution time falls in one time bucket, counted per status.</summary>
+/// <summary>The runs whose scheduled time falls in one time bucket, counted per status.</summary>
 /// <remarks>This record grows by <see langword="init"/> members.</remarks>
 [PublicAPI]
 public sealed record JobRunBucket

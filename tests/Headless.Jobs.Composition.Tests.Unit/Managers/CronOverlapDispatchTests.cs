@@ -43,7 +43,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         functions.Should().BeEmpty("a skipped occurrence must never reach the claim path");
         var skip = skips.Should().ContainSingle().Subject;
         skip.CronJobId.Should().Be(definition.Id);
-        skip.ExecutionTimeUtc.Should().Be(_Due);
+        skip.ScheduledAt.Should().Be(_Due);
         skip.IsRecoveryRun.Should().BeFalse();
         counter.Measurements.Should().Equal((1L, "overlap"));
     }
@@ -72,8 +72,8 @@ public sealed class CronOverlapDispatchTests : TestBase
         var (manager, provider, skips) = _Create(function);
         var definition = _Definition(function, CronOverlapPolicy.Skip);
         // Four hours behind with a one-minute grace: the scheduler recovers rather than dispatching a tick.
-        definition.ReconciledThroughUtc = _Due.AddHours(-4);
-        definition.NextDueUtc = _Due.AddHours(-3);
+        definition.ReconciledThrough = _Due.AddHours(-4);
+        definition.NextDueAt = _Due.AddHours(-3);
         definition.MissedRunGraceSeconds = 60;
         await provider.InsertCronJobsAsync([definition], AbortToken);
         await provider.InsertCronJobOccurrencesAsync([_Running(definition.Id, _Due.AddHours(-4))], AbortToken);
@@ -86,7 +86,7 @@ public sealed class CronOverlapDispatchTests : TestBase
         counter.Measurements.Should().Contain((1L, "overlap"));
     }
 
-    private sealed record OverlapSkip(Guid CronJobId, DateTime ExecutionTimeUtc, bool IsRecoveryRun);
+    private sealed record OverlapSkip(Guid CronJobId, DateTime ScheduledAt, bool IsRecoveryRun);
 
     private sealed class CapturingInstrumentation(List<OverlapSkip> skips) : IJobsInstrumentation
     {
@@ -94,9 +94,9 @@ public sealed class CronOverlapDispatchTests : TestBase
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime executionTimeUtc,
+            DateTime scheduledAt,
             bool isRecoveryRun
-        ) => skips.Add(new OverlapSkip(cronJobId, executionTimeUtc, isRecoveryRun));
+        ) => skips.Add(new OverlapSkip(cronJobId, scheduledAt, isRecoveryRun));
 
         public void LogCronRecoveryApplied(
             Guid cronJobId,
@@ -104,8 +104,8 @@ public sealed class CronOverlapDispatchTests : TestBase
             MissedRunPolicy policy,
             int missedCount,
             bool countIsLowerBound,
-            DateTime earliestMissedUtc,
-            DateTime latestMissedUtc,
+            DateTime earliestMissedAt,
+            DateTime latestMissedAt,
             int skippedOccurrenceCount
         ) { }
 
@@ -114,9 +114,9 @@ public sealed class CronOverlapDispatchTests : TestBase
             string functionName,
             string? previousFingerprint,
             string currentFingerprint,
-            DateTime reconciledThroughUtc,
-            DateTime previousNextDueUtc,
-            DateTime rebasedNextDueUtc
+            DateTime reconciledThrough,
+            DateTime previousNextDueAt,
+            DateTime rebasedNextDueAt
         ) { }
 
         public Activity? StartJobActivity(string name, JobExecutionState state) => null;
@@ -260,8 +260,8 @@ public sealed class CronOverlapDispatchTests : TestBase
             Function = function,
             Expression = "0 0 * * * *",
             ScheduleRevision = 0,
-            ReconciledThroughUtc = _Due.AddHours(-1),
-            NextDueUtc = _Due,
+            ReconciledThrough = _Due.AddHours(-1),
+            NextDueAt = _Due,
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             OnOverlap = policy,
@@ -269,12 +269,12 @@ public sealed class CronOverlapDispatchTests : TestBase
             UpdatedAt = new DateTimeOffset(_Now.AddHours(-4), TimeSpan.Zero),
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _Running(Guid definitionId, DateTime? executionTime = null) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _Running(Guid definitionId, DateTime? scheduledAt = null) =>
         new()
         {
             Id = Guid.NewGuid(),
             CronJobId = definitionId,
-            ExecutionTime = executionTime ?? _Due.AddHours(-1),
+            ScheduledAt = scheduledAt ?? _Due.AddHours(-1),
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held("node-b@1", _Now.AddMinutes(5)),
             CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),

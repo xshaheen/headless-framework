@@ -11,16 +11,14 @@ namespace Tests;
 
 public sealed class ImagingConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_imaging_and_netvips_schema_contents_defaults_and_payloads()
     {
         ImagingOptions.SectionPath.Should().Be("Headless:Imaging");
         NetVipsOptions.SectionPath.Should().Be("Headless:Imaging:NetVips");
 
-        var imagingSchemaPath = Path.Combine(_RepoRoot, "src", "Headless.Imaging", "ConfigurationSchema.json");
-        var netVipsSchemaPath = Path.Combine(_RepoRoot, "src", "Headless.Imaging.NetVips", "ConfigurationSchema.json");
+        var imagingSchemaPath = RepositoryFiles.FullPath("src/Headless.Imaging/ConfigurationSchema.json");
+        var netVipsSchemaPath = RepositoryFiles.FullPath("src/Headless.Imaging.NetVips/ConfigurationSchema.json");
         File.Exists(imagingSchemaPath).Should().BeTrue();
         File.Exists(netVipsSchemaPath).Should().BeTrue();
 
@@ -169,21 +167,5 @@ public sealed class ImagingConfigurationSchemaTests
 
         var netVipsAct = () => invalidProvider.GetRequiredService<IOptions<NetVipsOptions>>().Value;
         netVipsAct.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Imaging:NetVips:JpegQuality*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

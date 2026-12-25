@@ -190,11 +190,11 @@ public sealed class CustomerEndpointsTests : TestBase
     }
 
     [Fact]
-    public async Task should_bind_every_endpoint_as_declared()
+    public async Task should_map_only_valid_endpoints()
     {
         await using var host = _StartHost();
 
-        var act = () => EndpointBindingAssertions.ShouldBindAsDeclared(host.Services);
+        var act = () => EndpointAssertions.ShouldBeValid(host.Services);
 
         act.Should().NotThrow();
     }

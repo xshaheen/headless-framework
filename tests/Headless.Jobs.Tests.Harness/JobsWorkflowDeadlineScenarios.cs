@@ -171,7 +171,11 @@ public static class JobsWorkflowDeadlineScenarios
                 .CompensateWith(new CompUndoArgs(correlation, "u1"), new JobCompensationOptions { Retries = 0 })
                 .Then(
                     new CompStepArgs(correlation, "s2-retry", "fail-retryable"),
-                    new JobOptions { Retries = 3, RetryIntervals = [15, 30, 60] }
+                    new JobOptions
+                    {
+                        Retries = 3,
+                        RetryDelays = [TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],
+                    }
                 )
                 .Named("s2-retry");
 
@@ -322,7 +326,7 @@ public static class JobsWorkflowDeadlineScenarios
             }
                 .SetProperty(x => x.Status, JobStatus.Idle)
                 .SetProperty(x => x.RetryCount, 1)
-                .SetProperty(x => x.ExecutionTime, backoffNow.AddSeconds(30).UtcDateTime);
+                .SetProperty(x => x.ScheduledAt, backoffNow.AddSeconds(30).UtcDateTime);
             (await store.UpdateTimeJobAsync(backoffState, ct)).Should().Be(1);
 
             // Peek must still see B as due (A's backoff does not starve B), and claim must return B (skipping A).
@@ -343,8 +347,8 @@ public static class JobsWorkflowDeadlineScenarios
             // Now only backed-off A remains: peek must NOT report HasDueExpired (no spin) and must return A's retry wake.
             var peekOnlyBackedOff = await store.GetNextWorkflowDeadlineAsync(ct);
             peekOnlyBackedOff.HasDueExpired.Should().BeFalse();
-            peekOnlyBackedOff.NextWakeUtc.Should().NotBeNull();
-            peekOnlyBackedOff.NextWakeUtc!.Value.Should().BeAfter(peekOnlyBackedOff.StoreUtcNow!.Value);
+            peekOnlyBackedOff.NextWakeAt.Should().NotBeNull();
+            peekOnlyBackedOff.NextWakeAt!.Value.Should().BeAfter(peekOnlyBackedOff.StoreNow!.Value);
 
             // Clear A's backoff so later sub-scenarios have a clean deadline scan.
             await _ClearCompletionBackoffAndFinishAsync(store, idA, ct);
@@ -769,7 +773,7 @@ public static class JobsWorkflowDeadlineScenarios
     )
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
-        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
     }
 
     private static async Task _WaitForStoreClockPastAsync(

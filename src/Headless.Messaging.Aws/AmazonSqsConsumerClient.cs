@@ -541,14 +541,7 @@ internal sealed class AmazonSqsConsumerClient(
                     }
                     finally
                     {
-                        try
-                        {
-                            _inlineGate.Release();
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            // A handler that outlived the shutdown drain finishes after the gate is gone.
-                        }
+                        _inlineGate.Release();
                     }
                 }
             }
@@ -678,7 +671,7 @@ internal sealed class AmazonSqsConsumerClient(
                 }
                 finally
                 {
-                    _ReleaseGate(gate);
+                    gate.Release();
                 }
 
                 if (!received[index].IsCommitted)
@@ -709,18 +702,6 @@ internal sealed class AmazonSqsConsumerClient(
         for (var i = handedOver; i < group.Length; i++)
         {
             received[group[i]].HoldSeconds = holdSeconds;
-        }
-    }
-
-    private static void _ReleaseGate(SemaphoreSlim gate)
-    {
-        try
-        {
-            gate.Release();
-        }
-        catch (ObjectDisposedException)
-        {
-            // A handler that outlived the shutdown drain finishes after the gate is gone; nothing waits on it.
         }
     }
 
@@ -990,10 +971,6 @@ internal sealed class AmazonSqsConsumerClient(
             {
                 // Defensive: ignore over-release
             }
-            catch (ObjectDisposedException)
-            {
-                // A handler that outlived the shutdown drain finishes after the semaphore is gone; nothing waits on it.
-            }
         }
     }
 
@@ -1084,11 +1061,13 @@ internal sealed class AmazonSqsConsumerClient(
 
         _sqsClient?.Dispose();
         _snsClient?.Dispose();
-        _semaphore.Dispose();
-        _inlineGate.Dispose();
         _stopReceiving.Dispose();
         _stopHeartbeat.Dispose();
         _visibilityGate.Dispose();
+
+        // The two handler gates are left to the garbage collector: a receive loop or a handler that outlived the drain
+        // still uses them, and a SemaphoreSlim holds nothing to free until its AvailableWaitHandle is read. A late loop
+        // then sees its cancelled token and ends as any stopped one does, instead of failing on a disposed gate.
     }
 
     // One loop per client extends every unsettled message in batches of ten, instead of a timer per message. Every

@@ -423,7 +423,6 @@ public abstract class SharedSchemaTestsBase : TestBase
         AddSharedConnection(services, connectionString);
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.Durable;
             UseMessagingStorage(setup);
         });

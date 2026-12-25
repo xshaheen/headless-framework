@@ -135,7 +135,7 @@ public sealed class InMemoryDecisionConformanceTests : TestBase
                         ParentId = evictedParentId,
                         Function = DecisionTestModule.FunctionName,
                         Status = JobStatus.Idle,
-                        ExecutionTime = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.UtcDateTime.AddHours(1),
                         RunCondition = null,
                     },
                 ],

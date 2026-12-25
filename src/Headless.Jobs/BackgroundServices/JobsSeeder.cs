@@ -192,7 +192,7 @@ internal sealed class JobsSeeder(
         SchedulerOptionsBuilder schedulerOptions,
         string evaluationFingerprint,
         string contractVersion,
-        (int Retries, int[]? RetryIntervals) flattenedFailurePolicy
+        (int Retries, TimeSpan[]? RetryDelays) flattenedFailurePolicy
     )
     {
         var (onMissedRun, graceSeconds, onOverlap) = _ResolveCreationPolicies(function, registration, schedulerOptions);
@@ -213,7 +213,7 @@ internal sealed class JobsSeeder(
             contractVersion,
             registration.TimeZoneId,
             flattenedFailurePolicy.Retries,
-            flattenedFailurePolicy.RetryIntervals,
+            flattenedFailurePolicy.RetryDelays,
             culture,
             uiCulture
         );
@@ -284,7 +284,7 @@ internal sealed class JobsSeeder(
                 descriptor.ContractVersion,
                 options?.TimeZoneId,
                 resolved.Retries ?? 0,
-                resolved.RetryIntervals,
+                resolved.RetryDelays,
                 request,
                 options?.Description,
                 resolved.OnNodeDeath ?? NodeDeathPolicy.Retry,

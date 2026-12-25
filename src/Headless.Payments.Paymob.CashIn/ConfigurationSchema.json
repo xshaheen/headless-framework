@@ -29,11 +29,6 @@
                       "description": "Endpoint URL for the Intention API (newer unified checkout flow). Defaults to https://accept.paymob.com/v1/intention/.",
                       "default": "https://accept.paymob.com/v1/intention/"
                     },
-                    "ExpirationPeriod": {
-                      "type": "integer",
-                      "description": "Default expiration period for payment keys, in seconds. Must be greater than 60. Defaults to 3600 (60 minutes).",
-                      "default": 3600
-                    },
                     "Hmac": {
                       "type": "string",
                       "description": "The HMAC secret key used to verify the integrity of callback submissions from Paymob. Every transaction and token callback is signed with this key; use IPaymobCashInBroker.Validate to verify incoming webhooks."
@@ -42,6 +37,12 @@
                       "type": "string",
                       "description": "Base URL used to construct the hosted card-payment iframe embed URL. Defaults to https://accept.paymob.com/api/acceptance/iframes.",
                       "default": "https://accept.paymob.com/api/acceptance/iframes"
+                    },
+                    "PaymentKeyLifetime": {
+                      "type": "string",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "description": "How long a payment key stays valid when its request sets no expiration. Must be longer than one minute and a whole number of seconds, because Paymob takes whole seconds. Defaults to one hour.",
+                      "default": "01:00:00"
                     },
                     "RefundUrl": {
                       "type": "string",

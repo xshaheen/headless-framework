@@ -101,7 +101,6 @@ public sealed class RabbitMqHostPrefixTests : TestBase
         options.Get("Headless.Messaging.Transport.partner").HostPrefix.Should().Be("wt1");
         await using var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
-            provider.GetRequiredService<IOptions<MessagingOptions>>(),
             Options.Create(options.CurrentValue)
         );
         pool.Exchange.Should().Be("wt1." + RabbitMqMessagingOptions.DefaultExchangeName);

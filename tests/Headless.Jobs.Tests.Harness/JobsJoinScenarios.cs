@@ -296,7 +296,7 @@ public static class JobsJoinScenarios
             Function = function,
             RunCondition = runCondition,
             Retries = 0,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
             Children = [.. children],
         };
     }
@@ -318,7 +318,7 @@ public static class JobsJoinScenarios
             var start = await JobsScenarioReads.ReadAsync(store, startId, cancellationToken);
 
             var group = start?.Children.Select(x =>
-                $"{x.Function} {x.Id} {x.Status}, execution time {x.ExecutionTime:O}, changed {x.ChangedAt:O}, "
+                $"{x.Function} {x.Id} {x.Status}, scheduled time {x.ScheduledAt:O}, changed {x.ChangedAt:O}, "
                 + $"lease {x.Lease.State} until {x.Lease.ExpiresAt:O}"
             );
 

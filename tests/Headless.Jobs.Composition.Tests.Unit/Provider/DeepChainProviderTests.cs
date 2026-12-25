@@ -57,7 +57,7 @@ public sealed class DeepChainProviderTests : TestBase
     }
 
     /// <summary>
-    /// Builds a linear chain <paramref name="depth"/> nodes long. The root carries an execution time inside the
+    /// Builds a linear chain <paramref name="depth"/> nodes long. The root carries a scheduled time inside the
     /// main-scheduler window; every descendant is a non-timed <c>OnSuccess</c> child with a distinct
     /// <c>RetryCount</c>/<c>OnNodeDeath</c> so a projection that drops a level or a field is caught.
     /// </summary>
@@ -74,7 +74,7 @@ public sealed class DeepChainProviderTests : TestBase
                 Status = JobStatus.Idle,
                 RetryCount = level, // distinct per level — a level-dropping projection resets it
                 OnNodeDeath = level % 2 == 0 ? NodeDeathPolicy.Retry : NodeDeathPolicy.MarkFailed,
-                ExecutionTime = isRoot ? _Now.AddMilliseconds(500) : null,
+                ScheduledAt = isRoot ? _Now.AddMilliseconds(500) : null,
                 RunCondition = isRoot ? null : RunCondition.OnSuccess,
                 ParentId = isRoot ? null : nodes[level - 1].Id,
             };
@@ -121,7 +121,7 @@ public sealed class DeepChainProviderTests : TestBase
     {
         var provider = _Create();
         var chain = _LinearChain(depth: 5);
-        chain[0].ExecutionTime = _Now.AddMinutes(-2);
+        chain[0].ScheduledAt = _Now.AddMinutes(-2);
         await provider.AddTimeJobsAsync(chain, AbortToken);
 
         var claimed = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
@@ -316,7 +316,7 @@ public sealed class DeepChainProviderTests : TestBase
                 Status = status,
                 ParentId = parentId,
                 RunCondition = RunCondition.OnSuccess,
-                ExecutionTime = _Now,
+                ScheduledAt = _Now,
             };
 
         // Live row is a candidate (Idle); a stale writer syncs a non-candidate (Succeeded) value. Convergence on live

@@ -508,17 +508,14 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
             services.AddHostedService<RecordingStopService>();
         }
 
-        public async Task StopAsync(string host, bool record)
+        public async Task StopAsync(string host)
         {
             if (_holds.TryGetValue(host, out var hold))
             {
                 await hold.Task;
             }
 
-            if (record)
-            {
-                _stopped.Enqueue(host);
-            }
+            _stopped.Enqueue(host);
 
             if (_failing.ContainsKey(host))
             {
@@ -529,14 +526,14 @@ public sealed class HeadlessTestServerDeriveTests : TestBase
 
     private sealed class RecordingStopService(HostLabel label, StopLog log) : IHostedService
     {
-        private int _stopCalls;
+        private readonly Lazy<Task> _stop = new(() => log.StopAsync(label.Name));
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         // Disposing a test host stops its services twice: the factory stops the host, then the application's own run
-        // loop stops it again. Only the first call records, so each stopped host appears once.
-        public Task StopAsync(CancellationToken cancellationToken) =>
-            log.StopAsync(label.Name, record: Interlocked.Increment(ref _stopCalls) == 1);
+        // loop stops it again. Both calls share one stop, so each stopped host appears once, and neither call returns
+        // before it is recorded.
+        public Task StopAsync(CancellationToken cancellationToken) => _stop.Value;
     }
 
     private sealed class FailingStopService : IHostedService

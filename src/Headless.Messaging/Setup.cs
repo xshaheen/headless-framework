@@ -52,7 +52,7 @@ public static class SetupMessaging
     /// {
     ///     // Configure infrastructure
     ///     setup.Options.RetryPolicy.MaxPersistedRetries = 15;
-    ///     setup.Options.SucceedMessageExpiredAfter = 24 * 3600;
+    ///     setup.Options.SucceededMessageRetention = TimeSpan.FromDays(1);
     ///     setup.UseSqlServer("connection_string");
     ///     setup.UseRabbitMq(rabbit =>
     ///     {

@@ -155,7 +155,7 @@ public sealed class JobWorkflowBranchesBuilder
         }
 
         _owner.EnsureNotBuilt();
-        var node = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime: null);
+        var node = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, scheduledAt: null);
         if (_resultName is not null)
         {
             node.BindGroupResult(_resultName, _resultVersion!);

@@ -28,7 +28,7 @@ public sealed class SqlServerClockAfterLockTests(SqlServerTestFixture fixture) :
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
         var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
         _tableNames = TestStorageOptions.TableNames(_schema);
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);

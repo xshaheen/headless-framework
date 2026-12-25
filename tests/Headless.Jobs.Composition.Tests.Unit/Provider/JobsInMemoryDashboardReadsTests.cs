@@ -24,7 +24,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     private static readonly DateTime _Base = _Now.UtcDateTime.AddHours(-1);
 
     [Fact]
-    public async Task should_page_both_kinds_in_execution_time_order_with_no_repeat_or_gap_at_a_page_boundary()
+    public async Task should_page_both_kinds_in_scheduled_time_order_with_no_repeat_or_gap_at_a_page_boundary()
     {
         // given
         var store = _Create();
@@ -183,7 +183,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         var store = _Create();
         var reporting = _TimeJob(JobStatus.Idle, _Base);
         reporting.Retries = 3;
-        reporting.RetryIntervals = [10, 30, 60];
+        reporting.RetryDelays = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
         var silent = _TimeJob(JobStatus.Succeeded, _Base);
         await store.AddTimeJobsAsync([reporting, silent], AbortToken);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([reporting.Id], AbortToken))
@@ -199,7 +199,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         )
             .Should()
             .BeTrue();
-        var cron = await _AddCronJobAsync(store, "report.build", retries: 2, retryIntervals: [5]);
+        var cron = await _AddCronJobAsync(store, "report.build", retries: 2, retryDelays: [TimeSpan.FromSeconds(5)]);
         var occurrence = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base);
 
         // when
@@ -210,11 +210,13 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         // then
         reported.ProgressUpdatedAt.Should().NotBeNull();
         reported.Retries.Should().Be(3);
-        reported.RetryIntervals.Should().Equal(10, 30, 60);
+        reported
+            .RetryDelays.Should()
+            .Equal(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
         neverReported.ProgressUpdatedAt.Should().BeNull();
-        neverReported.RetryIntervals.Should().BeNull();
+        neverReported.RetryDelays.Should().BeNull();
         occurrenceRun.Retries.Should().Be(2);
-        occurrenceRun.RetryIntervals.Should().Equal(5);
+        occurrenceRun.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -330,7 +332,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         // given
         var store = _Create();
         var actionable = await _AddTimeJobAsync(store, JobStatus.Failed, _Base, fingerprint: "v1:x");
-        var child = _TimeJob(JobStatus.Failed, executionTime: null, fingerprint: "v1:x");
+        var child = _TimeJob(JobStatus.Failed, scheduledAt: null, fingerprint: "v1:x");
         var parent = _TimeJob(JobStatus.Failed, _Base, fingerprint: "v1:x");
         parent.Children = [child];
         await store.AddTimeJobsAsync([parent], AbortToken);
@@ -596,7 +598,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         idleRun.Id.Should().Be(unrun);
         idleRun.Kind.Should().Be(JobRunKind.CronJobOccurrence);
         idleRun.Status.Should().Be(JobStatus.Idle);
-        idleRun.ExecutionTime.Should().Be(due);
+        idleRun.ScheduledAt.Should().Be(due);
         idleRun.ExecutedAt.Should().BeNull();
     }
 
@@ -663,7 +665,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         await _AddOccurrenceAsync(store, waitingOnly, JobStatus.Idle, _Base);
         await _AddOccurrenceAsync(store, waitingOnly, JobStatus.Queued, _Base.AddMinutes(1));
 
-        // Earliest ended last (like a requeue): execution time decides, not ExecutedAt.
+        // Earliest ended last (like a requeue): scheduled time decides, not ExecutedAt.
         var multi = await _AddCronJobAsync(store, "multi.job");
         await _AddOccurrenceAsync(store, multi, JobStatus.Succeeded, _Base, executedAt: _Now.AddMinutes(-1));
         await _AddOccurrenceAsync(store, multi, JobStatus.Succeeded, _Base.AddMinutes(10));
@@ -699,7 +701,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     [Fact]
-    public async Task should_return_the_run_lists_newest_occurrence_when_two_share_an_execution_time()
+    public async Task should_return_the_run_lists_newest_occurrence_when_two_share_a_scheduled_time()
     {
         // given
         var store = _Create();
@@ -726,7 +728,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     }
 
     [Fact]
-    public async Task should_count_runs_per_status_in_each_bucket_by_execution_time_and_an_empty_bucket_as_zero()
+    public async Task should_count_runs_per_status_in_each_bucket_by_scheduled_time_and_an_empty_bucket_as_zero()
     {
         // given
         var store = _Create();
@@ -739,7 +741,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         await _AddTimeJobAsync(store, JobStatus.Idle, start.AddDays(3).AddHours(1));
         await _AddTimeJobAsync(store, JobStatus.Queued, start.AddDays(3).AddHours(2));
         await _AddTimeJobAsync(store, JobStatus.Idle, start.AddDays(4));
-        await _AddTimeJobAsync(store, JobStatus.Idle, executionTime: null);
+        await _AddTimeJobAsync(store, JobStatus.Idle, scheduledAt: null);
 
         // when
         var buckets = await _Store(store).CountJobRunsByBucketAsync(new JobRunQuery(), edges, AbortToken);
@@ -865,7 +867,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
     private async Task<Guid> _AddTimeJobAsync(
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobStatus status,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         string function = "billing.charge",
         string? fingerprint = null,
         DateTimeOffset? executedAt = null,
@@ -874,7 +876,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         string? causationId = null
     )
     {
-        var job = _TimeJob(status, executionTime, function, fingerprint, executedAt, createdAt);
+        var job = _TimeJob(status, scheduledAt, function, fingerprint, executedAt, createdAt);
         job.CorrelationId = correlationId;
         job.CausationId = causationId;
         await store.AddTimeJobsAsync([job], AbortToken);
@@ -884,7 +886,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
 
     private static TimeJobEntity _TimeJob(
         JobStatus status,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         string function = "billing.charge",
         string? fingerprint = null,
         DateTimeOffset? executedAt = null,
@@ -898,7 +900,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             Id = Guid.NewGuid(),
             Function = function,
             Status = status,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             ExecutedAt = finished ? executedAt ?? _Now.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,
@@ -911,7 +913,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         string function,
         int retries = 0,
-        int[]? retryIntervals = null,
+        TimeSpan[]? retryDelays = null,
         string? correlationId = null
     )
     {
@@ -921,10 +923,10 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             Function = function,
             CorrelationId = correlationId,
             Retries = retries,
-            RetryIntervals = retryIntervals,
+            RetryDelays = retryDelays,
             Expression = "0 0 * * * *",
-            ReconciledThroughUtc = _Base,
-            NextDueUtc = _Base.AddHours(2),
+            ReconciledThrough = _Base,
+            NextDueAt = _Base.AddHours(2),
             CreatedAt = _Now.AddDays(-1),
             UpdatedAt = _Now.AddDays(-1),
         };
@@ -937,7 +939,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         CronJobEntity cron,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
     )
@@ -950,7 +952,7 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             CronJob = cron,
             Function = cron.Function,
             Status = status,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             ExecutedAt = finished ? executedAt ?? _Now.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,

@@ -14,20 +14,13 @@ namespace Tests;
 
 public sealed class AzureKeyVaultConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_azure_key_vault_schema_sections_defaults_and_payloads()
     {
         AzureKeyVaultKeyEncryptionKeyOptions.SectionPath.Should().Be("Headless:Encryption:AzureKeyVault");
         AzureKeyVaultAesKeyOptions.SectionPath.Should().Be("Headless:Encryption:AzureKeyVaultAes");
 
-        var schemaPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.Encryption.AzureKeyVault",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Encryption.AzureKeyVault/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -206,21 +199,5 @@ public sealed class AzureKeyVaultConfigurationSchemaTests
             TokenRequestContext requestContext,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(GetToken(requestContext, cancellationToken));
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

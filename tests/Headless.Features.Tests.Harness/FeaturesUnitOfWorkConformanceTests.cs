@@ -16,8 +16,8 @@ namespace Tests;
 
 /// <summary>
 /// <c>unit.Features</c> on every raw-ADO features provider: a write commits or rolls back with the caller's unit, the
-/// value cache keeps its pre-commit value until the unit commits, the inherited-value comparison reads a fallback the
-/// unit already wrote, and a unit on another database is refused before any write.
+/// value cache keeps its pre-commit value until the unit commits, a value equal to the inherited one is stored, an
+/// enlisted read sees what the unit already wrote, and a unit on another database is refused before any write.
 /// </summary>
 public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IFeaturesStorageFixture
@@ -71,10 +71,11 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
-    public async Task should_compare_against_a_fallback_the_same_unit_wrote()
+    public async Task should_store_a_value_equal_to_the_inherited_one()
     {
         // given
         using var host = await _StartHostAsync();
+        var manager = host.Services.GetRequiredService<IFeatureManager>();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when one unit writes the edition value, then the same value for a tenant
@@ -85,9 +86,42 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             await unit.CompleteAsync(AbortToken);
         }
 
-        // then the tenant inherits instead of storing a copy
+        // then both hold their own row, so a later edition change does not reach the tenant
         (await _StoredAsync(host, FeatureValueProviderNames.Edition, _Edition)).Should().ContainSingle();
+        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().ContainSingle();
+        await manager.SetForEditionAsync(_Feature, "50", _Edition);
+        (await manager.GetForTenantAsync(_Feature, "t1")).Value.Should().Be("25");
+
+        // and null returns the tenant to its edition
+        await manager.SetForTenantAsync(_Feature, null, "t1");
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
+        (await manager.GetForTenantAsync(_Feature, "t1")).Value.Should().Be("50");
+    }
+
+    [Fact]
+    public async Task should_read_what_the_unit_wrote_through_an_enlisted_read()
+    {
+        // given
+        using var host = await _StartHostAsync();
+        var definition = await host
+            .Services.GetRequiredService<IFeatureDefinitionManager>()
+            .FindAsync(_Feature, AbortToken);
+        var tenant = host
+            .Services.GetRequiredService<IFeatureValueProviderManager>()
+            .ValueProviders.Single(x =>
+                string.Equals(x.Name, FeatureValueProviderNames.Tenant, StringComparison.Ordinal)
+            );
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+
+        // when
+        await unit.Features.SetForTenantAsync(_Feature, "10", "t1", cancellationToken: AbortToken);
+        var single = await tenant.GetOrDefaultEnlistedAsync(unit, definition!, "t1", AbortToken);
+        var batch = await tenant.GetAllEnlistedAsync(unit, [definition!], "t1", AbortToken);
+
+        // then both see the value the unit has not committed yet
+        single.Should().Be("10");
+        batch.Should().ContainSingle().Which.Value.Should().Be("10");
     }
 
     [Fact]

@@ -23,13 +23,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var result = await _RetryStore(host)
             .InsertCronJobsAsync(
                 definitions,
-                (_, storeUtcNow) =>
+                (_, storeNow) =>
                 {
-                    anchors.Add(storeUtcNow);
+                    anchors.Add(storeNow);
                     return new CronSchedulePositionSeed
                     {
-                        ReconciledThroughUtc = storeUtcNow,
-                        NextDueUtc = storeUtcNow.AddMinutes(1),
+                        ReconciledThrough = storeNow,
+                        NextDueAt = storeNow.AddMinutes(1),
                     };
                 },
                 AbortToken
@@ -38,18 +38,18 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         saves.Contexts.Should().HaveCount(2);
         anchors.Should().HaveCount(4, "each attempt seeds both definitions from its own store anchor");
         result.AffectedRows.Should().Be(2);
-        result.StoreUtcNow.Should().Be(anchors[^1]);
-        var anchor = result.StoreUtcNow!.Value;
+        result.StoreNow.Should().Be(anchors[^1]);
+        var anchor = result.StoreNow!.Value;
 
         await using var context = await _CreateRetryContextAsync(host);
         var rows = await context.Set<CronJobEntity>().AsNoTracking().ToListAsync(AbortToken);
         rows.Should().HaveCount(2);
         foreach (var definition in definitions)
         {
-            definition.ReconciledThroughUtc.Should().Be(anchor);
+            definition.ReconciledThrough.Should().Be(anchor);
             var row = rows.Single(x => x.Id == definition.Id);
-            row.ReconciledThroughUtc.Should().BeCloseTo(anchor, TimeSpan.FromMicroseconds(1));
-            row.NextDueUtc.Should().BeCloseTo(anchor.AddMinutes(1), TimeSpan.FromMicroseconds(1));
+            row.ReconciledThrough.Should().BeCloseTo(anchor, TimeSpan.FromMicroseconds(1));
+            row.NextDueAt.Should().BeCloseTo(anchor.AddMinutes(1), TimeSpan.FromMicroseconds(1));
         }
 
         _ShouldAttachUnchanged(context, definitions);
@@ -88,7 +88,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             .AsNoTracking()
             .SingleAsync(AbortToken);
         occurrence.Id.Should().Be(built[^1].Id);
-        occurrence.ExecutionTime.Should().BeCloseTo(resumed.NextDueUtc, TimeSpan.FromMicroseconds(1));
+        occurrence.ScheduledAt.Should().BeCloseTo(resumed.NextDueAt, TimeSpan.FromMicroseconds(1));
         _ShouldAttachUnchanged(context, [definition]);
     }
 
@@ -133,7 +133,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         var row = await context.Set<CronJobEntity>().AsNoTracking().SingleAsync(AbortToken);
         row.Expression.Should().Be("0 */10 * * * *");
         row.ScheduleRevision.Should().Be(6);
-        row.NextDueUtc.Should().BeCloseTo(edited.NextDueUtc, TimeSpan.FromMicroseconds(1));
+        row.NextDueAt.Should().BeCloseTo(edited.NextDueAt, TimeSpan.FromMicroseconds(1));
 
         var occurrences = await context
             .Set<CronJobOccurrenceEntity<CronJobEntity>>()
@@ -163,7 +163,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
     private static CronJobOccurrenceEntity<CronJobEntity> _BuildReplayOccurrence(
         CronJobEntity definition,
-        DateTime executionTime,
+        DateTime scheduledAt,
         List<CronJobOccurrenceEntity<CronJobEntity>> built
     )
     {
@@ -175,7 +175,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             CronJobId = definition.Id,
             CronJob = definition,
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CreatedAt = now,
             UpdatedAt = now,
         };

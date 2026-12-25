@@ -128,7 +128,7 @@ internal sealed class StagedRows<TRow> : IRowView<TRow>
     }
 }
 
-/// <summary>The check both in-memory stores run before they write inside a unit of work.</summary>
+/// <summary>The check the in-memory stores run before they write inside a unit of work.</summary>
 internal static class InMemoryEnlistment
 {
     public static void Validate(IUnitOfWork unitOfWork, string service)

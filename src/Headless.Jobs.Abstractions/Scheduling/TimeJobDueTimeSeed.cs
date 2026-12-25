@@ -16,26 +16,26 @@ namespace Headless.Jobs;
 /// A job being inserted. A provider passes every row of the write, descendants included: a fan-out's branches and join
 /// take a store-clock due time too. The seeder returns <see langword="null"/> for every row it does not resolve.
 /// </param>
-/// <param name="storeUtcNow">The store's instant, read once for the whole write.</param>
+/// <param name="storeNow">The store's UTC instant, read once for the whole write.</param>
 /// <returns>
 /// The due time to persist on <paramref name="root"/>, or <see langword="null"/> to keep the
-/// <c>ExecutionTime</c> it already carries (an absolute schedule).
+/// <c>ScheduledAt</c> it already carries (an absolute schedule).
 /// </returns>
 [PublicAPI]
-public delegate DateTime? TimeJobDueTimeSeeder(BaseJobEntity root, DateTime storeUtcNow);
+public delegate DateTime? TimeJobDueTimeSeeder(BaseJobEntity root, DateTime storeNow);
 
 /// <summary>What a seeded time-job insert persisted: the store anchor it used and the rows it wrote.</summary>
 /// <remarks>
-/// <see cref="StoreUtcNow"/> reports the store anchor the write used, so a caller or test can see which instant the
+/// <see cref="StoreNow"/> reports the store anchor the write used, so a caller or test can see which instant the
 /// store resolved due times against.
 /// </remarks>
 [PublicAPI]
 public readonly record struct TimeJobDueTimeSeedResult
 {
     /// <summary>
-    /// The store instant every seeded root was resolved against, or <see langword="null"/> when nothing was inserted.
+    /// The store's UTC instant every seeded root was resolved against, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public DateTime? StoreUtcNow { get; init; }
+    public DateTime? StoreNow { get; init; }
 
     /// <summary>Rows written, counting inserted children as well as roots.</summary>
     public int AffectedRows { get; init; }

@@ -21,6 +21,11 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Whether a plain read sees the last committed rows instead of waiting for an uncommitted write.
+    /// <see cref="concurrent_delete_does_not_remove_uncommitted_coordinated_workflow_enqueue"/> fails when a store declares
+    /// it and its reads wait.
+    /// </summary>
     protected virtual bool SupportsNonBlockingSnapshotReads => true;
 
     [Fact]
@@ -164,7 +169,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
 
         // Move the completion row into the overdue window (> 1s past store now) without calling ReleaseWorkflowCompletionAsync.
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} "
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-10)} "
                 + $"WHERE \"WorkflowId\" = @wfId AND \"Function\" = @fn;",
             ct,
             ("@wfId", wfId),
@@ -256,7 +261,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
             // Simulate multiple handler crashes/reclaims having incremented RetryCount well past Retries = 0.
             await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"RetryCount\" = 10, \"Retries\" = 0, "
-                    + $"\"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-5)} "
+                    + $"\"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-5)} "
                     + $"WHERE \"WorkflowId\" = @wfId AND \"Function\" = @fn;",
                 ct,
                 ("@wfId", wfId),

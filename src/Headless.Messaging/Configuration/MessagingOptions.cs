@@ -64,43 +64,20 @@ public sealed class MessagingOptions
     public string? MessageNamePrefix { get; set; }
 
     /// <summary>
-    /// Gets or sets the version identifier for messages, used to isolate data between different instances or deployments.
-    /// This allows multiple instances to coexist without message conflicts. Maximum length is 20 characters.
-    /// Default is "v1".
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <see cref="Version"/> also acts as the cross-process isolation key for the messaging
-    /// distributed-lock resources. The two retry-pickup loops acquire locks named
-    /// <c>messaging.publish-retry-{Version}</c> and <c>messaging.receive-retry-{Version}</c>
-    /// (see <see cref="Headless.Messaging.Internal.MessagingKeys.PublishRetryResource(string, MessageLane)"/> and
-    /// <see cref="Headless.Messaging.Internal.MessagingKeys.ReceiveRetryResource"/>).
-    /// </para>
-    /// <para>
-    /// If two distinct messaging services share a single lock store (for example, two apps pointed
-    /// at the same Redis), they MUST set distinct <see cref="Version"/> values — otherwise their
-    /// retry processors will fight over the same lock resource and starve each other. The default
-    /// <c>"v1"</c> is only safe for a single-service deployment.
-    /// </para>
-    /// <para>
-    /// See also <c>docs/llms/messaging.md</c> for the deployment guidance.
-    /// </para>
-    /// </remarks>
-    public string Version { get; set; } = "v1";
-
-    /// <summary>
-    /// Gets or sets the time interval (in seconds) after which successfully processed messages are automatically deleted.
+    /// Gets or sets how long the storage keeps a successfully processed message before it is automatically deleted.
     /// This helps manage storage by removing old successfully delivered messages.
-    /// Default is 86,400 seconds (24 hours).
+    /// Default is one day.
     /// </summary>
-    public int SucceedMessageExpiredAfter { get; set; } = 24 * 3600;
+    /// <remarks>Must be positive, and at most <see cref="int.MaxValue"/> seconds (about 68 years).</remarks>
+    public TimeSpan SucceededMessageRetention { get; set; } = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// Gets or sets the time interval (in seconds) after which failed messages are automatically deleted.
+    /// Gets or sets how long the storage keeps a failed message before it is automatically deleted.
     /// This allows cleanup of old failed messages that exceed the retry threshold.
-    /// Default is 1,296,000 seconds (15 days).
+    /// Default is 15 days.
     /// </summary>
-    public int FailedMessageExpiredAfter { get; set; } = 15 * 24 * 3600;
+    /// <remarks>Must be positive, and at most <see cref="int.MaxValue"/> seconds (about 68 years).</remarks>
+    public TimeSpan FailedMessageRetention { get; set; } = TimeSpan.FromDays(15);
 
     /// <summary>Minimum lifetime of cleanup receipts from their immutable creation time. Defaults to seven days.</summary>
     /// <remarks>Must be positive. Audit references extend residence; replay does not reset age. Changes apply to existing history.</remarks>
@@ -149,8 +126,11 @@ public sealed class MessagingOptions
     public int SubscriberParallelExecuteBufferFactor { get; set; } = 1;
 
     /// <summary>
-    /// Gets or sets a value indicating whether to enable parallel execution of publish operations using the .NET thread pool.
-    /// When enabled, message publishing tasks are dispatched to the thread pool for concurrent execution, improving throughput for high-volume publishing scenarios.
+    /// Gets or sets a value indicating whether stored messages are sent side by side, without an order.
+    /// When disabled, the next send starts once the broker accepted the previous one, so messages leave the host in the
+    /// order they were handed over, while up to 8 accepted messages are still being marked as sent in storage. A host
+    /// that dies then leaves those messages unmarked, and they are sent again.
+    /// Enable it only when one broker round trip per message limits throughput and no consumer needs the send order.
     /// Default is false.
     /// </summary>
     public bool EnablePublishParallelSend { get; set; }
@@ -167,11 +147,14 @@ public sealed class MessagingOptions
     public int? PublishBatchSize { get; set; }
 
     /// <summary>
-    /// Gets or sets the interval (in seconds) at which the cleanup processor removes expired messages from the message storage.
-    /// The processor runs periodically to clean up messages that have exceeded their expiration times.
-    /// Default is 300 seconds (5 minutes).
+    /// Gets or sets how long the cleanup pauses after a pass that finds nothing more to delete. A pass deletes expired
+    /// messages, inbox audits, and inbox receipts from the message storage. Default is 5 minutes.
     /// </summary>
-    public int CollectorCleaningInterval { get; set; } = 300;
+    /// <remarks>
+    /// Must not be negative, and must not exceed the longest wait a .NET timer accepts (about 49.7 days). Zero cleans
+    /// again as soon as a pass ends.
+    /// </remarks>
+    public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Gets or sets the maximum number of delayed or failed messages to fetch in a single scheduler cycle.
@@ -451,10 +434,9 @@ public sealed class MessagingOptions
     internal void CopyTo(MessagingOptions target)
     {
         target.MessageNamePrefix = MessageNamePrefix;
-        target.Version = Version;
         target.Conventions = Conventions;
-        target.SucceedMessageExpiredAfter = SucceedMessageExpiredAfter;
-        target.FailedMessageExpiredAfter = FailedMessageExpiredAfter;
+        target.SucceededMessageRetention = SucceededMessageRetention;
+        target.FailedMessageRetention = FailedMessageRetention;
         target.InboxCleanupReceiptRetention = InboxCleanupReceiptRetention;
         target.InboxCleanupAuditRetention = InboxCleanupAuditRetention;
         target.InboxOperatorReceiptRetention = InboxOperatorReceiptRetention;
@@ -465,7 +447,7 @@ public sealed class MessagingOptions
         target.SubscriberParallelExecuteBufferFactor = SubscriberParallelExecuteBufferFactor;
         target.EnablePublishParallelSend = EnablePublishParallelSend;
         target.PublishBatchSize = PublishBatchSize;
-        target.CollectorCleaningInterval = CollectorCleaningInterval;
+        target.CleanupInterval = CleanupInterval;
         target.SchedulerBatchSize = SchedulerBatchSize;
         target.RetryBatchSize = RetryBatchSize;
         target.OrphanProbeInterval = OrphanProbeInterval;
@@ -617,8 +599,18 @@ public sealed class MessagingOptions
 
 internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOptions>
 {
+    // A message's expiry is the current time plus the retention, so an unbounded value would overflow the timestamp on
+    // the first message it applies to instead of at startup.
+    private static readonly TimeSpan _MaxMessageRetention = TimeSpan.FromSeconds(int.MaxValue);
+
+    // The longest delay Task.Delay accepts. A longer interval would throw on every cleanup pass.
+    private static readonly TimeSpan _MaxCleanupInterval = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     public MessagingOptionsValidator(IMiddlewareDescriptorRegistry? middlewareDescriptorRegistry = null)
     {
+        RuleFor(x => x.SucceededMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
+        RuleFor(x => x.FailedMessageRetention).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(_MaxMessageRetention);
+        RuleFor(x => x.CleanupInterval).GreaterThanOrEqualTo(TimeSpan.Zero).LessThanOrEqualTo(_MaxCleanupInterval);
         RuleFor(x => x.InboxCleanupReceiptRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxCleanupAuditRetention).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.InboxOperatorReceiptRetention).GreaterThan(TimeSpan.Zero);
@@ -683,13 +675,6 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .WithMessage(
                 "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 255 letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
             );
-        // #2 — Version is persisted as a literal into a VARCHAR(20)/nvarchar(20) column by the SQL
-        // storage providers; reject >20 chars at startup instead of failing every outbox insert at runtime.
-        RuleFor(x => x.Version)
-            .NotEmpty()
-            .WithMessage("Version must not be empty.")
-            .MaximumLength(20)
-            .WithMessage("Version must not exceed 20 characters (it is stored in a VARCHAR(20) column).");
         RuleFor(x => x.ConsumerThreadCount)
             .InclusiveBetween(1, 1024)
             .WithMessage("ConsumerThreadCount must be between 1 and 1024.");

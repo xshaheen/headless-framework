@@ -46,12 +46,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 [instance, root, completionJob, .. staticCompensations ?? []],
                 async (dbContext, ct) =>
                 {
-                    var storeUtcNow = seeder is null
+                    var storeNow = seeder is null
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
                             .ConfigureAwait(false);
 
-                    var now = storeUtcNow is { } seeded
+                    var now = storeNow is { } seeded
                         ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                         : await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
@@ -113,7 +113,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     return new TimeJobDueTimeSeedResult
                     {
-                        StoreUtcNow = storeUtcNow,
+                        StoreNow = storeNow,
                         AffectedRows = affected,
                         ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
                         WorkflowDeadlineAt = persistedDeadlineAt,
@@ -149,12 +149,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         async Task<TimeJobDueTimeSeedResult> writeAsync()
         {
-            var storeUtcNow = seeder is null
+            var storeNow = seeder is null
                 ? (DateTime?)null
                 : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
                     .ConfigureAwait(false);
 
-            var now = storeUtcNow is { } seeded
+            var now = storeNow is { } seeded
                 ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                 : await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
@@ -223,7 +223,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             return new TimeJobDueTimeSeedResult
             {
-                StoreUtcNow = storeUtcNow,
+                StoreNow = storeNow,
                 AffectedRows = affected,
                 ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
                 WorkflowDeadlineAt = persistedDeadlineAt,
@@ -248,13 +248,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (!JobContract.IsReservedWorkflowFunction(root.Function))
         {
-            root.EligibleAt = _ComputeEligibleAt(root.ExecutionTime, now);
+            root.EligibleAt = _ComputeEligibleAt(root.ScheduledAt, now);
         }
     }
 
-    private static DateTimeOffset _ComputeEligibleAt(DateTime? executionTime, DateTimeOffset now)
+    private static DateTimeOffset _ComputeEligibleAt(DateTime? scheduledAt, DateTimeOffset now)
     {
-        if (executionTime is { } due)
+        if (scheduledAt is { } due)
         {
             var dueOffset = new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc));
             return dueOffset > now ? dueOffset : now;
@@ -286,7 +286,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 node.SignalOccurrence,
                 node.WaitTimeoutTicks,
                 node.WaitArmedAt,
-                node.ExecutionTime,
+                node.ScheduledAt,
                 node.JoinId,
                 node.JoinPolicy
             );
@@ -329,7 +329,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return null;
                 }
 
-                // A status write rewrites the (Status, ExecutionTime) index entry after it locks the job row. A count that
+                // A status write rewrites the (Status, ScheduledAt) index entry after it locks the job row. A count that
                 // reads that index takes the two locks in the opposite order and deadlocks with the write, so the counts
                 // find the members through the WorkflowId index, which no status write touches.
                 var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
@@ -1053,7 +1053,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .For<TTimeJob>(dbContext)
                                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                                 .Value(nameof(TimeJobEntity.RetryCount), 0)
-                                .Value(nameof(TimeJobEntity.ExecutionTime), now.UtcDateTime)
+                                .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
                                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                             var released = await FencedRows
                                 .ReleaseAsync(table, connection, transaction, addressed, releaseSet.ToWrite(), ct)
@@ -1429,7 +1429,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .For<TTimeJob>(dbContext)
                             .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                             .Value(nameof(TimeJobEntity.RetryCount), 0)
-                            .Value(nameof(TimeJobEntity.ExecutionTime), now.UtcDateTime)
+                            .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
                             .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
                         var releasedNext = await FencedRows
                             .ReleaseAsync(table, connection, transaction, addressed, releaseNextSet.ToWrite(), ct)
@@ -1567,7 +1567,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             setters =>
                                 setters
                                     .SetChangedAt()
-                                    .SetProperty(x => x.ExecutionTime, _ => sqliteNowUtc)
+                                    .SetProperty(x => x.ScheduledAt, _ => sqliteNowUtc)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.UpdatedAt, _ => sqliteNow),
                             ct
@@ -1582,7 +1582,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             setters =>
                                 setters
                                     .SetChangedAt()
-                                    .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                                    .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                             ct
@@ -1605,7 +1605,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             && x.WorkflowId == workflowId
                             && x.Function == JobContract.WorkflowCompletionFunction
                         )
-                        .Select(x => x.ExecutionTime)
+                        .Select(x => x.ScheduledAt)
                         .FirstOrDefaultAsync(ct),
                 cancellationToken
             )

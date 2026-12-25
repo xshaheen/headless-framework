@@ -506,24 +506,8 @@ public sealed class TusConfigurationSchemaTests
 
     private static async Task<string> _ReadSchemaAsync(string packageName)
     {
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
         return await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

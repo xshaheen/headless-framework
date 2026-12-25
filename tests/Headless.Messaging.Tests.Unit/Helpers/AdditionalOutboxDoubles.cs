@@ -15,7 +15,11 @@ internal static class AdditionalOutboxDoubles
     /// A storage that joins units of work, reports its database identity, claims delayed rows, and revokes, the
     /// capabilities the PostgreSQL and SQL Server storages carry.
     /// </summary>
-    public static IDataStorage CreateRelationalStorage(string database, string dataSource = "db-host:5432")
+    public static IDataStorage CreateRelationalStorage(
+        string database,
+        string dataSource = "db-host:5432",
+        string schema = "headless"
+    )
     {
         var storage = (IDataStorage)
             Substitute.For(
@@ -31,6 +35,7 @@ internal static class AdditionalOutboxDoubles
         ((IRelationalOutboxStorage)storage)
             .CreateIdentityConnection()
             .Returns(_ => new FakeDbConnection(dataSource, database));
+        ((IRelationalOutboxStorage)storage).Schema.Returns(schema);
 
         return storage;
     }

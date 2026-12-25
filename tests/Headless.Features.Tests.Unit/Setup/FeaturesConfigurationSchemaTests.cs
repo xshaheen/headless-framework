@@ -14,15 +14,13 @@ namespace Tests.Setup;
 
 public sealed class FeaturesConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_features_core_schema_defaults_and_payloads()
     {
         FeatureManagementOptions.SectionPath.Should().Be("Headless:Features");
         FeaturesStorageOptions.SectionPath.Should().Be("Headless:Features:Storage");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.Features", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Features/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -107,7 +105,7 @@ public sealed class FeaturesConfigurationSchemaTests
     {
         actualSectionPath.Should().Be(expectedSectionPath);
 
-        var schemaPath = Path.Combine(_repoRoot, "src", packageName, "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath($"src/{packageName}/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -373,21 +371,5 @@ public sealed class FeaturesConfigurationSchemaTests
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Features:Storage:PostgreSql:ConnectionString*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

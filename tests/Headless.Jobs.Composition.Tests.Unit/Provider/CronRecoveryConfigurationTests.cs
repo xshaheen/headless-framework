@@ -66,7 +66,7 @@ public sealed class CronRecoveryConfigurationTests : TestBase
         unchanged.ScheduleRevision.Should().Be(created.ScheduleRevision, "an identical declaration changes nothing");
         moved.TimeZoneId.Should().Be("Europe/London");
         moved.ScheduleRevision.Should().Be(created.ScheduleRevision + 1, "a new zone is a new schedule");
-        moved.NextDueUtc.Should().Be(default, "the position derived under the old zone must be re-derived");
+        moved.NextDueAt.Should().Be(default, "the position derived under the old zone must be re-derived");
     }
 
     private static CronSeedDefinition _ZonedSeed(string timeZoneId) =>
@@ -246,12 +246,12 @@ public sealed class CronRecoveryConfigurationTests : TestBase
             TimeZoneId = source.TimeZoneId,
             IsPaused = source.IsPaused,
             ScheduleRevision = source.ScheduleRevision,
-            ReconciledThroughUtc = source.ReconciledThroughUtc,
-            NextDueUtc = source.NextDueUtc,
+            ReconciledThrough = source.ReconciledThrough,
+            NextDueAt = source.NextDueAt,
             OnMissedRun = source.OnMissedRun,
             MissedRunGraceSeconds = source.MissedRunGraceSeconds,
             Retries = source.Retries,
-            RetryIntervals = source.RetryIntervals,
+            RetryDelays = source.RetryDelays,
             OnNodeDeath = source.OnNodeDeath,
             Request = source.Request,
             CreatedAt = source.CreatedAt,

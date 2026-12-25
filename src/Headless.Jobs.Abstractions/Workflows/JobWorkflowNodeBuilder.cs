@@ -21,7 +21,7 @@ public sealed class JobWorkflowNodeBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime,
+        DateTimeOffset? scheduledAt,
         string? decisionPath = null,
         string? signalName = null,
         string? signalVersion = null,
@@ -34,7 +34,7 @@ public sealed class JobWorkflowNodeBuilder
         Payload = payload;
         PayloadType = payloadType;
         Options = options;
-        ExecutionTime = executionTime;
+        ScheduledAt = scheduledAt;
         DecisionPath = decisionPath;
         SignalName = signalName;
         SignalVersion = signalVersion;
@@ -69,20 +69,20 @@ public sealed class JobWorkflowNodeBuilder
     {
         Argument.IsNotNull(payload);
 
-        return _AddSuccess(jobType: null, payload, typeof(TRequest), options, executionTime: null);
+        return _AddSuccess(jobType: null, payload, typeof(TRequest), options, scheduledAt: null);
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
     public JobWorkflowNodeBuilder Then<TRequest>(
         TRequest payload,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options = null
     )
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
 
-        return _AddSuccess(jobType: null, payload, typeof(TRequest), options, executionTime);
+        return _AddSuccess(jobType: null, payload, typeof(TRequest), options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -91,7 +91,7 @@ public sealed class JobWorkflowNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, DateTime scheduledAt, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -107,14 +107,14 @@ public sealed class JobWorkflowNodeBuilder
     public JobWorkflowNodeBuilder Then<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
+        return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, scheduledAt: null);
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobWorkflowNodeBuilder Then<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
+    public JobWorkflowNodeBuilder Then<TJob>(DateTimeOffset scheduledAt, JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, executionTime);
+        return _AddSuccess(typeof(TJob), payload: null, payloadType: null, options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -123,7 +123,7 @@ public sealed class JobWorkflowNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Then<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TJob>(DateTime scheduledAt, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -174,7 +174,7 @@ public sealed class JobWorkflowNodeBuilder
             payload: null,
             payloadType: null,
             options: null,
-            executionTime: null,
+            scheduledAt: null,
             decisionPath: null,
             signalName: signalName,
             signalVersion: signalVersion,
@@ -202,20 +202,20 @@ public sealed class JobWorkflowNodeBuilder
     {
         Argument.IsNotNull(payload);
 
-        return _AddFailure(jobType: null, payload, typeof(TRequest), options, executionTime: null);
+        return _AddFailure(jobType: null, payload, typeof(TRequest), options, scheduledAt: null);
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
     public JobWorkflowNodeBuilder Catch<TRequest>(
         TRequest payload,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options = null
     )
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
 
-        return _AddFailure(jobType: null, payload, typeof(TRequest), options, executionTime);
+        return _AddFailure(jobType: null, payload, typeof(TRequest), options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -224,7 +224,7 @@ public sealed class JobWorkflowNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Catch<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TRequest>(TRequest payload, DateTime scheduledAt, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -240,14 +240,14 @@ public sealed class JobWorkflowNodeBuilder
     public JobWorkflowNodeBuilder Catch<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
+        return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, scheduledAt: null);
     }
 
-    /// <summary>Authors this step at an explicit execution instant.</summary>
-    public JobWorkflowNodeBuilder Catch<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    /// <summary>Authors this step at an explicit scheduled instant.</summary>
+    public JobWorkflowNodeBuilder Catch<TJob>(DateTimeOffset scheduledAt, JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, executionTime);
+        return _AddFailure(typeof(TJob), payload: null, payloadType: null, options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -256,7 +256,7 @@ public sealed class JobWorkflowNodeBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Catch<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Catch<TJob>(DateTime scheduledAt, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -348,16 +348,16 @@ public sealed class JobWorkflowNodeBuilder
             );
         }
 
-        if (options.RetryIntervals is { } intervals)
+        if (options.RetryDelays is { } delays)
         {
-            for (var i = 0; i < intervals.Length; i++)
+            for (var i = 0; i < delays.Length; i++)
             {
-                if (intervals[i] < 0)
+                if (delays[i] < TimeSpan.Zero)
                 {
                     throw new ArgumentOutOfRangeException(
                         nameof(options),
-                        intervals[i],
-                        "JobCompensationOptions.RetryIntervals entries must be non-negative."
+                        delays[i],
+                        "JobCompensationOptions.RetryDelays entries must be non-negative."
                     );
                 }
             }
@@ -578,7 +578,7 @@ public sealed class JobWorkflowNodeBuilder
 
     internal JobOptions? Options { get; }
 
-    internal DateTimeOffset? ExecutionTime { get; }
+    internal DateTimeOffset? ScheduledAt { get; }
 
     internal JobWorkflowNodeBuilder? OnSuccessNode { get; private set; }
 
@@ -613,7 +613,7 @@ public sealed class JobWorkflowNodeBuilder
             throw new ArgumentOutOfRangeException(nameof(policy), policy, "The join policy is not a defined value.");
         }
 
-        var join = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime: null)
+        var join = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, scheduledAt: null)
         {
             JoinPolicy = policy,
         };
@@ -651,21 +651,21 @@ public sealed class JobWorkflowNodeBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
-    ) => _AddSuccess(jobType, payload, payloadType, options, executionTime);
+        DateTimeOffset? scheduledAt
+    ) => _AddSuccess(jobType, payload, payloadType, options, scheduledAt);
 
     private JobWorkflowNodeBuilder _AddSuccess(
         Type? jobType,
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? scheduledAt
     )
     {
         _owner.EnsureNotBuilt();
         _EnsureSuccessEdgeFree();
 
-        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
+        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, scheduledAt);
         OnSuccessNode = child;
 
         return child;
@@ -676,7 +676,7 @@ public sealed class JobWorkflowNodeBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? scheduledAt
     )
     {
         _owner.EnsureNotBuilt();
@@ -688,7 +688,7 @@ public sealed class JobWorkflowNodeBuilder
             );
         }
 
-        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, executionTime);
+        var child = new JobWorkflowNodeBuilder(_owner, jobType, payload, payloadType, options, scheduledAt);
         OnFailureNode = child;
 
         return child;

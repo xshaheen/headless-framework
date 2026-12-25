@@ -22,7 +22,7 @@ namespace Tests.Provider;
 /// Deleting a chain root must take the WHOLE subtree with it. The Parent/Children FK is
 /// <c>DeleteBehavior.NoAction</c>, so nothing cascades: the EF provider used to mark only the root rows Deleted,
 /// which orphaned every descendant. A surviving non-timed descendant is unreachable forever (every claim path
-/// requires <c>ExecutionTime != null</c>), and a surviving timed one whose <c>ParentId</c> was nulled passes the
+/// requires <c>ScheduledAt != null</c>), and a surviving timed one whose <c>ParentId</c> was nulled passes the
 /// <c>ParentId == null</c> arm of the parent-terminal gate and runs unconditionally at its scheduled time.
 /// </summary>
 public sealed class TimeJobDeleteCascadeTests : TestBase
@@ -47,7 +47,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = $"fn-{level}",
                 Status = JobStatus.Idle,
-                ExecutionTime = isRoot ? _Now.AddMinutes(5) : null,
+                ScheduledAt = isRoot ? _Now.AddMinutes(5) : null,
                 RunCondition = isRoot ? null : RunCondition.OnSuccess,
                 ParentId = isRoot ? null : nodes[level - 1].Id,
             };

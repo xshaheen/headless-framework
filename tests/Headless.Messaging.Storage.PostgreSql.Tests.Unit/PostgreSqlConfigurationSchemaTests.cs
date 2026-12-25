@@ -20,12 +20,7 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
     {
         PostgreSqlOptions.SectionPath.Should().Be("Headless:Messaging:Storage:PostgreSql");
 
-        var schemaPath = Path.Combine(
-            _FindRepoRoot(),
-            "src",
-            "Headless.Messaging.Storage.PostgreSql",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Storage.PostgreSql/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
@@ -263,7 +258,6 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v3";
             setup.UseInMemory();
             setup.UsePostgreSql();
         });
@@ -274,7 +268,6 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
 
         options.DataSource.Should().BeSameAs(dataSource);
         options.ConnectionString.Should().BeNull();
-        options.Version.Should().Be("v3");
     }
 
     [Fact]
@@ -305,21 +298,5 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
             provider.GetRequiredService<IOptionsMonitor<PostgreSqlOptions>>().Get("Headless.Messaging.Outbox.1");
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:PostgreSql:billing*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

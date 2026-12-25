@@ -49,8 +49,6 @@ public static class SetupMessagingSqlServer
                                 .GetService<IConfiguration>()
                                 ?.GetSection(SqlServerOptions.SectionPath)
                                 .Bind(options);
-
-                            options.Version = setup.Options.Version;
                         }
                     )
                     .PostConfigure<IServiceProvider>(
@@ -81,10 +79,7 @@ public static class SetupMessagingSqlServer
         {
             Argument.IsNotNull(configuration);
             return _AddSqlServerStorageCore(setup, services =>
-                services
-                    .AddOptions<SqlServerOptions, SqlServerOptionsValidator>()
-                    .BindSection(configuration)
-                    .Configure(options => options.Version = setup.Options.Version)
+                services.AddOptions<SqlServerOptions, SqlServerOptionsValidator>().BindSection(configuration)
             );
         }
 
@@ -95,7 +90,6 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions> configure)
         {
             Argument.IsNotNull(configure);
-            configure += options => options.Version = setup.Options.Version;
             return _AddSqlServerStorageCore(setup, services =>
                 services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
@@ -108,7 +102,6 @@ public static class SetupMessagingSqlServer
         public MessagingSetupBuilder UseSqlServer(Action<SqlServerOptions, IServiceProvider> configure)
         {
             Argument.IsNotNull(configure);
-            configure += (options, _) => options.Version = setup.Options.Version;
             return _AddSqlServerStorageCore(setup, services =>
                 services.Configure<SqlServerOptions, SqlServerOptionsValidator>(configure)
             );
@@ -216,7 +209,6 @@ public static class SetupMessagingSqlServer
         setup.Services.AddOptions<MessagingStorageOptions, SqlServerMessagingStorageOptionsValidator>();
         var optionsBuilder = setup.Services.AddOptions<SqlServerOptions, SqlServerOptionsValidator>(optionsName);
         configureOptions(optionsBuilder);
-        optionsBuilder.Configure(options => options.Version = setup.Options.Version);
         // The host's deploy script describes every database the host writes to, so it carries the outbox's steps too;
         // the host's runner only exports them, because the outbox's own runner applies them.
         setup.Services.AddHeadlessSchemaContribution(serviceProvider =>

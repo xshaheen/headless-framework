@@ -79,8 +79,8 @@ public interface ITimeJobManager<TTimeJob>
     /// <remarks>
     /// The store resolves the due time inside the write, as its own instant plus <paramref name="delay"/>, so the
     /// calling node's clock skew never moves when the job becomes due; an enlisted write is stamped when the row is
-    /// written, not when the unit commits. The entity's <c>ExecutionTime</c> must be null on entry; a schedule
-    /// middleware that sets an absolute <c>ExecutionTime</c> wins over the delay. Otherwise the same receiver-decided
+    /// written, not when the unit commits. The entity's <c>ScheduledAt</c> must be null on entry; a schedule
+    /// middleware that sets an absolute <c>ScheduledAt</c> wins over the delay. Otherwise the same receiver-decided
     /// routing and throw-on-failure contract as <see cref="AddAsync(TTimeJob, CancellationToken)"/>.
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -88,7 +88,7 @@ public interface ITimeJobManager<TTimeJob>
     /// (thrown before any row is written).
     /// </exception>
     /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
-    /// <exception cref="ArgumentException">The entity already carries an <c>ExecutionTime</c>.</exception>
+    /// <exception cref="ArgumentException">The entity already carries a <c>ScheduledAt</c>.</exception>
     /// <exception cref="InvalidOperationException">
     /// On the enlisted manager only: the unit carries no live relational resource, its resource is dead or belongs
     /// to another database, or the configured persistence provider cannot write inside it (a mis-wire).
@@ -110,7 +110,7 @@ public interface ITimeJobManager<TTimeJob>
     /// </exception>
     /// <exception cref="Headless.Jobs.JobValidationException">The job failed validation (unknown function).</exception>
     /// <exception cref="ArgumentException">
-    /// The entity already carries an <c>ExecutionTime</c>, the key is not a valid Jobs name, or the TTL is outside 1
+    /// The entity already carries a <c>ScheduledAt</c>, the key is not a valid Jobs name, or the TTL is outside 1
     /// second to 30 days.
     /// </exception>
     /// <exception cref="InvalidOperationException">

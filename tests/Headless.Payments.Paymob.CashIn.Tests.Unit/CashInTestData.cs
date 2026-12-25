@@ -87,7 +87,7 @@ internal static class CashInTestData
         };
     }
 
-    public static CashInPaymentKeyRequest PaymentKeyRequest(Faker f, int? expiration)
+    public static CashInPaymentKeyRequest PaymentKeyRequest(Faker f, TimeSpan? expiration)
     {
         return new(
             integrationId: _Id(f),

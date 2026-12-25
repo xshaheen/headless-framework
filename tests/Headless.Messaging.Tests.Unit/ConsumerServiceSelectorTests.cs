@@ -21,7 +21,6 @@ public sealed class ConsumerServiceSelectorTests
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -56,7 +55,6 @@ public sealed class ConsumerServiceSelectorTests
         {
             messaging.AddConsumer<SelectorTestConsumer>();
             messaging.Options.MessageNamePrefix = "my-app";
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -86,7 +84,6 @@ public sealed class ConsumerServiceSelectorTests
         {
             messaging.AddConsumer<SelectorTestConsumer>();
             messaging.AddConsumer<AnotherSelectorConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -114,7 +111,6 @@ public sealed class ConsumerServiceSelectorTests
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -134,7 +130,7 @@ public sealed class ConsumerServiceSelectorTests
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessMessaging(messaging => messaging.Options.Version = "v1");
+        services.AddHeadlessMessaging(_ => { });
 
         // A wildcard subscription has no message contract, so it is seeded into the registry before the host's
         // registrations fold into it.
@@ -174,7 +170,7 @@ public sealed class ConsumerServiceSelectorTests
         const int patternCount = 20;
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessMessaging(messaging => messaging.Options.Version = "v1");
+        services.AddHeadlessMessaging(_ => { });
         services.AddSingleton(sp =>
         {
             var registry = new ConsumerRegistry();
@@ -220,7 +216,7 @@ public sealed class ConsumerServiceSelectorTests
         // descriptors of the same subscription and lane
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessMessaging(messaging => messaging.Options.Version = "v1");
+        services.AddHeadlessMessaging(_ => { });
         using var provider = services.BuildServiceProvider();
         var selector = provider.GetRequiredService<IConsumerServiceSelector>();
 
@@ -263,7 +259,6 @@ public sealed class ConsumerServiceSelectorTests
         {
             messaging.AddConsumer<SelectorTestConsumer>();
             messaging.AddConsumer<SecondSelectorConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -292,7 +287,6 @@ public sealed class ConsumerServiceSelectorTests
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -312,10 +306,7 @@ public sealed class ConsumerServiceSelectorTests
         // given - no registry registered
         var services = new ServiceCollection();
         services.AddLogging();
-        services.Configure<MessagingOptions>(opt =>
-        {
-            opt.Version = "v1";
-        });
+        services.Configure<MessagingOptions>(opt => { });
         services.TryAddSingleton<IConsumerServiceSelector, ConsumerServiceSelector>();
 
         using var provider = services.BuildServiceProvider();
@@ -341,7 +332,6 @@ public sealed class ConsumerServiceSelectorTests
         {
             messaging.AddConsumer<SelectorTestConsumer>();
             messaging.Tune("tests.selector.primary", consumer => consumer.Concurrency(5));
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -367,7 +357,6 @@ public sealed class ConsumerServiceSelectorTests
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<SelectorTestConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();

@@ -162,7 +162,7 @@ public interface ISettingValueReadProvider
     /// <remarks>
     /// The default is <see cref="GetOrDefaultAsync"/>, which is right for a provider whose values do not live in the
     /// unit's database (configuration, definition defaults). A provider that reads that database overrides both this
-    /// member and <see cref="GetAllEnlistedAsync"/>, which <c>SettingManager</c> calls for batched fallback reads.
+    /// member and <see cref="GetAllEnlistedAsync"/>, so both see what the unit already wrote.
     /// </remarks>
     /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
     /// <param name="setting">The setting definition to look up.</param>
@@ -181,8 +181,7 @@ public interface ISettingValueReadProvider
 
     /// <summary>
     /// Returns the stored values for all <paramref name="settings"/> as seen inside <paramref name="unitOfWork" />'s
-    /// transaction. <c>SettingManager</c> uses it for batched inherited-value comparisons of an enlisted write, so
-    /// values the unit already wrote are seen.
+    /// transaction, so values the unit already wrote are seen.
     /// </summary>
     /// <remarks>
     /// The default is <see cref="GetAllAsync"/>, which is right for a provider whose values do not live in the unit's

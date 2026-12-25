@@ -157,7 +157,7 @@ public sealed class KeyedScheduleTenantRestoreTests : TestBase
         {
             Function = _Function,
             ContractVersion = "1",
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Request = [1],
         };
 }

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="AbstractEndpointGroupTitle" xml:space="preserve">
+    <value>Abstract endpoint group</value>
+  </data>
+  <data name="AbstractEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is abstract, so its endpoints cannot be mapped; name IEndpointGroup on the concrete class that implements Map instead</value>
+  </data>
+  <data name="GenericEndpointGroupTitle" xml:space="preserve">
+    <value>Generic endpoint group</value>
+  </data>
+  <data name="GenericEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is generic or nested in a generic type, so generated code has no type arguments to map it with; name IEndpointGroup on a non-generic type instead</value>
+  </data>
+  <data name="InaccessibleEndpointGroupTitle" xml:space="preserve">
+    <value>Inaccessible endpoint group</value>
+  </data>
+  <data name="InaccessibleEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local</value>
+  </data>
+</root>

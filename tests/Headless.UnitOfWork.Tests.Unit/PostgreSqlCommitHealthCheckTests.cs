@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork.Internal;
 
@@ -28,6 +29,72 @@ public sealed class PostgreSqlCommitHealthCheckTests : TestBase
         PostgreSqlCommitHealthCheck.Verify(transaction);
 
         transaction.ConnectionReads.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(StubStatus.InTransactionBlock, true)]
+    [InlineData(StubStatus.InFailedTransactionBlock, false)]
+    [InlineData(StubStatus.Idle, false)]
+    [InlineData(StubStatus.Pending, false)]
+    public async Task should_trust_only_a_healthy_open_transaction_status(StubStatus status, bool healthy)
+    {
+        await using var connection = new StatusConnection(new StubConnector(status));
+
+        PostgreSqlCommitHealthCheck.IsHealthy(connection).Should().Be(healthy);
+    }
+
+    [Fact]
+    public async Task should_not_call_a_transaction_healthy_when_the_driver_reports_no_status()
+    {
+        await using var closed = new StatusConnection(connector: null);
+        await using var unknownDriver = new StubConnection();
+
+        PostgreSqlCommitHealthCheck.IsHealthy(closed).Should().BeFalse();
+        PostgreSqlCommitHealthCheck.IsHealthy(unknownDriver).Should().BeFalse();
+    }
+
+    public enum StubStatus
+    {
+        Idle,
+        InTransactionBlock,
+        InFailedTransactionBlock,
+        Pending,
+    }
+
+    private sealed class StubConnector(StubStatus status)
+    {
+        internal StubStatus TransactionStatus { get; } = status;
+    }
+
+    /// <summary>Keeps the transaction status where Npgsql does.</summary>
+    private sealed class StatusConnection(StubConnector? connector) : StubConnection
+    {
+        internal StubConnector? Connector { get; } = connector;
+    }
+
+    private class StubConnection : DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString { get; set; } = "";
+
+        public override string Database => "";
+
+        public override string DataSource => "";
+
+        public override string ServerVersion => "";
+
+        public override ConnectionState State => ConnectionState.Open;
+
+        public override void ChangeDatabase(string databaseName) { }
+
+        public override void Close() { }
+
+        public override void Open() { }
+
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) =>
+            throw new NotSupportedException();
+
+        protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
     }
 
     private sealed class StubTransaction : DbTransaction

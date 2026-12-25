@@ -159,7 +159,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(JobOptions options)
     {
@@ -173,7 +173,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureDefaults(Action<JobOptionsBuilder> configure)
     {
@@ -192,7 +192,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The options set retries or retry intervals, contain invalid settings, or carry invocation metadata.
+    /// The options set retries or retry delays, contain invalid settings, or carry invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(JobOptions options)
     {
@@ -210,7 +210,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <returns>This builder for method chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The authored policy sets retries or retry intervals, contains invalid settings, or carries invocation metadata.
+    /// The authored policy sets retries or retry delays, contains invalid settings, or carries invocation metadata.
     /// </exception>
     public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureJob<TRequest>(Action<JobOptionsBuilder> configure)
     {
@@ -964,14 +964,14 @@ public sealed class SchedulerOptionsBuilder
 
     /// <summary>
     /// The timezone used when evaluating cron expressions that name no zone of their own and when interpreting
-    /// <c>Kind=Unspecified</c> execution times. Defaults to UTC. Must be an IANA time zone (or
+    /// <c>Kind=Unspecified</c> scheduled times. Defaults to UTC. Must be an IANA time zone (or
     /// <see cref="TimeZoneInfo.Utc"/>): <c>AddHeadlessJobs</c> throws <see cref="InvalidOperationException"/> for a
     /// Windows id, a custom zone, or a non-IANA <see cref="TimeZoneInfo.Local"/>, because only an IANA id names the
     /// same rules on every node.
     /// </summary>
     /// <remarks>
     /// Configure the same zone on every node. Nodes with different zones do not run a tick twice: the cron
-    /// compare-and-advance and the unique (CronJobId, ExecutionTime) index prevent duplicates. Instead, each tick's
+    /// compare-and-advance and the unique (CronJobId, ScheduledAt) index prevent duplicates. Instead, each tick's
     /// fire time follows the zone of whichever node advanced the schedule last, misfire classification can be wrong,
     /// and fingerprint sweeps keep rebasing each other's definitions that name no zone, flapping between nodes.
     /// </remarks>

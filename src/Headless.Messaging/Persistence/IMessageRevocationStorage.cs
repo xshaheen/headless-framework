@@ -4,8 +4,8 @@ namespace Headless.Messaging.Persistence;
 
 /// <summary>Optional storage capability for deleting scheduled messages before dispatch reservation.</summary>
 /// <remarks>
-/// The delete must atomically fence against reservation, terminal state, persisted retry state,
-/// and the configured storage version. A claimed but unreserved row remains revocable.
+/// The delete must atomically fence against reservation, terminal state, and persisted retry
+/// state. A claimed but unreserved row remains revocable.
 /// Missing rows must never be resurrected by reservation or shutdown flush.
 /// </remarks>
 [PublicAPI]

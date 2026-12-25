@@ -50,8 +50,6 @@ public sealed class SqlServerOptions
     /// </summary>
     public int LeaseHolderMaxLength { get; set; } = DataStorageConstants.LeaseHolderMaxLength;
 
-    internal string Version { get; set; } = null!;
-
     /// <summary>Creates an unopened connection to the configured database.</summary>
     internal SqlConnection CreateConnection() => new(ConnectionString);
 

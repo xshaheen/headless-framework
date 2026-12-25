@@ -166,7 +166,7 @@ public sealed class JobsModuleApiTests : TestBase
         var reporting = JobsModuleNode.IdleJob(now);
         var silent = JobsModuleNode.FailedJob(now);
         silent.Retries = 3;
-        silent.RetryIntervals = [10, 30, 60];
+        silent.RetryDelays = [TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)];
         await host.Store.AddTimeJobsAsync([reporting, silent], AbortToken);
         var claimed = (await host.Store.AcquireImmediateTimeJobsAsync([reporting.Id], AbortToken))
             .Should()
@@ -192,11 +192,11 @@ public sealed class JobsModuleApiTests : TestBase
         neverReported.TryGetProperty("progressUpdatedAt", out _).Should().BeFalse();
         neverReported.GetProperty("retries").GetInt32().Should().Be(3);
         neverReported
-            .GetProperty("retryIntervals")
+            .GetProperty("retryDelaySeconds")
             .EnumerateArray()
-            .Select(static interval => interval.GetInt32())
+            .Select(static delay => delay.GetDouble())
             .Should()
-            .Equal(10, 30, 60);
+            .Equal(0.5, 30, 60);
     }
 
     [Fact]
@@ -787,7 +787,7 @@ public sealed class JobsModuleApiTests : TestBase
                 WorkflowId = rootId,
                 Function = JobsModuleNode.Charge,
                 Status = JobStatus.Idle,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 CreatedAt = now,
                 UpdatedAt = now,
                 Children =
@@ -907,7 +907,7 @@ public sealed class JobsModuleApiTests : TestBase
     private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
         CronJobEntity cronJob,
         JobStatus status,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         DateTimeOffset? executedAt
     ) =>
         new()
@@ -916,14 +916,14 @@ public sealed class JobsModuleApiTests : TestBase
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
             Status = status,
-            ExecutionTime = executionTime.UtcDateTime,
+            ScheduledAt = scheduledAt.UtcDateTime,
             ExecutedAt = executedAt,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
-            CreatedAt = executionTime.AddMinutes(-1),
-            UpdatedAt = executedAt ?? executionTime.AddMinutes(-1),
+            CreatedAt = scheduledAt.AddMinutes(-1),
+            UpdatedAt = executedAt ?? scheduledAt.AddMinutes(-1),
         };
 
-    private TimeJobEntity _Scheduled(JobStatus status, DateTime executionTime)
+    private TimeJobEntity _Scheduled(JobStatus status, DateTime scheduledAt)
     {
         var finished = status is JobStatus.Succeeded or JobStatus.Failed;
 
@@ -932,8 +932,8 @@ public sealed class JobsModuleApiTests : TestBase
             Id = Guid.NewGuid(),
             Function = JobsModuleNode.Charge,
             Status = status,
-            ExecutionTime = executionTime,
-            ExecutedAt = finished ? new DateTimeOffset(executionTime) : null,
+            ScheduledAt = scheduledAt,
+            ExecutedAt = finished ? new DateTimeOffset(scheduledAt) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             CreatedAt = _time.GetUtcNow().AddDays(-300),
             UpdatedAt = _time.GetUtcNow().AddDays(-300),

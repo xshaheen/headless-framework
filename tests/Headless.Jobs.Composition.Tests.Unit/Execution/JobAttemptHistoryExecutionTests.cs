@@ -46,9 +46,9 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = _Function,
-            ExecutionTime = time.GetUtcNow().UtcDateTime,
+            ScheduledAt = time.GetUtcNow().UtcDateTime,
             Retries = 2,
-            RetryIntervals = [0],
+            RetryDelays = [TimeSpan.Zero],
         };
         (await store.AddTimeJobsAsync([job], AbortToken)).Should().Be(1);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([job.Id], AbortToken)).Single();
@@ -58,11 +58,11 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
             FunctionName = claimed.Function,
             ContractVersion = claimed.ContractVersion,
             Type = JobType.TimeJob,
-            ExecutionTime = claimed.ExecutionTime!.Value,
+            ScheduledAt = claimed.ScheduledAt!.Value,
             Status = claimed.Status,
             RetryCount = claimed.RetryCount,
             Retries = claimed.Retries,
-            RetryIntervals = claimed.RetryIntervals,
+            RetryDelays = claimed.RetryDelays,
             ClaimOwner = claimed.Lease.Holder,
             ClaimGeneration = claimed.Lease.Generation,
         };

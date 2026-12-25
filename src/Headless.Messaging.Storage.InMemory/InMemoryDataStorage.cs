@@ -35,14 +35,14 @@ internal sealed partial class InMemoryDataStorage(
 
     public ConcurrentDictionary<Guid, MemoryMessage> ReceivedMessages { get; } = new();
 
-    // Secondary index keyed on the SQL-providers' upsert identity (Version, MessageId, ConsumerIdentity, MessageLane).
+    // Secondary index keyed on the SQL-providers' upsert identity (MessageId, ConsumerIdentity, MessageLane).
     // Maps to the primary row id in <see cref="ReceivedMessages"/>. The lookup that backs
     // StoreReceivedExceptionMessageAsync is then O(1) via TryGetValue instead of an O(N) scan
     // over the whole received-message map. Updated in lockstep with every code path that inserts
     // into or removes from ReceivedMessages. ValueTuple's default equality uses ordinal string
     // equality for each component, matching the SQL providers' BINARY-collation key semantics.
     private readonly ConcurrentDictionary<
-        (string Version, string MessageId, string ConsumerIdentity, MessageLane Lane),
+        (string MessageId, string ConsumerIdentity, MessageLane Lane),
         Guid
     > _receivedIdentityIndex = new();
 
@@ -55,7 +55,7 @@ internal sealed partial class InMemoryDataStorage(
     // Serializes the lookup-then-insert/update paths in BOTH StoreReceivedExceptionMessageAsync
     // and StoreReceivedMessageAsync so two concurrent broker redeliveries (or two concurrent first
     // arrivals via the consume path) cannot both decide "not found" and race to insert duplicate
-    // rows for the same (Version, MessageId, ConsumerIdentity) tuple. Renamed from _receivedExceptionUpsertLock
+    // rows for the same (MessageId, ConsumerIdentity) tuple. Renamed from _receivedExceptionUpsertLock
     // when the consume path adopted the same check-then-insert pattern.
     private readonly Lock _receivedUpsertLock = new();
 
@@ -648,7 +648,6 @@ internal sealed partial class InMemoryDataStorage(
                 if (
                     candidate.SequenceNo < row.SequenceNo
                     && (earliest is null || candidate.SequenceNo < earliest.SequenceNo)
-                    && string.Equals(candidate.Version, row.Version, StringComparison.Ordinal)
                     && string.Equals(candidate.SequenceKey, key, StringComparison.Ordinal)
                     && string.Equals(candidate.ConsumerIdentity, row.ConsumerIdentity, StringComparison.Ordinal)
                     && !MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
@@ -772,7 +771,6 @@ internal sealed partial class InMemoryDataStorage(
                 Lane = message.Lane,
                 Name = name,
                 ConsumerIdentity = consumerIdentity,
-                Version = messagingOptions.Value.Version,
                 Added = now,
                 NextRetryAt = now.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace),
                 StatusName = StatusName.Scheduled,
@@ -1051,7 +1049,6 @@ internal sealed partial class InMemoryDataStorage(
             ExpiresAt = stored.ExpiresAt,
             NextRetryAt = stored.NextRetryAt,
             StatusName = statusName,
-            Version = messagingOptions.Value.Version,
         };
 
         return (stored, row);
@@ -1116,15 +1113,14 @@ internal sealed partial class InMemoryDataStorage(
 
         var content = _ContentOf(message);
         var messageId = message.Origin.Id;
-        var version = messagingOptions.Value.Version;
         var now = timeProvider.GetUtcNow();
-        var expiresAt = now.AddSeconds(messagingOptions.Value.FailedMessageExpiredAfter);
+        var expiresAt = now.Add(messagingOptions.Value.FailedMessageRetention);
         // A poisoned row is terminal through NextRetryAt = null, not through its retry count; no consume attempt ran.
         const int retries = 0;
-        var indexKey = (version, messageId, consumerIdentity, message.Lane);
+        var indexKey = (messageId, consumerIdentity, message.Lane);
         var failureFingerprint = message.FailureFingerprint ?? MessagingFailureFingerprints.Poison;
 
-        // Upsert on (Version, MessageId, ConsumerIdentity) — mirrors the SQL providers' MERGE / ON CONFLICT
+        // Upsert on (MessageId, ConsumerIdentity) — mirrors the SQL providers' MERGE / ON CONFLICT
         // semantics so broker redelivery doesn't accumulate duplicate rows. The terminal-row guard
         // also matches: an entry that recorded an outcome is left alone so a previously-succeeded row
         // isn't overwritten back to Failed by a redelivery-then-deserialize-fail.
@@ -1190,7 +1186,6 @@ internal sealed partial class InMemoryDataStorage(
                 StatusName = StatusName.Failed,
                 ExceptionInfo = exceptionInfo,
                 FailureFingerprint = failureFingerprint,
-                Version = version,
             };
             _StampChange(row);
             ReceivedMessages[id] = row;
@@ -1208,7 +1203,6 @@ internal sealed partial class InMemoryDataStorage(
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var version = messagingOptions.Value.Version;
         var added = timeProvider.GetUtcNow();
         var initialNextRetryAt = added.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace);
         var origin = message.Origin;
@@ -1228,13 +1222,12 @@ internal sealed partial class InMemoryDataStorage(
                 message,
                 serialized,
                 added,
-                initialNextRetryAt,
-                version
+                initialNextRetryAt
             );
             return ValueTask.FromResult(inserted);
         }
 
-        var indexKey = (version, messageId!, consumerIdentity, message.Lane);
+        var indexKey = (messageId!, consumerIdentity, message.Lane);
 
         // The SQL providers keep one row per identity through a unique constraint; this lock does it here. The lookup
         // runs inside it for two reasons. Two concurrent deliveries converge to one row, where two rows would run the
@@ -1260,8 +1253,8 @@ internal sealed partial class InMemoryDataStorage(
 
                 // Non-terminal, unleased, due existing row: refresh in place with the latest payload and a fresh
                 // dispatch grace, mirroring the SQL providers' MERGE WHEN
-                // MATCHED UPDATE branch. Name/ConsumerIdentity/Version are init-only on MemoryMessage; the
-                // identity is keyed on (Version, MessageId, ConsumerIdentity) so those values are pinned at
+                // MATCHED UPDATE branch. Name/ConsumerIdentity are init-only on MemoryMessage; the
+                // identity is keyed on (MessageId, ConsumerIdentity) so those values are pinned at
                 // insert time and never need refreshing across redeliveries of the same identity.
                 //
                 // #10 — gate the ENTIRE update under the live-lease check, matching the SQL
@@ -1316,8 +1309,7 @@ internal sealed partial class InMemoryDataStorage(
                 message,
                 serialized,
                 added,
-                initialNextRetryAt,
-                version
+                initialNextRetryAt
             );
             _receivedIdentityIndex[indexKey] = inserted.StorageId;
             return ValueTask.FromResult(inserted);
@@ -1373,8 +1365,7 @@ internal sealed partial class InMemoryDataStorage(
         MediumMessage message,
         string serialized,
         DateTimeOffset added,
-        DateTimeOffset initialNextRetryAt,
-        string version
+        DateTimeOffset initialNextRetryAt
     )
     {
         var mdMessage = _CreateUnstoredReceivedMessage(message, serialized, added, initialNextRetryAt);
@@ -1393,7 +1384,6 @@ internal sealed partial class InMemoryDataStorage(
             ExpiresAt = mdMessage.ExpiresAt,
             NextRetryAt = mdMessage.NextRetryAt,
             StatusName = StatusName.Scheduled,
-            Version = version,
             SequenceKey = message.SequenceKey,
         };
         _StampChange(row);
@@ -1805,7 +1795,6 @@ internal sealed partial class InMemoryDataStorage(
         var retryBatchSize = orphaned is true
             ? messagingOptions.Value.OrphanProbeBatchSize
             : messagingOptions.Value.RetryBatchSize;
-        var version = messagingOptions.Value.Version;
 
         // Atomic claim-and-return mirrors the SQL providers' single-statement UPDATE...RETURNING/
         // OUTPUT semantics: the pickup query both leases (grants a new lease generation for DispatchTimeout)
@@ -1872,7 +1861,6 @@ internal sealed partial class InMemoryDataStorage(
             && due <= now
             && candidate.Lane == lane
             && (!orphaned.HasValue || candidate.IsInboxOrphaned == orphaned.Value)
-            && string.Equals(candidate.Version, version, StringComparison.Ordinal)
             && mayClaim?.Invoke(candidate, now - due) != false;
     }
 

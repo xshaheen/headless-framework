@@ -99,7 +99,7 @@ public sealed class PostgreSqlCancellationProcessSmokeTests(PostgreSqlJobsCoordi
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = $"UPDATE {fixture.QualifiedTimeJobsTable} SET execution_time = now() WHERE id = @id";
+        command.CommandText = $"UPDATE {fixture.QualifiedTimeJobsTable} SET scheduled_at = now() WHERE id = @id";
         var parameter = command.CreateParameter();
         parameter.ParameterName = "@id";
         parameter.Value = jobId;

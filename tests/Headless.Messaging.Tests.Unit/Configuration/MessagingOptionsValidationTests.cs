@@ -268,8 +268,62 @@ public sealed class MessagingOptionsValidationTests : TestBase
         var options = new MessagingOptions();
 
         // then
-        options.SucceedMessageExpiredAfter.Should().Be(24 * 3600); // 24 hours
-        options.FailedMessageExpiredAfter.Should().Be(15 * 24 * 3600); // 15 days
+        options.SucceededMessageRetention.Should().Be(TimeSpan.FromDays(1));
+        options.FailedMessageRetention.Should().Be(TimeSpan.FromDays(15));
+    }
+
+    public static readonly TheoryData<TimeSpan> OutOfRangeRetentions =
+    [
+        TimeSpan.Zero,
+        TimeSpan.FromSeconds(-1),
+        TimeSpan.FromSeconds(int.MaxValue) + TimeSpan.FromTicks(1),
+        TimeSpan.MaxValue,
+    ];
+
+    [Theory]
+    [MemberData(nameof(OutOfRangeRetentions))]
+    public void should_reject_message_retention_when_it_is_not_positive_or_overflows_an_expiry(TimeSpan retention)
+    {
+        // given
+        var options = new MessagingOptions
+        {
+            SucceededMessageRetention = retention,
+            FailedMessageRetention = retention,
+        };
+
+        // when
+        var result = new MessagingOptionsValidator().Validate(options);
+
+        // then
+        result
+            .Errors.Select(x => x.PropertyName)
+            .Should()
+            .BeEquivalentTo([
+                nameof(MessagingOptions.SucceededMessageRetention),
+                nameof(MessagingOptions.FailedMessageRetention),
+            ]);
+    }
+
+    public static readonly TheoryData<TimeSpan, bool> CleanupIntervals = new()
+    {
+        { TimeSpan.FromTicks(-1), false },
+        { TimeSpan.Zero, true },
+        { TimeSpan.FromMilliseconds(uint.MaxValue - 1), true },
+        { TimeSpan.FromMilliseconds(uint.MaxValue), false },
+    };
+
+    [Theory]
+    [MemberData(nameof(CleanupIntervals))]
+    public void should_accept_cleanup_interval_only_when_a_timer_can_wait_it(TimeSpan interval, bool valid)
+    {
+        // given
+        var options = new MessagingOptions { CleanupInterval = interval };
+
+        // when
+        var result = new MessagingOptionsValidator().Validate(options);
+
+        // then
+        result.IsValid.Should().Be(valid);
     }
 
     [Fact]
@@ -653,16 +707,6 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
-    public void should_set_default_version()
-    {
-        // given
-        var options = new MessagingOptions();
-
-        // then
-        options.Version.Should().Be("v1");
-    }
-
-    [Fact]
     public void should_require_transactional_inbox_capability_by_default()
     {
         new MessagingOptions().MinimumInboxGuarantee.Should().Be(InboxGuarantee.Transactional);
@@ -786,13 +830,13 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
-    public void should_set_default_collector_cleaning_interval()
+    public void should_set_default_cleanup_interval()
     {
         // given
         var options = new MessagingOptions();
 
         // then
-        options.CollectorCleaningInterval.Should().Be(300); // 5 minutes
+        options.CleanupInterval.Should().Be(TimeSpan.FromMinutes(5));
     }
 
     [Fact]

@@ -550,11 +550,11 @@ public sealed class SubscribeExecutorRetryTests : TestBase
             timeProvider: clock
         );
         var message = _CreateMediumMessage();
-        message.Added = clock.GetUtcNow().AddSeconds(-2L * options.FailedMessageExpiredAfter);
+        message.Added = clock.GetUtcNow().Add(-2 * options.FailedMessageRetention);
 
         await harness.ExecuteAsync(message, _Policy(3, 5));
 
-        message.ExpiresAt.Should().Be(clock.GetUtcNow().AddSeconds(options.FailedMessageExpiredAfter));
+        message.ExpiresAt.Should().Be(clock.GetUtcNow().Add(options.FailedMessageRetention));
     }
 
     [Fact]

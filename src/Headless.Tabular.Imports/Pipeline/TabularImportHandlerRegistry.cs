@@ -52,6 +52,7 @@ internal interface ITabularImportHandlerAdapter
         int chunkSize,
         int maxErrors,
         int maxSampleRows,
+        bool includeCellValues,
         IServiceProvider scopedServices,
         CancellationToken cancellationToken
     );
@@ -91,6 +92,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         int chunkSize,
         int maxErrors,
         int maxSampleRows,
+        bool includeCellValues,
         IServiceProvider scopedServices,
         CancellationToken cancellationToken
     )
@@ -109,6 +111,10 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
 
         var pendingValid = new List<TabularImportRowMatch<TRow>>(chunkSize);
 
+        // A handler sets RawValue itself, so the preview withholds it here and not only in the reader.
+        TabularRowError withheld(TabularRowError error) =>
+            includeCellValues || error.RawValue is null ? error : error with { RawValue = null };
+
         void recordErrors(IReadOnlyList<TabularRowError> rowErrors)
         {
             errorCount += rowErrors.Count;
@@ -116,7 +122,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             {
                 if (errors.Count < maxErrors)
                 {
-                    errors.Add(err);
+                    errors.Add(withheld(err));
                 }
                 else
                 {
@@ -161,7 +167,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                         new TabularImportPreviewRow
                         {
                             RowNumber = match.RowNumber,
-                            Key = match.MatchKey,
+                            Key = includeCellValues ? match.MatchKey : null,
                             Outcome = outcome,
                         }
                     );
@@ -189,7 +195,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                             RowNumber = row.RowNumber,
                             Key = null,
                             Outcome = TabularRowOutcome.Invalid,
-                            Errors = validation.Errors,
+                            Errors = [.. validation.Errors.Select(withheld)],
                         }
                     );
                 }
@@ -250,9 +256,45 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
         var resumeAfterRow = run.Progress.LastCommittedRow;
 
         var pendingValid = new List<TabularImportRowMatch<TRow>>(chunkSize);
-        var chunkInvalidCount = 0;
+        var chunkInvalidRows = new List<TabularImportRowResult>();
         var chunkRowCount = 0;
         var lastRowInChunk = resumeAfterRow;
+        var readerErrorsTaken = 0;
+
+        // The reader skips a malformed record and only lists it in Errors, so its row is taken from there.
+        async ValueTask takeMalformedRowsAsync()
+        {
+            for (; readerErrorsTaken < rowReader.Errors.Count; readerErrorsTaken++)
+            {
+                var error = rowReader.Errors[readerErrorsTaken];
+                if (error.RowNumber > resumeAfterRow)
+                {
+                    addInvalidRow(error.RowNumber, error.Code);
+
+                    if (chunkRowCount >= chunkSize)
+                    {
+                        await commitCurrentChunkAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        void addInvalidRow(int rowNumber, string code)
+        {
+            chunkInvalidRows.Add(
+                new TabularImportRowResult
+                {
+                    RowNumber = rowNumber,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Code =
+                        code.Length <= TabularImportFieldLimits.RowResultCodeMaxLength
+                            ? code
+                            : code[..TabularImportFieldLimits.RowResultCodeMaxLength],
+                }
+            );
+            lastRowInChunk = Math.Max(lastRowInChunk, rowNumber);
+            chunkRowCount++;
+        }
 
         async ValueTask commitCurrentChunkAsync()
         {
@@ -264,7 +306,8 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             int deltaNew = 0,
                 deltaUpdate = 0,
                 deltaSkip = 0,
-                deltaInvalid = chunkInvalidCount;
+                deltaInvalid = chunkInvalidRows.Count;
+            var rowResults = new List<TabularImportRowResult>(chunkInvalidRows);
 
             var classified = new List<TabularImportRowMatch<TRow>>(pendingValid.Count);
             if (pendingValid.Count > 0)
@@ -293,6 +336,11 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                     }
 
                     classified.Add(match with { Outcome = outcome });
+
+                    if (outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
+                    {
+                        rowResults.Add(new TabularImportRowResult { RowNumber = match.RowNumber, Outcome = outcome });
+                    }
                 }
             }
 
@@ -306,6 +354,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
                 DeltaUpdateCount = deltaUpdate,
                 DeltaSkipCount = deltaSkip,
                 DeltaInvalidCount = deltaInvalid,
+                RowResults = rowResults,
             };
 
             var chunk = new TabularImportChunk<TRow>(run, classified, checkpoint, (unitOfWork, cp, ct) =>
@@ -317,33 +366,40 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             // If the handler did not enlist the checkpoint inside its own IUnitOfWork, persist it autonomously now.
             if (!chunk.IsCheckpointCommitted)
             {
-                await commitCheckpoint(null, checkpoint, cancellationToken).ConfigureAwait(false);
+                await commitCheckpoint(null, chunk.Checkpoint, cancellationToken).ConfigureAwait(false);
+            }
+            else if (chunk.HasUncommittedReports)
+            {
+                throw new InvalidOperationException(
+                    $"The handler for import type '{ImportType}' reported a row after it committed the chunk's checkpoint, so the report was not stored. Call Report before CommitCheckpointAsync."
+                );
             }
 
             pendingValid.Clear();
-            chunkInvalidCount = 0;
+            chunkInvalidRows.Clear();
             chunkRowCount = 0;
         }
 
         await foreach (var row in rowReader.ReadRowsAsync(cancellationToken).ConfigureAwait(false))
         {
+            await takeMalformedRowsAsync().ConfigureAwait(false);
+
             // Skip rows already committed in an earlier attempt before a crash.
             if (row.RowNumber <= resumeAfterRow)
             {
                 continue;
             }
 
-            lastRowInChunk = row.RowNumber;
-            chunkRowCount++;
-
             var validation = await handler.ParseAndValidateAsync(row, culture, cancellationToken).ConfigureAwait(false);
 
             if (!validation.IsValid)
             {
-                chunkInvalidCount++;
+                addInvalidRow(row.RowNumber, validation.Errors[0].Code);
             }
             else
             {
+                lastRowInChunk = row.RowNumber;
+                chunkRowCount++;
                 pendingValid.Add(
                     new TabularImportRowMatch<TRow>
                     {
@@ -360,6 +416,7 @@ internal sealed class TabularImportHandlerAdapter<THandler, TRow>(string importT
             }
         }
 
+        await takeMalformedRowsAsync().ConfigureAwait(false);
         await commitCurrentChunkAsync().ConfigureAwait(false);
     }
 }

@@ -6,7 +6,7 @@ namespace Headless.Jobs;
 /// An immutable node in a built <see cref="JobWorkflow"/>. Each node is one step of the chain: it identifies its work
 /// either by its <see cref="JobType"/> (a step without arguments) or by a captured <see cref="Payload"/> and its
 /// <see cref="PayloadType"/>; both resolve to the generated descriptor at enqueue. It also
-/// carries the per-step options and optional execution time, plus the on-success and on-failure continuation edges.
+/// carries the per-step options and optional scheduled time, plus the on-success and on-failure continuation edges.
 /// </summary>
 /// <remarks>
 /// Exactly one identity is set: <see cref="JobType"/> is non-<see langword="null"/> for steps without arguments, and
@@ -21,7 +21,7 @@ public sealed class JobWorkflowNode
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime,
+        DateTimeOffset? scheduledAt,
         JobWorkflowNode? onSuccess,
         JobWorkflowNode? onFailure,
         IReadOnlyList<JobWorkflowNode>? branches = null,
@@ -42,7 +42,7 @@ public sealed class JobWorkflowNode
         Payload = payload;
         PayloadType = payloadType;
         Options = options;
-        ExecutionTime = executionTime;
+        ScheduledAt = scheduledAt;
         OnSuccess = onSuccess;
         OnFailure = onFailure;
         Branches = branches ?? [];
@@ -96,8 +96,8 @@ public sealed class JobWorkflowNode
     /// <summary>The per-step options captured verbatim, or <see langword="null"/> when none were supplied.</summary>
     public JobOptions? Options { get; }
 
-    /// <summary>The explicit execution instant for this step, or <see langword="null"/> to run as soon as eligible.</summary>
-    public DateTimeOffset? ExecutionTime { get; }
+    /// <summary>The explicit scheduled instant for this step, or <see langword="null"/> to run as soon as eligible.</summary>
+    public DateTimeOffset? ScheduledAt { get; }
 
     /// <summary>The child that becomes eligible when this node reaches a success terminal state, or <see langword="null"/>.</summary>
     public JobWorkflowNode? OnSuccess { get; }

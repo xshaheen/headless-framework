@@ -11,4 +11,7 @@
     <ProjectReference Include="..\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tabular.Imports" />
+  </ItemGroup>
 </Project>

@@ -266,7 +266,7 @@ public sealed class JobProgressProviderTests : TestBase
             Function = "fn",
             Status = status,
             Lease = TestLeases.Held(owner, owner is null ? null : _Now.AddMinutes(1), _GenerationHeldBy(owner)),
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
     }
 
@@ -339,14 +339,14 @@ public sealed class JobProgressProviderTests : TestBase
             CronJobEntity cron,
             JobStatus status,
             string ownerId,
-            DateTime executionTime
+            DateTime scheduledAt
         ) =>
             new()
             {
                 Id = Guid.NewGuid(),
                 CronJobId = cron.Id,
                 CronJob = cron,
-                ExecutionTime = executionTime,
+                ScheduledAt = scheduledAt,
                 Status = status,
                 Lease = TestLeases.Held(ownerId, _Now.AddMinutes(1), _GenerationHeldBy(ownerId)),
             };

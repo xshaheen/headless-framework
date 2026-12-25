@@ -37,6 +37,10 @@ public interface IJobsWorkflowRetentionBackend
     DateTimeOffset Now { get; }
 
     /// <summary>Whether the store supports <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.SendWorkflowSignalAsync"/>.</summary>
+    /// <remarks>
+    /// <see cref="JobsWorkflowRetentionScenarios.DeletesAllOwnedRowsAndPreservesSignalTombstonesAsync"/> fails when a store
+    /// declares it and breaks it.
+    /// </remarks>
     bool SupportsSignals { get; }
 
     /// <summary>Overrides a workflow instance's stored <c>PurgeAfter</c> instant without sleeping for the window.</summary>
@@ -260,7 +264,7 @@ public static class JobsWorkflowRetentionScenarios
             RunCondition = RunCondition.OnSuccess,
             Function = _ChildFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = backend.SupportsSignals ? null : backend.Now.UtcDateTime,
+            ScheduledAt = backend.SupportsSignals ? null : backend.Now.UtcDateTime,
             StepName = "charge",
             CreatedAt = backend.Now,
             UpdatedAt = backend.Now,
@@ -299,7 +303,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now.UtcDateTime,
             HasDirectWaitChild = backend.SupportsSignals,
             HasStaticCompensation = true,
             StepName = "start",
@@ -824,7 +828,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now.UtcDateTime,
             HasDirectWaitChild = true,
             Children = [wait],
             CreatedAt = backend.Now,
@@ -900,7 +904,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = _RootFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = backend.Now.UtcDateTime,
+            ScheduledAt = backend.Now.UtcDateTime,
             HasStaticCompensation = withStaticComp,
             CreatedAt = backend.Now,
             UpdatedAt = backend.Now,
@@ -1123,7 +1127,7 @@ public static class JobsWorkflowRetentionScenarios
             WorkflowId = workflowId,
             Function = JobContract.WorkflowCompletionFunction,
             Status = JobStatus.Idle,
-            ExecutionTime = now.UtcDateTime,
+            ScheduledAt = now.UtcDateTime,
             CreatedAt = now,
             UpdatedAt = now,
         };

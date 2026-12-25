@@ -192,7 +192,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Idle,
             ownerId: null,
             ct,
-            executionTime: FixedInstants.LongPastUtc
+            scheduledAt: FixedInstants.LongPastUtc
         );
 
         var first = (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
@@ -285,7 +285,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         await fixture.SeedCronJobAsync(retryCron, name + "-retry", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronJobAsync(failCron, name + "-fail", "* * * * *", NodeDeathPolicy.MarkFailed, ct);
 
-        var executionTime = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPastUtc;
         await fixture.SeedCronOccurrenceAsync(
             retried,
             retryCron,
@@ -293,7 +293,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             _DeadOwner,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            executionTime,
+            scheduledAt,
             ct
         );
         await fixture.SeedCronOccurrenceAsync(
@@ -303,7 +303,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             _DeadOwner,
             NodeDeathPolicy.MarkFailed,
             lockedUntil: null,
-            executionTime,
+            scheduledAt,
             ct
         );
 

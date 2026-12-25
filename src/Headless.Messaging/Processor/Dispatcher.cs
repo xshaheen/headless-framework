@@ -119,6 +119,12 @@ internal sealed class Dispatcher
         return Volatile.Read(ref _batcher)?.FlushAsync() ?? Task.CompletedTask;
     }
 
+    // The sent rows the default send loop may still be marking when it starts the next send. A host that dies leaves at
+    // most this many sent rows unmarked, and the relay sends those again. Each one holds a storage connection, so the
+    // window stays small: on PostgreSQL and SQL Server it gave about three times the throughput of waiting for each
+    // mark, and 64 gave no more.
+    private const int _MarkingWindow = 8;
+
     // How long a committed publish (or one unit-of-work flush) may wait for room in a full publish channel. Long
     // enough to ride out a burst the sender is about to drain, short enough that a saturated host adds a small,
     // fixed cost to the commit rather than holding it until the sender catches up; past it the relay delivers.
@@ -1224,33 +1230,13 @@ internal sealed class Dispatcher
 
     #region Background Workers - Sending
 
+    // Both modes send on a sliding window. In parallel mode the window bounds whole sends, so one slow send holds only
+    // its own slot instead of every other send of its batch. In the default mode the next send starts once the broker
+    // accepted the previous one, which keeps the send order, and the window bounds the sent rows still being marked.
+    // Waiting for each mark instead would cap the host at one message per durable commit.
     private async Task _SendingAsync()
     {
-        try
-        {
-            if (_enableParallelSend)
-            {
-                await _SendWindowedAsync().ConfigureAwait(false);
-
-                return;
-            }
-
-            while (await PublishedChannel.Reader.WaitToReadAsync(TasksCts.Token).ConfigureAwait(false))
-            {
-                await _SendBatchSequentialAsync().ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected during shutdown
-        }
-    }
-
-    // A sliding window rather than read-a-batch-then-await-all: one slow send would otherwise hold every other
-    // slot in its batch idle, which caps throughput at roughly width / slow-send-latency for a transport with a tail.
-    private async Task _SendWindowedAsync()
-    {
-        var width = _CalculateBatchSize();
+        var width = _enableParallelSend ? _CalculateBatchSize() : _MarkingWindow;
         using var window = new SemaphoreSlim(width, width);
 
         try
@@ -1274,9 +1260,23 @@ internal sealed class Dispatcher
                 }
 
 #pragma warning disable CA2025 // False positive: the finally block re-acquires every slot, so no send outlives the semaphore.
-                _ = _SendInWindowAsync(work, window);
+                if (_enableParallelSend)
+                {
+                    _ = _SendInWindowAsync(work, window);
+                    continue;
+                }
+
+                var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                work.Message.BrokerAccepted = accepted;
+
+                // A send the broker never accepts ends without the signal, once its immediate retries are spent.
+                _ = await Task.WhenAny(accepted.Task, _SendInWindowAsync(work, window)).ConfigureAwait(false);
 #pragma warning restore CA2025
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected during shutdown
         }
         finally
         {
@@ -1297,14 +1297,6 @@ internal sealed class Dispatcher
         finally
         {
             window.Release();
-        }
-    }
-
-    private async Task _SendBatchSequentialAsync()
-    {
-        while (!TasksCts.Token.IsCancellationRequested && PublishedChannel.Reader.TryRead(out var work))
-        {
-            await _SendMessageAsync(work).ConfigureAwait(false);
         }
     }
 

@@ -5,7 +5,7 @@ namespace Headless.Jobs;
 /// <summary>Persistence-backed options for immediate and delayed one-shot jobs.</summary>
 /// <remarks>
 /// Priority is generated from <c>[Job]</c> metadata and is intentionally not a per-enqueue option.
-/// Keyed scheduling captures resolved retries, intervals, and node-death policy when a generation is created.
+/// Keyed scheduling captures resolved retries, retry delays, and node-death policy when a generation is created.
 /// These fields, including explicit overrides, do not change keyed intent or update a matching existing generation.
 /// Generation-fenced replacement captures the replacement call's resolved policy. Options validation still applies
 /// to every call, including observation of an existing key.
@@ -31,8 +31,8 @@ public sealed record JobOptions
     /// <summary>Maximum durable retries; null inherits configured defaults and zero disables retries.</summary>
     public int? Retries { get; init; }
 
-    /// <summary>Optional per-retry delay intervals in seconds.</summary>
-    public int[]? RetryIntervals { get; init; }
+    /// <summary>Optional delay before each retry; the last one repeats for any further retry.</summary>
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>Policy applied when the node executing the job dies; null inherits configured defaults.</summary>
     public NodeDeathPolicy? OnNodeDeath { get; init; }

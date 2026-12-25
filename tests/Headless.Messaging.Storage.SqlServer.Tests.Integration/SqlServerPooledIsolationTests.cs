@@ -44,7 +44,7 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
                 );
             }
 
-            var messagingOptions = Options.Create(new MessagingOptions { Version = "v1", SchedulerBatchSize = 10 });
+            var messagingOptions = Options.Create(new MessagingOptions { SchedulerBatchSize = 10 });
             var tableNames = TestStorageOptions.TableNames();
             await TestMessagingSchema.ApplyAsync(connectionOptions.ConnectionString, cancellationToken: AbortToken);
             var serializer = new JsonUtf8Serializer(messagingOptions);

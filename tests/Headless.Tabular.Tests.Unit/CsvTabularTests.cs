@@ -72,6 +72,177 @@ public sealed class CsvTabularTests : TestBase
         rows[0].GetString("amount").Should().Be("10");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_number_malformed_and_good_rows_in_one_sequence(bool hasHeaderRow)
+    {
+        var (reader, _) = _CreateServices();
+        var csv = (hasHeaderRow ? "name,amount\n" : "") + "a,1\n\"b\"x,2\nc,3\n\"d\"x,4\n\"e\"x,5\nf,6\n";
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions { HasHeaderRow = hasHeaderRow },
+            AbortToken
+        );
+
+        var rows = await _ReadAllAsync(rowReader);
+
+        rows.Select(static r => (r.RowNumber, r.GetString(0))).Should().Equal((1, "a"), (3, "c"), (6, "f"));
+        rowReader.Errors.Select(static e => e.RowNumber).Should().Equal(2, 4, 5);
+    }
+
+    [Theory]
+    [InlineData("\n\nname,amount\n\na,1\n\n\"b\"x,2\n\r\nc,3\n\n", true, 2, 4, 6)]
+    [InlineData("\na,1\n\n\"b\"x,2\nc,3\n", false, 2, 4, 5)]
+    [InlineData("name,amount\n\"a\n\nz\",1\n\n\"b\"x,2\nc,3", true, 1, 3, 4)]
+    public async Task should_count_blank_lines_in_row_numbers_and_not_in_the_row_limit(
+        string csv,
+        bool hasHeaderRow,
+        int firstRow,
+        int malformedRow,
+        int lastRow
+    )
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions
+            {
+                HasHeaderRow = hasHeaderRow,
+                Limits = new TabularLimitsOptions { MaxRows = 3 },
+            },
+            AbortToken
+        );
+
+        var rows = await _ReadAllAsync(rowReader);
+
+        rowReader.Headers.Should().HaveCount(2);
+        rows.Select(static r => r.RowNumber).Should().Equal(firstRow, lastRow);
+        rows[^1].GetString(0).Should().Be("c");
+        rowReader.Errors.Should().ContainSingle().Which.RowNumber.Should().Be(malformedRow);
+    }
+
+    [Fact]
+    public async Task should_read_a_file_of_blank_lines_as_empty()
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream("\n\n\n"u8.ToArray());
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions(),
+            AbortToken
+        );
+
+        (await _ReadAllAsync(rowReader)).Should().BeEmpty();
+        rowReader.Errors.Should().BeEmpty();
+        rowReader.Headers.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("\"\"\nAlice\nBob\n", "", "Alice", "Bob")]
+    [InlineData("   \n \nname\nAlice\n   \nBob\n", "name", "Alice", "Bob")]
+    [InlineData("a\tb\n1\t2\n\t\n", "a", "1", "")]
+    public async Task should_tell_a_blank_line_from_an_empty_cell(
+        string csv,
+        string header,
+        string firstCell,
+        string lastCell
+    )
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions { TrimWhitespace = true },
+            AbortToken
+        );
+
+        rowReader.Headers[0].Should().Be(header);
+        (await _ReadAllAsync(rowReader)).Select(static r => r.GetString(0)).Should().Equal(firstCell, lastCell);
+    }
+
+    [Theory]
+    [InlineData("\"name\"x,amount\na,1\n")]
+    [InlineData("\n\"name\"x,amount\na,1\n")]
+    [InlineData("\"name\"x,amount\n")]
+    public async Task should_refuse_a_malformed_header_instead_of_reading_the_next_row_as_one(string csv)
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+
+        var act = async () =>
+        {
+            await using var _ = await reader.OpenAsync(stream, TabularFormat.Csv, cancellationToken: AbortToken);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularMalformedRecord);
+    }
+
+    [Theory]
+    [InlineData("\"bad\"x,1\na,2\n", false)]
+    [InlineData("name,amount\n\"a\"x,1\n\"b\"x,2\n", true)]
+    [InlineData("\"a\"x,1\n\"b\"x,2\n", false)]
+    public async Task should_count_malformed_records_toward_the_row_limit(string csv, bool hasHeaderRow)
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+
+        var act = async () =>
+        {
+            await using var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions
+                {
+                    HasHeaderRow = hasHeaderRow,
+                    Limits = new TabularLimitsOptions { MaxRows = 1 },
+                },
+                AbortToken
+            );
+            await _ReadAllAsync(rowReader);
+        };
+
+        (await act.Should().ThrowAsync<TabularException>())
+            .Which.Code.Should()
+            .Be(TabularErrors.Codes.TabularRowLimitExceeded);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_a_malformed_record_only_when_cell_values_are_included(bool includeCellValues)
+    {
+        var (reader, _) = _CreateServices();
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes("name,amount\n\"secret\"x,2\n"));
+        await using var rowReader = await reader.OpenAsync(
+            stream,
+            TabularFormat.Csv,
+            new TabularReadOptions { IncludeCellValues = includeCellValues },
+            AbortToken
+        );
+
+        (await _ReadAllAsync(rowReader)).Should().BeEmpty();
+
+        var error = rowReader.Errors.Should().ContainSingle().Subject;
+        error.Message.Should().NotContain("secret");
+        if (includeCellValues)
+        {
+            error.RawValue.Should().Contain("secret");
+        }
+        else
+        {
+            error.RawValue.Should().BeNull();
+        }
+    }
+
     [Fact]
     public async Task should_accept_utf8_bom_utf16_bom_and_explicit_encoding()
     {

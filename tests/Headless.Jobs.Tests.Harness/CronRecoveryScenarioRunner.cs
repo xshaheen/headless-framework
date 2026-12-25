@@ -104,13 +104,13 @@ public static class CronRecoveryScenarioRunner
                     : $"{because} — the run reuses the existing row rather than duplicating it"
             );
         result
-            .CoalescedRun.ExecutionTimeUtc.Should()
+            .CoalescedRun.ScheduledAt.Should()
             .BeCloseTo(runInstant, _InstantTolerance, $"{because} — the run stands at its instant");
         result
-            .CoalescedRun.RecoveredFromUtc.Should()
+            .CoalescedRun.RecoveredFrom.Should()
             .NotBeNull($"{because} — the recovery stamp is durable, the watermark has moved past the backlog");
         result
-            .CoalescedRun.RecoveredFromUtc!.Value.Should()
+            .CoalescedRun.RecoveredFrom!.Value.Should()
             .BeCloseTo(runInstant, _InstantTolerance, $"{because} — the stamp names the instant the run stands for");
         result.CoalescedRun.OwnerId.Should().BeNull($"{because} — a recovered run carries no lease");
 
@@ -119,10 +119,10 @@ public static class CronRecoveryScenarioRunner
         stored.Status.Should().Be(nameof(JobStatus.Idle), $"{because} — the persisted run remains claimable");
         stored.OwnerId.Should().BeNull($"{because} — the persisted run's ownership is revoked");
         stored
-            .ExecutionTimeUtc.Should()
+            .ScheduledAt.Should()
             .BeCloseTo(runInstant, _InstantTolerance, $"{because} — the persisted run's instant");
         stored
-            .RecoveredFromUtc.Should()
+            .RecoveredFrom.Should()
             .NotBeNull($"{because} — the persisted run carries the stamp the claim paths project");
     }
 
@@ -138,14 +138,14 @@ public static class CronRecoveryScenarioRunner
         var expectedProjection = _Instant(world, scenario.ExpectedNextDueIndex);
 
         result
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .BeCloseTo(expectedWatermark, _InstantTolerance, $"{because} — reported watermark");
-        result.NextDueUtc.Should().BeCloseTo(expectedProjection, _InstantTolerance, $"{because} — reported projection");
+        result.NextDueAt.Should().BeCloseTo(expectedProjection, _InstantTolerance, $"{because} — reported projection");
         position
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .BeCloseTo(expectedWatermark, _InstantTolerance, $"{because} — PERSISTED watermark");
         position
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .BeCloseTo(expectedProjection, _InstantTolerance, $"{because} — PERSISTED projection");
     }
 
@@ -158,28 +158,28 @@ public static class CronRecoveryScenarioRunner
         return new CronRecoveryRequest
         {
             CronJobId = world.CronJobId,
-            ObservedReconciledThroughUtc = world.ObservedReconciledThroughUtc,
+            ObservedReconciledThrough = world.ObservedReconciledThrough,
             // Every world seeds its projection at instant 0 of the grid.
-            ObservedNextDueUtc = world.FirstInstantUtc,
+            ObservedNextDueAt = world.FirstInstant,
             ExpectedScheduleRevision = world.ScheduleRevision,
-            RecoveredThroughUtc = _Instant(world, scenario.RecoveredThroughIndex),
-            NextDueUtc = _Instant(world, scenario.RecoveredThroughIndex + 1),
+            RecoveredThrough = _Instant(world, scenario.RecoveredThroughIndex),
+            NextDueAt = _Instant(world, scenario.RecoveredThroughIndex + 1),
             EvaluationFingerprint = "fingerprint-current",
-            BoundedProgressThroughUtc = _Instant(world, scenario.BoundedProgressIndex),
-            NextDueAfterBoundedProgressUtc = _Instant(world, scenario.BoundedProgressIndex + 1),
+            BoundedProgressThrough = _Instant(world, scenario.BoundedProgressIndex),
+            NextDueAfterBoundedProgress = _Instant(world, scenario.BoundedProgressIndex + 1),
             EvaluationSaturated = scenario.EvaluationSaturated,
             Policy = scenario.Policy,
-            EarliestMissedUtc = _Instant(world, scenario.MissedInstantIndexes[0]),
-            MissedInstantsUtc = Array.ConvertAll(scenario.MissedInstantIndexes, index => _Instant(world, index)),
+            EarliestMissedAt = _Instant(world, scenario.MissedInstantIndexes[0]),
+            MissedInstants = Array.ConvertAll(scenario.MissedInstantIndexes, index => _Instant(world, index)),
             CoalescedOccurrenceId = reservedRunId,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = FixedInstants.LongPast,
+            AuditAt = FixedInstants.LongPast,
         };
     }
 
     /// <summary>The scenario grid: instant <c>i</c> is the definition's first missed instant plus <c>i</c> hours.</summary>
     private static DateTime _Instant(ICronRecoveryScenarioWorld world, int index)
     {
-        return world.FirstInstantUtc.AddHours(index);
+        return world.FirstInstant.AddHours(index);
     }
 }

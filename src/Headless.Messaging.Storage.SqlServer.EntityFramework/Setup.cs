@@ -47,9 +47,7 @@ public static class SetupMessagingSqlServerEntityFramework
 
             var options = new SqlServerEntityFrameworkMessagingOptions();
             configure(options);
-            setup.RegisterExtension(
-                new SqlServerEntityFrameworkOptionsExtension<TContext>(options, setup.Options.Version)
-            );
+            setup.RegisterExtension(new SqlServerEntityFrameworkOptionsExtension<TContext>(options));
 
             return setup;
         }
@@ -83,8 +81,7 @@ public static class SetupMessagingSqlServerEntityFramework
     }
 
     private sealed class SqlServerEntityFrameworkOptionsExtension<TContext>(
-        SqlServerEntityFrameworkMessagingOptions options,
-        string version
+        SqlServerEntityFrameworkMessagingOptions options
     ) : IMessagesOptionsExtension
         where TContext : DbContext
     {
@@ -93,10 +90,8 @@ public static class SetupMessagingSqlServerEntityFramework
             new SetupMessagingSqlServer.SqlServerMessagesOptionsExtension(
                 storageServices =>
                     storageServices.Configure<SqlServerOptions, SqlServerOptionsValidator>(storageOptions =>
-                    {
-                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength;
-                        storageOptions.Version = version;
-                    }),
+                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength
+                    ),
                 // Known at registration, so composing the capability never resolves the storage options, which
                 // would build the application's DbContext.
                 isTransactionalInboxEnabled: _ => options.EnableTransactionalInbox,

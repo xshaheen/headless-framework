@@ -63,7 +63,6 @@ public sealed class SqlServerDeliveryCoordinationTests(SqlServerTestFixture fixt
         services.AddEntityFrameworkUnitOfWork();
         services.AddDbContext<CoordinationDbContext>(options => options.UseSqlServer(fixture.ConnectionString));
         services.Configure<SqlServerOptions>(x => x.ConnectionString = configuredConnectionString);
-        services.Configure<MessagingOptions>(x => x.Version = "v1");
         services.AddTestMessagingSchema();
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
 

@@ -30,18 +30,11 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
     );
 
     [Fact]
-    public void should_use_a_distinct_retry_lock_resource_for_each_direction_and_lane()
+    public async Task should_use_a_distinct_retry_lock_resource_for_each_direction_and_lane()
     {
-        var resources = new[]
-        {
-            MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-            MessagingKeys.PublishRetryResource("v1", MessageLane.Queue),
-            MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-            MessagingKeys.ReceiveRetryResource("v1", MessageLane.Queue),
-        };
+        await using var harness = _CreateHarness(useStorageLock: true);
 
-        resources.Should().OnlyHaveUniqueItems();
-        resources.Should().AllSatisfy(resource => resource.Should().Contain("v1"));
+        harness.LockResources.Should().HaveCount(4).And.OnlyHaveUniqueItems();
     }
 
     [Theory]
@@ -50,17 +43,17 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
     public async Task should_skip_pickup_when_another_holder_owns_the_lock(bool published)
     {
         // given — pre-acquire the direction's lock so the processor's try-once acquire returns null
-        var resource = published
-            ? MessagingKeys.PublishRetryResource("v1", MessageLane.Bus)
-            : MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus);
+        await using var harness = _CreateHarness(useStorageLock: true);
+        var resource = harness.Processor.GetLockResourceForTest(
+            published ? MessageType.Publish : MessageType.Subscribe,
+            MessageLane.Bus
+        );
         await using var externalLock = await _realLockProvider.TryAcquireAsync(
             resource,
             new DistributedLockAcquireOptions { TimeUntilExpires = TimeSpan.FromMinutes(1) },
             AbortToken
         );
         externalLock.Should().NotBeNull("pre-condition: lock must be acquirable on empty store");
-
-        await using var harness = _CreateHarness(useStorageLock: true);
 
         // when
         await harness.ProcessAndQuiesceAsync();
@@ -163,15 +156,7 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
         await harness.ProcessAndQuiesceAsync();
 
         captured.Should().HaveCount(4);
-        captured
-            .Select(call => call.Resource)
-            .Should()
-            .BeEquivalentTo(
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                MessagingKeys.PublishRetryResource("v1", MessageLane.Queue),
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Queue)
-            );
+        captured.Select(call => call.Resource).Should().BeEquivalentTo(harness.LockResources);
         captured
             .Should()
             .OnlyContain(call =>
@@ -214,18 +199,10 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
                 Task.FromResult<IDistributedLease?>(
                     call.ArgAt<string>(0) switch
                     {
-                        var r
-                            when string.Equals(
-                                r,
-                                MessagingKeys.PublishRetryResource("v1", MessageLane.Bus),
-                                StringComparison.Ordinal
-                            ) => publishedLease,
-                        var r
-                            when string.Equals(
-                                r,
-                                MessagingKeys.ReceiveRetryResource("v1", MessageLane.Bus),
-                                StringComparison.Ordinal
-                            ) => receivedLease,
+                        var r when r.StartsWith("messaging.publish-retry-bus-", StringComparison.Ordinal) =>
+                            publishedLease,
+                        var r when r.StartsWith("messaging.receive-retry-bus-", StringComparison.Ordinal) =>
+                            receivedLease,
                         _ => null,
                     }
                 )
@@ -399,7 +376,7 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
             configureStorage?.Invoke(Storage);
 
             Processor = new MessageNeedToRetryProcessor(
-                Options.Create(new MessagingOptions { Version = "v1", UseStorageLock = useStorageLock }),
+                Options.Create(new MessagingOptions { UseStorageLock = useStorageLock }),
                 Options.Create(
                     new RetryProcessorOptions { BaseInterval = TimeSpan.FromMilliseconds(1), AdaptivePolling = false }
                 ),
@@ -412,6 +389,13 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
         }
 
         public MessageNeedToRetryProcessor Processor { get; }
+        public IReadOnlyList<string> LockResources =>
+            [
+                Processor.GetLockResourceForTest(MessageType.Publish, MessageLane.Bus),
+                Processor.GetLockResourceForTest(MessageType.Publish, MessageLane.Queue),
+                Processor.GetLockResourceForTest(MessageType.Subscribe, MessageLane.Bus),
+                Processor.GetLockResourceForTest(MessageType.Subscribe, MessageLane.Queue),
+            ];
         public IDataStorage Storage { get; }
         public ProcessingContext Context { get; }
         public IReadOnlyList<RecordedLogEntry> Logs => _loggerProvider.Entries;

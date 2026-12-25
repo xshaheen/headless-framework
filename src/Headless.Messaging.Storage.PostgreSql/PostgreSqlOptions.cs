@@ -55,8 +55,6 @@ public sealed class PostgreSqlOptions
     /// </summary>
     public int LeaseHolderMaxLength { get; set; } = DataStorageConstants.LeaseHolderMaxLength;
 
-    internal string Version { get; set; } = null!;
-
     /// <summary>
     /// Creates an Npgsql connection from the configured data source.
     /// </summary>

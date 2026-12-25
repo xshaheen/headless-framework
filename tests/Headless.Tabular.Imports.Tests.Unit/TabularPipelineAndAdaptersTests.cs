@@ -47,7 +47,18 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             AbortToken
         );
 
-        var preview = await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        // Without the opt-in, the preview returns no text from the file.
+        var withheld = await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+        withheld.Errors.Should().HaveCount(2).And.OnlyContain(static e => e.RawValue == null);
+        withheld.SampleRows.Should().HaveCount(3).And.OnlyContain(static r => r.Key == null);
+        withheld.SampleRows.SelectMany(static r => r.Errors).Should().OnlyContain(static e => e.RawValue == null);
+
+        var preview = await pipeline.PreviewAsync(
+            staged.ImportId,
+            new TabularImportPreviewRequest { IncludeCellValues = true },
+            AbortToken
+        );
+        preview.SampleRows.Should().ContainSingle(static r => r.Key == "OK-1");
         preview.Run.Progress.PreviewNewCount.Should().Be(1);
         preview.Run.Progress.PreviewInvalidCount.Should().Be(2);
         preview.Errors.Should().HaveCount(2);

@@ -48,7 +48,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Time.Received(1)
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
-                    string.Equals(j.Function, _Typed.FunctionName, StringComparison.Ordinal) && j.ExecutionTime == null
+                    string.Equals(j.Function, _Typed.FunctionName, StringComparison.Ordinal) && j.ScheduledAt == null
                 ),
                 twoHours,
                 AbortToken
@@ -64,7 +64,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
                     string.Equals(j.Function, _Requestless.FunctionName, StringComparison.Ordinal)
-                    && j.ExecutionTime == null
+                    && j.ScheduledAt == null
                 ),
                 TimeSpan.Zero,
                 AbortToken
@@ -80,7 +80,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Time.Received(1)
             .AddAsync(
                 Arg.Is<TimeJobEntity>(j =>
-                    j.ExecutionTime == offset.UtcDateTime && j.ExecutionTime.Value.Kind == DateTimeKind.Utc
+                    j.ScheduledAt == offset.UtcDateTime && j.ScheduledAt.Value.Kind == DateTimeKind.Utc
                 ),
                 AbortToken
             );
@@ -101,7 +101,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         await h
             .Time.Received(1)
             .AddIdempotentAsync(
-                Arg.Is<TimeJobEntity>(j => j.ExecutionTime == null),
+                Arg.Is<TimeJobEntity>(j => j.ScheduledAt == null),
                 "delayed-key",
                 TimeSpan.FromHours(1),
                 TimeSpan.FromMinutes(10),
@@ -139,7 +139,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var id = await host.Scheduler.ScheduleAfterAsync<RequestlessJob>(TimeSpan.FromMinutes(10), AbortToken);
 
-        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
+        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(storeNow.AddMinutes(10).UtcDateTime);
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var id = await host.Scheduler.ScheduleAfterAsync(new Request(), TimeSpan.FromMinutes(10), AbortToken);
 
-        (await host.GetTimeJobAsync(id)).ExecutionTime.Should().Be(AbsoluteTimeMiddlewareModule.ExecutionTime);
+        (await host.GetTimeJobAsync(id)).ScheduledAt.Should().Be(AbsoluteTimeMiddlewareModule.ScheduledAt);
     }
 
     [Fact]
@@ -183,19 +183,19 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             fluent
                 ? h.Scheduler.EnqueueAsync(
                     new Request(),
-                    o => o.WithRetryIntervals(7).WithDescription("invocation"),
+                    o => o.WithRetryDelays(TimeSpan.FromSeconds(7)).WithDescription("invocation"),
                     AbortToken
                 )
                 : h.Scheduler.EnqueueAsync(
                     new Request(),
-                    new JobOptions { RetryIntervals = [7], Description = "invocation" },
+                    new JobOptions { RetryDelays = [TimeSpan.FromSeconds(7)], Description = "invocation" },
                     AbortToken
                 )
         );
         var ordinary = h.LastTimeJob;
         ordinary.Should().NotBeNull();
         ordinary.Retries.Should().Be(2);
-        ordinary.RetryIntervals.Should().Equal(7);
+        ordinary.RetryDelays.Should().Equal(TimeSpan.FromSeconds(7));
         ordinary.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
         ordinary.Description.Should().Be("invocation");
 
@@ -209,7 +209,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Time.Received(1)
             .ScheduleKeyedAsync(
                 Arg.Any<JobKey>(),
-                Arg.Is<TimeJobEntity>(j => j.Retries == 2 && j.RetryIntervals!.SequenceEqual(new[] { 0, 2 })),
+                Arg.Is<TimeJobEntity>(j =>
+                    j.Retries == 2 && j.RetryDelays!.SequenceEqual(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(2) })
+                ),
                 null,
                 AbortToken
             );
@@ -219,15 +221,15 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         await h.Scheduler.EnqueueAsync(chain.Build(), AbortToken);
         var root = h.LastTimeJob!;
         root.Retries.Should().Be(2);
-        root.RetryIntervals.Should().Equal(0, 2);
-        root.RetryIntervals![0] = 123;
+        root.RetryDelays.Should().Equal(TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        root.RetryDelays![0] = TimeSpan.FromSeconds(123);
         var child = root.Children.Should().ContainSingle().Subject;
         child.Retries.Should().Be(2);
-        child.RetryIntervals.Should().Equal(0, 2);
+        child.RetryDelays.Should().Equal(TimeSpan.Zero, TimeSpan.FromSeconds(2));
     }
 
     [Fact]
-    public async Task call_retries_replace_the_flattened_policy_and_keep_only_the_call_intervals()
+    public async Task call_retries_replace_the_flattened_policy_and_keep_only_the_call_delays()
     {
         var policies = new JobSchedulingPolicies(
             new JobOptions(),
@@ -239,11 +241,15 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         await h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(0), AbortToken);
         h.LastTimeJob!.Retries.Should().Be(0);
-        h.LastTimeJob.RetryIntervals.Should().BeNull();
+        h.LastTimeJob.RetryDelays.Should().BeNull();
 
-        await h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(1).WithRetryIntervals(4), AbortToken);
+        await h.Scheduler.EnqueueAsync(
+            new Request(),
+            o => o.WithRetries(1).WithRetryDelays(TimeSpan.FromSeconds(4)),
+            AbortToken
+        );
         h.LastTimeJob.Retries.Should().Be(1);
-        h.LastTimeJob.RetryIntervals.Should().Equal(4);
+        h.LastTimeJob.RetryDelays.Should().Equal(TimeSpan.FromSeconds(4));
     }
 
     [Fact]
@@ -253,7 +259,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         Func<Task<Guid>>[] calls =
         [
             () => h.Scheduler.EnqueueAsync(new Request(), o => o.WithRetries(-1), AbortToken),
-            () => h.Scheduler.EnqueueAsync<RequestlessJob>(o => o.WithRetryIntervals(-1), AbortToken),
+            () =>
+                h.Scheduler.EnqueueAsync<RequestlessJob>(o => o.WithRetryDelays(TimeSpan.FromSeconds(-1)), AbortToken),
             () => h.Scheduler.EnqueueAsync(new Request(), o => o.WithNodeDeathPolicy((NodeDeathPolicy)999), AbortToken),
         ];
 
@@ -306,7 +313,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 Arg.Is<CronJobEntity>(j =>
                     j.Retries == 2
                     && j.OnNodeDeath == NodeDeathPolicy.Skip
-                    && j.RetryIntervals!.SequenceEqual(new[] { 2, 4 })
+                    && j.RetryDelays!.SequenceEqual(new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4) })
                 ),
                 AbortToken
             );
@@ -315,7 +322,10 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         await h
             .Cron.Received(1)
             .AddAsync(
-                Arg.Is<CronJobEntity>(j => j.Retries == 3 && j.RetryIntervals!.SequenceEqual(new[] { 0, 0, 0 })),
+                Arg.Is<CronJobEntity>(j =>
+                    j.Retries == 3
+                    && j.RetryDelays!.SequenceEqual(new[] { TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero })
+                ),
                 AbortToken
             );
 
@@ -325,7 +335,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             new RecurringJobOptions
             {
                 Retries = 0,
-                RetryIntervals = [],
+                RetryDelays = [],
                 OnNodeDeath = NodeDeathPolicy.Retry,
             },
             AbortToken
@@ -334,7 +344,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             .Cron.Received(1)
             .AddAsync(
                 Arg.Is<CronJobEntity>(j =>
-                    j.Retries == 0 && j.RetryIntervals!.Length == 0 && j.OnNodeDeath == NodeDeathPolicy.Retry
+                    j.Retries == 0 && j.RetryDelays!.Length == 0 && j.OnNodeDeath == NodeDeathPolicy.Retry
                 ),
                 AbortToken
             );
@@ -387,7 +397,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
 
         var typed = await host.GetTimeJobAsync(await host.Scheduler.EnqueueAsync(new Request(), AbortToken));
         typed.Retries.Should().Be(3);
-        typed.RetryIntervals.Should().Equal(0, 0, 0);
+        typed.RetryDelays.Should().Equal(TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero);
         typed.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
 
         var requestless = await host.GetTimeJobAsync(await host.Scheduler.EnqueueAsync<RequestlessJob>(AbortToken));
@@ -424,9 +434,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
             Action<JobOptionsBuilder>[] invalid =
             [
                 j => j.WithRetries(-1),
-                j => j.WithRetryIntervals(-1),
+                j => j.WithRetryDelays(TimeSpan.FromSeconds(-1)),
                 j => j.WithRetries(1),
-                j => j.WithRetryIntervals(1),
+                j => j.WithRetryDelays(TimeSpan.FromSeconds(1)),
                 j => j.WithNodeDeathPolicy((NodeDeathPolicy)999),
                 j => j.WithCorrelationId("correlation"),
                 j => j.WithCausationId("causation"),
@@ -592,9 +602,9 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         JobOptions[] invalid =
         [
             new() { Retries = -1 },
-            new() { RetryIntervals = [-1] },
+            new() { RetryDelays = [TimeSpan.FromSeconds(-1)] },
             new() { Retries = 1 },
-            new() { RetryIntervals = [1] },
+            new() { RetryDelays = [TimeSpan.FromSeconds(1)] },
             new() { OnNodeDeath = (NodeDeathPolicy)999 },
             new() { TenantId = "tenant" },
             new() { CorrelationId = "correlation" },
@@ -626,8 +636,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 ? h.Scheduler.ScheduleAsync<RequestlessJob>(instant, AbortToken)
                 : h.Scheduler.ScheduleAsync(new Request(), instant, AbortToken)
         );
-        h.LastTimeJob!.ExecutionTime.Should().Be(instant.UtcDateTime);
-        h.LastTimeJob.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
+        h.LastTimeJob!.ScheduledAt.Should().Be(instant.UtcDateTime);
+        h.LastTimeJob.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
 
         var chain = requestless
             ? JobWorkflow.Start<RequestlessJob>(instant)
@@ -648,8 +658,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         captured.Children.Should().HaveCount(2);
         foreach (var node in captured.Children.Prepend(captured))
         {
-            node.ExecutionTime.Should().Be(instant.UtcDateTime);
-            node.ExecutionTime.Value.Kind.Should().Be(DateTimeKind.Utc);
+            node.ScheduledAt.Should().Be(instant.UtcDateTime);
+            node.ScheduledAt.Value.Kind.Should().Be(DateTimeKind.Utc);
         }
     }
 
@@ -739,7 +749,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
     // Pins every typed job to one absolute instant, the way a business-hours middleware would move a delayed job.
     private sealed class AbsoluteTimeMiddlewareModule : IJobsModule
     {
-        public static readonly DateTime ExecutionTime = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        public static readonly DateTime ScheduledAt = new(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
 
         private AbsoluteTimeMiddlewareModule() { }
 
@@ -750,7 +760,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
                 JobMiddlewarePriority.Default,
                 static (context, next, cancellationToken) =>
                 {
-                    ((TimeJobEntity)context.Job).ExecutionTime = ExecutionTime;
+                    ((TimeJobEntity)context.Job).ScheduledAt = ScheduledAt;
                     return next(cancellationToken);
                 }
             );

@@ -37,7 +37,7 @@ public abstract class SqlServerWorkflowRetryConformanceTestsBase<TFixture>(TFixt
         var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var now = new DateTimeOffset(
-            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value, DateTimeKind.Utc)
+            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
         );
 
         // Guarantee childAId sorts strictly before childBId in SQL Server's uniqueidentifier order (byte 10 is most

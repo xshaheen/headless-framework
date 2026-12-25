@@ -282,38 +282,21 @@ internal sealed class RelationalSettingValueRecordRepository(
                         .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
                         .ConfigureAwait(false);
 
-                    var (sql, bind) = _ByNames(names, providerName, providerKey);
-                    var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (
-                        !string.Equals(
-                            SettingValueVersion.Compute(providerName, providerKey, names, current),
-                            expectedVersion,
-                            StringComparison.Ordinal
-                        )
-                    )
-                    {
-                        throw new DBConcurrencyException(_VersionConflictMessage);
-                    }
-
-                    await _WriteAsync(
+                    // An unchanged save writes nothing, so it holds nothing either.
+                    var resultVersion = await _SaveGroupAsync(
                             connection,
                             transaction,
+                            names,
+                            providerName,
+                            providerKey,
+                            expectedVersion,
                             inserted,
                             updated,
                             deleted,
-                            requireUpdatedRows: true,
+                            holdGroup: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
                             cancellationToken
                         )
                         .ConfigureAwait(false);
-
-                    var resultVersion = SettingValueVersion.Compute(
-                        providerName,
-                        providerKey,
-                        names,
-                        await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
-                    );
                     attempt.BeginCommit(resultVersion);
                     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                     return resultVersion;
@@ -368,6 +351,126 @@ internal sealed class RelationalSettingValueRecordRepository(
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+        _ValidateScope(providerName, providerKey);
+        _ValidateInsertedScopes(inserted);
+
+        var (connection, transaction) = _Enlist(unitOfWork);
+
+        // Even an unchanged save: a replay that does not run the caller's code again would skip the version check.
+        if (unitOfWork.Resource is { IsOwned: false })
+        {
+            unitOfWork.PreventRetry(_ReplayPreventedReason);
+        }
+
+        // Held even when nothing changes, because the unit's other writes rely on the version until it commits.
+        return await _SaveGroupAsync(
+                connection,
+                transaction,
+                names,
+                providerName,
+                providerKey,
+                expectedVersion,
+                inserted,
+                updated,
+                deleted,
+                holdGroup: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdGroup"/>, no other transaction can change a name of the group until this one ends.
+    /// </summary>
+    /// <remarks>
+    /// The hold does not depend on the transaction's isolation level. A stored row is held by an update that keeps its
+    /// value, and an absent name by inserting and deleting a row under it, which takes its unique-index entry. Both see
+    /// committed rows a snapshot hides, so a snapshot taken before another save committed fails here (a serialization
+    /// failure or a unique violation) instead of passing the check on old rows. A named lock would miss that case.
+    /// </remarks>
+    private async Task<string> _SaveGroupAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        bool holdGroup,
+        CancellationToken cancellationToken
+    )
+    {
+        var (sql, bind) = _ByNames(names, providerName, providerKey);
+
+        if (holdGroup)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await using var hold = _CreateCommand(connection, transaction, _BuildHold(names));
+            bind(hold);
+            await hold.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                SettingValueVersion.Compute(providerName, providerKey, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        // A name this save inserts takes its own index entry.
+        List<SettingValueRecord> placeholders = holdGroup
+            ?
+            [
+                .. names
+                    .Except(current.Concat(inserted).Select(x => x.Name), StringComparer.Ordinal)
+                    .Select(name => new SettingValueRecord(Guid.NewGuid(), name, "-", providerName, providerKey)),
+            ]
+            : [];
+
+        await _WriteAsync(
+                connection,
+                transaction,
+                // One order for every save, so two saves of one absent group wait for each other instead of deadlocking.
+                [.. inserted.Concat(placeholders).OrderBy(x => x.Name, StringComparer.Ordinal)],
+                updated,
+                [.. deleted, .. placeholders],
+                requireUpdatedRows: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return SettingValueVersion.Compute(
+            providerName,
+            providerKey,
+            names,
+            await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
+        );
     }
 
     private async Task _SaveAsync(
@@ -577,13 +680,27 @@ internal sealed class RelationalSettingValueRecordRepository(
     )
     {
         var nameList = SqlColumnType.LookupText(_lengths.SettingValuesNameMaxLength, names);
-        var sql = $"{_select} WHERE {_dialect.InList(_name, "Names", nameList)} AND {_byScope};";
 
-        return (sql, command =>
+        return ($"{_select} WHERE {_InGroup(names)};", command =>
         {
             _dialect.AddListParameter(command, "Names", nameList, names);
             _AddScope(command, providerName, providerKey);
         });
+    }
+
+    /// <summary>Updates every stored row of the group to the value it has; binds like <see cref="_ByNames"/>.</summary>
+    private string _BuildHold(HashSet<string> names)
+    {
+        var value = tables.Column("Value");
+
+        return $"UPDATE {tables.Values} SET {value} = {value} WHERE {_InGroup(names)};";
+    }
+
+    private string _InGroup(HashSet<string> names)
+    {
+        var nameList = SqlColumnType.LookupText(_lengths.SettingValuesNameMaxLength, names);
+
+        return $"{_dialect.InList(_name, "Names", nameList)} AND {_byScope}";
     }
 
     private static void _ValidateScope(string? providerName, string? providerKey)

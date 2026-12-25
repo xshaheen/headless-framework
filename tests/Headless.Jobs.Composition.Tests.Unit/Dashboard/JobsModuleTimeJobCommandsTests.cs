@@ -63,15 +63,15 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     [InlineData("jobs.edit", "2026-11-05T15:00:00Z", "Running — it can no longer be edited")]
     public async Task should_refuse_disallowed_commands_on_a_running_job_without_cancel(
         string commandId,
-        string? executionTime,
+        string? scheduledAt,
         string expectedRefusal
     )
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
         var (job, _) = await _StartAsync(node.Store, cancel: false);
-        var request = executionTime is not null
-            ? _Request(commandId, job, "executionTime", executionTime)
+        var request = scheduledAt is not null
+            ? _Request(commandId, job, "scheduledAt", scheduledAt)
             : _Request(commandId, job);
 
         // when
@@ -201,7 +201,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         var source = JobsModuleNode.FailedJob(_time.GetUtcNow());
         source.Request = [7, 8, 9];
         source.Retries = 3;
-        source.RetryIntervals = [30, 60, 300];
+        source.RetryDelays = [TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300)];
         source.Description = "Monthly charge";
         source.Culture = "fr-FR";
         source.UICulture = "ar-EG";
@@ -212,7 +212,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         using (CultureHelper.Use("de-DE", "ja-JP"))
         {
             result = await node.Module.ExecuteAsync(
-                _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
+                _Request("jobs.duplicate", source.Id, "scheduledAt", "2026-11-05T13:00:00Z"),
                 AbortToken
             );
         }
@@ -229,14 +229,14 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         copy.Function.Should().Be(source.Function);
         copy.Request.Should().Equal(7, 8, 9);
         copy.Retries.Should().Be(3);
-        copy.RetryIntervals.Should().Equal(30, 60, 300);
+        copy.RetryDelays.Should().Equal(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(300));
         copy.Description.Should().Be("Monthly charge");
         copy.Culture.Should().Be("fr-FR");
         copy.UICulture.Should().Be("ar-EG");
         copy.BusinessKey.Should().BeNull();
         copy.ParentId.Should().BeNull();
         copy.Status.Should().Be(JobStatus.Idle);
-        copy.ExecutionTime.Should().Be(new DateTime(2026, 11, 5, 13, 0, 0, DateTimeKind.Utc));
+        copy.ScheduledAt.Should().Be(new DateTime(2026, 11, 5, 13, 0, 0, DateTimeKind.Utc));
         (await node.Store.GetJobRunAsync(source.Id, AbortToken))!.Status.Should().Be(JobStatus.Failed);
         node.Published.For(copyId).Should().NotBeEmpty();
     }
@@ -263,7 +263,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         using (CultureHelper.Use("de-DE", "ja-JP"))
         {
             result = await node.Module.ExecuteAsync(
-                _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
+                _Request("jobs.duplicate", source.Id, "scheduledAt", "2026-11-05T13:00:00Z"),
                 AbortToken
             );
         }
@@ -277,7 +277,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     }
 
     [Fact]
-    public async Task should_duplicate_a_job_to_run_now_when_no_execution_time_is_given()
+    public async Task should_duplicate_a_job_to_run_now_when_no_scheduled_time_is_given()
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
@@ -291,8 +291,8 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         var created = result.Rows.Should().ContainSingle().Subject.Created;
         created.Should().NotBeNull();
         var copy = (await node.Store.GetTimeJobByIdAsync(Guid.Parse(created!.Id), AbortToken))!;
-        copy.ExecutionTime.Should().NotBeNull("a run with no due time is never claimed");
-        copy.ExecutionTime!.Value.Should().BeOnOrBefore(_time.GetUtcNow().UtcDateTime);
+        copy.ScheduledAt.Should().NotBeNull("a run with no due time is never claimed");
+        copy.ScheduledAt!.Value.Should().BeOnOrBefore(_time.GetUtcNow().UtcDateTime);
     }
 
     [Fact]
@@ -320,13 +320,13 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
     }
 
     [Fact]
-    public async Task should_edit_the_execution_time_of_a_queued_job_and_keep_its_other_fields()
+    public async Task should_edit_the_scheduled_time_of_a_queued_job_and_keep_its_other_fields()
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
         job.Status = JobStatus.Queued;
-        job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
         job.Request = [1, 2, 3];
         job.Retries = 2;
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -334,7 +334,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // when
         var allowed = await _AllowedAsync(node, JobsViews.RunKind, job.Id);
         var result = await node.Module.ExecuteAsync(
-            _Request("jobs.edit", job.Id, "executionTime", "2026-11-05T15:30:00+02:00"),
+            _Request("jobs.edit", job.Id, "scheduledAt", "2026-11-05T15:30:00+02:00"),
             AbortToken
         );
 
@@ -343,14 +343,34 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         result.Refusal.Should().BeNull();
         result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
         var stored = (await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        stored.ExecutionTime.Should().Be(new DateTime(2026, 11, 5, 13, 30, 0, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTime(2026, 11, 5, 13, 30, 0, DateTimeKind.Utc));
         stored.Request.Should().Equal(1, 2, 3);
         stored.Retries.Should().Be(2);
         node.Published.For(job.Id).Should().NotBeEmpty();
     }
 
     [Fact]
-    public async Task should_fail_an_edit_whose_retry_intervals_are_not_whole_seconds()
+    public async Task should_store_the_retry_delays_an_edit_gives_in_seconds()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
+        await node.Store.AddTimeJobsAsync([job], AbortToken);
+
+        // when
+        await node.Module.ExecuteAsync(_Request("jobs.edit", job.Id, "retryDelaySeconds", "[0.25, 30]"), AbortToken);
+
+        // then
+        var stored = await node.Store.GetTimeJobByIdAsync(job.Id, AbortToken);
+        stored!.RetryDelays.Should().Equal(TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(30));
+    }
+
+    [Theory]
+    [InlineData("[30, -5]")]
+    [InlineData("[1e300]")]
+    [InlineData("[\"00:00:30\"]")]
+    [InlineData("30")]
+    public async Task should_fail_an_edit_whose_retry_delays_are_not_seconds(string delays)
     {
         // given
         await using var node = JobsModuleNode.Create(_time);
@@ -359,13 +379,13 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
 
         // when
         var result = await node.Module.ExecuteAsync(
-            _Request("jobs.edit", job.Id, "retryIntervals", "[30, -5]"),
+            _Request("jobs.edit", job.Id, "retryDelaySeconds", delays),
             AbortToken
         );
 
         // then
         result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Failed);
-        result.Refusal.Should().StartWith("Retry intervals must be a JSON array of whole seconds");
+        result.Refusal.Should().StartWith("Retry delays must be a JSON array of seconds");
     }
 
     [Theory]
@@ -414,7 +434,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
         job.ContractVersion = "0";
         job.Request = [1, 2, 3];
         await node.Store.AddTimeJobsAsync([job], AbortToken);
@@ -441,7 +461,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         // given
         await using var node = JobsModuleNode.Create(_time);
         var job = JobsModuleNode.IdleJob(_time.GetUtcNow());
-        job.ExecutionTime = _time.GetUtcNow().UtcDateTime.AddHours(1);
+        job.ScheduledAt = _time.GetUtcNow().UtcDateTime.AddHours(1);
         job.Retries = initialRetries;
         await node.Store.AddTimeJobsAsync([job], AbortToken);
 
@@ -517,7 +537,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         var now = _time.GetUtcNow();
         var root = failed ? JobsModuleNode.FailedJob(now) : JobsModuleNode.IdleJob(now);
         var step = failed ? JobsModuleNode.FailedJob(now) : JobsModuleNode.IdleJob(now);
-        step.ExecutionTime = null;
+        step.ScheduledAt = null;
         step.RunCondition = RunCondition.OnSuccess;
         root.Children.Add(step);
         await store.AddTimeJobsAsync([root], AbortToken);
@@ -663,7 +683,7 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ExecutionTime = now.UtcDateTime.AddHours(-index - 1),
+                ScheduledAt = now.UtcDateTime.AddHours(-index - 1),
                 ExecutedAt = status is JobStatus.Succeeded or JobStatus.Failed ? now.AddHours(-index - 1) : null,
                 CreatedAt = now.AddDays(-1),
                 UpdatedAt = now.AddDays(-1),

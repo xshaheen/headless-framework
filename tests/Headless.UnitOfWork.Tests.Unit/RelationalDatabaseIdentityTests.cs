@@ -75,6 +75,8 @@ public sealed class RelationalDatabaseIdentityTests : TestBase
     [InlineData("Host=pg1:5433,pg2;Port=5432;Database=orders", "Host=pg1;Port=5433;Database=orders")]
     [InlineData("Host=localhost,pg2;Port=5432;Database=orders", "Host=127.0.0.1;Port=5432;Database=orders")]
     [InlineData("Host=pg1,pg2;Port=5432;Database=orders", "Host=pg2,pg1;Port=5432;Database=orders")]
+    [InlineData("Host=pg1,pg2;Database=orders;Target Session Attributes=primary", "Host=pg2;Database=orders")]
+    [InlineData("Host=pg1,pg2;Port=5433;Database=orders;Load Balance Hosts=true", "Host=pg1;Port=5433;Database=orders")]
     public void should_match_when_the_candidate_reaches_a_listed_host_of_a_multi_host_source(
         string configured,
         string candidate

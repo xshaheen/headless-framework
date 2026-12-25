@@ -18,7 +18,7 @@ public sealed class RedisBlobConfigurationSchemaTests
     {
         RedisBlobStorageOptions.SectionPath.Should().Be("Headless:Blobs:Redis");
 
-        var schemaPath = Path.Combine(_FindRepoRoot(), "src", "Headless.Blobs.Redis", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Blobs.Redis/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -150,21 +150,5 @@ public sealed class RedisBlobConfigurationSchemaTests
             .Contain(static failure =>
                 failure.Contains("Headless:Blobs:Redis:exports:MaxBlobSizeBytes", StringComparison.Ordinal)
             );
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

@@ -35,8 +35,8 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
             await db.Database.ExecuteSqlRawAsync(
                 """
                 INSERT INTO headless.time_jobs (
-                    id, workflow_id, function, contract_version, status, execution_time, eligible_at,
-                    elapsed_time, retries, retry_count, lease_state, lease_generation, on_node_death,
+                    id, workflow_id, function, contract_version, status, scheduled_at, eligible_at,
+                    elapsed_milliseconds, retries, retry_count, lease_state, lease_generation, on_node_death,
                     cancel_requested, has_direct_wait_child, has_static_compensation,
                     created_at, updated_at, changed_at
                 )

@@ -67,7 +67,7 @@ public sealed record CronInstantVerdict(
 
             // An instant later than the recovery run's own fire was still in the future when the backlog was coalesced,
             // so the run cannot stand in for it: it stays missing however many runs follow.
-            if (previous is { IsRecoveryRun: true, FiredAtStoreUtc: { } firedAt } && instant <= firedAt)
+            if (previous is { IsRecoveryRun: true, FiredAtStore: { } firedAt } && instant <= firedAt)
             {
                 excused.Add(instant);
             }

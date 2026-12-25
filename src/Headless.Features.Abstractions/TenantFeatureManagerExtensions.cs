@@ -53,31 +53,22 @@ public static class TenantFeatureManagerExtensions
         /// <param name="name">The feature name.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
         /// <param name="tenantId">The tenant identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.</param>
-        public Task SetForTenantAsync(string name, string? value, string tenantId, bool forceToSet = false)
+        public Task SetForTenantAsync(string name, string? value, string tenantId)
         {
-            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId, forceToSet);
+            return featureManager.SetAsync(name, value, FeatureValueProviderNames.Tenant, tenantId);
         }
 
         /// <summary>Sets several feature values for the given tenant as one batch, announced in one <see cref="FeatureChangedMessage"/>.</summary>
         /// <param name="values">The values keyed by feature name. A <see langword="null"/> value clears that feature.</param>
         /// <param name="tenantId">The tenant identifier used as the provider key.</param>
-        /// <param name="forceToSet">When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForTenantAsync(
             IReadOnlyDictionary<string, string?> values,
             string tenantId,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                values,
-                FeatureValueProviderNames.Tenant,
-                tenantId,
-                forceToSet,
-                cancellationToken
-            );
+            return featureManager.SetAsync(values, FeatureValueProviderNames.Tenant, tenantId, cancellationToken);
         }
 
         /// <summary>Deletes all feature values stored for the given tenant.</summary>

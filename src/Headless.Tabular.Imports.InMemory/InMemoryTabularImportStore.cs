@@ -152,6 +152,40 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         }
     }
 
+    public ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+        TabularImportRunKey key,
+        TabularImportRowResultQuery query,
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var pageSize = Math.Clamp(query.PageSize, 1, 1_000);
+
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(key, out var entry))
+            {
+                return ValueTask.FromResult(new TabularImportRowResultPage { Items = [], HasMore = false });
+            }
+
+            var matched = entry
+                .RowResults.Where(r =>
+                    r.RowNumber > query.AfterRowNumber && (query.Outcome is null || r.Outcome == query.Outcome.Value)
+                )
+                .OrderBy(static r => r.RowNumber)
+                .Take(pageSize + 1)
+                .ToList();
+
+            var hasMore = matched.Count > pageSize;
+            if (hasMore)
+            {
+                matched.RemoveAt(matched.Count - 1);
+            }
+
+            return ValueTask.FromResult(new TabularImportRowResultPage { Items = matched, HasMore = hasMore });
+        }
+    }
+
     public ValueTask<TabularImportStatusCounts> GetCountsAsync(
         string tenantId,
         string? importType,
@@ -500,6 +534,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
             }
 
             entry.Lease = renew.Next;
+            entry.RowResults.AddRange(checkpoint.RowResults);
             entry.Run = entry.Run with
             {
                 UpdatedAt = now,
@@ -706,5 +741,7 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
         public TabularImportStoredOptions ReadOptions { get; } = readOptions;
 
         public RowLeaseSnapshot Lease { get; set; } = lease;
+
+        public List<TabularImportRowResult> RowResults { get; } = [];
     }
 }

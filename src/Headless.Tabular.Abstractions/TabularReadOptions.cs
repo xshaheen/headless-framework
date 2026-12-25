@@ -66,6 +66,12 @@ public sealed class TabularReadOptions
     /// <summary>Whether to trim leading and trailing whitespace from string cell values. Default: <see langword="false" />.</summary>
     public bool TrimWhitespace { get; init; }
 
+    /// <summary>
+    /// Whether <see cref="TabularRowError.RawValue" /> carries the raw text of a malformed record. The text is the whole
+    /// record, so it may hold personal data. Default: <see langword="false" />.
+    /// </summary>
+    public bool IncludeCellValues { get; init; }
+
     /// <summary>Optional per-open limits override. When <see langword="null" />, the configured <c>TabularOptions.Limits</c> apply.</summary>
     public TabularLimitsOptions? Limits { get; init; }
 }

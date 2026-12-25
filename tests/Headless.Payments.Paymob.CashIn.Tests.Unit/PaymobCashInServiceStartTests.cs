@@ -30,13 +30,17 @@ public sealed class PaymobCashInServiceStartTests : TestBase
         await using var provider = _Provider();
         var result = await provider
             .GetRequiredService<IPaymobCashInService>()
-            .StartAsync(new PaymobCardCashInRequest(100, _Customer(), 1, "iframe-1"), AbortToken);
+            .StartAsync(
+                new PaymobCardCashInRequest(100, _Customer(), 1, "iframe-1", ExpirationSeconds: 5_400),
+                AbortToken
+            );
 
         // then
         result.IsSucceeded.Should().BeTrue();
         result.Data!.IframeSrc.Should().Be("https://iframe/1");
         result.Data.PaymentKey.Should().Be(key);
         result.Data.OrderId.Should().Be(orderId);
+        result.Data.Expiration.Should().Be(TimeSpan.FromMinutes(90));
     }
 
     [Theory]
@@ -98,12 +102,15 @@ public sealed class PaymobCashInServiceStartTests : TestBase
 
         // when
         await using var provider = _Provider();
-        var result = await provider.GetRequiredService<IPaymobCashInService>().StartAsync(_WalletRequest(), AbortToken);
+        var result = await provider
+            .GetRequiredService<IPaymobCashInService>()
+            .StartAsync(_WalletRequest() with { ExpirationSeconds = 5_400 }, AbortToken);
 
         // then
         result.IsSucceeded.Should().BeTrue();
         result.Data!.RedirectUrl.Should().Be(pay.RedirectUrl);
         result.Data.OrderId.Should().Be(orderId);
+        result.Data.Expiration.Should().Be(TimeSpan.FromMinutes(90));
     }
 
     [Fact]
@@ -139,12 +146,15 @@ public sealed class PaymobCashInServiceStartTests : TestBase
 
         // when
         await using var provider = _Provider();
-        var result = await provider.GetRequiredService<IPaymobCashInService>().StartAsync(_KioskRequest(), AbortToken);
+        var result = await provider
+            .GetRequiredService<IPaymobCashInService>()
+            .StartAsync(_KioskRequest() with { ExpirationSeconds = 5_400 }, AbortToken);
 
         // then
         result.IsSucceeded.Should().BeTrue();
         result.Data!.BillingReference.Should().Be(pay.Data.BillReference.ToString(CultureInfo.InvariantCulture));
         result.Data.OrderId.Should().Be(orderId);
+        result.Data.Expiration.Should().Be(TimeSpan.FromMinutes(90));
     }
 
     [Fact]

@@ -49,8 +49,8 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             Function = scenarioName,
             Expression = "0 0 * * * *",
             ScheduleRevision = 0,
-            ReconciledThroughUtc = firstInstant.AddHours(-1),
-            NextDueUtc = firstInstant,
+            ReconciledThrough = firstInstant.AddHours(-1),
+            NextDueAt = firstInstant,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = _Now.AddHours(-9),
             UpdatedAt = _Now.AddHours(-9),
@@ -69,20 +69,20 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
     private sealed class World(
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
         FakeCronJob definition,
-        DateTime firstInstantUtc
+        DateTime firstInstant
     ) : ICronRecoveryScenarioWorld
     {
         public Guid CronJobId => definition.Id;
 
-        public DateTime ObservedReconciledThroughUtc => definition.ReconciledThroughUtc;
+        public DateTime ObservedReconciledThrough => definition.ReconciledThrough;
 
         public long ScheduleRevision => definition.ScheduleRevision;
 
-        public DateTime FirstInstantUtc => firstInstantUtc;
+        public DateTime FirstInstant => firstInstant;
 
         public async Task<Guid> SeedOccurrenceAsync(
             CronRecoverySeedRow row,
-            DateTime executionTimeUtc,
+            DateTime scheduledAt,
             CancellationToken cancellationToken
         )
         {
@@ -91,7 +91,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
                 CronJob = definition,
-                ExecutionTime = executionTimeUtc,
+                ScheduledAt = scheduledAt,
                 // A status no binary recognizes is an out-of-range enum value here; relationally it is a string a
                 // newer binary wrote. Both reach the same fail-closed branch.
                 Status = row.RawStatus is null ? row.Status : (JobStatus)999,
@@ -124,8 +124,8 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             var run = result.CoalescedRun is { } coalesced
                 ? new CronRecoveryRunSnapshot(
                     coalesced.Id,
-                    coalesced.ExecutionTime,
-                    coalesced.RecoveredFromUtc,
+                    coalesced.ScheduledAt,
+                    coalesced.RecoveredFrom,
                     _LiveHolder(coalesced.Lease)
                 )
                 : null;
@@ -133,8 +133,8 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             return new CronRecoveryOutcomeSnapshot(
                 run,
                 result.SkippedOccurrenceCount,
-                result.ReconciledThroughUtc,
-                result.NextDueUtc
+                result.ReconciledThrough,
+                result.NextDueAt
             );
         }
 
@@ -150,11 +150,11 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             return stored
                 .Select(x => new CronOccurrenceRowSnapshot(
                     x.Id,
-                    x.ExecutionTime,
+                    x.ScheduledAt,
                     x.Status.ToString(),
                     x.Disposition.ToString(),
                     _LiveHolder(x.Lease),
-                    x.RecoveredFromUtc
+                    x.RecoveredFrom
                 ))
                 .ToArray();
         }
@@ -164,7 +164,7 @@ public sealed class InMemoryCronRecoveryScenarioBackend : ICronRecoveryScenarioB
             var stored = await provider.GetCronJobByIdAsync(definition.Id, cancellationToken);
             stored.Should().NotBeNull("the seeded cron definition must exist");
 
-            return new CronSchedulePosition(stored!.ReconciledThroughUtc, stored.NextDueUtc);
+            return new CronSchedulePosition(stored!.ReconciledThrough, stored.NextDueAt);
         }
     }
 

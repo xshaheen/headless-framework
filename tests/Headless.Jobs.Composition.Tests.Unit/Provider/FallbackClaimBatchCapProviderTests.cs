@@ -11,7 +11,7 @@ namespace Tests.Provider;
 
 /// <summary>
 /// The in-memory fallback-claim sweep caps each pass at 100 rows (mirror of the durable providers'
-/// <c>Take(100)</c>), claiming the oldest by (ExecutionTime, Id) so a large idle backlog cannot be swept in one
+/// <c>Take(100)</c>), claiming the oldest by (ScheduledAt, Id) so a large idle backlog cannot be swept in one
 /// unbounded batch. Covers both the time-job path (<see
 /// cref="JobsInMemoryPersistenceProvider{TTimeJob,TCronJob}.QueueTimedOutTimeJobsAsync"/>) and the
 /// cron-occurrence path (<see
@@ -44,8 +44,8 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
         return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
     }
 
-    // A fallback-claimable time job: Idle + unowned, with an ExecutionTime well past the 1s fallback window.
-    private static FakeTimeJob _FallbackTimeJob(DateTime executionTime)
+    // A fallback-claimable time job: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
+    private static FakeTimeJob _FallbackTimeJob(DateTime scheduledAt)
     {
         return new FakeTimeJob
         {
@@ -53,19 +53,19 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
             Function = "fn",
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
     }
 
-    // A fallback-claimable cron occurrence: Idle + unowned, with an ExecutionTime well past the 1s fallback window.
-    private static CronJobOccurrenceEntity<FakeCronJob> _FallbackCronOccurrence(DateTime executionTime)
+    // A fallback-claimable cron occurrence: Idle + unowned, with a ScheduledAt well past the 1s fallback window.
+    private static CronJobOccurrenceEntity<FakeCronJob> _FallbackCronOccurrence(DateTime scheduledAt)
     {
         return new CronJobOccurrenceEntity<FakeCronJob>
         {
             Id = Guid.NewGuid(),
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             CronJobId = Guid.NewGuid(),
             CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
         };
@@ -76,19 +76,19 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     {
         var (provider, _) = _Create();
 
-        // 101 eligible fallback-claimable jobs, each with a distinct ExecutionTime so the oldest-first ordering is
+        // 101 eligible fallback-claimable jobs, each with a distinct ScheduledAt so the oldest-first ordering is
         // unambiguous (index 0 is oldest, index 100 is newest). All sit well before the 1s fallback threshold.
         var baseTime = _Now.AddMinutes(-10);
         var jobs = Enumerable.Range(0, 101).Select(i => _FallbackTimeJob(baseTime.AddSeconds(i))).ToArray();
         await provider.AddTimeJobsAsync(jobs, AbortToken);
 
-        var oldestFirst = jobs.OrderBy(x => x.ExecutionTime).ThenBy(x => x.Id).ToArray();
+        var oldestFirst = jobs.OrderBy(x => x.ScheduledAt).ThenBy(x => x.Id).ToArray();
         var expectedFirstBatch = oldestFirst.Take(_MaxFallbackClaimBatchSize).Select(x => x.Id).ToArray();
         var newestId = oldestFirst[^1].Id;
 
         var firstSweep = await provider.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
 
-        // Exactly the oldest 100, in (ExecutionTime, Id) order; the single newest row is left for the next sweep.
+        // Exactly the oldest 100, in (ScheduledAt, Id) order; the single newest row is left for the next sweep.
         firstSweep.Should().HaveCount(_MaxFallbackClaimBatchSize);
         firstSweep.Select(x => x.Id).Should().Equal(expectedFirstBatch);
         firstSweep.Select(x => x.Id).Should().NotContain(newestId);
@@ -104,7 +104,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
     {
         var (provider, _) = _Create();
 
-        // 101 eligible fallback-claimable occurrences with distinct ExecutionTimes (index 0 oldest, 100 newest).
+        // 101 eligible fallback-claimable occurrences with distinct ScheduledTimes (index 0 oldest, 100 newest).
         var baseTime = _Now.AddMinutes(-10);
         var occurrences = Enumerable
             .Range(0, 101)
@@ -125,7 +125,7 @@ public sealed class FallbackClaimBatchCapProviderTests : TestBase
 
         await provider.InsertCronJobOccurrencesAsync(occurrences, AbortToken);
 
-        var oldestFirst = occurrences.OrderBy(x => x.ExecutionTime).ThenBy(x => x.Id).ToArray();
+        var oldestFirst = occurrences.OrderBy(x => x.ScheduledAt).ThenBy(x => x.Id).ToArray();
         var expectedFirstBatch = oldestFirst.Take(_MaxFallbackClaimBatchSize).Select(x => x.Id).ToArray();
         var newestId = oldestFirst[^1].Id;
 

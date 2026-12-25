@@ -197,7 +197,7 @@ public sealed class LeaseFencingProviderTests : TestBase
             Status = status,
             Lease = lockedUntil is { } until ? TestLeases.Held(_NodeA, until) : default,
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
     }
 
@@ -212,7 +212,7 @@ public sealed class LeaseFencingProviderTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_NodeA, _Now.UtcDateTime.AddMinutes(-1)),
             OnNodeDeath = policy,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
             CronJobId = Guid.NewGuid(),
         };
         occurrence.CronJob = new FakeCronJob

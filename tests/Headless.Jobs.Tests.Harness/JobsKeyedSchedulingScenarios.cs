@@ -72,7 +72,7 @@ public static class JobsKeyedSchedulingScenarios
         presentation.CorrelationId = "different-root";
         presentation.CausationId = "different-parent";
         presentation.Retries = 20;
-        presentation.RetryIntervals = [31, 47];
+        presentation.RetryDelays = [TimeSpan.FromSeconds(31), TimeSpan.FromSeconds(47)];
         presentation.OnNodeDeath = NodeDeathPolicy.Skip;
         (await store.ScheduleKeyedTimeJobAsync(key, presentation, cancellationToken: cancellationToken))
             .Disposition.Should()
@@ -355,7 +355,7 @@ public static class JobsKeyedSchedulingScenarios
             Id = Guid.NewGuid(),
             Function = "deadline",
             ContractVersion = "1",
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddTicks(7),
             Request = request ?? [1, 2, 3],
         };
 
@@ -363,7 +363,7 @@ public static class JobsKeyedSchedulingScenarios
     private static TimeJobEntity _DueCandidate()
     {
         var candidate = Candidate();
-        candidate.ExecutionTime = FixedInstants.LongPastUtc;
+        candidate.ScheduledAt = FixedInstants.LongPastUtc;
         return candidate;
     }
 
@@ -371,7 +371,7 @@ public static class JobsKeyedSchedulingScenarios
     {
         var candidate = Candidate();
         candidate.Retries = retries;
-        candidate.RetryIntervals = [retries, retries + 1];
+        candidate.RetryDelays = [TimeSpan.FromSeconds(retries), TimeSpan.FromSeconds(retries + 1)];
         candidate.OnNodeDeath = retries % 2 == 0 ? NodeDeathPolicy.Skip : NodeDeathPolicy.MarkFailed;
         return candidate;
     }
@@ -379,7 +379,7 @@ public static class JobsKeyedSchedulingScenarios
     private static void _AssertPolicy(TimeJobEntity stored, TimeJobEntity expected)
     {
         stored.Retries.Should().Be(expected.Retries);
-        stored.RetryIntervals.Should().Equal(expected.RetryIntervals!);
+        stored.RetryDelays.Should().Equal(expected.RetryDelays!);
         stored.OnNodeDeath.Should().Be(expected.OnNodeDeath);
     }
 }

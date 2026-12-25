@@ -13,8 +13,6 @@ namespace Tests;
 
 public sealed class MultiTenancyConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_multi_tenancy_schema_sections_defaults_exclusions_and_payloads()
     {
@@ -22,7 +20,7 @@ public sealed class MultiTenancyConfigurationSchemaTests
         TenantCatalogOptions.SectionPath.Should().Be("Headless:MultiTenancy:Catalog");
         SetupHeadlessTenancyTelemetry.SectionPath.Should().Be("Headless:MultiTenancy:Telemetry");
 
-        var schemaPath = Path.Combine(_repoRoot, "src", "Headless.MultiTenancy", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.MultiTenancy/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -255,20 +253,4 @@ public sealed class MultiTenancyConfigurationSchemaTests
     }
 
     private sealed record AttributeNameHolder(string Name);
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
-    }
 }

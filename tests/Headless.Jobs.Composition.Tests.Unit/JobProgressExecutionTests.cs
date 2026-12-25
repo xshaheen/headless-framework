@@ -151,9 +151,9 @@ public sealed class JobProgressExecutionTests : TestBase
             {
                 Id = Guid.NewGuid(),
                 Function = _Function,
-                ExecutionTime = time.GetUtcNow().UtcDateTime,
+                ScheduledAt = time.GetUtcNow().UtcDateTime,
                 Retries = retries,
-                RetryIntervals = [0],
+                RetryDelays = [TimeSpan.Zero],
             };
             (await store.AddTimeJobsAsync([job], AbortToken)).Should().Be(1);
             return new Harness(services, time, store, manager, options, job, hub);
@@ -168,11 +168,11 @@ public sealed class JobProgressExecutionTests : TestBase
                 FunctionName = claimed.Function,
                 ContractVersion = claimed.ContractVersion,
                 Type = JobType.TimeJob,
-                ExecutionTime = claimed.ExecutionTime!.Value,
+                ScheduledAt = claimed.ScheduledAt!.Value,
                 Status = claimed.Status,
                 RetryCount = claimed.RetryCount,
                 Retries = claimed.Retries,
-                RetryIntervals = claimed.RetryIntervals,
+                RetryDelays = claimed.RetryDelays,
                 ClaimOwner = claimed.Lease.Holder,
                 ClaimGeneration = claimed.Lease.Generation,
             };

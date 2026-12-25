@@ -495,17 +495,17 @@ export function RunFields({ run }: { run: Run }) {
         <GridField label="Kind">{kindLabel(run.kind)}</GridField>
         <GridField label="Due" span={2}>
           {/* A chain step has no due time of its own: it runs once its parent ends. */}
-          <Timestamp value={run.executionTime} missing={run.parentId ? 'After its chain parent' : undefined} />
+          <Timestamp value={run.scheduledAt} missing={run.parentId ? 'After its chain parent' : undefined} />
         </GridField>
         <GridField label="Created">
           <Timestamp value={run.createdAt} />
         </GridField>
         <Optional
-          label="Retry intervals"
+          label="Retry delays"
           span={2}
           value={
-            run.retryIntervals && run.retryIntervals.length > 0
-              ? run.retryIntervals.map((seconds) => `${format.number(seconds)} s`).join(', ')
+            run.retryDelaySeconds && run.retryDelaySeconds.length > 0
+              ? run.retryDelaySeconds.map((seconds) => `${format.number(seconds)} s`).join(', ')
               : undefined
           }
         />
@@ -560,7 +560,7 @@ type Attempted = Pick<Run, 'status' | 'retryCount' | 'retries' | 'node'>
 function attemptsOf(run: Attempted) {
   const isWaiting = run.status === 'Idle' || run.status === 'Queued'
   // A skipped run's handler never ran, and a cancelled run no node holds was cancelled before one picked it up: the
-  // store stamps the cancel time as its execution time, so only the missing node tells it from a run that started.
+  // store stamps the cancel time as its scheduled time, so only the missing node tells it from a run that started.
   const neverRan = run.status === 'Skipped' || (run.status === 'Cancelled' && !run.node)
   const made = run.retryCount === 0 && (isWaiting || neverRan) ? undefined : run.retryCount + 1
 

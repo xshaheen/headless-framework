@@ -6,7 +6,7 @@ namespace Headless.Jobs;
 /// Why a cron occurrence row left the live lifecycle, expressed as a typed value the occupied-instant rule can read.
 /// </summary>
 /// <remarks>
-/// This is the SOLE accounting input for whether a row stands for its <c>(CronJobId, ExecutionTime)</c> instant.
+/// This is the SOLE accounting input for whether a row stands for its <c>(CronJobId, ScheduledAt)</c> instant.
 /// <c>SkippedReason</c> is human-facing display text and must never be matched to decide accounting: two producers
 /// write the identical string <c>"Cron definition updated"</c> yet owe opposite answers, so string equality cannot
 /// express the rule and neither the compiler nor the schema can enforce it.

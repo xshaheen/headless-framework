@@ -347,6 +347,8 @@ internal sealed partial class RelationalDataStorage
 
     DbConnection IRelationalOutboxStorage.CreateIdentityConnection() => _storage.CreateConnection();
 
+    string IRelationalOutboxStorage.Schema => _t.Schema;
+
     /// <summary>Returns the monitoring API for querying message statistics and dashboard data against this storage.</summary>
     /// <summary>The database provider, such as <c>PostgreSQL</c>, for diagnostics that must not name the connection.</summary>
     internal string ProviderName => _dialect.DisplayName;
@@ -407,13 +409,9 @@ internal sealed partial class RelationalDataStorage
         _dialect.AddParameter(command, "InboxLeaseGeneration", SqlColumnType.Int64, fence?.LeaseGeneration);
     }
 
-    /// <summary>
-    /// Binds <see cref="MessagingOptions.Version"/> as data. Its validator bounds only its length, so the value may
-    /// carry quotes and must never be spliced into SQL text.
-    /// </summary>
     private void _BindVersion(DbCommand command)
     {
-        _dialect.AddParameter(command, "Version", SqlColumnType.Text(_VersionMaxLength), Options.Version);
+        _dialect.AddParameter(command, "Version", SqlColumnType.Text(_VersionMaxLength), MessagingKeys.StoredVersion);
     }
 
     /// <summary>The holder this node records on every lease it takes, or <see langword="null" /> without membership.</summary>

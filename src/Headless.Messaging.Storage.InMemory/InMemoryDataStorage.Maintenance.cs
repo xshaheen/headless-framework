@@ -234,10 +234,7 @@ internal sealed partial class InMemoryDataStorage
 
         if (removed.Origin.Headers.TryGetValue(Headers.MessageId, out var messageId) && messageId is not null)
         {
-            _receivedIdentityIndex.TryRemove(
-                (removed.Version, messageId, removed.ConsumerIdentity, removed.Lane),
-                out _
-            );
+            _receivedIdentityIndex.TryRemove((messageId, removed.ConsumerIdentity, removed.Lane), out _);
         }
     }
 
@@ -312,11 +309,9 @@ internal sealed partial class InMemoryDataStorage
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var version = messagingOptions.Value.Version;
         var result = PublishedMessages
             .Values.Where(x =>
-                string.Equals(x.Version, version, StringComparison.Ordinal)
-                && _IsSupportedLane(x.Lane)
+                _IsSupportedLane(x.Lane)
                 && (
                     (x.StatusName == StatusName.Delayed && x.ExpiresAt < timeProvider.GetUtcNow().AddMinutes(2))
                     || (x.StatusName == StatusName.Queued && x.ExpiresAt < timeProvider.GetUtcNow().AddMinutes(-1))
@@ -338,14 +333,12 @@ internal sealed partial class InMemoryDataStorage
         var delayedBefore = now.AddMinutes(2);
         var queuedBefore = now.AddMinutes(-1);
         var holder = nodeMembership.GetLeaseHolder();
-        var version = messagingOptions.Value.Version;
         var batchSize = messagingOptions.Value.SchedulerBatchSize;
         var claimed = new List<MediumMessage>(batchSize);
 
         var candidates = PublishedMessages
             .Values.Where(message =>
-                string.Equals(message.Version, version, StringComparison.Ordinal)
-                && _IsSupportedLane(message.Lane)
+                _IsSupportedLane(message.Lane)
                 && message.ExpiresAt is not null
                 && (
                     (message.StatusName == StatusName.Delayed && message.ExpiresAt < delayedBefore)
@@ -375,8 +368,7 @@ internal sealed partial class InMemoryDataStorage
             lock (candidate)
             {
                 if (
-                    !string.Equals(candidate.Version, version, StringComparison.Ordinal)
-                    || !_IsSupportedLane(candidate.Lane)
+                    !_IsSupportedLane(candidate.Lane)
                     || candidate.ExpiresAt is null
                     || MessageTerminalState.IsTerminal(candidate.StatusName, candidate.NextRetryAt)
                     || (

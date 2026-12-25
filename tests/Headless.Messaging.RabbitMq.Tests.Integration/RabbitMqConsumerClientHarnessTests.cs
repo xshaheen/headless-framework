@@ -27,7 +27,6 @@ public sealed class RabbitMqConsumerClientHarnessTests(RabbitMqFixture fixture) 
 
     protected override Task<IConsumerClient> GetConsumerClientAsync()
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
         var rabbitOptions = Options.Create(
             new RabbitMqMessagingOptions
             {
@@ -40,11 +39,7 @@ public sealed class RabbitMqConsumerClientHarnessTests(RabbitMqFixture fixture) 
             }
         );
 
-        var pool = new ConnectionChannelPool(
-            NullLogger<ConnectionChannelPool>.Instance,
-            messagingOptions,
-            rabbitOptions
-        );
+        var pool = new ConnectionChannelPool(NullLogger<ConnectionChannelPool>.Instance, rabbitOptions);
         _connectionPools.Add(pool);
 
         return Task.FromResult<IConsumerClient>(

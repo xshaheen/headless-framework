@@ -11,19 +11,12 @@ namespace Tests;
 
 public sealed class HttpIdempotencyConfigurationSchemaTests
 {
-    private readonly string _repoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_http_idempotency_schema_and_payloads()
     {
         HttpIdempotencyOptions.SectionPath.Should().Be("Headless:Idempotency:ResponseReplay");
 
-        var schemaPath = Path.Combine(
-            _repoRoot,
-            "src",
-            "Headless.Idempotency.ResponseReplay",
-            "ConfigurationSchema.json"
-        );
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.Idempotency.ResponseReplay/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -43,6 +36,7 @@ public sealed class HttpIdempotencyConfigurationSchemaTests
         props.TryGetProperty("ShouldApply", out _).Should().BeFalse();
         props.TryGetProperty("KeyDeriver", out _).Should().BeFalse();
         props.TryGetProperty("RequestFingerprint", out _).Should().BeFalse();
+        props.TryGetProperty("TransformReplayedResponse", out _).Should().BeFalse();
 
         props.GetProperty("HeaderName").GetProperty("default").GetString().Should().Be("Idempotency-Key");
         props.GetProperty("Retention").GetProperty("default").GetString().Should().Be("1.00:00:00");
@@ -148,21 +142,5 @@ public sealed class HttpIdempotencyConfigurationSchemaTests
             .Contain(static f =>
                 f.Contains("Headless:Idempotency:ResponseReplay:MismatchStatusCode", StringComparison.Ordinal)
             );
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

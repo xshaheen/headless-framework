@@ -29,7 +29,7 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
         _sqlServerOptions = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
         var tableNames = TestStorageOptions.TableNames(_schema);
         _table = tableNames.GetReceivedTableName();

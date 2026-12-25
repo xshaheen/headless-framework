@@ -361,8 +361,8 @@ builder.Services.AddHeadlessIdempotency(setup => setup.UseCache());
 
 | `CacheIdempotencyOptions` | Default | Effect |
 | --- | --- | --- |
-| `KeyPrefix` | `headless:idempotency:` | Prefix of every entry: `{prefix}record:{tenant length}:{tenant}{key}` per record and `{prefix}generation` for the counter. Give applications that share a cache distinct prefixes. Environments that share one cache need no change: the cache puts the host-wide `Headless:Prefix` in front of every key ([Isolation prefix](utilities.md#isolation-prefix)). |
-| `CacheName` | `null` | A keyed `ICache` instance to hold the records. `null` uses the registered `IRemoteCache` when there is one, otherwise the default `ICache`. The cache must be single-tier (an `IRemoteCache` or `IInMemoryCache`): resolving the store fails with `InvalidOperationException` on a hybrid, because its reads come from a local copy that lags other replicas' writes. With a default hybrid whose L2 is a named Redis instance (`HybridCacheOptions.RemoteCacheName`), set `CacheName` to that instance. |
+| `KeyPrefix` | `headless:idempotency:` | Prefix of every entry: `{prefix}record:{tenant length}:{tenant}{key}` per record, `{prefix}tagged:{tenant length}:{tenant}{tag}` per tag, and `{prefix}generation` for the counter. Give applications that share a cache distinct prefixes. Environments that share one cache need no change: the cache puts the host-wide `Headless:Prefix` in front of every key ([Isolation prefix](utilities.md#isolation-prefix)). |
+| `CacheName` | `null` | A keyed `ICache` instance to hold the records. `null` uses the registered `IRemoteCache` when there is one, otherwise the default `ICache`. The cache must be single-tier (an `IRemoteCache` or `IInMemoryCache`): resolving the store fails with `InvalidOperationException` on a hybrid, because its reads come from a local copy that lags other replicas' writes. With a default hybrid whose L2 is a named Redis instance (`HybridCacheOptions.RemoteCacheName`), set `CacheName` to that instance. Leave `RedisCacheOptions.ReadMode` of that instance at `CommandFlags.None`: a replica that lags returns an old record, so a call fails with `InvalidOperationException` and `ReplaceResultsByTagAsync` misses results. |
 
 ### Design and runtime behavior
 
@@ -371,10 +371,11 @@ builder.Services.AddHeadlessIdempotency(setup => setup.UseCache());
 - **Completion is fenced by generation.** Complete, release, recovery point, and renewal each write only while the entry is pending at the attempt's generation with a live lease, and the swap fails if anything changed since that check. An attempt that lost the key gets `StaleAdmissionException` and writes nothing, so a zombie never overwrites a newer result. There is no lock between the check and the swap, so a slow attempt's write races a takeover through the swap rather than waiting on a row lock.
 - **Application clock.** Lease expiry and retention are decided from each replica's `TimeProvider`, so decisions are only as consistent as replica clocks. A holder that renews within the clock skew of its lease end can be taken over by a replica running ahead. Run replicas with synchronized clocks, keep leases long relative to skew, and choose `UsePostgreSql` or `UseSqlServer` when duplicate execution is unacceptable.
 - **Retention is the cache's expiry.** Each entry expires in the cache at the later of its retention and its lease, so a live attempt keeps its record even past retention. `PurgeAsync` deletes nothing and the retention service has nothing to do; set `PurgeInterval = null` to keep it idle.
-- **Durability is the cache's.** An evicted or flushed record is a record that never existed: the next admission of the key is a fresh `Admitted`, not a `Replay`, and the operation runs again. When that matters, run Redis with a no-eviction policy (or `volatile-*` with enough memory) and persistence.
+- **Durability is the cache's.** An evicted or flushed record is a record that never existed: the next admission of the key is a fresh `Admitted`, not a `Replay`, and the operation runs again. An evicted tag set hides the results it lists: they still replay, but `ReplaceResultsByTagAsync` no longer finds them. When that matters, run Redis with a no-eviction policy (or `volatile-*` with enough memory) and persistence.
 - **Generations.** Drawn from a cache counter (`IncrementAsync`) that never expires. A generation is never issued at or below the highest one the record ever admitted, and the counter is raised past it, so generations keep growing per key even if the counter is evicted. Losing the counter and the record together can restart generations from 1.
 - `PeekAsync`, `GetResultAsync`, and `InspectAsync` are one cache read each. `InspectAsync` transfers the whole entry, result included, and returns only its size; it reports no takeover count, and `Describe()` reports no purge schedule. `RenewAsync` is its own compare-and-swap loop with the same bound as the autonomous calls.
-- `Headless.Idempotency.ResponseReplay` works on it unchanged, including `WaitAndReplay`, since the middleware uses only the autonomous surface. A handler that calls `unit.Idempotency.FenceAsync` or records a recovery point inside its unit is refused. Tags are stored on the record entry and indexed in `{prefix}tag:{tenant length}:{tenant}{tag}` cache sets with per-member expiry matching the record's lifetime; autonomous `ReplaceResultsByTagAsync` replaces matching entries one by one via compare-and-swap (best-effort across multiple entries; retries are idempotent) and prunes stale set members. A completion gives its tag entries the result's lifetime before it stores the result. If the process dies before the result is stored, the attempt stays unfinished, a retry runs the operation again once the lease expires, and the tags find the result it stores for its whole retention.
+- `Headless.Idempotency.ResponseReplay` works on it unchanged, including `WaitAndReplay`, since the middleware uses only the autonomous surface. A handler that calls `unit.Idempotency.FenceAsync` or records a recovery point inside its unit is refused.
+- **Tags find a result for its whole retention.** A completion lists its result under each of the record's tags before it stores the result. If the process dies in between, the attempt stays unfinished, a retry runs the operation again once the lease expires, and the tags find the result the retry stores. When replica clocks differ by more than a minute, `ReplaceResultsByTagAsync` can miss a result near the end of its retention. Autonomous `ReplaceResultsByTagAsync` replaces the matching results one by one via compare-and-swap (best-effort across multiple entries; retries are idempotent).
 
 ---
 
@@ -493,7 +494,7 @@ Stripe-style HTTP idempotency middleware for ASP.NET Core. Admits each request t
 
 ### API and behavior
 
-- Byte-equivalent replay of captured responses.
+- Byte-equivalent replay of captured responses, unless `TransformReplayedResponse` changes one on its way out.
 - Two in-flight strategies: `InFlightStrategy.Reject` (default: 409 `g:idempotency_in_flight`) and `InFlightStrategy.WaitAndReplay` (polls the durable store with a doubling backoff, capped at 1 second per poll, until `InFlightLockTimeout` elapses: 409 `g:idempotency_in_flight_timeout`). Both 409s carry `Retry-After`: the seconds, rounded up, until the holding attempt's lease runs out, which is when a retry can be admitted as a takeover.
 - Required keys per endpoint: `.RequireIdempotencyKey()` (or `KeyRequired = true`) refuses a request the middleware would handle that carries no key with 400 `g:idempotency_key_required`, so a money-moving endpoint never runs without duplicate protection. Off by default.
 - Per-endpoint opt-in and opt-out: `[RequireIdempotencyKey]` (`RequireIdempotencyKeyAttribute`) on a controller or action, or `.RequireIdempotencyKey()` on a Minimal API endpoint or route group, refuses keyless requests on idempotent methods with `400 g:idempotency_key_required`. `[DisableResponseReplay]` (`DisableResponseReplayAttribute`) on a controller or action, or `.DisableResponseReplay()` on a Minimal API endpoint or route group (and `MapControllers()`), passes the endpoint's requests straight through, as a `ShouldApply` that returns `false` does. A key the request carries is ignored: not validated, admitted, stored, or replayed, so every retry runs the handler again and the handler sees no `IHttpIdempotencyContext`. A request without a key is not refused, even under `KeyRequired`. The opt-out wins over `.WithIdempotency(...)`, `[RequireIdempotencyKey]`, and `.RequireIdempotencyKey()` on the endpoint, its controller, its route group, or `MapControllers()`, in any order; nothing re-enables replay below it.
@@ -503,7 +504,7 @@ Stripe-style HTTP idempotency middleware for ASP.NET Core. Admits each request t
 - Store key: the lowercase SHA-256 hex of a scope string (`idem:{userId}:{METHOD}:{path}{?query}:{key}` by default, query string included so endpoints branching on query params don't cross-replay); the durable store additionally scopes every key by the current tenant, so the scope itself carries no tenant segment.
 - Per-endpoint overrides via `.WithIdempotency(o => ...)` and `.RequireIdempotencyKey()`; every attachment applies, in the order the endpoint declares it. `HeaderName` is excluded (see Design constraints).
 - OpenAPI description: `[RequireIdempotencyKey]`, `.RequireIdempotencyKey()`, and `.WithIdempotency(...)` also attach `HttpContractMetadata` (`Headless.Api.Abstractions`), which `Headless.OpenApi` renders: the key header (named by the application-level `HeaderName`, required when `KeyRequired` is on), 400 for a missing or malformed key, 409 for a key another attempt holds (with `Retry-After`), the reused-key `MismatchStatusCode` (409 or 422), 413 when `OversizeBehavior` is `Reject`, and `Idempotent-Replayed` on 2xx responses. The document also marks the operation with `x-headless-idempotency` (`{ "header", "required" }`) and lists the idempotency codes it can answer, with their statuses, in `x-headless-problem-codes` (see [Client semantics extensions](openapi.md#client-semantics-extensions)). It reflects the application-level options and every override of the endpoint, its route group's included, read once when the conventions run; an endpoint whose methods are all outside `Methods`, or that opted out with `DisableResponseReplay`, gets none. It describes a controller action too when decorated with `[RequireIdempotencyKey]` or when the convention is on `MapControllers()` (`MapControllers().RequireIdempotencyKey()`). Endpoints the middleware handles with no override are not described.
-- Custom hooks: `KeyDeriver`, `RequestFingerprint`, `ShouldApply`, `ShouldCacheResponse`.
+- Custom hooks: `KeyDeriver`, `RequestFingerprint`, `ShouldApply`, `ShouldCacheResponse`, `TransformReplayedResponse`.
 - Default cache predicate: 2xx + selected 4xx; never 5xx, 1xx, 3xx, or transient 4xx (408/425/429). It also never stores a response whose endpoint set a `Cache-Control` that carries `no-store` or `private` (in any of its values, `private="field"` included), or that has a `Set-Cookie` header, whatever its status. The `no-cache,no-store,must-revalidate` that `UseHeadless()` adds to a response without a `Cache-Control` of its own does not count, so such a response still replays. The capture drops `Set-Cookie`, so a replay of a cookie-setting response would arrive without its cookie. The predicate runs when the handler returns. A cookie that a `Response.OnStarting` callback adds is visible to it only when the response already started; for a response with no body, or one an outer middleware still buffers, set the cookie in the handler or use `.DisableResponseReplay()`. A rejected response releases the key, and its retry runs the handler again, as an endpoint with `[DisableResponseReplay]` does (admission and in-flight handling stay). To replay such responses anyway, set a custom `ShouldCacheResponse`; it replaces the default whole.
 - A handler reached through the middleware reads its admission with `HttpContext.GetHttpIdempotencyContext()` (`IHttpIdempotencyContext`: `HeaderKey`, `Scope`, `Key`, `Admission`, `Generation`, `IsTakeover`, `RecoveryPoint`), or from an application layer without an ASP.NET Core dependency by injecting `IIdempotencyAdmissionAccessor` (`Headless.Idempotency.Abstractions`, backed by `AsyncLocalIdempotencyAdmissionAccessor.Instance` and registered by both `AddHeadlessIdempotency` and `AddHeadlessHttpIdempotency`; non-HTTP hosts and tests scope an admission with `using var _ = accessor.Change(admission)`), then fences its own writes with `unit.Idempotency.FenceAsync(admission)` and records progress with `unit.Idempotency.SetRecoveryPointAsync(admission, ...)`.
 - `HttpIdempotencyErrors.Codes` (namespace `Headless.Idempotency`): `IdempotencyKeyReused`, `IdempotencyInFlight`, `IdempotencyInFlightTimeout`, `IdempotencyBodyTooLarge`, `IdempotencyResponseTooLarge`, `IdempotencyKeyMalformed`, and `IdempotencyKeyRequired` as `public const string`. `HttpIdempotencyErrors` has a localized descriptor method of the same name for each.
@@ -599,6 +600,35 @@ public IActionResult Reveal(Guid id) => ...;
 
 The lookup addresses the record the middleware stored: the earlier request's method, path, query, and key, plus the current user and tenant claim, so a lookup by another caller finds nothing. It reads the application-level options; a `KeyDeriver` runs against the lookup request's `HttpContext`, so an application whose deriver depends on the request path reads through `IIdempotentOperations.GetResultAsync` with its own store key instead. Reading never admits an attempt.
 
+#### Changing a stored response on replay
+
+When a deployment changes a response's shape, retries keep replaying the old shape until `Retention` elapses. Set `TransformReplayedResponse` to rewrite it on replay, globally or per endpoint, instead of wrapping the response stream in your own middleware:
+
+```csharp
+app.MapPost("/orders", CreateOrder)
+    .WithIdempotency(o => o.TransformReplayedResponse = static (response, ct) =>
+    {
+        // Stored 409s and scrubbed responses arrive here too: change only the shape you know.
+        if (response.StatusCode != StatusCodes.Status201Created
+            || JsonNode.Parse(response.Body.Span) is not JsonObject order
+            || !order.Remove("customer_name", out var name))
+        {
+            return ValueTask.FromResult(response); // replayed as stored
+        }
+
+        order["customerName"] = name;
+        return ValueTask.FromResult(response with { Body = JsonSerializer.SerializeToUtf8Bytes(order) });
+    });
+```
+
+- The delegate gets an `HttpIdempotencyReplayedResponse` (`StatusCode`, `Headers`, `Body`) and the request's cancellation token. Return the same instance to replay it unchanged, or a copy made with `with`. For services, configure the options with the `(options, serviceProvider)` overload of `AddHeadlessHttpIdempotency`.
+- It runs only on a replay, for MVC and Minimal API endpoints alike. A response the handler just produced never reaches it, and the stored bytes never change.
+- `ReplayHeaderAllowlist` filters the headers it returns, and `Content-Length` is computed from the body it returns. Update or remove a header that describes the old body, such as `ETag`, yourself.
+- When it throws, the client gets what your exception handling answers for that exception: `500` unless you map it. Nothing of the stored response was written, and there is no `Idempotent-Replayed` header. The key stays completed, so a retry calls the delegate again and never runs the handler a second time. `OnStoreError` does not apply. Returning `null`, null headers, or a status code outside 100-599 throws `InvalidOperationException` the same way. To replay the stored response when the rewrite fails, catch the exception and return the response you received.
+- `IHttpIdempotencyLookup.TryReplayAsync` runs the application-level delegate only. When clients also read the response back through the lookup, set the delegate in `AddHeadlessHttpIdempotency(...)`, not in `.WithIdempotency(...)`.
+
+**Verify:** in an integration test, send the same `POST` twice with one `Idempotency-Key`: the first response is what the handler wrote, and the second is the rewritten one with `Idempotent-Replayed: true` and the new body's `Content-Length`.
+
 A handler fencing its own writes against the admission:
 
 ```csharp
@@ -621,7 +651,7 @@ app.MapPost("/disbursements", async (HttpContext http, IUnitOfWorkFactory factor
 
 ### Configuration
 
-Parameterless `AddHeadlessHttpIdempotency()` binds `HttpIdempotencyOptions` from `Headless:Idempotency:ResponseReplay` (`HttpIdempotencyOptions.SectionPath`), with `ConfigurationSchema.json` shipped for `appsettings.json` completion (the four delegate hooks `ShouldCacheResponse`, `ShouldApply`, `KeyDeriver`, and `RequestFingerprint` are code-only and excluded from the JSON schema).
+Parameterless `AddHeadlessHttpIdempotency()` binds `HttpIdempotencyOptions` from `Headless:Idempotency:ResponseReplay` (`HttpIdempotencyOptions.SectionPath`), with `ConfigurationSchema.json` shipped for `appsettings.json` completion (the five delegate hooks `ShouldCacheResponse`, `ShouldApply`, `KeyDeriver`, `RequestFingerprint`, and `TransformReplayedResponse` are code-only and excluded from the JSON schema).
 
 | Property | Default | Purpose |
 |----------|---------|---------|
@@ -643,6 +673,7 @@ Parameterless `AddHeadlessHttpIdempotency()` binds `HttpIdempotencyOptions` from
 | `ShouldApply` | `null` | Per-request opt-out hook. To opt one endpoint out, use `[DisableResponseReplay]` or `.DisableResponseReplay()` instead. |
 | `KeyDeriver` | `null` (uses `idem:{userId}:{METHOD}:{path}{?query}:{key}`) | Custom key-scope derivation, run instead of the `RequireUserIdentity` check; an empty return skips idempotency. The store key is the SHA-256 hex of whatever this returns; the store tenant still comes from the tenant claim. |
 | `RequestFingerprint` | `null` (uses SHA-256 of buffered body) | Custom fingerprint computation. Must return non-empty bytes. |
+| `TransformReplayedResponse` | `null` (replays the stored response as captured) | Changes a stored response on its way to a retry. See [Changing a stored response on replay](#changing-a-stored-response-on-replay). |
 
 ### Runtime behavior
 

@@ -6,9 +6,8 @@ namespace Headless.Messaging.Storage.InMemory;
 
 internal sealed partial class InMemoryDataStorage : IMessageRevocationStorage
 {
-    private bool _IsRevocationEligible(MemoryMessage message) =>
-        string.Equals(message.Version, messagingOptions.Value.Version, StringComparison.Ordinal)
-        && message.StatusName is not (StatusName.Succeeded or StatusName.Failed)
+    private static bool _IsRevocationEligible(MemoryMessage message) =>
+        message.StatusName is not (StatusName.Succeeded or StatusName.Failed)
         && message.InlineAttempts == 0
         && message.Retries == 0
         && message.NextRetryAt is null;
@@ -24,11 +23,7 @@ internal sealed partial class InMemoryDataStorage : IMessageRevocationStorage
         lock (message)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (
-                !PublishedMessages.TryGetValue(storageId, out var current)
-                || !ReferenceEquals(current, message)
-                || !string.Equals(message.Version, messagingOptions.Value.Version, StringComparison.Ordinal)
-            )
+            if (!PublishedMessages.TryGetValue(storageId, out var current) || !ReferenceEquals(current, message))
             {
                 return ValueTask.FromResult(MessageRevocationResult.NotFound);
             }

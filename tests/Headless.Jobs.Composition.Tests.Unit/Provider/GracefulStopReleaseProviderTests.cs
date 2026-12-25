@@ -47,7 +47,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(1);
-        stored.ExecutionTime.Should().Be(job.ExecutionTime, "the release keeps the row due at its stored instant");
+        stored.ScheduledAt.Should().Be(job.ScheduledAt, "the release keeps the row due at its stored instant");
     }
 
     [Theory]
@@ -106,7 +106,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(1, "a graceful stop is not an attempt the job used up");
-        stored.ExecutionTime.Should().Be(new DateTime(2026, 06, 17, 12, 03, remainingSeconds, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTime(2026, 06, 17, 12, 03, remainingSeconds, DateTimeKind.Utc));
     }
 
     [Theory]
@@ -138,7 +138,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(2);
-        stored.ExecutionTime.Should().Be(new DateTime(2026, 06, 17, 12, 04, 00, DateTimeKind.Utc));
+        stored.ScheduledAt.Should().Be(new DateTime(2026, 06, 17, 12, 04, 00, DateTimeKind.Utc));
     }
 
     [Theory]
@@ -186,7 +186,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         settledStatus.Should().Be(JobStatus.Idle);
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
-        stored.ExecutionTime.Should().Be(job.ExecutionTime);
+        stored.ScheduledAt.Should().Be(job.ScheduledAt);
     }
 
     [Theory]
@@ -217,7 +217,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Lease.Holder.Should().Be(_Owner);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
         stored.RetryCount.Should().Be(0);
-        stored.ExecutionTime.Should().Be(job.ExecutionTime);
+        stored.ScheduledAt.Should().Be(job.ScheduledAt);
         (expected == JobStatus.Failed ? stored.ExceptionMessage : stored.SkippedReason).Should().Be(_Reason);
     }
 
@@ -247,7 +247,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
         stored.Status.Should().Be(expected);
         stored.RetryCount.Should().Be(1);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.ExecutionTime.Should().Be(occurrence.ExecutionTime);
+        stored.ScheduledAt.Should().Be(occurrence.ScheduledAt);
         stored.Lease.Holder.Should().Be(_Owner, "an ended lease keeps the holder that last held it");
 
         if (expected == JobStatus.Failed)
@@ -320,7 +320,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
             Lease = TestLeases.Held(owner, owner is null ? null : _Now.AddMinutes(5), _GenerationHeldBy(owner)),
             OnNodeDeath = policy,
             RetryCount = retryCount,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
         };
     }
 
@@ -346,7 +346,7 @@ public sealed class GracefulStopReleaseProviderTests : TestBase
             RetryCount = 1,
             // Not the default, so a Skip settlement visibly marks the instant accounted for.
             Disposition = CronOccurrenceDisposition.ReplacementOwed,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
             CronJobId = cronJob.Id,
             CronJob = cronJob,
         };

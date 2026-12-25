@@ -50,7 +50,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.WorkflowId),
         nameof(TimeJobEntity.JoinId),
         nameof(TimeJobEntity.JoinPolicy),
-        nameof(TimeJobEntity.AuthoredExecutionTime),
+        nameof(TimeJobEntity.AuthoredScheduledAt),
         nameof(TimeJobEntity.StepName),
         nameof(TimeJobEntity.ResultName),
         nameof(TimeJobEntity.ResultVersion),
@@ -69,7 +69,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),
-        nameof(TimeJobEntity.RetryIntervals),
+        nameof(TimeJobEntity.RetryDelays),
         nameof(TimeJobEntity.BusinessKey),
         nameof(TimeJobEntity.IntentFingerprint),
         nameof(TimeJobEntity.FingerprintAlgorithm),
@@ -88,7 +88,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
             Id = Guid.NewGuid(),
             Function = "fn",
             Status = JobStatus.Idle,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(10),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(10),
             UpdatedAt = _Now,
         };
         await provider.AddTimeJobsAsync([job], AbortToken);

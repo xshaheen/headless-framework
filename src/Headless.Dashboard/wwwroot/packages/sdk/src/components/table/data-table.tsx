@@ -50,7 +50,7 @@ export interface DataTableColumn<T> {
   /** The column's starting width: pixels, or a share such as `2fr`. Columns share the width equally by default. */
   width?: ColumnProps['defaultWidth']
   /**
-   * The key the server sorts this column by, such as `executionTime`. The header becomes a button that asks for that
+   * The key the server sorts this column by, such as `scheduledAt`. The header becomes a button that asks for that
    * order, ascending first and descending on the next press, when the table has `onSortChange`.
    */
   sortKey?: string

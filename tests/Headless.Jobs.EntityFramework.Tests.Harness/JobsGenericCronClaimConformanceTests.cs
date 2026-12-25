@@ -47,7 +47,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             {
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
-                ExecutionTime = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ScheduledAt = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             };
             await provider.InsertCronJobOccurrencesAsync([occurrence], ct);
 
@@ -88,7 +88,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             };
 
             var claims = await provider
-                .QueueCronJobOccurrencesAsync((occurrence.ExecutionTime, [dispatch]), ct)
+                .QueueCronJobOccurrencesAsync((occurrence.ScheduledAt, [dispatch]), ct)
                 .ToArrayAsync(ct);
 
             var claimed = claims.Should().ContainSingle().Subject;

@@ -559,7 +559,7 @@ internal sealed class SubscribeExecutor(
 
                 if (message.InboxKey is not null && _options.MinimumInboxGuarantee is InboxGuarantee.Transactional)
                 {
-                    message.ExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.SucceedMessageExpiredAfter);
+                    message.ExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
                     // The runner and consumer must share the same DbContext, alive until commit or rollback.
                     await using var attemptScope = dispatchServices.CreateAsyncScope();
                     var attemptServices = attemptScope.ServiceProvider;
@@ -837,7 +837,7 @@ internal sealed class SubscribeExecutor(
         // The cancellation token parameter is unused since F30 switched the storage write
         // to CancellationToken.None below. The method is private; the parameter is removed
         // outright rather than discarded.
-        message.ExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.SucceedMessageExpiredAfter);
+        message.ExpiresAt = timeProvider.GetUtcNow().Add(_options.SucceededMessageRetention);
 
         // Mirror the failure path's SkippingOnTerminalAlreadyTerminal log: when storage proves
         // the row is already terminal (typically Failed/NULL after a prior exhausted attempt),
@@ -1100,7 +1100,7 @@ internal sealed class SubscribeExecutor(
         message.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
         message.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
         // The transactional branch stamped the success expiry before the attempt; a rescheduled row keeps a failure's.
-        message.ExpiresAt = timeProvider.GetUtcNow().AddSeconds(_options.FailedMessageExpiredAfter);
+        message.ExpiresAt = timeProvider.GetUtcNow().Add(_options.FailedMessageRetention);
 
         // Fenced on the reserved attempt like every other attempt write, with the delay added to the store's clock; a
         // refused write means another node owns the row now, so nothing more is done here.

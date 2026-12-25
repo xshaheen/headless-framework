@@ -37,11 +37,11 @@ internal interface IJobsDashboardWriter
     Task<string?> EditTimeJobAsync(Guid id, JobsDashboardTimeJobEdit edit, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Adds a new standalone time job carrying a stored time job's function, request, retries, intervals,
-    /// description, and tenant, with no business key, due at <paramref name="executionTime"/> or now.
+    /// Adds a new standalone time job carrying a stored time job's function, request, retries, retry delays,
+    /// description, and tenant, with no business key, due at <paramref name="scheduledAt"/> or now.
     /// </summary>
     /// <returns>The new job's id, or <see langword="null"/> when the source no longer exists.</returns>
-    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? executionTime, CancellationToken cancellationToken);
+    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? scheduledAt, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes a running time job whose cancel was requested, only while it is still running with the request
@@ -109,7 +109,7 @@ internal sealed record JobsDashboardTimeJobDraft
     public required string Function { get; init; }
 
     /// <summary>The due time (UTC), or <see langword="null"/> to run now, or after its parent for a chain step.</summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     public string? RequestJson { get; init; }
 
@@ -117,7 +117,7 @@ internal sealed record JobsDashboardTimeJobDraft
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 
     /// <summary>When a chain step runs after its parent; ignored on the root.</summary>
     public RunCondition? RunCondition { get; init; }
@@ -140,14 +140,14 @@ internal sealed record JobsDashboardCronJobDraft
 
     public int Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 }
 
 /// <summary>The fields of a time job an operator changes; each one left unset keeps its stored value.</summary>
 internal sealed record JobsDashboardTimeJobEdit
 {
     /// <summary>The new due time (UTC).</summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     /// <summary>Whether <see cref="RequestJson"/> replaces the stored request, so an empty one clears it.</summary>
     public bool ReplacesRequest { get; init; }
@@ -156,5 +156,5 @@ internal sealed record JobsDashboardTimeJobEdit
 
     public int? Retries { get; init; }
 
-    public int[]? RetryIntervals { get; init; }
+    public TimeSpan[]? RetryDelays { get; init; }
 }

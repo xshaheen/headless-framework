@@ -22,7 +22,7 @@ public class ContentRefreshBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _serializer = new JsonUtf8Serializer(Options.Create(new MessagingOptions { Version = "benchmark" }));
+        _serializer = new JsonUtf8Serializer(Options.Create(new MessagingOptions()));
         _message = new Message(
             new Dictionary<string, string?>(StringComparer.Ordinal)
             {

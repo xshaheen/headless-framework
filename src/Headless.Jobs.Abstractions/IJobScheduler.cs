@@ -16,11 +16,7 @@ public interface IJobScheduler
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    Task<Guid> ScheduleAsync<TArgs>(
-        TArgs request,
-        DateTime executionTime,
-        CancellationToken cancellationToken = default
-    );
+    Task<Guid> ScheduleAsync<TArgs>(TArgs request, DateTime scheduledAt, CancellationToken cancellationToken = default);
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
     [Obsolete(
@@ -30,7 +26,7 @@ public interface IJobScheduler
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -44,7 +40,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     );
 
@@ -57,7 +53,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -72,7 +68,7 @@ public interface IJobScheduler
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     );
 
@@ -86,7 +82,7 @@ public interface IJobScheduler
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -101,7 +97,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     );
 
@@ -109,7 +105,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -120,7 +116,7 @@ public interface IJobScheduler
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     );
 
@@ -129,7 +125,7 @@ public interface IJobScheduler
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -325,7 +321,7 @@ public interface IJobScheduler
     /// </returns>
     /// <remarks>
     /// The row restarts its retry budget: <c>RetryCount</c> returns to 0, the stored exception, owner, and lease are
-    /// cleared, and its execution time moves to the store's current instant. Its stored retry count and intervals are
+    /// cleared, and its scheduled time moves to the store's current instant. Its stored retry count and delays are
     /// kept. A chain member and a superseded keyed generation are refused. Requeue is one conditional transition from
     /// <c>Failed</c>, so repeating it, or racing it against another requeue, moves the row at most once.
     /// </remarks>
@@ -340,7 +336,7 @@ public interface IJobScheduler
     /// unchanged.
     /// </returns>
     /// <remarks>
-    /// The occurrence keeps its execution time, which identifies the scheduled instant it stands for, so the fallback
+    /// The occurrence keeps its scheduled time, which identifies the scheduled instant it stands for, so the fallback
     /// claim picks it up rather than the main peek. When its definition forbids overlapping runs, the request is
     /// refused while another occurrence of that definition is unfinished. The check runs under the same definition
     /// lock that occurrence creation takes, so a requeue cannot slip in beside a newly created run.
@@ -425,13 +421,13 @@ public interface IJobScheduler
     /// <summary>Schedules a typed one-shot job and returns its persisted entity identifier.</summary>
     Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     );
 
     Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     );
@@ -477,7 +473,7 @@ public interface IJobScheduler
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    Task<Guid> ScheduleAsync<TJob>(DateTime executionTime, CancellationToken cancellationToken = default)
+    Task<Guid> ScheduleAsync<TJob>(DateTime scheduledAt, CancellationToken cancellationToken = default)
         where TJob : IJob;
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -487,7 +483,7 @@ public interface IJobScheduler
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<Guid> ScheduleAsync<TJob>(
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -501,7 +497,7 @@ public interface IJobScheduler
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob;
@@ -514,7 +510,7 @@ public interface IJobScheduler
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -529,7 +525,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob;
@@ -543,7 +539,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -562,12 +558,12 @@ public interface IJobScheduler
     /// <summary>Schedules a one-shot run of a job that takes no arguments and returns its persisted entity identifier.</summary>
     /// <typeparam name="TJob">The <c>[Job]</c> class to run.</typeparam>
     /// <exception cref="JobFunctionNotFoundException"><typeparamref name="TJob"/> is not a registered job.</exception>
-    Task<Guid> ScheduleAsync<TJob>(DateTimeOffset executionTime, CancellationToken cancellationToken = default)
+    Task<Guid> ScheduleAsync<TJob>(DateTimeOffset scheduledAt, CancellationToken cancellationToken = default)
         where TJob : IJob;
 
     /// <inheritdoc cref="ScheduleAsync{TJob}(DateTimeOffset, CancellationToken)"/>
     Task<Guid> ScheduleAsync<TJob>(
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -608,7 +604,7 @@ public interface IJobScheduler
     /// </remarks>
     Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob;
@@ -616,7 +612,7 @@ public interface IJobScheduler
     /// <inheritdoc cref="ScheduleKeyedAsync{TJob}(JobKey, DateTimeOffset, CancellationToken)"/>
     Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -627,7 +623,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob;
@@ -636,7 +632,7 @@ public interface IJobScheduler
     Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )

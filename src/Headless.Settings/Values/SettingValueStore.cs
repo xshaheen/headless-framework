@@ -712,6 +712,72 @@ public sealed class SettingValueStore(
     }
 
     /// <inheritdoc/>
+    public async Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNull(providerName);
+        Argument.IsNotNull(expectedVersion);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(values.Keys);
+
+        var names = values.Keys.ToHashSet(StringComparer.Ordinal);
+        string version;
+
+        try
+        {
+            // One attempt, like SetAllEnlistedAsync. The repository checks the version again once it holds the group, so
+            // a plan made from rows that changed in between is never written.
+            var existingRecords = await _repository
+                .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
+
+            version = await _repository
+                .SaveIfVersionEnlistedAsync(
+                    unitOfWork,
+                    names,
+                    providerName,
+                    providerKey,
+                    expectedVersion,
+                    changes.Inserted,
+                    changes.Updated,
+                    changes.Deleted,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!cancellationToken.IsCancellationRequested && RelationalFaults.IsConcurrencyConflict(exception))
+        {
+            // The failed statement may have ended the unit's transaction, so nothing can be read again to tell whether
+            // the version changed. The caller reads the group again either way.
+            throw new DBConcurrencyException("The setting values changed after the version was read.", exception);
+        }
+
+        SettingValueCacheInvalidation.SyncAfterCommit(
+            unitOfWork,
+            cache,
+            _repository,
+            [.. names],
+            providerName,
+            providerKey,
+            _cacheExpiration,
+            logger
+        );
+
+        return version;
+    }
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyList<string>> DeleteEnlistedAsync(
         IUnitOfWork unitOfWork,
         string providerName,
@@ -1266,6 +1332,36 @@ public interface ISettingValueStore
         IUnitOfWork unitOfWork,
         string providerName,
         string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        throw _NotEnlistable();
+    }
+
+    /// <summary>
+    /// Writes the same changes as <see cref="SetAllEnlistedAsync"/>, but only while the group of the dictionary's names
+    /// still has <paramref name="expectedVersion"/>, and keeps other writers off the group until the unit ends.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="values">The values keyed by setting name; a <see langword="null"/> value removes the stored entry.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
+    /// <param name="expectedVersion">The version <see cref="GetAllVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="values"/> is empty.</exception>
+    /// <exception cref="DBConcurrencyException">
+    /// The group changed after <paramref name="expectedVersion"/> was read, or the write lost to a concurrent one. The
+    /// unit can only be rolled back.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
         CancellationToken cancellationToken
     )
     {

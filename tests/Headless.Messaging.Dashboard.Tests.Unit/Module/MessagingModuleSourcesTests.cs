@@ -579,7 +579,6 @@ public sealed class MessagingModuleSourcesTests : TestBase
         {
             StorageId = storageId,
             MessageId = messageId,
-            Version = "v1",
             Name = "invoice.sent",
             StatusName = status,
             IsHeld = isHeld,

@@ -58,7 +58,7 @@ internal sealed partial class RelationalDataStorage
                         await _LockSequenceKeyAsync(
                                 connection,
                                 transaction,
-                                Options.Version,
+                                MessagingKeys.StoredVersion,
                                 consumerIdentity,
                                 sequenceKey,
                                 ct
@@ -387,13 +387,9 @@ internal sealed partial class RelationalDataStorage
     /// by trailing spaces as one row; the hash keeps every identity byte-exact on every engine. Each value is
     /// length-prefixed, as in the inbox key hash, so no two identities share a canonical form.
     /// </summary>
-    internal static byte[] CreateConsumerIdentityHash(
-        string version,
-        string messageId,
-        short intentType,
-        string consumerIdentity
-    )
+    internal static byte[] CreateConsumerIdentityHash(string messageId, short intentType, string consumerIdentity)
     {
+        const string version = MessagingKeys.StoredVersion;
         var canonical = string.Create(
             CultureInfo.InvariantCulture,
             $"{version.Length}:{version}{messageId.Length}:{messageId}{intentType}:{consumerIdentity.Length}:{consumerIdentity}"

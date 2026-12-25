@@ -47,7 +47,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-persist", ct);
 
         // charge.Then(receipt); charge.Catch(refund); refund.Then(notify) — both edge kinds, depth 3 on the catch arm.
-        var builder = JobWorkflow.Start(_Payload("charge"), executionTime: FixedInstants.FarFuture);
+        var builder = JobWorkflow.Start(_Payload("charge"), scheduledAt: FixedInstants.FarFuture);
         builder.Root.Then(_Payload("receipt"));
         var refund = builder.Root.Catch(_Payload("refund"));
         refund.Then(_Payload("notify"));
@@ -300,7 +300,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         var builder = JobWorkflow.Start(
             _Payload("n1"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
         var n2 = builder.Root.Then(_Payload("n2"));
         var n3 = n2.Then(_Payload("n3"));
@@ -437,9 +437,9 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         var builder = JobWorkflow.Start(
             _Payload("root"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
-        builder.Root.Then(_Payload("timed"), executionTime: FixedInstants.LongPast); // due (past) timed child
+        builder.Root.Then(_Payload("timed"), scheduledAt: FixedInstants.LongPast); // due (past) timed child
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var timedId = (await _ChildrenAsync(rootId, ct)).Single().Id;
 
@@ -471,10 +471,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var pastDue = FixedInstants.LongPastUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
-        builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
-        builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
+        builder.Root.Then(_Payload("on-success"), scheduledAt: new DateTimeOffset(pastDue));
+        builder.Root.Catch(_Payload("on-failure"), scheduledAt: new DateTimeOffset(pastDue));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var children = await _ChildrenAsync(rootId, ct);
         var successId = children.Single(c => c.Condition == RunCondition.OnSuccess).Id;
@@ -491,14 +491,14 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         successRow.Status.Should().Be(JobStatus.Idle);
         successRow.ActiveHolder.Should().BeNull();
         successRow.SkippedReason.Should().BeNull();
-        successRow.ExecutionTime.Should().NotBeNull();
+        successRow.ScheduledAt.Should().NotBeNull();
         successRow
-            .ExecutionTime!.Value.Should()
+            .ScheduledAt!.Value.Should()
             .BeAfter(pastDue.AddMinutes(1), "the past-due matching child is re-stamped forward, not left stale");
-        successRow.ExecutionTime.Value.Should().BeCloseTo(beforeReconcile, TimeSpan.FromSeconds(30));
+        successRow.ScheduledAt.Value.Should().BeCloseTo(beforeReconcile, TimeSpan.FromSeconds(30));
 
         // The product re-stamped the child to ~now: either the 1-second peek window sees it or, if >1s elapsed on a
-        // loaded host, the fallback sweep claims it. Neither path overwrites ExecutionTime.
+        // loaded host, the fallback sweep claims it. Neither path overwrites ScheduledAt.
         var peekedSuccess = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
         var successClaimable =
             Array.Exists(peekedSuccess, x => x.Id == successId)
@@ -512,7 +512,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     // Future. A matching timed child scheduled in the future is released on parent success but NOT re-stamped —
-    // it keeps its own execution time (stays Idle until then) and only becomes claimable once that time arrives.
+    // it keeps its own scheduled time (stays Idle until then) and only becomes claimable once that time arrives.
     [Fact]
     public virtual async Task future_timed_success_child_waits_for_its_own_time_then_becomes_claimable()
     {
@@ -522,9 +522,9 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var future = FixedInstants.FarFutureUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
-        builder.Root.Then(_Payload("future-child"), executionTime: new DateTimeOffset(future));
+        builder.Root.Then(_Payload("future-child"), scheduledAt: new DateTimeOffset(future));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;
 
@@ -535,8 +535,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var row = await _ReadNodeAsync(childId, ct);
         row.Status.Should().Be(JobStatus.Idle);
         row.SkippedReason.Should().BeNull();
-        row.ExecutionTime.Should().NotBeNull();
-        row.ExecutionTime!.Value.Should()
+        row.ScheduledAt.Should().NotBeNull();
+        row.ScheduledAt!.Value.Should()
             .BeCloseTo(
                 future,
                 TimeSpan.FromMilliseconds(50),
@@ -550,13 +550,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         // Once its own time passes, the open parent gate lets it be claimed.
         _ = await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
             ct,
             ("@id", childId)
         );
         (await _PollTimedOutUntilClaimedAsync(host.Persistence, childId, ct))
             .Should()
-            .NotBeNull("the future child must run once its own execution time arrives");
+            .NotBeNull("the future child must run once its own scheduled time arrives");
     }
 
     // Realized + the poll-time safety net. On parent FAILURE the timed OnSuccess child (and its whole
@@ -569,11 +569,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var pastDue = FixedInstants.LongPastUtc;
         var builder = JobWorkflow.Start(
             _Payload("root"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
-        var onSuccess = builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
+        var onSuccess = builder.Root.Then(_Payload("on-success"), scheduledAt: new DateTimeOffset(pastDue));
         onSuccess.Then(_Payload("grandchild")); // non-timed descendant of the timed child, proves subtree cascade
-        builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
+        builder.Root.Catch(_Payload("on-failure"), scheduledAt: new DateTimeOffset(pastDue));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
 
         var rootChildren = await _ChildrenAsync(rootId, ct);
@@ -597,7 +597,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var failureRow = await _ReadNodeAsync(failureId, ct);
         failureRow.Status.Should().Be(JobStatus.Idle);
         failureRow.ActiveHolder.Should().BeNull();
-        failureRow.ExecutionTime!.Value.Should().BeAfter(pastDue.AddMinutes(1));
+        failureRow.ScheduledAt!.Value.Should().BeAfter(pastDue.AddMinutes(1));
         var peekedFailure = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
         var failureClaimable =
             Array.Exists(peekedFailure, x => x.Id == failureId)
@@ -615,7 +615,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // Due well ahead: the reclaim keeps the due time, and the peek drops a row more than a second overdue.
         var builder = JobWorkflow.Start(
             _Payload("root"),
-            executionTime: new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1)
+            scheduledAt: new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(1)
         );
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -640,7 +640,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <summary>
-    /// The immediate-dispatch path — a chain root with NO execution time, which is the default for
+    /// The immediate-dispatch path — a chain root with NO scheduled time, which is the default for
     /// <see cref="IJobScheduler.EnqueueAsync(JobWorkflow,System.Threading.CancellationToken)" /> — must lease the whole
     /// non-timed subtree, not just the root.
     /// </summary>
@@ -650,7 +650,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-immediate", ct);
 
-        // No executionTime anywhere: the root is immediately due and every descendant is a non-timed continuation.
+        // No scheduledAt anywhere: the root is immediately due and every descendant is a non-timed continuation.
         var builder = JobWorkflow.Start(_Payload("root"));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
 
@@ -748,11 +748,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("walk-batch-fence", start: false, cancellationToken: ct);
         const string owner = "walk@1";
 
-        var healthyRoot = _NewJob("walk-healthy", executionTime: null);
-        var healthyChild = _NewChild(healthyRoot.Id, RunCondition.OnSuccess, executionTime: null);
-        var healthyGrandchild = _NewChild(healthyChild.Id, RunCondition.OnSuccess, executionTime: null);
-        var fencedRoot = _NewJob("walk-fenced", executionTime: null);
-        var fencedChild = _NewChild(fencedRoot.Id, RunCondition.OnSuccess, executionTime: null);
+        var healthyRoot = _NewJob("walk-healthy", scheduledAt: null);
+        var healthyChild = _NewChild(healthyRoot.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var healthyGrandchild = _NewChild(healthyChild.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var fencedRoot = _NewJob("walk-fenced", scheduledAt: null);
+        var fencedChild = _NewChild(fencedRoot.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync(
             [healthyRoot, healthyChild, healthyGrandchild, fencedRoot, fencedChild],
             ct
@@ -822,7 +822,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var pastDue = FixedInstants.LongPastUtc;
 
         // Parent terminalizes as Failed: OnSuccess children mismatch (skip side), OnFailure children match (release side).
-        var parent = _NewJob("sweep-parent", executionTime: pastDue);
+        var parent = _NewJob("sweep-parent", scheduledAt: pastDue);
         var mismatched = Enumerable
             .Range(0, cap + 5)
             .Select(_ => _NewChild(parent.Id, RunCondition.OnSuccess, pastDue))
@@ -870,11 +870,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-sweep-cascade", start: false, cancellationToken: ct);
         var pastDue = FixedInstants.LongPastUtc;
 
-        var parent = _NewJob("cascade-parent", executionTime: pastDue);
+        var parent = _NewJob("cascade-parent", scheduledAt: pastDue);
         var mismatchedChild = _NewChild(parent.Id, RunCondition.OnSuccess, pastDue);
         var subtree = Enumerable
             .Range(0, 25)
-            .Select(_ => _NewChild(mismatchedChild.Id, RunCondition.OnSuccess, executionTime: null))
+            .Select(_ => _NewChild(mismatchedChild.Id, RunCondition.OnSuccess, scheduledAt: null))
             .ToArray();
 
         await host.Persistence.AddTimeJobsAsync([parent, mismatchedChild, .. subtree], ct);
@@ -909,8 +909,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("cas-fence", ct);
 
         var root = _NewJob("cas-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
-        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        var child = _NewChild(root.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
 
         var candidates = await _PeekRootAsync(host, root.Id, ct);
@@ -963,7 +963,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("cas-race", ct);
 
         var root = _NewJob("race-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
+        var child = _NewChild(root.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync([root, child], ct);
 
         // Each owner peeks its OWN candidate snapshot — same persisted UpdatedAt, distinct objects.
@@ -995,8 +995,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("cas-release", ct);
 
         var root = _NewJob("release-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
-        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        var child = _NewChild(root.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
 
         var claimedByA = await _BuildCas(host, "owner-a@1")
@@ -1037,8 +1037,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var persistence = host.Persistence;
 
         var root = _NewJob("renew-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
-        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        var child = _NewChild(root.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, scheduledAt: null);
         var timedChild = _NewChild(root.Id, RunCondition.OnFailure, FixedInstants.FarFutureUtc);
         await persistence.AddTimeJobsAsync([root, child, grandchild, timedChild], ct);
 
@@ -1080,8 +1080,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var hostB = await fixture.StartPeerHostAsync("native-b", ct);
 
         var root = _NewJob("native-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
-        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        var child = _NewChild(root.Id, RunCondition.OnSuccess, scheduledAt: null);
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, scheduledAt: null);
         await hostA.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
 
         // Each node peeks its own snapshot (same persisted UpdatedAt, distinct objects) before either claims.
@@ -1150,7 +1150,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             foreach (var condition in conditions)
             {
                 // Parent is non-timed (never a fallback candidate itself) and carries the grid status.
-                var parent = _NewJob("grid-parent", executionTime: null);
+                var parent = _NewJob("grid-parent", scheduledAt: null);
                 parent.Status = status;
 
                 // Child is an idle, past-due timed descendant carrying the grid run condition.
@@ -1207,10 +1207,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("skipped-parent", start: false, cancellationToken: ct);
         var pastDue = FixedInstants.LongPastUtc;
 
-        var skippedParent = _NewJob("skipped-parent", executionTime: null);
+        var skippedParent = _NewJob("skipped-parent", scheduledAt: null);
         skippedParent.Status = JobStatus.Skipped;
         var timedChild = _NewChild(skippedParent.Id, RunCondition.OnSuccess, pastDue);
-        var grandchild = _NewChild(timedChild.Id, RunCondition.OnSuccess, executionTime: null);
+        var grandchild = _NewChild(timedChild.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync([skippedParent, timedChild, grandchild], ct);
 
         await host.Persistence.SkipStrandedTimedChildrenAsync(ct);
@@ -1242,7 +1242,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // A future root stays out of the enqueue's immediate dispatch; each claim below makes its row due itself.
         var builder = JobWorkflow.Start(
             _Payload("start"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
         builder.Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b"))).Join(_Payload("join"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -1255,7 +1255,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var join = rows.Single(x => x.JoinPolicy is not null);
         join.JoinPolicy.Should().Be(JoinPolicy.AllSucceeded);
         var branches = rows.Where(x => x.JoinPolicy is null).ToArray();
-        branches.Should().HaveCount(2).And.OnlyContain(x => x.JoinId == join.Id && x.ExecutionTime != null);
+        branches.Should().HaveCount(2).And.OnlyContain(x => x.JoinId == join.Id && x.ScheduledAt != null);
 
         var claimedRoot = await _ClaimRootAsync(host, rootId, ct);
         await _MarkTerminalAsync(host.Persistence, rootId, claimedRoot.Lease, JobStatus.Succeeded, ct);
@@ -1263,7 +1263,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         // The join is due, so only the group gate can keep it from a claim.
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
             ct,
             ("@id", join.Id)
         );
@@ -1284,7 +1284,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         (await _ReadNodeAsync(join.Id, ct)).Status.Should().Be(JobStatus.Idle);
 
         // and a stored branch takes no new child
-        var attached = _NewChild(branches[1].Id, RunCondition.OnSuccess, executionTime: null);
+        var attached = _NewChild(branches[1].Id, RunCondition.OnSuccess, scheduledAt: null);
         var attach = async () => await host.Persistence.AddTimeJobsAsync([attached], ct);
         await attach.Should().ThrowAsync<InvalidOperationException>();
 
@@ -1319,7 +1319,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // given: a fan-out of three branches whose node succeeded, with two branches claimed
         var builder = JobWorkflow.Start(
             _Payload("start"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
         builder
             .Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b")).Add(_Payload("c")))
@@ -1411,7 +1411,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
         // when: the other join is overdue and the fallback claim runs
         await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
             ct,
             ("@id", lostJoinId)
         );
@@ -1427,7 +1427,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // A future root stays out of the enqueue's immediate dispatch, and its group takes the same time.
         var builder = JobWorkflow.Start(
             _Payload("start"),
-            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+            scheduledAt: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
         builder.Root.FanOut(b => b.Add(_Payload("a")).Add(_Payload("b"))).Join(_Payload("join"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -1655,11 +1655,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
 
         // given: a failed root, its past-due on-failure child, and that child's untimed on-success grandchild
-        var root = _NewJob("race-root", executionTime: null);
+        var root = _NewJob("race-root", scheduledAt: null);
         root.Status = JobStatus.Failed;
         // A fixed past time is due on any database clock.
         var child = _NewChild(root.Id, RunCondition.OnFailure, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
+        var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, scheduledAt: null);
         await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
 
         // when: a node starts the child while the reconcile runs
@@ -1687,7 +1687,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
 
-        var root = _NewJob("childless-root", executionTime: null);
+        var root = _NewJob("childless-root", scheduledAt: null);
         root.Status = JobStatus.Succeeded;
         await host.Persistence.AddTimeJobsAsync([root], ct);
 
@@ -1781,7 +1781,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var nodes = new List<TimeJobEntity> { _NewJob("d1", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc)) };
         for (var depth = 2; depth <= 13; depth++)
         {
-            nodes.Add(_NewChild(nodes[^1].Id, RunCondition.OnSuccess, executionTime: null));
+            nodes.Add(_NewChild(nodes[^1].Id, RunCondition.OnSuccess, scheduledAt: null));
         }
 
         await host.Persistence.AddTimeJobsAsync([.. nodes], ct);
@@ -1813,7 +1813,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     private static JobWorkflow _BuildFourNodeChain()
     {
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: FixedInstants.FarFuture);
+        var builder = JobWorkflow.Start(_Payload("root"), scheduledAt: FixedInstants.FarFuture);
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         builder.Root.Catch(_Payload("catch"));
         return builder.Build();
@@ -1910,13 +1910,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             RunCondition = RunCondition.OnSuccess,
         };
 
-    private static TimeJobEntity _NewRawNode(string description, DateTime? executionTime = null) =>
+    private static TimeJobEntity _NewRawNode(string description, DateTime? scheduledAt = null) =>
         new()
         {
             Function = JobsCoordinationFixtureExtensions.CoordinatedFacadeFunctionName,
             Request = [],
             Description = description,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static TimeJobEntity _AddRawChild(TimeJobEntity parent, string description, RunCondition condition)
@@ -1933,7 +1933,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         return added.Id;
     }
 
-    private static TimeJobEntity _NewJob(string function, DateTime? executionTime)
+    private static TimeJobEntity _NewJob(string function, DateTime? scheduledAt)
     {
         var now = FixedInstants.LongPast;
         return new TimeJobEntity
@@ -1941,16 +1941,16 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             Id = Guid.NewGuid(),
             Function = function,
             Status = JobStatus.Idle,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
             UpdatedAt = now,
         };
     }
 
-    private static TimeJobEntity _NewChild(Guid parentId, RunCondition condition, DateTime? executionTime)
+    private static TimeJobEntity _NewChild(Guid parentId, RunCondition condition, DateTime? scheduledAt)
     {
-        var child = _NewJob("child", executionTime);
+        var child = _NewJob("child", scheduledAt);
         child.ParentId = parentId;
         child.RunCondition = condition;
         return child;
@@ -1990,7 +1990,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // GetEarliestTimeJobsAsync's 1-second staleness cutoff on a loaded runner.
         (
             await fixture.ExecuteSqlAsync(
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(30)} WHERE \"Id\" = @id;",
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(30)} WHERE \"Id\" = @id;",
                 ct,
                 ("@id", rootId)
             )
@@ -2006,10 +2006,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             );
         }
 
-        // Move ExecutionTime past due without modifying UpdatedAt so the direct claim's due-time check passes even
+        // Move ScheduledAt past due without modifying UpdatedAt so the direct claim's due-time check passes even
         // after an arbitrary pause, while the peeked UpdatedAt CAS token stays valid.
         _ = await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ScheduledAt\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
             ct,
             ("@id", rootId)
         );
@@ -2076,7 +2076,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     private sealed record ChainNode(
         JobStatus Status,
         RowLeaseSnapshot Lease,
-        DateTime? ExecutionTime,
+        DateTime? ScheduledAt,
         Guid? ParentId,
         RunCondition? RunCondition,
         string? SkippedReason
@@ -2087,19 +2087,19 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
 
     private Task<ChainNode> _ReadNodeAsync(Guid id, CancellationToken ct) =>
         fixture.QuerySingleRowAsync(
-            $"SELECT \"Status\", {JobsCoordinationFixtureExtensions.LeaseColumnList}, \"ExecutionTime\", \"ParentId\", "
+            $"SELECT \"Status\", {JobsCoordinationFixtureExtensions.LeaseColumnList}, \"ScheduledAt\", \"ParentId\", "
                 + $"\"RunCondition\", \"SkippedReason\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"Id\" = @id;",
             static async (reader, innerCt) =>
             {
                 var status = Enum.Parse<JobStatus>(reader.GetString(0));
                 var lease = await JobsCoordinationFixtureExtensions.ReadLeaseAsync(reader, 1, innerCt);
-                var executionTime = await reader.IsDBNullAsync(6, innerCt) ? (DateTime?)null : reader.GetDateTime(6);
+                var scheduledAt = await reader.IsDBNullAsync(6, innerCt) ? (DateTime?)null : reader.GetDateTime(6);
                 var parentId = await reader.IsDBNullAsync(7, innerCt) ? (Guid?)null : reader.GetGuid(7);
                 var runCondition = await reader.IsDBNullAsync(8, innerCt)
                     ? (RunCondition?)null
                     : Enum.Parse<RunCondition>(reader.GetString(8));
                 var skippedReason = await reader.IsDBNullAsync(9, innerCt) ? null : reader.GetString(9);
-                return new ChainNode(status, lease, executionTime, parentId, runCondition, skippedReason);
+                return new ChainNode(status, lease, scheduledAt, parentId, runCondition, skippedReason);
             },
             $"TimeJob {id} not found.",
             ct,

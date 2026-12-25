@@ -36,7 +36,7 @@ internal static class JobIntentFingerprint
             );
         }
 
-        if (job.ExecutionTime is not { Kind: DateTimeKind.Utc })
+        if (job.ScheduledAt is not { Kind: DateTimeKind.Utc })
         {
             throw new ArgumentException(
                 "Keyed scheduling requires an absolute UTC instant; use the DateTimeOffset scheduler surface.",
@@ -46,12 +46,12 @@ internal static class JobIntentFingerprint
 
         if (
             job.Retries < 0
-            || job.RetryIntervals?.Any(static value => value < 0) == true
+            || job.RetryDelays?.Any(static value => value < TimeSpan.Zero) == true
             || !Enum.IsDefined(job.OnNodeDeath)
         )
         {
             throw new ArgumentException(
-                "Keyed scheduling requires nonnegative retry counts and intervals and a known node-death policy.",
+                "Keyed scheduling requires nonnegative retry counts and delays and a known node-death policy.",
                 nameof(job)
             );
         }
@@ -61,10 +61,10 @@ internal static class JobIntentFingerprint
         where TJob : TimeJobEntity<TJob>
     {
         Validate(job);
-        var due = job.ExecutionTime!.Value;
-        job.ExecutionTime = new DateTime(due.Ticks - (due.Ticks % 10), DateTimeKind.Utc);
+        var due = job.ScheduledAt!.Value;
+        job.ScheduledAt = new DateTime(due.Ticks - (due.Ticks % 10), DateTimeKind.Utc);
         job.Request = job.Request?.ToArray();
-        job.RetryIntervals = job.RetryIntervals is { Length: > 0 } intervals ? intervals.ToArray() : null;
+        job.RetryDelays = job.RetryDelays is { Length: > 0 } delays ? delays.ToArray() : null;
     }
 
     internal static bool Matches<TJob>(TJob candidate, TJob current)
@@ -92,7 +92,7 @@ internal static class JobIntentFingerprint
         _WriteBytes(writer, "headless-jobs-intent-v1"u8.ToArray());
         _WriteBytes(writer, Encoding.UTF8.GetBytes(job.ContractVersion));
         _WriteBytes(writer, job.Request);
-        writer.Write(job.ExecutionTime!.Value.Ticks);
+        writer.Write(job.ScheduledAt!.Value.Ticks);
 
         writer.Flush();
         return Convert.ToHexStringLower(SHA256.HashData(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length))));

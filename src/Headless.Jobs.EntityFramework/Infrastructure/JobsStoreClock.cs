@@ -87,11 +87,11 @@ internal static class JobsStoreClock
 
     private static async Task<DateTime> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
     {
-        var storeUtcNow = await dbContext
+        var storeNow = await dbContext
             .RunStatementAsync(ct => dbContext.Database.SqlQueryRaw<DateTime>(sql).SingleAsync(ct), cancellationToken)
             .ConfigureAwait(false);
 
         // Both expressions are UTC by construction; the providers surface them as Kind=Unspecified.
-        return DateTime.SpecifyKind(storeUtcNow, DateTimeKind.Utc);
+        return DateTime.SpecifyKind(storeNow, DateTimeKind.Utc);
     }
 }

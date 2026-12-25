@@ -26,7 +26,6 @@ public sealed class RabbitMqTransportTests(RabbitMqFixture fixture) : TransportT
         var options = _CreateOptions();
         await using var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
-            Options.Create(new MessagingOptions { Version = "v1" }),
             Options.Create(options)
         );
         await new RabbitMqTopologyProvisioner(pool, Options.Create(options)).ProvisionAsync(
@@ -39,10 +38,6 @@ public sealed class RabbitMqTransportTests(RabbitMqFixture fixture) : TransportT
     protected override TransportCapabilities Capabilities =>
         new()
         {
-            SupportsOrdering = true,
-            SupportsDeadLetter = true,
-            SupportsPriority = false,
-            SupportsDelayedDelivery = false,
             SupportsBusTransport = true,
             SupportsQueueTransport = true,
             SupportsHeaders = true,
@@ -80,10 +75,9 @@ public sealed class RabbitMqTransportTests(RabbitMqFixture fixture) : TransportT
 
     private IConnectionChannelPool _CreateConnectionChannelPool()
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
         var logger = NullLogger<ConnectionChannelPool>.Instance;
 
-        return new ConnectionChannelPool(logger, messagingOptions, Options.Create(_CreateOptions()));
+        return new ConnectionChannelPool(logger, Options.Create(_CreateOptions()));
     }
 
     private RabbitMqMessagingOptions _CreateOptions() =>

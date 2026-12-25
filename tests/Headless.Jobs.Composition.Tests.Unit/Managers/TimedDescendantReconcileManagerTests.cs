@@ -65,10 +65,10 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             Id = Guid.NewGuid(),
             Function = "parent",
             Status = status,
-            ExecutionTime = _Now.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
         };
 
-    private static FakeTimeJob _TimedChild(Guid parentId, RunCondition condition, DateTime executionTime) =>
+    private static FakeTimeJob _TimedChild(Guid parentId, RunCondition condition, DateTime scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -76,7 +76,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             Status = JobStatus.Idle,
             ParentId = parentId,
             RunCondition = condition,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
         };
 
     private static FakeTimeJob _NonTimedChild(Guid parentId, RunCondition condition) =>
@@ -87,7 +87,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
             Status = JobStatus.Idle,
             ParentId = parentId,
             RunCondition = condition,
-            ExecutionTime = null,
+            ScheduledAt = null,
         };
 
     [Fact]
@@ -102,7 +102,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
 
         // The provider commits the release before the manager nudges the scheduler with the earliest released time.
         scheduler.Received(1).RestartIfNeeded(_Now);
-        (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.ExecutionTime.Should().Be(_Now);
+        (await provider.GetTimeJobByIdAsync(child.Id, AbortToken))!.ScheduledAt.Should().Be(_Now);
     }
 
     [Fact]
@@ -150,7 +150,7 @@ public sealed class TimedDescendantReconcileManagerTests : TestBase
 
         var stored = await provider.GetTimeJobByIdAsync(child.Id, AbortToken);
         stored!.Status.Should().Be(JobStatus.Idle, "OnCancelled matches a cancelled parent and is released");
-        stored.ExecutionTime.Should().Be(_Now, "the past-due released child is re-stamped to now");
+        stored.ScheduledAt.Should().Be(_Now, "the past-due released child is re-stamped to now");
         // Finding 3: the cancellation-release earliest time reaches the same post-commit RestartIfNeeded wake.
         scheduler.Received(1).RestartIfNeeded(_Now);
     }

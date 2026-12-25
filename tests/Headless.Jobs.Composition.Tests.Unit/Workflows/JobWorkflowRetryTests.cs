@@ -16,19 +16,19 @@ namespace Tests.Workflows;
 
 /// <summary>
 /// Unit tests for portable SQLite EF query translation of forward workflow retry (<c>RetryWorkflowAsync</c>,
-/// <c>GetWorkflowAsync</c> retry eligibility, <c>AuthoredExecutionTime</c>, <c>ResetLeaseForWorkflowRetry</c>, and
-/// <c>clearFinalStamps</c>) plus <see cref="TimeJobEditGuard"/> protection of <c>AuthoredExecutionTime</c>.
+/// <c>GetWorkflowAsync</c> retry eligibility, <c>AuthoredScheduledAt</c>, <c>ResetLeaseForWorkflowRetry</c>, and
+/// <c>clearFinalStamps</c>) plus <see cref="TimeJobEditGuard"/> protection of <c>AuthoredScheduledAt</c>.
 /// </summary>
 public sealed class JobWorkflowRetryTests : TestBase
 {
     [Fact]
-    public void edit_guard_rejects_caller_supplied_authored_execution_time()
+    public void edit_guard_rejects_caller_supplied_authored_scheduled_time()
     {
         var job = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "orders.charge",
-            AuthoredExecutionTime = new DateTime(2026, 12, 24, 10, 0, 0, DateTimeKind.Utc),
+            AuthoredScheduledAt = new DateTime(2026, 12, 24, 10, 0, 0, DateTimeKind.Utc),
         };
 
         TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(job).Should().BeTrue();
@@ -210,7 +210,7 @@ public sealed class JobWorkflowRetryTests : TestBase
         // Frontier s2 was reset with lease holder cleared and generation preserved.
         var s2AfterRetry = (await store.GetTimeJobByIdAsync(s2Id, AbortToken))!;
         s2AfterRetry.Status.Should().Be(JobStatus.Idle);
-        s2AfterRetry.ExecutionTime.Should().Be(retryNow.UtcDateTime);
+        s2AfterRetry.ScheduledAt.Should().Be(retryNow.UtcDateTime);
         s2AfterRetry.EligibleAt.Should().Be(retryNow);
         s2AfterRetry.ExceptionMessage.Should().BeNull();
         s2AfterRetry.FailureFingerprint.Should().BeNull();
@@ -219,11 +219,11 @@ public sealed class JobWorkflowRetryTests : TestBase
         s2AfterRetry.Lease.ExpiresAt.Should().BeNull();
         s2AfterRetry.Lease.Generation.Should().Be(s2BeforeRetry.Lease.Generation);
 
-        // Non-frontier future-authored s3 kept its future AuthoredExecutionTime.
+        // Non-frontier future-authored s3 kept its future AuthoredScheduledAt.
         var s3AfterRetry = (await store.GetTimeJobByIdAsync(s3Id, AbortToken))!;
         s3AfterRetry.Status.Should().Be(JobStatus.Idle);
-        s3AfterRetry.ExecutionTime.Should().Be(futureAuthored.UtcDateTime);
-        s3AfterRetry.AuthoredExecutionTime.Should().Be(futureAuthored.UtcDateTime);
+        s3AfterRetry.ScheduledAt.Should().Be(futureAuthored.UtcDateTime);
+        s3AfterRetry.AuthoredScheduledAt.Should().Be(futureAuthored.UtcDateTime);
         s3AfterRetry.EligibleAt.Should().BeNull();
         s3AfterRetry.SkippedReason.Should().BeNull();
 
@@ -398,8 +398,8 @@ public sealed class JobWorkflowRetryTests : TestBase
                 WorkflowId = wfId,
                 Function = WorkflowRetryTestModule.StepFunction,
                 Status = JobStatus.Failed,
-                ExecutionTime = now.UtcDateTime,
-                AuthoredExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
+                AuthoredScheduledAt = now.UtcDateTime,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExecutedAt = now,
@@ -412,8 +412,8 @@ public sealed class JobWorkflowRetryTests : TestBase
                         WorkflowId = wfId,
                         Function = WorkflowRetryTestModule.StepFunction,
                         RunCondition = RunCondition.OnSuccess,
-                        ExecutionTime = now.UtcDateTime.AddHours(1),
-                        AuthoredExecutionTime = now.UtcDateTime.AddHours(1),
+                        ScheduledAt = now.UtcDateTime.AddHours(1),
+                        AuthoredScheduledAt = now.UtcDateTime.AddHours(1),
                         Status = JobStatus.Idle,
                         CreatedAt = now,
                         UpdatedAt = now,
@@ -426,7 +426,7 @@ public sealed class JobWorkflowRetryTests : TestBase
                 WorkflowId = wfId,
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Succeeded,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = now,
                 UpdatedAt = now,

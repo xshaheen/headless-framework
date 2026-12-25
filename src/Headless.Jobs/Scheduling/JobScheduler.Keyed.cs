@@ -12,14 +12,14 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
-    ) => ScheduleKeyedAsync(key, request, executionTime, options: null, cancellationToken);
+    ) => ScheduleKeyedAsync(key, request, scheduledAt, options: null, cancellationToken);
 
     public Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     ) =>
@@ -27,7 +27,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             key,
             _GetKeyedDescriptor<TArgs>(),
             request,
-            executionTime,
+            scheduledAt,
             options,
             expectedGeneration: null,
             cancellationToken
@@ -35,14 +35,14 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
 
     public Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     )
-        where TJob : IJob => ScheduleKeyedAsync<TJob>(key, executionTime, options: null, cancellationToken);
+        where TJob : IJob => ScheduleKeyedAsync<TJob>(key, scheduledAt, options: null, cancellationToken);
 
     public Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -51,7 +51,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             key,
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            executionTime,
+            scheduledAt,
             options,
             expectedGeneration: null,
             cancellationToken
@@ -61,15 +61,15 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
-    ) => ReplaceKeyedAsync(key, expectedGeneration, request, executionTime, options: null, cancellationToken);
+    ) => ReplaceKeyedAsync(key, expectedGeneration, request, scheduledAt, options: null, cancellationToken);
 
     public Task<JobScheduleResult> ReplaceKeyedAsync<TArgs>(
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     ) =>
@@ -77,7 +77,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             key,
             _GetKeyedDescriptor<TArgs>(),
             request,
-            executionTime,
+            scheduledAt,
             options,
             expectedGeneration,
             cancellationToken
@@ -86,16 +86,16 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob =>
-        ReplaceKeyedAsync<TJob>(key, expectedGeneration, executionTime, options: null, cancellationToken);
+        ReplaceKeyedAsync<TJob>(key, expectedGeneration, scheduledAt, options: null, cancellationToken);
 
     public Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -104,7 +104,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             key,
             _GetJobDescriptor(typeof(TJob)),
             request: null,
-            executionTime,
+            scheduledAt,
             options,
             expectedGeneration,
             cancellationToken
@@ -138,7 +138,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
         JobKey key,
         JobFunctionDescriptor descriptor,
         TArgs request,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options,
         long? expectedGeneration,
         CancellationToken cancellationToken
@@ -164,10 +164,10 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
             Request = descriptor.RequestType is null
                 ? null
                 : JobsHelper.CreateJobRequest(request, _serializationOptions),
-            ExecutionTime = executionTime.UtcDateTime,
+            ScheduledAt = scheduledAt.UtcDateTime,
             Description = options?.Description,
             Retries = options?.Retries ?? 0,
-            RetryIntervals = options?.RetryIntervals,
+            RetryDelays = options?.RetryDelays,
             OnNodeDeath = options?.OnNodeDeath ?? NodeDeathPolicy.Retry,
             TenantId = options?.TenantId,
             Culture = options?.Culture,

@@ -285,7 +285,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             {
                 Id = replacementId,
                 CronJobId = edited.Id,
-                ExecutionTime = anchor.AddMinutes(1),
+                ScheduledAt = anchor.AddMinutes(1),
                 Status = JobStatus.Idle,
                 OnNodeDeath = NodeDeathPolicy.Retry,
                 CreatedAt = _Now,
@@ -349,26 +349,26 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
         new()
         {
             CronJobId = definition.Id,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-            ObservedNextDueUtc = definition.NextDueUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
+            ObservedNextDueAt = definition.NextDueAt,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            RecoveredThroughUtc = _Projection,
+            RecoveredThrough = _Projection,
             EvaluationFingerprint = "fingerprint-current",
-            NextDueUtc = _Projection.AddMinutes(1),
-            BoundedProgressThroughUtc = _Projection,
-            NextDueAfterBoundedProgressUtc = _Projection.AddMinutes(1),
+            NextDueAt = _Projection.AddMinutes(1),
+            BoundedProgressThrough = _Projection,
+            NextDueAfterBoundedProgress = _Projection.AddMinutes(1),
             EvaluationSaturated = false,
             Policy = MissedRunPolicy.Coalesce,
-            EarliestMissedUtc = _Projection,
-            MissedInstantsUtc = [_Projection],
+            EarliestMissedAt = _Projection,
+            MissedInstants = [_Projection],
             CoalescedOccurrenceId = coalescedId,
-            OperationTimeUtc = _Now,
+            AuditAt = _Now,
         };
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         FakeCronJob definition,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         DateTimeOffset createdAt
     ) =>
         new()
@@ -376,7 +376,7 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             Status = status,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = createdAt,
@@ -400,8 +400,8 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             Function = "cron-occupied-instant",
             Expression = expression,
             ScheduleRevision = 0,
-            ReconciledThroughUtc = _Watermark,
-            NextDueUtc = _Projection,
+            ReconciledThrough = _Watermark,
+            NextDueAt = _Projection,
             CreatedAt = _Now.AddHours(-1),
             UpdatedAt = _Now.AddMinutes(-1),
         };
@@ -412,13 +412,13 @@ public sealed class CronOccupiedInstantMatrixTests : TestBase
             Advance = new CronScheduleAdvance
             {
                 CronJobId = definition.Id,
-                ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                ObservedNextDueUtc = definition.NextDueUtc,
+                ObservedReconciledThrough = definition.ReconciledThrough,
+                ObservedNextDueAt = definition.NextDueAt,
                 ExpectedScheduleRevision = definition.ScheduleRevision,
-                ReconciledThroughUtc = _Projection,
-                NextDueUtc = _Projection.AddMinutes(1),
+                ReconciledThrough = _Projection,
+                NextDueAt = _Projection.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ExecutionTimeUtc = _Projection,
+            ScheduledAt = _Projection,
         };
 }

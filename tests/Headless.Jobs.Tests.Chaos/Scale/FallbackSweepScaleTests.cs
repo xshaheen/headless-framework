@@ -114,7 +114,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
                 (int)JobStatus.Idle,
                 ownerId: null,
                 ct,
-                executionTime: storeNow.AddSeconds(-1)
+                scheduledAt: storeNow.AddSeconds(-1)
             );
         }
 
@@ -128,7 +128,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
             (int)JobStatus.Succeeded,
             ownerId: null,
             ct,
-            executionTime: storeNow.AddMinutes(-5)
+            scheduledAt: storeNow.AddMinutes(-5)
         );
         await fixture.SeedTimeJobAsync(
             gated,
@@ -136,7 +136,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
             (int)JobStatus.Idle,
             ownerId: null,
             ct,
-            executionTime: storeNow.AddSeconds(-1)
+            scheduledAt: storeNow.AddSeconds(-1)
         );
         await _ExecuteAsync(
             fixture.Sql(
@@ -157,7 +157,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
                 _Ghost,
                 ct,
                 lockedUntil: storeNow.AddDays(1),
-                executionTime: storeNow.AddHours(1)
+                scheduledAt: storeNow.AddHours(1)
             );
         }
 

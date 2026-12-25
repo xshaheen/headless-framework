@@ -220,8 +220,8 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                     {
                         Kind = JobRunKind.CronJobOccurrence,
                         Functions = [function.Key],
-                        ExecutionFrom = now - _StripReach,
-                        ExecutionBefore = now,
+                        ScheduledFrom = now - _StripReach,
+                        ScheduledBefore = now,
                     },
                     after: null,
                     StripRunsPerTrack,
@@ -236,7 +236,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
                     new DashboardScheduleTick
                     {
                         Id = run.Id.ToString(),
-                        At = new DateTimeOffset(run.ExecutionTime ?? run.CreatedAt.UtcDateTime, TimeSpan.Zero),
+                        At = new DateTimeOffset(run.ScheduledAt ?? run.CreatedAt.UtcDateTime, TimeSpan.Zero),
                         Label = JobsViews.StatusWords(run.Status),
                         Tone = JobsViews.StatusTone(run.Status),
                         Target = JobsViews.Ref(_moduleId, JobsViews.RunKind, run.Id.ToString()),
@@ -248,7 +248,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
             {
                 var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, now, StripFiresPerCronJob);
 
-                foreach (var fire in preview.NextFiresUtc.Where(fire => fire <= now + _StripReach))
+                foreach (var fire in preview.NextFires.Where(fire => fire <= now + _StripReach))
                 {
                     ticks.Add(
                         new DashboardScheduleTick
@@ -424,13 +424,13 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
         // ends: the messages and jobs it started come before its end, and would otherwise all read as clock skew.
         var (at, kind) = run.ExecutedAt is { } executedAt
             ? (
-                run.ExecutionTime is { } executionTime ? new DateTimeOffset(executionTime, TimeSpan.Zero) : executedAt,
+                run.ScheduledAt is { } scheduledAt ? new DateTimeOffset(scheduledAt, TimeSpan.Zero) : executedAt,
                 DashboardTraceTimestampKind.Ran
             )
             // A chain member waiting on its parent has no due time yet. It carries none rather than the store's sort
             // sentinel, which would show as a date in the year 9999; the tree lists it after its timed siblings.
             : (
-                run.ExecutionTime is { } dueTime ? new DateTimeOffset(dueTime, TimeSpan.Zero) : (DateTimeOffset?)null,
+                run.ScheduledAt is { } dueTime ? new DateTimeOffset(dueTime, TimeSpan.Zero) : (DateTimeOffset?)null,
                 DashboardTraceTimestampKind.Due
             );
         var id = run.Id.ToString();

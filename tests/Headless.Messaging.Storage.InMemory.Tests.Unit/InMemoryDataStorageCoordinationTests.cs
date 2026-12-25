@@ -29,7 +29,7 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
 
     public InMemoryDataStorageCoordinationTests()
     {
-        var options = Options.Create(new MessagingOptions { Version = "v1" });
+        var options = Options.Create(new MessagingOptions());
         _storage = new InMemoryDataStorage(
             options,
             new JsonUtf8Serializer(options),

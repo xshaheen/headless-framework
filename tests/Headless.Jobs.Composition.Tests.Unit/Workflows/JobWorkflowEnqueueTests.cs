@@ -274,7 +274,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
     }
 
     [Fact]
-    public async Task per_node_options_execution_time_and_payloads_land_on_the_matching_entities()
+    public async Task per_node_options_scheduled_time_and_payloads_land_on_the_matching_entities()
     {
         var (scheduler, timeManager) = _CreateScheduler();
         var adds = _CaptureAdds(timeManager);
@@ -283,7 +283,7 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         {
             Description = "charge card",
             Retries = 4,
-            RetryIntervals = [5, 10],
+            RetryDelays = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
             OnNodeDeath = NodeDeathPolicy.MarkFailed,
         };
         var chargeTime = new DateTimeOffset(2030, 3, 4, 5, 6, 7, TimeSpan.FromHours(3));
@@ -299,9 +299,9 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         root.Function.Should().Be("order");
         root.Description.Should().Be("place order");
         root.Retries.Should().Be(1);
-        root.RetryIntervals.Should().BeNull();
+        root.RetryDelays.Should().BeNull();
         root.OnNodeDeath.Should().Be(NodeDeathPolicy.Retry);
-        root.ExecutionTime.Should().BeNull();
+        root.ScheduledAt.Should().BeNull();
         JobsHelper
             .ReadJobRequest<OrderRequest>(root.Request!, JobsRequestSerializationOptions.Default)
             .Should()
@@ -310,9 +310,9 @@ public sealed class JobWorkflowEnqueueTests : TestBase
         var charge = root.Children.Single(child => child.RunCondition == RunCondition.OnSuccess);
         charge.Description.Should().Be("charge card");
         charge.Retries.Should().Be(4);
-        charge.RetryIntervals.Should().Equal(5, 10);
+        charge.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
         charge.OnNodeDeath.Should().Be(NodeDeathPolicy.MarkFailed);
-        charge.ExecutionTime.Should().Be(chargeTime.UtcDateTime);
+        charge.ScheduledAt.Should().Be(chargeTime.UtcDateTime);
         charge.Request.Should().NotBeNull();
 
         var cleanup = root.Children.Single(child => child.RunCondition == RunCondition.OnFailure);

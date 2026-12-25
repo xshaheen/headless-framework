@@ -32,13 +32,8 @@ public sealed class PackageReferenceFenceTests : TestBase
     public async Task should_keep_bus_and_queue_abstractions_compile_time_isolated(string probeName, string missingType)
     {
         // given
-        var projectPath = Path.Combine(
-            _FindRepositoryRoot(),
-            "tests",
-            "Headless.Messaging.PackageReference.Tests.Unit",
-            "Probes",
-            probeName,
-            $"{probeName}.csproj"
+        var projectPath = RepositoryFiles.FullPath(
+            $"tests/Headless.Messaging.PackageReference.Tests.Unit/Probes/{probeName}/{probeName}.csproj"
         );
 
         // when
@@ -81,29 +76,10 @@ public sealed class PackageReferenceFenceTests : TestBase
         return await startInfo.RunAsTaskAsync(cancellationToken);
     }
 
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
-    }
-
     private static IReadOnlyList<PackageReference> _ReadPackageReferences(string probeName, string projectName)
     {
-        var path = Path.Combine(
-            _FindRepositoryRoot(),
-            "tests",
-            "Headless.Messaging.PackageReference.Tests.Unit",
-            "Probes",
-            "Compatibility",
-            probeName,
-            projectName
+        var path = RepositoryFiles.FullPath(
+            $"tests/Headless.Messaging.PackageReference.Tests.Unit/Probes/Compatibility/{probeName}/{projectName}"
         );
         var project = XDocument.Load(path);
 

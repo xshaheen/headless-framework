@@ -187,14 +187,14 @@ internal static class JobsKeyedModelConfiguration
         var condition = column(nameof(TimeJobEntity.RunCondition));
         var workflow = column(nameof(TimeJobEntity.WorkflowId));
         var resultName = column(nameof(TimeJobEntity.ResultName));
-        // The peek and every claim filter to the not-yet-started rows and read them in (ExecutionTime, Id) order. Filtered
+        // The peek and every claim filter to the not-yet-started rows and read them in (ScheduledAt, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
         // names, because a consumer may rename Status after the Jobs configuration ran.
         builder
-            .HasIndex(nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id))
+            .HasIndex(nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id))
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} IN ('Idle', 'Queued')")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ExecutionTime", "Id", "Claimable"));
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ScheduledAt", "Id", "Claimable"));
         // A join's claim looks up the unfinished rows of its group by JoinId. Only branches carry one, so the filtered
         // index holds the fan-out rows alone and stays small however long the history grows. JoinId never changes
         // after enqueue, so the index is never rewritten by a status change.
@@ -259,9 +259,9 @@ internal static class JobsKeyedModelConfiguration
         // out, so a job that succeeds leaves the index instead of moving inside it. SQL Server uses the index only for a
         // status it can read as a literal in the statement.
         builder
-            .HasIndex(nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ExecutionTime))
+            .HasIndex(nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ScheduledAt))
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} <> '{nameof(JobStatus.Succeeded)}'")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Status", "ExecutionTime"));
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Status", "ScheduledAt"));
         // Failures group by cause per function: the dashboard counts and lists failed runs by this key. Only a failure has
         // a fingerprint, so a job that never failed adds nothing.
         var failureFingerprint = column(nameof(TimeJobEntity.FailureFingerprint));

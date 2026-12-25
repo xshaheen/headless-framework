@@ -6,7 +6,6 @@ using Headless.Messaging.Internal;
 using Headless.Messaging.Processor;
 using Headless.Messaging.Transport;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Dashboard;
 
@@ -79,14 +78,13 @@ internal sealed class MessagingSequentialStates(
     )
     {
         var lockProvider = _services.GetKeyedService<IDistributedLock>(MessagingKeys.LockProvider);
-        var options = _services.GetService<IOptions<MessagingOptions>>();
 
-        if (lockProvider is null || options is null)
+        if (lockProvider is null)
         {
             return MessagingIntakeHolder.Unavailable(subscription, "This node has no messaging distributed lock.");
         }
 
-        var resource = MessagingKeys.SequentialIntakeResource(options.Value.Version, lane, subscription);
+        var resource = MessagingKeys.SequentialIntakeResource(lane, subscription);
         DistributedLockInfo? info;
 
         using (var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))

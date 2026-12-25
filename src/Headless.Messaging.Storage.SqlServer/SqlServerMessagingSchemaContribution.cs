@@ -19,6 +19,7 @@ internal static class SqlServerMessagingSchemaContribution
     public const string CorrelationStepVersion = "3";
     public const string SequenceIndexStepVersion = "4";
     public const string TrimIndexesStepVersion = "5";
+    public const string RetryPickupStepVersion = "6";
 
     // The additional outbox's own history has one step before this, so its step is the second.
     public const string OutboxCorrelationStepVersion = "2";
@@ -71,6 +72,11 @@ internal static class SqlServerMessagingSchemaContribution
                     _SequenceIndexSql(schema)
                 ),
                 new SchemaStep(TrimIndexesStepVersion, _TrimIndexesDescription, _TrimIndexesSql(schema, inbox: true)),
+                new SchemaStep(
+                    RetryPickupStepVersion,
+                    "Key the received retry index on the orphan flag, so neither retry pickup reads the other's backlog.",
+                    _RetryPickupSql(schema)
+                ),
             ],
             // Creation order: the audit table references the receipts table, so the reverse drops it first.
             objects:
@@ -489,6 +495,22 @@ internal static class SqlServerMessagingSchemaContribution
                 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_Correlation' AND object_id = OBJECT_ID(N'{received}'))
                     EXEC(N'CREATE NONCLUSTERED INDEX [IX_MessagingReceived_Correlation] ON {received} ([CorrelationId] ASC,[Added] ASC,[Id] ASC)');
                 """;
+    }
+
+    private static string _RetryPickupSql(string schema)
+    {
+        // Ordinary and orphaned rows are claimed by separate pickups, each of which names the flag. Without the flag in
+        // the key, a pickup looks up every due row of the other kind before it finds its own, and keeps an update lock
+        // on each until it ends. The new index is built before the old one is dropped for the reason the trim step gives.
+        var received = _Table(schema, "MessagingReceived");
+
+        return $"""
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_MessagingReceived_RetryPickup' AND object_id = OBJECT_ID(N'{received}'))
+                CREATE NONCLUSTERED INDEX [IX_MessagingReceived_RetryPickup] ON {received} ([Version] ASC,[IntentType] ASC,[IsInboxOrphaned] ASC,[NextRetryAt] ASC) INCLUDE ([Retries],[LeaseState],[LeaseExpiresAt]) WHERE [NextRetryAt] IS NOT NULL;
+
+            DROP INDEX IF EXISTS [IX_MessagingReceived_Version_NextRetryAt] ON {received};
+
+            """;
     }
 
     private static string _TrimIndexesSql(string schema, bool inbox)

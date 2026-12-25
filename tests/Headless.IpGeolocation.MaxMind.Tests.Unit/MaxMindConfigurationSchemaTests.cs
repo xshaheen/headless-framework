@@ -11,14 +11,12 @@ namespace Tests;
 
 public sealed class MaxMindConfigurationSchemaTests
 {
-    private static readonly string _RepoRoot = _FindRepoRoot();
-
     [Fact]
     public async Task should_validate_maxmind_schema_contents_defaults_and_payloads()
     {
         MaxMindOptions.SectionPath.Should().Be("Headless:IpGeolocation:MaxMind");
 
-        var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.IpGeolocation.MaxMind", "ConfigurationSchema.json");
+        var schemaPath = RepositoryFiles.FullPath("src/Headless.IpGeolocation.MaxMind/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
         var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
@@ -105,21 +103,5 @@ public sealed class MaxMindConfigurationSchemaTests
         act.Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:IpGeolocation:MaxMind:DatabaseDirectory*");
-    }
-
-    private static string _FindRepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "headless-framework.slnx")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        throw new DirectoryNotFoundException($"Could not locate repository root above '{AppContext.BaseDirectory}'.");
     }
 }

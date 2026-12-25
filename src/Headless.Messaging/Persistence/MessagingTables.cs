@@ -19,6 +19,7 @@ internal sealed class MessagingTables
         Argument.IsNotNull(dialect);
         Argument.IsNotNullOrWhiteSpace(schema);
 
+        Schema = schema;
         Published = dialect.Qualify(schema, dialect.Name("MessagingPublished"));
         Received = dialect.Qualify(schema, dialect.Name("MessagingReceived"));
 
@@ -151,6 +152,9 @@ internal sealed class MessagingTables
     {
         return new MessagingTables(dialect, Argument.IsNotNull(storageOptions).Value.Schema, leaseHolderMaxLength);
     }
+
+    /// <summary>The schema that holds the tables, unquoted, as the options name it.</summary>
+    public string Schema { get; }
 
     public string Published { get; }
 

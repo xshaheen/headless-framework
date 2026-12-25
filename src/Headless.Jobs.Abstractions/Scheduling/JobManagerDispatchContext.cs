@@ -30,8 +30,8 @@ public class JobManagerDispatchContext(Guid id)
     /// <summary>Maximum number of retry attempts on failure.</summary>
     public int Retries { get; set; }
 
-    /// <summary>Per-attempt retry delay in seconds; <see langword="null"/> uses the default backoff.</summary>
-    public int[]? RetryIntervals { get; set; }
+    /// <summary>The delay before each retry; <see langword="null"/> uses the default backoff.</summary>
+    public TimeSpan[]? RetryDelays { get; set; }
 
     /// <summary>Node-death policy carried from the cron definition to stamp onto generated occurrences.</summary>
     public NodeDeathPolicy OnNodeDeath { get; set; } = NodeDeathPolicy.Retry;
@@ -54,7 +54,7 @@ public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     public DateTimeOffset CreatedAt { get; set; } = createdAt;
 
     /// <summary>
-    /// The first unaccounted-for missed instant this row stands in for when it was materialized or repurposed by
+    /// The first unaccounted-for missed UTC instant this row stands in for when it was materialized or repurposed by
     /// misfire recovery; <see langword="null"/> for an ordinary occurrence.
     /// </summary>
     /// <remarks>
@@ -62,5 +62,5 @@ public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     /// row. Without it the stamp survives the store but is dropped on the way to execution, which silently demotes a
     /// coalesced run to an ordinary one — the same shape as a dropped retry counter.
     /// </remarks>
-    public DateTime? RecoveredFromUtc { get; set; }
+    public DateTime? RecoveredFrom { get; set; }
 }

@@ -4,8 +4,8 @@ namespace Headless.Jobs;
 
 /// <summary>
 /// Compare-and-advance request for one cron definition's schedule position — the watermark
-/// (<see cref="CronJobEntity.ReconciledThroughUtc"/>) and the projection derived from it
-/// (<see cref="CronJobEntity.NextDueUtc"/>).
+/// (<see cref="CronJobEntity.ReconciledThrough"/>) and the projection derived from it
+/// (<see cref="CronJobEntity.NextDueAt"/>).
 /// </summary>
 /// <remarks>
 /// The fence is the observed watermark, the observed projection, the observed schedule revision, and a non-paused
@@ -22,23 +22,23 @@ public sealed record CronScheduleAdvance
     /// <summary>The cron definition to advance.</summary>
     public required Guid CronJobId { get; init; }
 
-    /// <summary>The exact durable watermark the caller observed. The advance is rejected if it no longer matches.</summary>
-    public required DateTime ObservedReconciledThroughUtc { get; init; }
+    /// <summary>The exact durable watermark (UTC) the caller observed. The advance is rejected if it no longer matches.</summary>
+    public required DateTime ObservedReconciledThrough { get; init; }
 
     /// <summary>
-    /// The exact durable projection (<see cref="CronJobEntity.NextDueUtc"/>) the caller observed. The advance is
+    /// The exact durable projection (<see cref="CronJobEntity.NextDueAt"/>, UTC) the caller observed. The advance is
     /// rejected if it no longer matches.
     /// </summary>
-    public required DateTime ObservedNextDueUtc { get; init; }
+    public required DateTime ObservedNextDueAt { get; init; }
 
     /// <summary>The exact durable schedule revision the caller observed.</summary>
     public required long ExpectedScheduleRevision { get; init; }
 
-    /// <summary>The watermark to persist — the instant through which the schedule is now reconciled.</summary>
-    public required DateTime ReconciledThroughUtc { get; init; }
+    /// <summary>The watermark to persist — the UTC instant through which the schedule is now reconciled.</summary>
+    public required DateTime ReconciledThrough { get; init; }
 
-    /// <summary>The projection to persist — the first occurrence after <see cref="ReconciledThroughUtc"/>.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The projection (UTC) to persist — the first occurrence after <see cref="ReconciledThrough"/>.</summary>
+    public required DateTime NextDueAt { get; init; }
 
     /// <summary>
     /// Fingerprint of the rules the new projection was derived under, or <see langword="null"/> to leave the persisted
@@ -69,17 +69,17 @@ public sealed record CronScheduleAdvance
 /// Every value here is read back from the store rather than echoed from the request, so no caller re-derives a value
 /// the database already decided — relational providers truncate instants to their column precision (PostgreSQL
 /// microseconds, SQL Server <c>datetime2</c> ticks), and a caller that assumed its own value would drift from durable
-/// state. <see cref="StoreUtcNow"/> is the authority for the grace comparison and for deriving the next position.
+/// state. <see cref="StoreNow"/> is the authority for the grace comparison and for deriving the next position.
 /// </remarks>
 [PublicAPI]
 public sealed record CronScheduleAdvanceResult
 {
-    /// <summary>The persisted watermark.</summary>
-    public required DateTime ReconciledThroughUtc { get; init; }
+    /// <summary>The persisted watermark (UTC).</summary>
+    public required DateTime ReconciledThrough { get; init; }
 
-    /// <summary>The persisted projection.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The persisted projection (UTC).</summary>
+    public required DateTime NextDueAt { get; init; }
 
-    /// <summary>The store's current instant, evaluated by the store rather than by the calling node.</summary>
-    public required DateTime StoreUtcNow { get; init; }
+    /// <summary>The store's current UTC instant, evaluated by the store rather than by the calling node.</summary>
+    public required DateTime StoreNow { get; init; }
 }
