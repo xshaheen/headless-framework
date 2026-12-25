@@ -121,6 +121,8 @@ public static class SetupTusAzure
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads apart once the application's
             // tenancy setup scopes uploads by tenant.
             provider.GetRequiredService<TusTenantScope>(),
+            // Registered there too: it says how long the endpoint serving a request keeps an upload.
+            provider.GetRequiredService<TusUploadLifetimeScope>(),
             provider.GetRequiredService<ITusAzureBlobHttpHeadersProvider>(),
             provider.GetService<ITusFileIdProvider>(),
             provider.GetService<ILoggerFactory>(),

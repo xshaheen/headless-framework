@@ -22,7 +22,10 @@ internal static class TusFileSystemPaths
     public const string MetadataExtension = ".metadata";
     public const string ExpirationExtension = ".expiration";
 
-    /// <summary>A finished upload's removal deadline.</summary>
+    /// <summary>
+    /// A finished upload's removal deadline. Until the finish is recorded it holds the retention instead, which counts
+    /// from the last write once every byte is stored.
+    /// </summary>
     public const string RetentionExtension = ".retention";
 
     /// <summary>A consumer's claim on a finished upload: its token and when it expires.</summary>

@@ -115,7 +115,7 @@ public sealed class TusUpload(
     /// Removes the upload from the store. Its client cannot do that once the upload is finished, so an
     /// application that copied the content elsewhere, or no longer needs it, deletes the upload here.
     /// </summary>
-    /// <param name="cancellationToken">Cancels the removal.</param>
+    /// <param name="cancellationToken">Cancels the removal until the store starts deleting.</param>
     /// <returns>A task that completes once the store has removed the upload.</returns>
     /// <remarks>
     /// No <see cref="ITusUploadObserver"/> is told: the application is the one removing the upload. On an upload found
