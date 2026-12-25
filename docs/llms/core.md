@@ -1,6 +1,6 @@
 ---
 domain: Core
-packages: Checks, Domain, Domain.EventDispatcher
+packages: Checks, Domain
 ---
 
 # Core
@@ -10,8 +10,7 @@ packages: Checks, Domain, Domain.EventDispatcher
 ## Orientation
 
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
-- **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. The package registers nothing and dispatches nothing.
-- **`Headless.Domain.EventDispatcher`**: the DI-backed `IDomainEventDispatcher`. Register it with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
+- **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To run in-process handlers, register the DI-backed `IDomainEventDispatcher` with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
 - Strongly typed IDs (`UserId`, `AccountId`) and the result type (`Result<T>` with `Error`) ship in `Headless.Primitives`; see [extensions.md](extensions.md#headlessprimitives). The ambient-context contracts (`ICurrentUser`, `ICurrentLocale`, host identity) ship in `Headless.Context.Abstractions`; see [context.md](context.md).
 
@@ -103,7 +102,7 @@ None.
 
 ## Headless.Domain
 
-DDD base types and contracts: entities, aggregate roots, value objects, auditing, concurrency, tenancy, and event emission.
+DDD base types and contracts: entities, aggregate roots, value objects, auditing, concurrency, tenancy, event emission, and the in-process domain event dispatcher.
 
 ### Setup
 
@@ -229,24 +228,9 @@ public sealed class Account : IIntegrationEventEmitter
 }
 ```
 
-### Configuration
+### Dispatching domain events
 
-None. The package registers no services.
-
-### Design and runtime behavior
-
-- `Headless.Domain` has no event store, stream version, replay, or durable event registry, and it does not depend on Messaging, Jobs, or persistence.
-- Integration events reach other services only through the outbox bridge in `Headless.EntityFramework.Messaging` ([ORM](orm.md#headlessentityframeworkmessaging)). Without it, `AddIntegrationEvent` only fills the in-memory buffer.
-
-## Headless.Domain.EventDispatcher
-
-The DI-backed `IDomainEventDispatcher` for in-process domain event handlers.
-
-### Setup
-
-```bash
-dotnet add package Headless.Domain.EventDispatcher
-```
+`AddHeadlessDomainEventDispatcher()` registers the DI-backed `IDomainEventDispatcher` for in-process handlers. `HeadlessDbContext`'s `.AddDomainEvents()` calls it for you.
 
 ```csharp
 using Headless.Domain;
@@ -293,12 +277,6 @@ public sealed class OrderNotifier(IDomainEventDispatcher dispatcher)
 
 **Verify:** resolve `IDomainEventDispatcher` from a scope and dispatch a captured event in a test; assert the handler ran. With `HeadlessDbContext` and `.AddDomainEvents()`, assert the handler ran after `SaveChangesAsync`.
 
-### Configuration
-
-None. `HeadlessDbContext`'s `.AddDomainEvents()` calls `AddHeadlessDomainEventDispatcher()` for you.
-
-### Design and runtime behavior
-
 - **Scoped.** `AddHeadlessDomainEventDispatcher()` registers `IDomainEventDispatcher` as scoped, and only when none is registered. Handlers resolve from the caller's scope on every dispatch, so inside a unit of work they share its scoped services, the `DbContext` included.
 - **Exact payload type.** Dispatch resolves `IDomainEventHandler<T>` for the exact runtime payload type. A handler for a base class or interface of the payload does not run. A value-type payload throws `ArgumentException`.
 - **Order.** Handlers run one at a time, in ascending `DomainEventHandlerOrder` (default `0`). Handlers with equal order run in registration order.
@@ -306,3 +284,12 @@ None. `HeadlessDbContext`'s `.AddDomainEvents()` calls `AddHeadlessDomainEventDi
 - **Exceptions.** A failing handler does not stop the others. After all handlers run, one failure is rethrown as the original exception, and two or more are thrown as one `AggregateException`.
 - **Cancellation.** The dispatcher checks the token before each handler. When it is cancelled, the exceptions collected so far are thrown in place of `OperationCanceledException`; with none, it throws `OperationCanceledException`.
 - **Async only.** There is no synchronous dispatch, because blocking on async handlers can deadlock under a synchronization context.
+
+### Configuration
+
+None. The package has no options and registers nothing until you call `AddHeadlessDomainEventDispatcher()`.
+
+### Design and runtime behavior
+
+- `Headless.Domain` has no event store, stream version, replay, or durable event registry, and it does not depend on Messaging, Jobs, or persistence.
+- Integration events reach other services only through the outbox bridge in `Headless.EntityFramework.Messaging` ([ORM](orm.md#headlessentityframeworkmessaging)). Without it, `AddIntegrationEvent` only fills the in-memory buffer.

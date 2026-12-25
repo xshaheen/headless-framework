@@ -240,13 +240,6 @@
           "Headless.Extensions": "[1.0.0, )"
         }
       },
-      "headless.domain.eventdispatcher": {
-        "type": "Project",
-        "dependencies": {
-          "Headless.Domain": "[1.0.0, )",
-          "Headless.Extensions": "[1.0.0, )"
-        }
-      },
       "headless.entityframework.primitives": {
         "type": "Project",
         "dependencies": {

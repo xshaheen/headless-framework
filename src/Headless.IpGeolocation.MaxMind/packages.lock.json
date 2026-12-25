@@ -218,12 +218,8 @@
       "headless.ipgeolocation": {
         "type": "Project",
         "dependencies": {
-          "Headless.Checks": "[1.0.0, )",
-          "Headless.IpGeolocation.Abstractions": "[1.0.0, )"
+          "Headless.Checks": "[1.0.0, )"
         }
-      },
-      "headless.ipgeolocation.abstractions": {
-        "type": "Project"
       },
       "headless.primitives": {
         "type": "Project",

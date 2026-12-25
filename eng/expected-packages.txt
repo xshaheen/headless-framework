@@ -74,7 +74,6 @@ Headless.DistributedLocks.PostgreSql
 Headless.DistributedLocks.Redis
 Headless.DistributedLocks.SqlServer
 Headless.Domain
-Headless.Domain.EventDispatcher
 Headless.Emails
 Headless.Emails.Abstractions
 Headless.Emails.Aws
@@ -135,7 +134,6 @@ Headless.Imaging
 Headless.Imaging.Abstractions
 Headless.Imaging.NetVips
 Headless.IpGeolocation
-Headless.IpGeolocation.Abstractions
 Headless.IpGeolocation.MaxMind
 Headless.Jobs
 Headless.Jobs.Abstractions

@@ -1,10 +1,10 @@
 # Headless.IpGeolocation
 
-Registration entry point for Headless IP geolocation providers.
+The provider-agnostic contract for resolving an IP address to a location, and the registration entry point for its providers.
 
 ## Why use this package
 
-Provides `AddHeadlessIpGeolocation`, which registers `IIpGeolocator` through exactly one provider and refuses a missing or duplicate provider at startup instead of at the first lookup.
+Services that inject `IIpGeolocator` depend on no geolocation database or vendor. The returned `IpLocation` carries country, subdivision, city, coordinates, time zone, and the autonomous system that owns the address. `AddHeadlessIpGeolocation` registers `IIpGeolocator` through exactly one provider and refuses a missing or duplicate provider at startup instead of at the first lookup.
 
 ## Install
 
