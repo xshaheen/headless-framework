@@ -10,15 +10,17 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// Races two inserts on each engine and proves that <c>RunOrConflictAsync</c> resolves the loser from the committed
-/// winner, after its own transaction rolled back.
+/// Races two inserts on each engine and proves that <c>RunOrConflictAsync</c> and
+/// <c>RunOrResolveAsync</c> resolve the loser from the committed winner, after its own transaction rolled back.
 /// </summary>
 public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IUniqueConflictFixture
 {
     private readonly ServiceProvider _services = new ServiceCollection().AddUnitOfWork().BuildServiceProvider();
 
-    private IUnitOfWorkFactory Factory => _services.GetRequiredService<IUnitOfWorkFactory>();
+    protected TFixture Fixture => fixture;
+
+    protected IUnitOfWorkFactory Factory => _services.GetRequiredService<IUnitOfWorkFactory>();
 
     protected override async ValueTask DisposeAsyncCore()
     {
@@ -60,6 +62,39 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
         var conflict = (await run.Should().ThrowAsync<ConflictException>()).Which;
         conflict.Error.Should().Be(Error.Conflict("members:email_taken", winner.Id.ToString()));
         conflict.InnerException.Should().BeOfType<DbUpdateException>();
+    }
+
+    [Fact]
+    public async Task should_return_the_committed_winner_to_the_writer_that_lost()
+    {
+        var email = _NewValue();
+        var winner = new Member { Email = email, Code = _NewValue() };
+        var loser = new Member { Email = email, Code = _NewValue() };
+        await using var db = fixture.CreateContext();
+
+        var member = await Factory.RunOrResolveAsync(
+            db,
+            async (_, ct) =>
+            {
+                await _LoseRaceAsync(db, loser, winner, ct);
+                return loser;
+            },
+            async (context, violation, ct) =>
+                violation.ConstraintName switch
+                {
+                    UniqueConflictDbContext.EmailIndex => await context.Members.SingleOrDefaultAsync(
+                        x => x.Email == email,
+                        ct
+                    ),
+                    UniqueConflictDbContext.CodeKey => Error.Conflict("members:code_taken", "The code is taken."),
+                    _ => null,
+                },
+            AbortToken
+        );
+
+        member.Id.Should().Be(winner.Id);
+        await using var read = fixture.CreateContext();
+        (await read.Members.CountAsync(x => x.Email == email, AbortToken)).Should().Be(1);
     }
 
     [Fact]
@@ -155,7 +190,49 @@ public abstract class RunOrConflictRaceTests<TFixture>(TFixture fixture) : TestB
 
 public sealed class PostgreSqlRunOrConflictRaceTests(PostgreSqlUniqueConflictFixture fixture)
     : RunOrConflictRaceTests<PostgreSqlUniqueConflictFixture>(fixture),
-        IClassFixture<PostgreSqlUniqueConflictFixture>;
+        IClassFixture<PostgreSqlUniqueConflictFixture>
+{
+    [Fact]
+    public async Task should_resolve_a_deferred_constraint_the_block_checks_before_it_returns()
+    {
+        await using var db = Fixture.CreateContext();
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS deferred_slots (
+                owner integer NOT NULL,
+                name text NOT NULL,
+                CONSTRAINT uq_deferred_slots_name UNIQUE (name) DEFERRABLE INITIALLY DEFERRED
+            );
+            TRUNCATE deferred_slots;
+            INSERT INTO deferred_slots (owner, name) VALUES (1, 'taken');
+            """,
+            AbortToken
+        );
+        var inserted = false;
+
+        var owner = await Factory.RunOrResolveAsync(
+            db,
+            async (_, ct) =>
+            {
+                await db.Database.ExecuteSqlRawAsync("INSERT INTO deferred_slots VALUES (2, 'taken')", ct);
+                inserted = true;
+                await db.Database.ExecuteSqlRawAsync("SET CONSTRAINTS ALL IMMEDIATE", ct);
+                return 2;
+            },
+            async (context, violation, ct) =>
+                violation.ConstraintName is "uq_deferred_slots_name"
+                    ? await context
+                        .Database.SqlQueryRaw<int>("SELECT owner AS \"Value\" FROM deferred_slots")
+                        .SingleAsync(ct)
+                    : null,
+            AbortToken
+        );
+
+        inserted.Should().BeTrue("the insert defers the check");
+        owner.Should().Be(1);
+        db.Database.CurrentTransaction.Should().BeNull();
+    }
+}
 
 public sealed class SqlServerRunOrConflictRaceTests(SqlServerUniqueConflictFixture fixture)
     : RunOrConflictRaceTests<SqlServerUniqueConflictFixture>(fixture),

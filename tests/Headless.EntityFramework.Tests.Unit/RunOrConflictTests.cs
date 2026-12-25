@@ -2,19 +2,21 @@
 
 using System.Data.Common;
 using Headless;
+using Headless.EntityFramework;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
 /// <summary>
-/// The refusals and outcomes of <c>RunOrConflictAsync</c>. SQLite reports no constraint name, so the block throws the
-/// violation the way Npgsql reports one; the integration tests race real inserts.
+/// The refusals and outcomes of <c>RunOrConflictAsync</c> and <c>RunOrResolveAsync</c>. SQLite reports no constraint
+/// name, so a named violation is thrown the way Npgsql reports one; the integration tests race real inserts.
 /// </summary>
 public sealed class RunOrConflictTests : TestBase
 {
@@ -164,7 +166,200 @@ public sealed class RunOrConflictTests : TestBase
                 AbortToken
             );
 
-        await run.Should().ThrowAsync<DbException>();
+        (await run.Should().ThrowAsync<DbException>()).Which.Should().BeSameAs(violation);
+        _resolverCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_return_the_value_the_resolver_found_when_the_engine_reports_no_name()
+    {
+        await using (var winning = _CreateContext())
+        {
+            winning.Slots.Add(new Slot { Name = "taken" });
+            await winning.SaveChangesAsync(AbortToken);
+        }
+
+        await using var db = _CreateContext();
+        ConstraintViolation? seen = null;
+
+        var slot = await Factory.RunOrResolveAsync(
+            db,
+            async (_, ct) =>
+            {
+                var added = new Slot { Name = "taken" };
+                db.Slots.Add(added);
+                await db.SaveChangesAsync(ct);
+                return added;
+            },
+            async (context, violation, ct) =>
+            {
+                seen = violation;
+                context.ChangeTracker.Entries().Should().BeEmpty();
+                return await context.Slots.SingleAsync(x => x.Name == "taken", ct);
+            },
+            AbortToken
+        );
+
+        slot.Id.Should().Be(1);
+        seen!.Kind.Should().Be(ConstraintViolationKind.Unique);
+        seen.ConstraintName.Should().BeNull();
+        seen.Entries.Should().BeEmpty("they hold the losing entity");
+    }
+
+    [Theory]
+    [InlineData("IX_Slots_Name", "slots:name")]
+    [InlineData("IX_Slots_Other", "slots:other")]
+    public async Task should_let_one_resolver_answer_each_constraint_with_its_own_error(string constraint, string code)
+    {
+        await using var db = _CreateContext();
+        var violation = _Violation(constraint);
+
+        var run = async () =>
+            await Factory.RunOrResolveAsync<SlotDbContext, int>(
+                db,
+                (_, _) => throw violation,
+                static (_, violation, _) =>
+                    Task.FromResult<ConstraintResolution<int>?>(
+                        violation.ConstraintName is _Constraint
+                            ? Error.Conflict("slots:name", "Taken.")
+                            : Error.NotFound("slots:other", "1")
+                    ),
+                AbortToken
+            );
+
+        var thrown = (await run.Should().ThrowAsync<ErrorException>()).Which;
+        thrown.InnerException.Should().BeSameAs(violation);
+
+        if (constraint is _Constraint)
+        {
+            thrown.Should().BeOfType<ConflictException>().Which.Error.Should().Be(Error.Conflict(code, "Taken."));
+        }
+        else
+        {
+            thrown.Should().BeOfType<NotFoundException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_keep_the_original_exception_when_the_general_resolver_declines()
+    {
+        await using var db = _CreateContext();
+        var violation = _Violation();
+
+        var run = async () =>
+            await Factory.RunOrResolveAsync<SlotDbContext, int>(
+                db,
+                (_, _) => throw violation,
+                static (_, _, _) => Task.FromResult<ConstraintResolution<int>?>(null),
+                AbortToken
+            );
+
+        (await run.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(violation);
+    }
+
+    [Theory]
+    [InlineData("IX_Slots_Name")]
+    [InlineData("IX_Slots_Other")]
+    public async Task should_keep_the_original_exception_when_the_resolver_finds_no_row(string constraint)
+    {
+        await using var db = _CreateContext();
+        var violation = _Violation(constraint);
+
+        var run = async () =>
+            await Factory.RunOrResolveAsync<SlotDbContext, Slot>(
+                db,
+                (_, _) => throw violation,
+                // Every arm is a Slot or null, so the compiler converts a null Slot.
+                static async (context, violation, ct) =>
+                    violation.ConstraintName switch
+                    {
+                        _Constraint => await context.Slots.SingleOrDefaultAsync(x => x.Name == "gone", ct),
+                        _ => null,
+                    },
+                AbortToken
+            );
+
+        (await run.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(violation);
+    }
+
+    [Fact]
+    public async Task should_keep_the_original_exception_when_the_resolver_finds_no_id()
+    {
+        await using var db = _CreateContext();
+        var violation = _Violation();
+
+        var run = async () =>
+            await Factory.RunOrResolveAsync<SlotDbContext, int>(
+                db,
+                (_, _) => throw violation,
+                static async (context, _, ct) =>
+                    await context.Slots.Where(x => x.Name == "gone").Select(x => (int?)x.Id).SingleOrDefaultAsync(ct)
+                        is { } id
+                        ? id
+                        : null,
+                AbortToken
+            );
+
+        (await run.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(violation);
+    }
+
+    [Fact]
+    public void should_refuse_a_null_value_in_the_constructor()
+    {
+        var create = () => new ConstraintResolution<IDisposable>((IDisposable)null!);
+
+        create.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public async Task should_resolve_once_when_a_replay_ends_in_the_violation()
+    {
+        await using var db = new SlotDbContext(
+            new DbContextOptionsBuilder<SlotDbContext>()
+                .UseSqlite(_connection, sqlite => sqlite.ExecutionStrategy(value => new RetryingStrategy(value)))
+                .Options
+        );
+        var attempts = 0;
+
+        var name = await Factory.RunOrResolveAsync<SlotDbContext, string>(
+            db,
+            (_, _) =>
+            {
+                db.Slots.Add(new Slot { Name = "pending" });
+                throw ++attempts == 1 ? new TransientFaultException() : _Violation();
+            },
+            async (context, _, ct) =>
+            {
+                _resolverCalls++;
+                return (await context.Slots.CountAsync(ct)).ToString(CultureInfo.InvariantCulture);
+            },
+            AbortToken
+        );
+
+        name.Should().Be("0");
+        attempts.Should().Be(2);
+        _resolverCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_not_offer_a_fault_that_is_no_constraint_violation_to_the_resolver()
+    {
+        await using var db = _CreateContext();
+        var fault = new DbUpdateException("save failed", new FakePostgresException("42P01", ""));
+
+        var run = async () =>
+            await Factory.RunOrResolveAsync<SlotDbContext, int>(
+                db,
+                (_, _) => throw fault,
+                (_, _, _) =>
+                {
+                    _resolverCalls++;
+                    return Task.FromResult<ConstraintResolution<int>?>(1);
+                },
+                AbortToken
+            );
+
+        (await run.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(fault);
         _resolverCalls.Should().Be(0);
     }
 
@@ -294,6 +489,14 @@ public sealed class RunOrConflictTests : TestBase
         }
     }
 
+    private sealed class TransientFaultException : Exception;
+
+    private sealed class RetryingStrategy(ExecutionStrategyDependencies dependencies)
+        : ExecutionStrategy(dependencies, maxRetryCount: 1, maxRetryDelay: TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception) => exception is TransientFaultException;
+    }
+
     private sealed class FakePostgresException(string sqlState, string constraintName)
         : DbException("fake PostgreSQL failure")
     {
@@ -312,5 +515,10 @@ public sealed class RunOrConflictTests : TestBase
     private sealed class SlotDbContext(DbContextOptions<SlotDbContext> options) : DbContext(options)
     {
         public DbSet<Slot> Slots => Set<Slot>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<Slot>().HasIndex(x => x.Name).IsUnique();
+        }
     }
 }
