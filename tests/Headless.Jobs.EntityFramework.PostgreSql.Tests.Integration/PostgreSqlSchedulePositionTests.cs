@@ -50,7 +50,7 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
         }
 
         capture.Clear();
-        var untilDue = seeded.NextDueUtc - await _fixture.ReadStoreUtcNowAsync(ct) + TimeSpan.FromMilliseconds(250);
+        var untilDue = seeded.NextDueAt - await _fixture.ReadStoreUtcNowAsync(ct) + TimeSpan.FromMilliseconds(250);
         if (untilDue > TimeSpan.Zero)
         {
             // real-wait: the definition's next due instant is judged by the database's clock when the materialization runs, which no host fake moves
@@ -62,20 +62,20 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
             Advance = new CronScheduleAdvance
             {
                 CronJobId = cronId,
-                ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                ObservedNextDueUtc = seeded.NextDueUtc,
+                ObservedReconciledThrough = seeded.ReconciledThrough,
+                ObservedNextDueAt = seeded.NextDueAt,
                 ExpectedScheduleRevision = 0,
-                ReconciledThroughUtc = seeded.NextDueUtc,
-                NextDueUtc = seeded.NextDueUtc.AddMinutes(1),
+                ReconciledThrough = seeded.NextDueAt,
+                NextDueAt = seeded.NextDueAt.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ScheduledAtUtc = seeded.NextDueUtc,
+            ScheduledAt = seeded.NextDueAt,
         };
         var materializationTask = persistence.MaterializeCronScheduleOccurrenceAsync(materialization, ct);
         var materializationUpdateReachedTheHeldRowLock = capture.WaitForStatementAsync(statement =>
             statement.InExplicitTransaction
             && statement.Sql.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
-            && statement.Sql.Contains("next_due_utc", StringComparison.Ordinal)
+            && statement.Sql.Contains("next_due_at", StringComparison.Ordinal)
         );
         await materializationUpdateReachedTheHeldRowLock.Bounded(TimeSpan.FromSeconds(5));
         var waitedForDefinitionLock = !materializationTask.IsCompleted;
@@ -89,7 +89,7 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
             .Statements.Should()
             .Contain(statement =>
                 !statement.InExplicitTransaction
-                && statement.Sql.Contains("next_due_utc", StringComparison.Ordinal)
+                && statement.Sql.Contains("next_due_at", StringComparison.Ordinal)
                 && statement.Sql.Contains("now()", StringComparison.OrdinalIgnoreCase)
             );
     }

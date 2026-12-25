@@ -122,7 +122,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         // The STATEMENT clock, read inside the caller's transaction: that transaction may have opened long before this
         // write, and a run-now job anchored at its start would be stamped earlier than it was written.
-        var storeUtcNow = seeder is null
+        var storeNow = seeder is null
             ? (DateTime?)null
             : await _ResolveDueTimesAsync(dbContext, jobs, seeder, cancellationToken).ConfigureAwait(false);
 
@@ -137,7 +137,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
             .ConfigureAwait(false);
 
-        return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+        return new TimeJobDueTimeSeedResult { StoreNow = storeNow, AffectedRows = affected };
     }
 
     async Task<CronSchedulePositionSeedResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteCronJobsAsync(
@@ -154,11 +154,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // before it existed. The seed is still bounded by commit time — a caller that holds its transaction open for
         // minutes after enqueuing seeds a slightly stale position — but that direction only produces a small backlog
         // for the missed-run policy to resolve, never a silently skipped tick.
-        var storeUtcNow = await JobsStoreClock
-            .GetStatementUtcNowAsync(dbContext, cancellationToken)
-            .ConfigureAwait(false);
+        var storeNow = await JobsStoreClock.GetStatementUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
-        var earliestNextDueUtc = _ApplySchedulePositionSeed(jobs, seeder, storeUtcNow);
+        var earliestNextDueAt = _ApplySchedulePositionSeed(jobs, seeder, storeNow);
 
         await dbContext.Set<TCronJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
         var affected = await dbContext
@@ -167,9 +165,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         return new CronSchedulePositionSeedResult
         {
-            StoreUtcNow = storeUtcNow,
+            StoreNow = storeNow,
             AffectedRows = affected,
-            EarliestNextDueUtc = earliestNextDueUtc,
+            EarliestNextDueAt = earliestNextDueAt,
         };
     }
 
@@ -178,25 +176,25 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static DateTime? _ApplySchedulePositionSeed(
         TCronJob[] jobs,
         CronSchedulePositionSeeder seeder,
-        DateTime storeUtcNow
+        DateTime storeNow
     )
     {
-        DateTime? earliestNextDueUtc = null;
+        DateTime? earliestNextDueAt = null;
 
         foreach (var job in jobs)
         {
-            var seed = seeder(job, storeUtcNow);
-            job.ReconciledThroughUtc = seed.ReconciledThroughUtc;
-            job.NextDueUtc = seed.NextDueUtc;
+            var seed = seeder(job, storeNow);
+            job.ReconciledThrough = seed.ReconciledThrough;
+            job.NextDueAt = seed.NextDueAt;
             job.EvaluationFingerprint = seed.EvaluationFingerprint;
 
-            if (earliestNextDueUtc is null || seed.NextDueUtc < earliestNextDueUtc.Value)
+            if (earliestNextDueAt is null || seed.NextDueAt < earliestNextDueAt.Value)
             {
-                earliestNextDueUtc = seed.NextDueUtc;
+                earliestNextDueAt = seed.NextDueAt;
             }
         }
 
-        return earliestNextDueUtc;
+        return earliestNextDueAt;
     }
 
     // The cron-expressions cache is owned by the base provider (it holds the ICache + key); the manager registers
@@ -454,7 +452,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     // The clock is read inside the retried operation so a retry re-anchors the due times at the
                     // attempt that actually writes them, rather than at a failed earlier one.
-                    var storeUtcNow = seeder is null
+                    var storeNow = seeder is null
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, jobs, seeder, ct).ConfigureAwait(false);
 
@@ -473,7 +471,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
                         .ConfigureAwait(false);
 
-                    return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+                    return new TimeJobDueTimeSeedResult { StoreNow = storeNow, AffectedRows = affected };
                 },
                 // The parent guard and the insert must see the same rows.
                 needsTransaction: hasParentReferences,
@@ -542,10 +540,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var storeUtcNow = await _GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        var storeNow = await _GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
-        TimeJobDueTimeSeeding.Apply(roots, seeder, storeUtcNow);
-        return storeUtcNow;
+        TimeJobDueTimeSeeding.Apply(roots, seeder, storeNow);
+        return storeNow;
     }
 
     // The host clock is acceptable for a backend without a registered statement clock: an embedded store (such as
@@ -1542,7 +1540,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<TCronJob?> PauseCronJobAsync(
         Guid cronJobId,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -1562,7 +1560,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .SetChangedAt()
                                     .SetProperty(x => x.IsPaused, valueExpression: true)
                                     .SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision + 1)
-                                    .SetProperty(x => x.UpdatedAt, operationTimeUtc),
+                                    .SetProperty(x => x.UpdatedAt, auditAt),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -1582,8 +1580,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Skipped)
-                                    .SetProperty(x => x.ExecutedAt, operationTimeUtc)
-                                    .SetProperty(x => x.UpdatedAt, operationTimeUtc)
+                                    .SetProperty(x => x.ExecutedAt, auditAt)
+                                    .SetProperty(x => x.UpdatedAt, auditAt)
                                     .SetProperty(x => x.SkippedReason, "Cron definition paused")
                                     // A paused definition must not fire; resume creates its own occurrence. Nothing is
                                     // owed at this instant, so the retired row accounts for it.
@@ -1613,7 +1611,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Guid cronJobId,
         long expectedScheduleRevision,
         Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -1638,8 +1636,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .SetChangedAt()
                                     .SetProperty(x => x.IsPaused, valueExpression: false)
                                     .SetProperty(x => x.ScheduleRevision, x => x.ScheduleRevision + 1)
-                                    .SetProperty(x => x.ReconciledThroughUtc, _ => DateTime.UtcNow)
-                                    .SetProperty(x => x.UpdatedAt, operationTimeUtc),
+                                    .SetProperty(x => x.ReconciledThrough, _ => DateTime.UtcNow)
+                                    .SetProperty(x => x.UpdatedAt, auditAt),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -1649,15 +1647,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return null;
                     }
 
-                    var scheduleAnchorUtc = await dbContext
+                    var scheduleAnchor = await dbContext
                         .Set<TCronJob>()
                         .AsNoTracking()
                         .Where(x => x.Id == cronJobId)
-                        .Select(x => x.ReconciledThroughUtc)
+                        .Select(x => x.ReconciledThrough)
                         .SingleAsync(cancellationToken)
                         .ConfigureAwait(false);
-                    scheduleAnchorUtc = DateTime.SpecifyKind(scheduleAnchorUtc, DateTimeKind.Utc);
-                    var nextOccurrence = nextOccurrenceFactory(scheduleAnchorUtc);
+                    scheduleAnchor = DateTime.SpecifyKind(scheduleAnchor, DateTimeKind.Utc);
+                    var nextOccurrence = nextOccurrenceFactory(scheduleAnchor);
                     if (nextOccurrence is null || nextOccurrence.CronJobId != cronJobId)
                     {
                         return null;
@@ -1672,10 +1670,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             setter =>
                                 setter
                                     .SetChangedAt()
-                                    .SetProperty(x => x.NextDueUtc, resumeProjection)
+                                    .SetProperty(x => x.NextDueAt, resumeProjection)
                                     .SetProperty(x => x.EvaluationFingerprint, evaluationFingerprint)
                                     .SetProperty(x => x.FingerprintFailureCount, 0)
-                                    .SetProperty(x => x.FingerprintRetryAfterUtc, _ => null),
+                                    .SetProperty(x => x.FingerprintRetryAfter, _ => null),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -1746,7 +1744,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
         CronJobAtomicUpdate<TCronJob>[] updates,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -1857,14 +1855,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                             x => revisionChanged ? 0 : x.FingerprintFailureCount
                                         )
                                         .SetProperty(
-                                            x => x.FingerprintRetryAfterUtc,
-                                            x => revisionChanged ? null : x.FingerprintRetryAfterUtc
+                                            x => x.FingerprintRetryAfter,
+                                            x => revisionChanged ? null : x.FingerprintRetryAfter
                                         )
                                         .SetProperty(
-                                            x => x.ReconciledThroughUtc,
-                                            x => rebasePosition ? DateTime.UtcNow : x.ReconciledThroughUtc
+                                            x => x.ReconciledThrough,
+                                            x => rebasePosition ? DateTime.UtcNow : x.ReconciledThrough
                                         )
-                                        .SetProperty(x => x.UpdatedAt, operationTimeUtc),
+                                        .SetProperty(x => x.UpdatedAt, auditAt),
                                 cancellationToken
                             )
                             .ConfigureAwait(false);
@@ -1877,15 +1875,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         CronJobOccurrenceEntity<TCronJob>? replacement = null;
                         if (rebasePosition)
                         {
-                            var scheduleAnchorUtc = await dbContext
+                            var scheduleAnchor = await dbContext
                                 .Set<TCronJob>()
                                 .AsNoTracking()
                                 .Where(x => x.Id == current.Id)
-                                .Select(x => x.ReconciledThroughUtc)
+                                .Select(x => x.ReconciledThrough)
                                 .SingleAsync(cancellationToken)
                                 .ConfigureAwait(false);
-                            scheduleAnchorUtc = DateTime.SpecifyKind(scheduleAnchorUtc, DateTimeKind.Utc);
-                            replacement = update.NextOccurrenceFactory!(scheduleAnchorUtc);
+                            scheduleAnchor = DateTime.SpecifyKind(scheduleAnchor, DateTimeKind.Utc);
+                            replacement = update.NextOccurrenceFactory!(scheduleAnchor);
                             if (replacement is null || replacement.CronJobId != current.Id)
                             {
                                 return null;
@@ -1896,7 +1894,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .Where(x => x.Id == current.Id)
                                 .ExecuteUpdateAsync(
                                     setter =>
-                                        setter.SetProperty(x => x.NextDueUtc, replacement.ScheduledAt).SetChangedAt(),
+                                        setter.SetProperty(x => x.NextDueAt, replacement.ScheduledAt).SetChangedAt(),
                                     cancellationToken
                                 )
                                 .ConfigureAwait(false);
@@ -1915,8 +1913,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                         setter
                                             .SetChangedAt()
                                             .SetProperty(x => x.Status, JobStatus.Skipped)
-                                            .SetProperty(x => x.ExecutedAt, operationTimeUtc)
-                                            .SetProperty(x => x.UpdatedAt, operationTimeUtc)
+                                            .SetProperty(x => x.ExecutedAt, auditAt)
+                                            .SetProperty(x => x.UpdatedAt, auditAt)
                                             .SetProperty(x => x.SkippedReason, "Cron definition updated")
                                             // KTD1a: the SAME SkippedReason the seeding migration writes, and the
                                             // opposite accounting answer. This path rebases the projection and creates
@@ -1968,9 +1966,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             ? update.Definition.EvaluationFingerprint ?? current.EvaluationFingerprint
                             : current.EvaluationFingerprint;
                         result.FingerprintFailureCount = revisionChanged ? 0 : current.FingerprintFailureCount;
-                        result.FingerprintRetryAfterUtc = revisionChanged ? null : current.FingerprintRetryAfterUtc;
+                        result.FingerprintRetryAfter = revisionChanged ? null : current.FingerprintRetryAfter;
                         result.CreatedAt = current.CreatedAt;
-                        result.UpdatedAt = operationTimeUtc;
+                        result.UpdatedAt = auditAt;
                         results[inputIndex] = result;
                     }
 
@@ -1990,8 +1988,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .Select(x => new
                         {
                             x.Id,
-                            x.ReconciledThroughUtc,
-                            x.NextDueUtc,
+                            x.ReconciledThrough,
+                            x.NextDueAt,
                         })
                         .ToDictionaryAsync(x => x.Id, cancellationToken)
                         .ConfigureAwait(false);
@@ -2000,8 +1998,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         if (committedPositions.TryGetValue(result.Id, out var position))
                         {
-                            result.ReconciledThroughUtc = position.ReconciledThroughUtc;
-                            result.NextDueUtc = position.NextDueUtc;
+                            result.ReconciledThrough = position.ReconciledThrough;
+                            result.NextDueAt = position.NextDueAt;
                         }
                     }
 
@@ -2108,9 +2106,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 jobs,
                 async (dbContext, ct) =>
                 {
-                    var storeUtcNow = await JobsStoreClock.GetStatementUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    var storeNow = await JobsStoreClock.GetStatementUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
-                    var earliestNextDueUtc = _ApplySchedulePositionSeed(jobs, seeder, storeUtcNow);
+                    var earliestNextDueAt = _ApplySchedulePositionSeed(jobs, seeder, storeNow);
 
                     await dbContext.Set<TCronJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
                     var affected = await dbContext
@@ -2119,9 +2117,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     return new CronSchedulePositionSeedResult
                     {
-                        StoreUtcNow = storeUtcNow,
+                        StoreNow = storeNow,
                         AffectedRows = affected,
-                        EarliestNextDueUtc = earliestNextDueUtc,
+                        EarliestNextDueAt = earliestNextDueAt,
                     };
                 },
                 needsTransaction: true,
@@ -2613,14 +2611,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .ToDictionaryAsync(x => x.Id, ct)
                                 .ConfigureAwait(false);
                     // Read inside the retried attempt so a retry stamps the instant of the write that lands.
-                    DateTime? storeUtcNow = stampRunNow
+                    DateTime? storeNow = stampRunNow
                         ? await _GetStoreUtcNowAsync(context, ct).ConfigureAwait(false)
                         : null;
                     foreach (var occurrence in candidates)
                     {
                         occurrence.SnapshotContract(definitions[occurrence.CronJobId]);
                         occurrence.CronJob = null!;
-                        if (storeUtcNow is { } runNowAt)
+                        if (storeNow is { } runNowAt)
                         {
                             occurrence.ScheduledAt = runNowAt;
                         }

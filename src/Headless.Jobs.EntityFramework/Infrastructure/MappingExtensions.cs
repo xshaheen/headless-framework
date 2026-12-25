@@ -161,11 +161,11 @@ internal static class MappingExtensions
     {
         // Plain locals, so the setter expressions capture DateTime and string values rather than property accesses on
         // the record that EF would have to translate.
-        var reconciledThroughUtc = advance.ReconciledThroughUtc;
-        var nextDueUtc = advance.NextDueUtc;
+        var reconciledThrough = advance.ReconciledThrough;
+        var nextDueAt = advance.NextDueAt;
         setters
-            .SetProperty(x => x.ReconciledThroughUtc, reconciledThroughUtc)
-            .SetProperty(x => x.NextDueUtc, nextDueUtc)
+            .SetProperty(x => x.ReconciledThrough, reconciledThrough)
+            .SetProperty(x => x.NextDueAt, nextDueAt)
             // The next due time is what a schedule list shows, so moving it is a change.
             .SetChangedAt();
 
@@ -189,7 +189,7 @@ internal static class MappingExtensions
         setters
             .SetProperty(x => x.EvaluationFingerprint, fingerprint)
             .SetProperty(x => x.FingerprintFailureCount, 0)
-            .SetProperty(x => x.FingerprintRetryAfterUtc, (DateTime?)null);
+            .SetProperty(x => x.FingerprintRetryAfter, (DateTime?)null);
     }
 
     /// <summary>
@@ -556,7 +556,7 @@ internal static class MappingExtensions
                 // The recovery stamp rides every pickup/claim projection, so a coalesced run reclaimed after a
                 // restart still reports the instant it stands for. Dropping it here silently demotes it to an ordinary
                 // run — the RetryCount defect shape this repo has already paid for once.
-                RecoveredFromUtc = e.RecoveredFromUtc,
+                RecoveredFrom = e.RecoveredFrom,
                 ScheduledAt = e.ScheduledAt,
                 OnNodeDeath = e.OnNodeDeath,
                 // The native claims return this projection, and the run fences its settling writes on the lease the
@@ -601,7 +601,7 @@ internal static class MappingExtensions
                 OnNodeDeath = e.OnNodeDeath,
                 RetryCount = e.RetryCount,
                 // See the sibling projection — the recovery stamp must survive this read too.
-                RecoveredFromUtc = e.RecoveredFromUtc,
+                RecoveredFrom = e.RecoveredFrom,
                 CronJob = new TCronJob
                 {
                     Id = e.CronJob.Id,

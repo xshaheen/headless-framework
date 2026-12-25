@@ -44,7 +44,7 @@ export function cronJob(overrides: Partial<CronJob> = {}): CronJob {
     definedInCode: false,
     onOverlap: 'Skip',
     retries: 0,
-    nextDueUtc: '2026-11-06T01:00:00Z',
+    nextDueAt: '2026-11-06T01:00:00Z',
     nextFires: [],
     version: '1',
     ...overrides,

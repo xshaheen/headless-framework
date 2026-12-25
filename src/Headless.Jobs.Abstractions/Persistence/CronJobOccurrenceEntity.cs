@@ -145,7 +145,7 @@ public class CronJobOccurrenceEntity<TCronJob>
     public virtual int RetryCount { get; internal set; }
 
     /// <summary>
-    /// First unaccounted-for missed instant this run stands in for, or <see langword="null"/> when the occurrence was
+    /// First unaccounted-for missed UTC instant this run stands in for, or <see langword="null"/> when the occurrence was
     /// dispatched normally. The instant is the first unresolved occurrence after the definition's watermark, so it
     /// is exact however large the backlog was. Earlier missed instants already represented by terminal or occupied
     /// rows are not reported again.
@@ -156,13 +156,13 @@ public class CronJobOccurrenceEntity<TCronJob>
     /// The missed count and the latest missed instant are emitted as telemetry at recovery time and deliberately
     /// not persisted.
     /// </remarks>
-    public virtual DateTime? RecoveredFromUtc { get; internal set; }
+    public virtual DateTime? RecoveredFrom { get; internal set; }
 
     /// <summary>
     /// Whether this occurrence was materialized by misfire recovery rather than normal dispatch. Derived from
-    /// <see cref="RecoveredFromUtc"/> so the two can never disagree; not mapped to a column.
+    /// <see cref="RecoveredFrom"/> so the two can never disagree; not mapped to a column.
     /// </summary>
-    public bool IsRecoveryRun => RecoveredFromUtc is not null;
+    public bool IsRecoveryRun => RecoveredFrom is not null;
 
     /// <summary>UTC timestamp when this occurrence row was first created.</summary>
     public virtual DateTimeOffset CreatedAt { get; internal set; }

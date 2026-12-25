@@ -34,8 +34,8 @@ internal interface IJobsInstrumentation
     /// be able to tell an exact count from "at least 1000" — reporting a saturated count as exact is the misreading
     /// this flag exists to prevent, and no consumer can recover the distinction afterwards.
     /// </param>
-    /// <param name="earliestMissedUtc">First occurrence after the watermark; exact even when the count saturated.</param>
-    /// <param name="latestMissedUtc">Last instant the bounded walk reached.</param>
+    /// <param name="earliestMissedAt">First occurrence after the watermark; exact even when the count saturated.</param>
+    /// <param name="latestMissedAt">Last instant the bounded walk reached.</param>
     /// <param name="skippedOccurrenceCount">Pending occurrences the policy retired.</param>
     /// <remarks>
     /// The count and the latest instant are emitted here and deliberately never persisted: only what the job itself
@@ -48,8 +48,8 @@ internal interface IJobsInstrumentation
         MissedRunPolicy policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedUtc,
-        DateTime latestMissedUtc,
+        DateTime earliestMissedAt,
+        DateTime latestMissedAt,
         int skippedOccurrenceCount
     );
 
@@ -60,7 +60,7 @@ internal interface IJobsInstrumentation
     /// <param name="cronJobId">The definition whose occurrence was skipped.</param>
     /// <param name="functionName">Its registered function name.</param>
     /// <param name="occurrenceId">The skipped occurrence row.</param>
-    /// <param name="scheduledAtUtc">The scheduled instant the skipped occurrence accounts for.</param>
+    /// <param name="scheduledAt">The scheduled instant the skipped occurrence accounts for.</param>
     /// <param name="isRecoveryRun">
     /// Whether the skipped occurrence was the run a missed-run recovery produced, rather than an ordinary tick.
     /// </param>
@@ -68,7 +68,7 @@ internal interface IJobsInstrumentation
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime scheduledAtUtc,
+        DateTime scheduledAt,
         bool isRecoveryRun
     );
 
@@ -80,11 +80,11 @@ internal interface IJobsInstrumentation
     /// <param name="functionName">Its registered function name.</param>
     /// <param name="previousFingerprint">The superseded fingerprint, or <see langword="null"/> for uninitialized definitions.</param>
     /// <param name="currentFingerprint">The fingerprint derived from the running evaluator.</param>
-    /// <param name="reconciledThroughUtc">
+    /// <param name="reconciledThrough">
     /// The durable watermark, which the rebase keeps: every instant the current rules place after it is still owed.
     /// </param>
-    /// <param name="previousNextDueUtc">The projection derived under the superseded rules.</param>
-    /// <param name="rebasedNextDueUtc">The first occurrence after the watermark under current rules.</param>
+    /// <param name="previousNextDueAt">The projection derived under the superseded rules.</param>
+    /// <param name="rebasedNextDueAt">The first occurrence after the watermark under current rules.</param>
     /// <remarks>
     /// Surfacing this is the entire point of the fingerprint: the expression and timezone are unchanged, so without
     /// this signal a schedule silently starts firing at a different instant with nothing in the definition to show it.
@@ -94,9 +94,9 @@ internal interface IJobsInstrumentation
         string functionName,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThroughUtc,
-        DateTime previousNextDueUtc,
-        DateTime rebasedNextDueUtc
+        DateTime reconciledThrough,
+        DateTime previousNextDueAt,
+        DateTime rebasedNextDueAt
     );
 
     void LogRequestDeserializationFailure(

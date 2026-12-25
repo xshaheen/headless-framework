@@ -63,7 +63,7 @@ public static class CronOccurrenceAccounting
             CronJobId = x.CronJobId,
             ScheduledAt = x.ScheduledAt,
             CreatedAt = x.CreatedAt,
-            RecoveredFromUtc = x.RecoveredFromUtc,
+            RecoveredFrom = x.RecoveredFrom,
             IsLive = x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress,
             IsRepurposable = x.Status == JobStatus.Idle || x.Status == JobStatus.Queued,
             AccountsForInstant = x.Status != UnaccountedStatus || x.Disposition != UnaccountedDisposition,
@@ -142,7 +142,7 @@ public sealed class CronOccurrenceInstantView
     public DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>The recovery stamp carried by the row, or <see langword="null" /> for an ordinary dispatch.</summary>
-    public DateTime? RecoveredFromUtc { get; init; }
+    public DateTime? RecoveredFrom { get; init; }
 
     /// <summary>Whether the row is still in the live lifecycle (<c>Idle</c>, <c>Queued</c>, or <c>InProgress</c>).</summary>
     public bool IsLive { get; init; }

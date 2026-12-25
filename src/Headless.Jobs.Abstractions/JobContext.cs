@@ -52,7 +52,7 @@ public class JobContext
         RetryCount = other.RetryCount;
         IsDue = other.IsDue;
         ScheduledFor = other.ScheduledFor;
-        RecoveredFromUtc = other.RecoveredFromUtc;
+        RecoveredFrom = other.RecoveredFrom;
         Lateness = other.Lateness;
         FunctionName = other.FunctionName;
         ContractVersion = other.ContractVersion;
@@ -156,7 +156,7 @@ public class JobContext
     public DateTime ScheduledFor { get; internal set; }
 
     /// <summary>
-    /// For a run materialized by misfire recovery, the first unaccounted-for missed instant it stands in for;
+    /// For a run materialized by misfire recovery, the first unaccounted-for missed UTC instant it stands in for;
     /// <see langword="null"/> for a normally dispatched run.
     /// </summary>
     /// <remarks>
@@ -170,10 +170,10 @@ public class JobContext
     /// watermark.
     /// </para>
     /// </remarks>
-    public DateTime? RecoveredFromUtc { get; internal set; }
+    public DateTime? RecoveredFrom { get; internal set; }
 
     /// <summary>Whether this run was materialized by misfire recovery rather than dispatched normally.</summary>
-    public bool IsRecoveryRun => RecoveredFromUtc is not null;
+    public bool IsRecoveryRun => RecoveredFrom is not null;
 
     /// <summary>
     /// How late this run started relative to <see cref="ScheduledFor"/>. Near zero for a normally dispatched run;

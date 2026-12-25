@@ -40,17 +40,17 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var newProjection = _Projection.AddMinutes(1);
 
         var result = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, reconciledThroughUtc: _Projection, nextDueUtc: newProjection),
+            _Advance(definition, reconciledThrough: _Projection, nextDueAt: newProjection),
             AbortToken
         );
 
         result.Should().NotBeNull();
-        result!.ReconciledThroughUtc.Should().Be(_Projection);
-        result.NextDueUtc.Should().Be(newProjection);
-        result.StoreUtcNow.Should().Be(_Now.UtcDateTime);
+        result!.ReconciledThrough.Should().Be(_Projection);
+        result.NextDueAt.Should().Be(newProjection);
+        result.StoreNow.Should().Be(_Now.UtcDateTime);
         var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        stored!.ReconciledThroughUtc.Should().Be(_Projection);
-        stored.NextDueUtc.Should().Be(newProjection);
+        stored!.ReconciledThrough.Should().Be(_Projection);
+        stored.NextDueAt.Should().Be(newProjection);
     }
 
     [Theory]
@@ -67,8 +67,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var advance = _Advance(definition, _Projection, _Projection.AddMinutes(1));
         advance = brokenFence switch
         {
-            "watermark" => advance with { ObservedReconciledThroughUtc = _Watermark.AddSeconds(-30) },
-            "projection" => advance with { ObservedNextDueUtc = _Projection.AddMinutes(-30) },
+            "watermark" => advance with { ObservedReconciledThrough = _Watermark.AddSeconds(-30) },
+            "projection" => advance with { ObservedNextDueAt = _Projection.AddMinutes(-30) },
             "revision" => advance with { ExpectedScheduleRevision = 6 },
             "paused" => advance,
             _ => throw new InvalidOperationException(brokenFence),
@@ -88,7 +88,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var rebasedProjection = _Projection.AddSeconds(-30);
 
         var rebased = await provider.AdvanceCronScheduleAsync(
-            _Advance(definition, reconciledThroughUtc: _Watermark, nextDueUtc: rebasedProjection) with
+            _Advance(definition, reconciledThrough: _Watermark, nextDueAt: rebasedProjection) with
             {
                 EvaluationFingerprint = "fingerprint-rebased",
             },
@@ -100,8 +100,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.LostFence);
         var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        stored!.ReconciledThroughUtc.Should().Be(_Watermark);
-        stored.NextDueUtc.Should().Be(rebasedProjection);
+        stored!.ReconciledThrough.Should().Be(_Watermark);
+        stored.NextDueAt.Should().Be(rebasedProjection);
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().BeEmpty();
     }
 
@@ -111,7 +111,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var provider = _Create();
         var futureProjection = _Now.UtcDateTime.AddMinutes(30);
         var definition = _Definition();
-        definition.NextDueUtc = futureProjection;
+        definition.NextDueAt = futureProjection;
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         var notDue = await provider.AdvanceCronScheduleAsync(
@@ -179,7 +179,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
 
         result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceCreated);
         result.SchedulePosition.Should().NotBeNull();
-        result.SchedulePosition!.ReconciledThroughUtc.Should().Be(_Projection);
+        result.SchedulePosition!.ReconciledThrough.Should().Be(_Projection);
         result.OccurrenceId.Should().NotBeNull();
 
         var occurrence = (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken))
@@ -219,7 +219,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var provider = _Create();
         var stale = _Definition(revision: 7);
         var future = _Definition();
-        future.NextDueUtc = _Now.UtcDateTime.AddMinutes(30);
+        future.NextDueAt = _Now.UtcDateTime.AddMinutes(30);
         await provider.InsertCronJobsAsync([stale, future], AbortToken);
 
         var staleResult = await provider.MaterializeCronScheduleOccurrenceAsync(
@@ -232,11 +232,11 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var futureResult = await provider.MaterializeCronScheduleOccurrenceAsync(
             new CronScheduleMaterialization
             {
-                Advance = _Advance(future, future.NextDueUtc, future.NextDueUtc.AddMinutes(1)) with
+                Advance = _Advance(future, future.NextDueAt, future.NextDueAt.AddMinutes(1)) with
                 {
                     RequireProjectionDue = false,
                 },
-                ScheduledAtUtc = future.NextDueUtc,
+                ScheduledAt = future.NextDueAt,
             },
             AbortToken
         );
@@ -247,7 +247,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
             .Be(CronScheduleMaterializationOutcome.NotDue, "materialization is intrinsically due-gated");
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().BeEmpty();
         await _AssertPositionUnchangedAsync(provider, stale.Id);
-        (await provider.GetCronJobByIdAsync(future.Id, AbortToken))!.NextDueUtc.Should().Be(future.NextDueUtc);
+        (await provider.GetCronJobByIdAsync(future.Id, AbortToken))!.NextDueAt.Should().Be(future.NextDueAt);
     }
 
     [Theory]
@@ -279,14 +279,14 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         if (expectedOutcome == CronScheduleMaterializationOutcome.OccurrenceExists)
         {
             result.OccurrenceCreatedAt.Should().Be(existing.CreatedAt);
-            result.SchedulePosition!.ReconciledThroughUtc.Should().Be(_Projection);
-            result.SchedulePosition.NextDueUtc.Should().Be(_Projection.AddMinutes(1));
+            result.SchedulePosition!.ReconciledThrough.Should().Be(_Projection);
+            result.SchedulePosition.NextDueAt.Should().Be(_Projection.AddMinutes(1));
         }
 
         (await provider.GetAllCronJobOccurrencesAsync(null, AbortToken)).Should().ContainSingle();
         var persisted = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
-        persisted!.ReconciledThroughUtc.Should().Be(_Projection);
-        persisted.NextDueUtc.Should().Be(_Projection.AddMinutes(1));
+        persisted!.ReconciledThrough.Should().Be(_Projection);
+        persisted.NextDueAt.Should().Be(_Projection.AddMinutes(1));
     }
 
     [Fact]
@@ -394,30 +394,30 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     )
     {
         var stored = await provider.GetCronJobByIdAsync(definitionId, AbortToken);
-        stored!.ReconciledThroughUtc.Should().Be(_Watermark);
-        stored.NextDueUtc.Should().Be(_Projection);
+        stored!.ReconciledThrough.Should().Be(_Watermark);
+        stored.NextDueAt.Should().Be(_Projection);
     }
 
     private static CronScheduleAdvance _Advance(
         FakeCronJob definition,
-        DateTime reconciledThroughUtc,
-        DateTime nextDueUtc
+        DateTime reconciledThrough,
+        DateTime nextDueAt
     ) =>
         new()
         {
             CronJobId = definition.Id,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-            ObservedNextDueUtc = definition.NextDueUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
+            ObservedNextDueAt = definition.NextDueAt,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            ReconciledThroughUtc = reconciledThroughUtc,
-            NextDueUtc = nextDueUtc,
+            ReconciledThrough = reconciledThrough,
+            NextDueAt = nextDueAt,
         };
 
     private static CronScheduleMaterialization _Materialization(FakeCronJob definition) =>
         new()
         {
             Advance = _Advance(definition, _Projection, _Projection.AddMinutes(1)) with { RequireProjectionDue = true },
-            ScheduledAtUtc = _Projection,
+            ScheduledAt = _Projection,
         };
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
@@ -437,8 +437,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
             Expression = "0 * * * * *",
             IsPaused = isPaused,
             ScheduleRevision = revision,
-            ReconciledThroughUtc = _Watermark,
-            NextDueUtc = _Projection,
+            ReconciledThrough = _Watermark,
+            NextDueAt = _Projection,
             CreatedAt = _Now.AddHours(-1),
             UpdatedAt = _Now.AddMinutes(-1),
         };

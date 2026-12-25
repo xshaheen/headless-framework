@@ -248,7 +248,7 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
             {
                 var preview = _reader.Preview(cronJob.Expression, cronJob.TimeZoneId, now, StripFiresPerCronJob);
 
-                foreach (var fire in preview.NextFiresUtc.Where(fire => fire <= now + _StripReach))
+                foreach (var fire in preview.NextFires.Where(fire => fire <= now + _StripReach))
                 {
                     ticks.Add(
                         new DashboardScheduleTick

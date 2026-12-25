@@ -119,7 +119,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 rules.IsOccurrenceExpired(row.Value.Status, row.Value.ExecutedAt)
                 && row.Value.ScheduledAt < lastRuns[row.Value.CronJobId]
                 && _cronJobs.TryGetValue(row.Value.CronJobId, out var cronJob)
-                && row.Value.ScheduledAt <= cronJob.ReconciledThroughUtc
+                && row.Value.ScheduledAt <= cronJob.ReconciledThrough
             )
             .OrderBy(static row => row.Value.ExecutedAt)
             .Take(rules.MaxPerPass);

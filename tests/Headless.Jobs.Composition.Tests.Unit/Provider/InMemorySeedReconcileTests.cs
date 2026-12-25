@@ -107,8 +107,8 @@ public sealed class InMemorySeedReconcileTests : TestBase
         restored.IsPaused.Should().BeFalse();
         restored.Expression.Should().Be(declared.Expression);
         restored.ScheduleRevision.Should().Be(revisionBefore + 1);
-        restored.ReconciledThroughUtc.Should().Be(default);
-        restored.NextDueUtc.Should().Be(default);
+        restored.ReconciledThrough.Should().Be(default);
+        restored.NextDueAt.Should().Be(default);
     }
 
     [Fact]

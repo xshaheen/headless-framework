@@ -265,7 +265,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         JobsManager<TTimeJob, TCronJob> Manager,
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
         TCronJob[] Entities,
-        DateTime? PersistedEarliestNextDueUtc,
+        DateTime? PersistedEarliestNextDueAt,
         string Scope
     ) : JobsPostCommitSignal(Scope)
     {
@@ -274,7 +274,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             return Manager._RunCommittedCronJobsSideEffectsAsync(
                 Writer,
                 Entities,
-                PersistedEarliestNextDueUtc,
+                PersistedEarliestNextDueAt,
                 Scope,
                 cancellationToken
             );
@@ -288,7 +288,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private async Task _RunCommittedCronJobsSideEffectsAsync(
         ICoordinatedJobWriter<TTimeJob, TCronJob> writer,
         TCronJob[] entities,
-        DateTime? persistedEarliestNextDueUtc,
+        DateTime? persistedEarliestNextDueAt,
         string jobScope,
         CancellationToken cancellationToken
     )
@@ -301,7 +301,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         // The store-anchored position the write persisted. Recomputing it here from this node's clock would arm the
         // wake against a projection the row does not carry. Armed before the cache call so a stalled cache cannot
         // delay the wake.
-        _jobsHostScheduler.RestartIfNeeded(persistedEarliestNextDueUtc);
+        _jobsHostScheduler.RestartIfNeeded(persistedEarliestNextDueAt);
 
         try
         {

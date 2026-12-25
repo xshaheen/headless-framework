@@ -46,12 +46,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 [instance, root, completionJob, .. staticCompensations ?? []],
                 async (dbContext, ct) =>
                 {
-                    var storeUtcNow = seeder is null
+                    var storeNow = seeder is null
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
                             .ConfigureAwait(false);
 
-                    var now = storeUtcNow is { } seeded
+                    var now = storeNow is { } seeded
                         ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                         : await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
@@ -113,7 +113,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     return new TimeJobDueTimeSeedResult
                     {
-                        StoreUtcNow = storeUtcNow,
+                        StoreNow = storeNow,
                         AffectedRows = affected,
                         ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
                         WorkflowDeadlineAt = persistedDeadlineAt,
@@ -149,12 +149,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         async Task<TimeJobDueTimeSeedResult> writeAsync()
         {
-            var storeUtcNow = seeder is null
+            var storeNow = seeder is null
                 ? (DateTime?)null
                 : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
                     .ConfigureAwait(false);
 
-            var now = storeUtcNow is { } seeded
+            var now = storeNow is { } seeded
                 ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                 : await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
@@ -223,7 +223,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             return new TimeJobDueTimeSeedResult
             {
-                StoreUtcNow = storeUtcNow,
+                StoreNow = storeNow,
                 AffectedRows = affected,
                 ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
                 WorkflowDeadlineAt = persistedDeadlineAt,

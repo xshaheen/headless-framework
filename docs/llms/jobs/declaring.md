@@ -39,7 +39,7 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob<ProcessOrderArg
 - **Addressing.** A job with arguments is addressed by its argument type, because each argument type belongs to exactly one job. A job without arguments is addressed by its class.
 - **Construction.** Each run builds the class from that run's DI scope with `ActivatorUtilities.CreateInstance`, so constructor parameters resolve like scoped services, including `[FromKeyedServices]`. When a class has several public constructors, mark the one to use with `[ActivatorUtilitiesConstructor]`.
 
-`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFromUtc`), lineage (correlation and causation ids), culture (`Culture`, `UICulture`), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
+`JobContext` exposes `Id`, `Type`, `RetryCount`, `IsDue`, `ScheduledFor`, `FunctionName`, `Lateness`, recovery metadata (`IsRecoveryRun`, `RecoveredFrom`), lineage (correlation and causation ids), culture (`Culture`, `UICulture`), `ReportProgress`, and `RequestCancellationAsync()` for time jobs. `Id` is the row id and stays the same across retries, crash re-runs, and requeues, so use it as the deduplication key for side effects.
 
 **Verify:** the job's identity appears in the `jobs` section of `describe` output ([host manifest](operations.md#host-manifest)). A job missing there was not declared correctly or its module was not added.
 

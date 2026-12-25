@@ -47,8 +47,8 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         skipped.SkippedReason.Should().Contain("overlap policy");
         skipped.Disposition.Should().Be(CronOccurrenceDisposition.Accounted);
         var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        stored.ReconciledThroughUtc.Should().Be(_Due);
-        stored.NextDueUtc.Should().Be(_Next);
+        stored.ReconciledThrough.Should().Be(_Due);
+        stored.NextDueAt.Should().Be(_Next);
     }
 
     [Theory]
@@ -100,7 +100,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     public async Task should_skip_a_recovery_run_while_an_execution_from_before_the_outage_is_unfinished()
     {
         var (provider, definition) = await _SetupOutageAsync();
-        var running = _Occurrence(definition.Id, definition.ReconciledThroughUtc, JobStatus.InProgress);
+        var running = _Occurrence(definition.Id, definition.ReconciledThrough, JobStatus.InProgress);
         await provider.InsertCronJobOccurrencesAsync([running], AbortToken);
 
         var result = await provider.ApplyCronRecoveryAsync(_Recovery(definition), AbortToken);
@@ -114,7 +114,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         skippedRun.Disposition.Should().Be(CronOccurrenceDisposition.Accounted);
         occurrences.Single(x => x.Id == running.Id).Status.Should().Be(JobStatus.InProgress);
         (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(_Now.UtcDateTime);
     }
 
@@ -195,7 +195,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
         if (policy == CronOverlapPolicy.Skip)
         {
             occurrences.Should().ContainSingle("no replacement is pre-created next to a running occurrence");
-            (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.NextDueUtc.Should().Be(_Next);
+            (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.NextDueAt.Should().Be(_Next);
         }
         else
         {
@@ -220,7 +220,7 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             AbortToken
         );
 
-        resumed!.NextDueUtc.Should().Be(_Next);
+        resumed!.NextDueAt.Should().Be(_Next);
         (await _OccurrencesAsync(provider, definition.Id)).Should().ContainSingle();
     }
 
@@ -264,8 +264,8 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
     {
         var provider = _Create();
         var definition = _Definition(CronOverlapPolicy.Skip);
-        definition.ReconciledThroughUtc = _Previous.AddHours(-3);
-        definition.NextDueUtc = _Previous.AddHours(-2);
+        definition.ReconciledThrough = _Previous.AddHours(-3);
+        definition.NextDueAt = _Previous.AddHours(-2);
         await provider.InsertCronJobsAsync([definition], AbortToken);
         return (provider, definition);
     }
@@ -292,35 +292,35 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             Advance = new CronScheduleAdvance
             {
                 CronJobId = definition.Id,
-                ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                ObservedNextDueUtc = definition.NextDueUtc,
+                ObservedReconciledThrough = definition.ReconciledThrough,
+                ObservedNextDueAt = definition.NextDueAt,
                 ExpectedScheduleRevision = definition.ScheduleRevision,
-                ReconciledThroughUtc = _Due,
-                NextDueUtc = _Next,
+                ReconciledThrough = _Due,
+                NextDueAt = _Next,
                 RequireProjectionDue = true,
             },
-            ScheduledAtUtc = _Due,
+            ScheduledAt = _Due,
         };
 
     private static CronRecoveryRequest _Recovery(FakeCronJob definition, DateTime[]? missedInstants = null) =>
         new()
         {
             CronJobId = definition.Id,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-            ObservedNextDueUtc = definition.NextDueUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
+            ObservedNextDueAt = definition.NextDueAt,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            RecoveredThroughUtc = _Now.UtcDateTime,
+            RecoveredThrough = _Now.UtcDateTime,
             EvaluationFingerprint = "fingerprint-current",
-            NextDueUtc = _Next,
-            BoundedProgressThroughUtc = _Now.UtcDateTime,
-            NextDueAfterBoundedProgressUtc = _Next,
+            NextDueAt = _Next,
+            BoundedProgressThrough = _Now.UtcDateTime,
+            NextDueAfterBoundedProgress = _Next,
             EvaluationSaturated = false,
             Policy = MissedRunPolicy.Coalesce,
-            EarliestMissedUtc = definition.NextDueUtc,
-            MissedInstantsUtc = missedInstants ?? [definition.NextDueUtc],
+            EarliestMissedAt = definition.NextDueAt,
+            MissedInstants = missedInstants ?? [definition.NextDueAt],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = _Now,
+            AuditAt = _Now,
         };
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
@@ -339,8 +339,8 @@ public sealed class CronOverlapPolicyProviderTests : TestBase
             Function = "cron-overlap",
             Expression = "0 0 * * * *",
             ScheduleRevision = 2,
-            ReconciledThroughUtc = _Previous,
-            NextDueUtc = _Due,
+            ReconciledThrough = _Previous,
+            NextDueAt = _Due,
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 3600,
             OnOverlap = policy,

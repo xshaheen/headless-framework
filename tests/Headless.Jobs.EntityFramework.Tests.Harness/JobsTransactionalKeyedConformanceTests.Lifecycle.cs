@@ -315,7 +315,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
         public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public void RestartIfNeeded(DateTime? dueAtStoreUtc) { }
+        public void RestartIfNeeded(DateTime? dueAtStore) { }
 
         public void Restart()
         {

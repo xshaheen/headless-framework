@@ -41,10 +41,10 @@ public class CronJobEntity : BaseJobEntity
     /// for</i> rather than what was promised, so a skip advances it without anything firing and it stays true when
     /// a rule change invalidates any derived prediction. Written and compared using the store's clock.
     /// </summary>
-    public virtual DateTime ReconciledThroughUtc { get; set; }
+    public virtual DateTime ReconciledThrough { get; set; }
 
     /// <summary>
-    /// UTC instant of the first occurrence after <see cref="ReconciledThroughUtc"/>. This is the indexed dispatch
+    /// UTC instant of the first occurrence after <see cref="ReconciledThrough"/>. This is the indexed dispatch
     /// key the scheduler selects on; it is always derivable from the watermark and the definition, so it can be
     /// rebuilt whenever schedule interpretation changes.
     /// </summary>
@@ -56,18 +56,18 @@ public class CronJobEntity : BaseJobEntity
     /// further occurrence (an exhausted or unparseable expression) and parks the definition beyond any wake instead
     /// of leaving it permanently due.
     /// </remarks>
-    public virtual DateTime NextDueUtc { get; set; }
+    public virtual DateTime NextDueAt { get; set; }
 
     /// <summary>
-    /// Opaque fingerprint of the rules used to derive <see cref="NextDueUtc"/> — cron-library semantics, timezone
+    /// Opaque fingerprint of the rules used to derive <see cref="NextDueAt"/> — cron-library semantics, timezone
     /// rule version, and DST interpretation. Only equality is meaningful. A mismatch means an identical expression
     /// and timezone now resolve to a different instant: the definition is rebased, keeping
-    /// <see cref="ReconciledThroughUtc"/> and re-projecting <see cref="NextDueUtc"/> from it, so every instant the
+    /// <see cref="ReconciledThrough"/> and re-projecting <see cref="NextDueAt"/> from it, so every instant the
     /// current rules place after the watermark is still owed and reaches the missed-run policy.
     /// </summary>
     /// <remarks>
     /// Dispatch, missed-run recovery, and the fingerprint rebase stamp this with the rules they evaluated under, in the
-    /// same write that moves <see cref="NextDueUtc"/>. An edit repositions the definition without stamping it, so the
+    /// same write that moves <see cref="NextDueAt"/>. An edit repositions the definition without stamping it, so the
     /// next sweep rebases it once more to the same position.
     /// </remarks>
     public virtual string? EvaluationFingerprint { get; set; }
@@ -75,8 +75,8 @@ public class CronJobEntity : BaseJobEntity
     /// <summary>Consecutive deterministic fingerprint-evaluation failures.</summary>
     public virtual int FingerprintFailureCount { get; set; }
 
-    /// <summary>Provider-time instant before which the fingerprint sweep must not retry this definition.</summary>
-    public virtual DateTime? FingerprintRetryAfterUtc { get; set; }
+    /// <summary>UTC instant, on the provider's clock, before which the fingerprint sweep must not retry this definition.</summary>
+    public virtual DateTime? FingerprintRetryAfter { get; set; }
 
     /// <summary>
     /// Seconds of lateness tolerated before a single pending occurrence counts as a misfire. Resolved once at

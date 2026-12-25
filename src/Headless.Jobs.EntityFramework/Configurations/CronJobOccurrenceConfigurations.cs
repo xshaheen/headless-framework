@@ -66,7 +66,7 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
 
         builder.Property(x => x.ScheduledAt).HasConversion(utcDateTimeConverter);
 
-        builder.Property(x => x.RecoveredFromUtc).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.RecoveredFrom).HasConversion(nullableUtcDateTimeConverter);
 
         // Persist enums by name (not ordinal) — see TimeJobConfigurations.
         builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
@@ -76,7 +76,7 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         // unrecognized value can never throw on the read path — see CronOccurrenceAccounting.
         builder.Property(x => x.Disposition).HasConversion<string>().HasMaxLength(32);
 
-        // Derived from RecoveredFromUtc so the two cannot disagree; never a column.
+        // Derived from RecoveredFrom so the two cannot disagree; never a column.
         builder.Ignore(x => x.IsRecoveryRun);
 
         // The dashboard's last-run read numbers each definition's finished occurrences newest first, by

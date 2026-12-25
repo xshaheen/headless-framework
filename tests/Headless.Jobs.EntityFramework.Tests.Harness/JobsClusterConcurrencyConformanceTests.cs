@@ -239,7 +239,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         await _ClaimEverythingAsync(store, ct);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().NotBeNull();
+        wake.WakeAtStore.Should().NotBeNull();
         wake.Remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
         (await _LiveLeasesAsync(store, _Limited, ct)).Should().Be(0);
         (await fixture.ReadTimeJobAsync(future.Id, ct)).Should().Be(((int)JobStatus.Idle, (string?)null));

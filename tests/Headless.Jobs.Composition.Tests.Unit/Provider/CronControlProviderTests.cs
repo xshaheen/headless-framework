@@ -67,7 +67,7 @@ public sealed class CronControlProviderTests : TestBase
         var provider = _Create();
         var definition = _Definition(isPaused: true, revision: 7);
         definition.FingerprintFailureCount = 3;
-        definition.FingerprintRetryAfterUtc = _Now.UtcDateTime.AddHours(1);
+        definition.FingerprintRetryAfter = _Now.UtcDateTime.AddHours(1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
         var scheduledAt = _Now.UtcDateTime.AddMinutes(15);
 
@@ -89,7 +89,7 @@ public sealed class CronControlProviderTests : TestBase
         winner.ScheduleRevision.Should().Be(8);
         winner.IsPaused.Should().BeFalse();
         winner.FingerprintFailureCount.Should().Be(0);
-        winner.FingerprintRetryAfterUtc.Should().BeNull();
+        winner.FingerprintRetryAfter.Should().BeNull();
         var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == definition.Id, AbortToken);
         occurrences.Should().ContainSingle(x => x.ScheduledAt == scheduledAt && x.Status == JobStatus.Idle);
     }
@@ -152,10 +152,10 @@ public sealed class CronControlProviderTests : TestBase
         seeded.Id = JobsSeedId.ForCronSeed(JobsSeedId.DefaultOwner, "seeded");
         seeded.Function = "seeded";
         seeded.InitIdentifier = JobsSeedId.CronSeedMarker(JobsSeedId.DefaultOwner, "seeded");
-        seeded.ReconciledThroughUtc = _Now.UtcDateTime.AddMinutes(-5);
-        seeded.NextDueUtc = new DateTime(_Now.Year + 1, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        seeded.ReconciledThrough = _Now.UtcDateTime.AddMinutes(-5);
+        seeded.NextDueAt = new DateTime(_Now.Year + 1, 1, 1, 3, 0, 0, DateTimeKind.Utc);
         seeded.FingerprintFailureCount = 2;
-        seeded.FingerprintRetryAfterUtc = _Now.UtcDateTime.AddHours(1);
+        seeded.FingerprintRetryAfter = _Now.UtcDateTime.AddHours(1);
         await provider.InsertCronJobsAsync([seeded], AbortToken);
 
         await _MigrateSeedAsync(provider, "0 */5 * * * *");
@@ -163,10 +163,10 @@ public sealed class CronControlProviderTests : TestBase
         var updated = (await provider.GetCronJobByIdAsync(seeded.Id, AbortToken))!;
         updated.Expression.Should().Be("0 */5 * * * *");
         updated.ScheduleRevision.Should().Be(1);
-        updated.ReconciledThroughUtc.Should().Be(default);
-        updated.NextDueUtc.Should().Be(default);
+        updated.ReconciledThrough.Should().Be(default);
+        updated.NextDueAt.Should().Be(default);
         updated.FingerprintFailureCount.Should().Be(0);
-        updated.FingerprintRetryAfterUtc.Should().BeNull();
+        updated.FingerprintRetryAfter.Should().BeNull();
     }
 
     [Fact]

@@ -22,11 +22,11 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
             (services, ct) =>
                 JobsWorkflowRetryScenarios.TimingAndWaitScenariosAsync(
                     services,
-                    (stepId, scheduledAtUtc, _) =>
+                    (stepId, scheduledAt, _) =>
                     {
                         var store = _Store(services);
-                        store.SetTimeJobScheduledAtForTest(stepId, scheduledAtUtc);
-                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(scheduledAtUtc);
+                        store.SetTimeJobScheduledAtForTest(stepId, scheduledAt);
+                        services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(scheduledAt);
                         return Task.CompletedTask;
                     },
                     ct
@@ -97,7 +97,7 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
                 var store = _Store(services);
                 var now = new DateTimeOffset(
                     DateTime.SpecifyKind(
-                        (await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
+                        (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value,
                         DateTimeKind.Utc
                     )
                 );

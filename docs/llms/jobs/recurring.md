@@ -225,8 +225,8 @@ public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancel
     if (context.IsRecoveryRun)
     {
         // One coalesced run stands in for EVERY occurrence missed during the outage, not just this instant.
-        // Treat RecoveredFromUtc as the lower bound of the window to process.
-        await ProcessSinceAsync(context.RecoveredFromUtc!.Value, cancellationToken);
+        // Treat RecoveredFrom as the lower bound of the window to process.
+        await ProcessSinceAsync(context.RecoveredFrom!.Value, cancellationToken);
         return;
     }
 

@@ -47,7 +47,7 @@ internal sealed record CronOccurrenceRelationalMapping(
     string RetryCount,
     string CreatedAt,
     string UpdatedAt,
-    string RecoveredFromUtc,
+    string RecoveredFrom,
     string Disposition,
     string Function,
     string ContractVersion,
@@ -102,7 +102,7 @@ internal sealed record CronOccurrenceRelationalMapping(
             table.Column(nameof(CronJobOccurrenceEntity<>.UpdatedAt)),
             // The native claim RETURNs/OUTPUTs this so a claimed row carries its recovery stamp out of the store
             // rather than trusting the caller to have supplied it.
-            table.Column(nameof(CronJobOccurrenceEntity<>.RecoveredFromUtc)),
+            table.Column(nameof(CronJobOccurrenceEntity<>.RecoveredFrom)),
             table.Column(nameof(CronJobOccurrenceEntity<>.Disposition)),
             table.Column(nameof(CronJobOccurrenceEntity<>.Function)),
             table.Column(nameof(CronJobOccurrenceEntity<>.ContractVersion)),

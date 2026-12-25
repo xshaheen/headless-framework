@@ -308,7 +308,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 _SignalOnCommit(context, postCommit, JobChangeKind.TimeJob, [.. result.ChangedJobIds]);
             }
             else if (
-                result.EarliestWakeUtc is not null
+                result.EarliestWakeAt is not null
                 || result.ReplacedExpiredReply is not null
                 || result.DiscardedVersionMismatches.Count > 0
             )
@@ -387,7 +387,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             );
         }
 
-        if (result.EarliestWakeUtc is { } wake)
+        if (result.EarliestWakeAt is { } wake)
         {
             _jobsHostScheduler.RestartIfNeeded(wake);
         }

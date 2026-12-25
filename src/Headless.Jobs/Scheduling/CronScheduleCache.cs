@@ -335,8 +335,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     }
 
     /// <summary>
-    /// Walks the schedule forward from <paramref name="reconciledThroughUtc"/> to decide what it owes as of
-    /// <paramref name="storeUtcNow"/>, and whether that backlog is a misfire.
+    /// Walks the schedule forward from <paramref name="reconciledThrough"/> to decide what it owes as of
+    /// <paramref name="storeNow"/>, and whether that backlog is a misfire.
     /// </summary>
     /// <remarks>
     /// Evaluation goes through <see cref="GetNextOccurrenceOrDefault(string, DateTime, string?)"/> so the DST gap and
@@ -355,8 +355,8 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
     public CronPendingEvaluation EvaluatePending(
         string expression,
         string? timeZoneId,
-        DateTime reconciledThroughUtc,
-        DateTime storeUtcNow,
+        DateTime reconciledThrough,
+        DateTime storeNow,
         int graceSeconds,
         int evaluationCeiling = JobsRecoveryDefaults.EvaluationCeiling
     )
@@ -369,15 +369,15 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         DateTime? earliest = null;
         DateTime? latest = null;
         var count = 0;
-        var cursor = reconciledThroughUtc;
+        var cursor = reconciledThrough;
 
         // Deferred to the SECOND pending instant. The ordinary tick — one due instant, no backlog — is by far the
-        // hottest caller and never reads PendingInstantsUtc: it is consumed only by the coalesce walk on the recovery
+        // hottest caller and never reads PendingInstants: it is consumed only by the coalesce walk on the recovery
         // path. Allocating a list per tick to hold a single element nobody looks at is pure waste, so the single-instant
         // case materializes one array at return instead, and only when the result is actually a recovery.
         List<DateTime>? instants = null;
 
-        // The instant that ended the walk, whether by falling past storeUtcNow or by exhausting the expression. Both
+        // The instant that ended the walk, whether by falling past storeNow or by exhausting the expression. Both
         // the saturation probe and the caller's next projection want exactly this value, and all three used to compute
         // it separately.
         DateTime? nextAfterPending;
@@ -386,7 +386,7 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
         {
             var next = GetNextOccurrenceOrDefault(expression, cursor, timeZoneId);
 
-            if (next is null || next.Value > storeUtcNow)
+            if (next is null || next.Value > storeNow)
             {
                 nextAfterPending = next;
 
@@ -421,21 +421,21 @@ internal sealed partial class CronScheduleCache(TimeZoneInfo timeZoneInfo)
 
         // Saturated only when the walk stopped at the ceiling AND another pending instant exists past it, so a backlog
         // that lands exactly on the ceiling still reports an exact count.
-        var saturated = count == ceiling && nextAfterPending is { } beyond && beyond <= storeUtcNow;
+        var saturated = count == ceiling && nextAfterPending is { } beyond && beyond <= storeNow;
 
-        var isRecovery = count > 1 || earliestPending < storeUtcNow.AddSeconds(-grace);
+        var isRecovery = count > 1 || earliestPending < storeNow.AddSeconds(-grace);
 
         return new CronPendingEvaluation
         {
-            EarliestPendingUtc = earliest,
-            LatestPendingUtc = latest,
+            EarliestPendingAt = earliest,
+            LatestPendingAt = latest,
             PendingCount = count,
             CountSaturated = saturated,
             // Only the recovery path reads this. A non-recovery single instant hands back the shared empty array rather
             // than allocating for a caller that will not look.
-            PendingInstantsUtc = instants ?? (isRecovery ? [earliestPending] : []),
+            PendingInstants = instants ?? (isRecovery ? [earliestPending] : []),
             IsRecovery = isRecovery,
-            NextAfterPendingUtc = nextAfterPending,
+            NextAfterPendingAt = nextAfterPending,
         };
     }
 

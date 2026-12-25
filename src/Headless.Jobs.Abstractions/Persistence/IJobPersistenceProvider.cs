@@ -114,7 +114,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// When <paramref name="seeder"/> is supplied and this call creates the job, call it with the same store instant
     /// that decided the reservation's expiry, set the job's <c>ScheduledAt</c> from it as
     /// <see cref="AddTimeJobsAsync(TTimeJob[],TimeJobDueTimeSeeder,CancellationToken)"/> describes, and report that
-    /// instant in <see cref="JobIdempotencyEnqueueResult.StoreUtcNow"/>. A dedup hit writes nothing and needs no seed.
+    /// instant in <see cref="JobIdempotencyEnqueueResult.StoreNow"/>. A dedup hit writes nothing and needs no seed.
     /// </para>
     /// </remarks>
     Task<JobIdempotencyEnqueueResult> AddIdempotentTimeJobAsync(
@@ -373,7 +373,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Reads — without claiming — the batch of acquirable time jobs due in the earliest pending one-second
     /// bucket. This is the scheduler's peek: it decides what to attempt next and how long to sleep, and the
     /// scheduler claims the result via <see cref="QueueTimeJobsAsync"/> only once the earliest job is due by the
-    /// returned <see cref="EarliestTimeJobs.StoreUtcNow"/>.
+    /// returned <see cref="EarliestTimeJobs.StoreNow"/>.
     /// </summary>
     /// <param name="cancellationToken">Token that aborts the query.</param>
     /// <returns>
@@ -389,8 +389,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <see cref="QueueTimeJobsAsync"/>, which mutates them in place. Peek once per claim attempt; do not share the
     /// batch with another claimant or feed it to a second claim.
     /// <para>
-    /// <see cref="EarliestTimeJobs.StoreUtcNow"/> must be read in the same statement as the peek, matching
-    /// <see cref="CronDispatchCandidates.StoreUtcNow"/>: the caller derives its sleep from it, so a node-clock value
+    /// <see cref="EarliestTimeJobs.StoreNow"/> must be read in the same statement as the peek, matching
+    /// <see cref="CronDispatchCandidates.StoreNow"/>: the caller derives its sleep from it, so a node-clock value
     /// here makes a skewed node oversleep past a job the store already considers due. For the same reason the pending
     /// window must reach back at least one second on the store clock; it may reach further, to rows a node stamped
     /// with its own lagging clock, because the claim still arbitrates every row.
@@ -914,7 +914,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// invariant for materialization.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// <see cref="CronScheduleMaterialization.ScheduledAtUtc"/> does not equal the advance's reconciled instant.
+    /// <see cref="CronScheduleMaterialization.ScheduledAt"/> does not equal the advance's reconciled instant.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
     Task<CronScheduleMaterializationResult> MaterializeCronScheduleOccurrenceAsync(
@@ -937,7 +937,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Unlike the ordinary advance this is expected to be one <b>transaction</b>, not one statement: the occurrence
     /// resolution and the watermark move must not interleave, or a crash between them leaves the backlog partly
     /// resolved with the watermark already past it. That is safe here specifically because
-    /// <see cref="CronRecoveryRequest.RecoveredThroughUtc"/> is a caller-supplied store instant rather than a live
+    /// <see cref="CronRecoveryRequest.RecoveredThrough"/> is a caller-supplied store instant rather than a live
     /// clock read, so no database-clock expression is frozen at transaction open.
     /// </para>
     /// <para>
@@ -951,10 +951,10 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Bounded-prefix selection is part of the contract, not a provider detail. When
     /// <see cref="CronRecoveryRequest.Policy"/> is <see cref="MissedRunPolicy.Coalesce"/>,
     /// <see cref="CronRecoveryRequest.EvaluationSaturated"/> is <see langword="true"/>, and the coalesce walk over
-    /// <see cref="CronRecoveryRequest.MissedInstantsUtc"/> produces no run because every examined instant is already
-    /// accounted for, the provider MUST persist <see cref="CronRecoveryRequest.BoundedProgressThroughUtc"/> and
-    /// <see cref="CronRecoveryRequest.NextDueAfterBoundedProgressUtc"/> as the new watermark and projection, NOT
-    /// <see cref="CronRecoveryRequest.RecoveredThroughUtc"/> and <see cref="CronRecoveryRequest.NextDueUtc"/>. The
+    /// <see cref="CronRecoveryRequest.MissedInstants"/> produces no run because every examined instant is already
+    /// accounted for, the provider MUST persist <see cref="CronRecoveryRequest.BoundedProgressThrough"/> and
+    /// <see cref="CronRecoveryRequest.NextDueAfterBoundedProgress"/> as the new watermark and projection, NOT
+    /// <see cref="CronRecoveryRequest.RecoveredThrough"/> and <see cref="CronRecoveryRequest.NextDueAt"/>. The
     /// evaluation ceiling truncated the walk, so carrying the watermark to the full recovery instant would step past
     /// a tail this pass never examined and nothing would revisit it; stopping at the examined prefix leaves that tail
     /// for a later recovery pass. The <c>boundedPrefixOnly</c> branch of
@@ -1887,7 +1887,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </para>
     /// <para>
     /// A cron occurrence is deleted only when its instant is at or before its definition's
-    /// <see cref="CronJobEntity.ReconciledThroughUtc"/>, so the scheduler cannot materialize that instant again, and
+    /// <see cref="CronJobEntity.ReconciledThrough"/>, so the scheduler cannot materialize that instant again, and
     /// only while a later occurrence of the definition has started or finished, so its last run stays readable. Its
     /// window is the request's cron occurrence window for its status, or the general one when that is unset.
     /// </para>
@@ -2079,12 +2079,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// paused.
     /// </summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
-    /// <param name="operationTimeUtc">The operation timestamp used for definition and occurrence audit fields.</param>
+    /// <param name="auditAt">The operation timestamp used for definition and occurrence audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic pause operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob?> PauseCronJobAsync(
         Guid cronJobId,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 
@@ -2099,14 +2099,14 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// Creates the single first occurrence strictly after the supplied store-authoritative resume instant. The
     /// provider invokes it only after winning the revision/pause fence and inside the atomic transition.
     /// </param>
-    /// <param name="operationTimeUtc">The operation timestamp used for definition audit fields.</param>
+    /// <param name="auditAt">The operation timestamp used for definition audit fields.</param>
     /// <param name="cancellationToken">Cancels the atomic resume operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
         Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 
@@ -2119,12 +2119,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// The definitions, expected revisions, and optional factories that derive active schedule replacements from the
     /// exact store anchors supplied by the provider inside the transaction.
     /// </param>
-    /// <param name="operationTimeUtc">The operation timestamp shared by every accepted update.</param>
+    /// <param name="auditAt">The operation timestamp shared by every accepted update.</param>
     /// <param name="cancellationToken">Cancels the atomic batch operation.</param>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
         CronJobAtomicUpdate<TCronJob>[] updates,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     );
 

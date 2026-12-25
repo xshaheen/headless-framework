@@ -70,9 +70,9 @@ partial class InitialJobsOperationalStore
                     .HasDefaultValue(0)
                     .HasColumnName("fingerprint_failure_count");
 
-                b.Property<DateTime?>("FingerprintRetryAfterUtc")
+                b.Property<DateTime?>("FingerprintRetryAfter")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("fingerprint_retry_after_utc");
+                    .HasColumnName("fingerprint_retry_after");
 
                 b.Property<string>("Function")
                     .IsRequired()
@@ -95,9 +95,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("integer")
                     .HasColumnName("missed_run_grace_seconds");
 
-                b.Property<DateTime>("NextDueUtc")
+                b.Property<DateTime>("NextDueAt")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("next_due_utc");
+                    .HasColumnName("next_due_at");
 
                 b.Property<string>("OnMissedRun")
                     .IsRequired()
@@ -121,9 +121,9 @@ partial class InitialJobsOperationalStore
                     .HasDefaultValue("Allow")
                     .HasColumnName("on_overlap");
 
-                b.Property<DateTime>("ReconciledThroughUtc")
+                b.Property<DateTime>("ReconciledThrough")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("reconciled_through_utc");
+                    .HasColumnName("reconciled_through");
 
                 b.Property<byte[]>("Request")
                     .HasColumnType("bytea")
@@ -166,14 +166,14 @@ partial class InitialJobsOperationalStore
                 b.HasIndex("Expression")
                     .HasDatabaseName("ix_cron_jobs_expression");
 
-                b.HasIndex("FingerprintRetryAfterUtc", "Id")
-                    .HasDatabaseName("ix_cron_jobs_fingerprint_retry_after_utc_id");
+                b.HasIndex("FingerprintRetryAfter", "Id")
+                    .HasDatabaseName("ix_cron_jobs_fingerprint_retry_after_id");
 
                 b.HasIndex("Function", "Expression")
                     .HasDatabaseName("ix_cron_jobs_function_expression");
 
-                b.HasIndex("IsPaused", "NextDueUtc")
-                    .HasDatabaseName("ix_cron_jobs_is_paused_next_due_utc");
+                b.HasIndex("IsPaused", "NextDueAt")
+                    .HasDatabaseName("ix_cron_jobs_is_paused_next_due_at");
 
                 b.ToTable("cron_jobs", "headless");
 
@@ -265,9 +265,9 @@ partial class InitialJobsOperationalStore
                     .HasColumnType("timestamp with time zone")
                     .HasColumnName("progress_updated_at");
 
-                b.Property<DateTime?>("RecoveredFromUtc")
+                b.Property<DateTime?>("RecoveredFrom")
                     .HasColumnType("timestamp with time zone")
-                    .HasColumnName("recovered_from_utc");
+                    .HasColumnName("recovered_from");
 
                 b.Property<byte[]>("Request")
                     .HasColumnType("bytea")

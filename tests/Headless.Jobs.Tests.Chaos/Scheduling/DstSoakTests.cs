@@ -184,7 +184,7 @@ public sealed class DstSoakTests : TestBase
         for (var poll = 0; poll < _SettlePolls; poll++)
         {
             var behind = (await store.GetCronJobsAsync(x => ids.Contains(x.Id), ct))
-                .Where(x => x.NextDueUtc <= target)
+                .Where(x => x.NextDueAt <= target)
                 .Select(x => x.Expression)
                 .ToList();
             var unfinished = (

@@ -925,8 +925,8 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             Retries = retries,
             RetryDelays = retryDelays,
             Expression = "0 0 * * * *",
-            ReconciledThroughUtc = _Base,
-            NextDueUtc = _Base.AddHours(2),
+            ReconciledThrough = _Base,
+            NextDueAt = _Base.AddHours(2),
             CreatedAt = _Now.AddDays(-1),
             UpdatedAt = _Now.AddDays(-1),
         };

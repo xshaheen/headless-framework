@@ -172,13 +172,13 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 "chain" => store.AddTimeJobsAsync([root], AbortToken),
                 "seeded-roots" => store.AddTimeJobsAsync(
                     [root, other],
-                    static (_, storeUtcNow) => storeUtcNow.AddHours(1),
+                    static (_, storeNow) => storeNow.AddHours(1),
                     AbortToken
                 ),
                 "cron" => store.InsertCronJobsAsync([_CronCandidate(), _CronCandidate()], AbortToken),
                 "seeded-cron" => store.InsertCronJobsAsync(
                     [_CronCandidate(), _CronCandidate()],
-                    static (_, storeUtcNow) => _PositionSeed(storeUtcNow),
+                    static (_, storeNow) => _PositionSeed(storeNow),
                     AbortToken
                 ),
                 "workflow" => _AddWorkflowAsync(store, root),
@@ -280,20 +280,20 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 "seeded-roots" => (Task)
                     store.AddTimeJobsAsync(
                         [root],
-                        (job, storeUtcNow) =>
+                        (job, storeNow) =>
                         {
                             dueTimesSeen.Add(((RetryTimeJob)job).ScheduledAt);
-                            return storeUtcNow;
+                            return storeNow;
                         },
                         AbortToken
                     ),
                 "cron" => store.InsertCronJobsAsync([cron], AbortToken),
                 "seeded-cron" => store.InsertCronJobsAsync(
                     [cron],
-                    (job, storeUtcNow) =>
+                    (job, storeNow) =>
                     {
-                        positionsSeen.Add(job.ReconciledThroughUtc);
-                        return _PositionSeed(storeUtcNow);
+                        positionsSeen.Add(job.ReconciledThrough);
+                        return _PositionSeed(storeNow);
                     },
                     AbortToken
                 ),
@@ -451,8 +451,8 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Expression = "0 0 * * * *",
         };
 
-    private static CronSchedulePositionSeed _PositionSeed(DateTime storeUtcNow) =>
-        new() { ReconciledThroughUtc = storeUtcNow, NextDueUtc = storeUtcNow.AddHours(1) };
+    private static CronSchedulePositionSeed _PositionSeed(DateTime storeNow) =>
+        new() { ReconciledThrough = storeNow, NextDueAt = storeNow.AddHours(1) };
 
     private static Task<TimeJobDueTimeSeedResult> _AddWorkflowAsync(
         IJobPersistenceProvider<RetryTimeJob, CronJobEntity> store,

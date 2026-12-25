@@ -34,7 +34,7 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
 
         var result = await store.AddTimeJobsAsync([job], _RunNow(job.Id), AbortToken);
 
-        result.StoreUtcNow.Should().Be(_StoreNow.UtcDateTime);
+        result.StoreNow.Should().Be(_StoreNow.UtcDateTime);
         result.AffectedRows.Should().Be(1);
         (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!.ScheduledAt.Should().Be(_StoreNow.UtcDateTime);
     }
@@ -88,7 +88,7 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
         );
 
         created.Created.Should().BeTrue();
-        created.StoreUtcNow.Should().Be(_StoreNow.UtcDateTime);
+        created.StoreNow.Should().Be(_StoreNow.UtcDateTime);
         (await store.GetTimeJobByIdAsync(winner.Id, AbortToken))!.ScheduledAt.Should().Be(_StoreNow.UtcDateTime);
         hit.Created.Should().BeFalse();
         hit.JobId.Should().Be(winner.Id);
@@ -121,13 +121,13 @@ public sealed class StoreClockDueTimeProviderTests : TestBase
 
         var result = await store.AddTimeJobsAsync([job], _RunNow(job.Id), AbortToken);
 
-        result.StoreUtcNow.Should().Be(_StoreNow.UtcDateTime);
+        result.StoreNow.Should().Be(_StoreNow.UtcDateTime);
         (await store.GetTimeJobByIdAsync(job.Id, AbortToken))!.ScheduledAt.Should().Be(_StoreNow.UtcDateTime);
     }
 
     private static TimeJobDueTimeSeeder _RunNow(params Guid[] relativeRootIds)
     {
-        return (root, storeUtcNow) => relativeRootIds.Contains(root.Id) ? storeUtcNow : null;
+        return (root, storeNow) => relativeRootIds.Contains(root.Id) ? storeNow : null;
     }
 
     private static TimeJobEntity _Job(DateTime? scheduledAt)

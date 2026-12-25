@@ -1203,8 +1203,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         // Expression is "0 0 0 * * *" (midnight daily), so the first occurrence after the 2031-03-04T05:06:07 anchor
         // is 2031-03-05T00:00:00 — a value unreachable from the node clock.
-        cron.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
-        cron.NextDueUtc.Should().Be(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
+        cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
+        cron.NextDueAt.Should().Be(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
         cron.EvaluationFingerprint.Should().NotBeNullOrEmpty();
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
     }
@@ -1220,8 +1220,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         await sut.Cron.AddBatchAsync([daily, hourly], AbortToken);
 
-        hourly.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
-        daily.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
+        hourly.ReconciledThrough.Should().Be(_StoreAnchorUtc);
+        daily.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         // The hourly definition fires first, so it — not the batch's first element — decides the wake.
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 4, 6, 0, 0, DateTimeKind.Utc));
     }
@@ -1241,7 +1241,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         await _CommitAndWaitAsync(sut, notified);
 
-        cron.ReconciledThroughUtc.Should().Be(_StoreAnchorUtc);
+        cron.ReconciledThrough.Should().Be(_StoreAnchorUtc);
         sut.Scheduler.Received(1).RestartIfNeeded(new DateTime(2031, 3, 5, 0, 0, 0, DateTimeKind.Utc));
     }
 
@@ -1588,21 +1588,21 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         foreach (var job in jobs)
         {
             var seed = seeder(job, _StoreAnchorUtc);
-            job.ReconciledThroughUtc = seed.ReconciledThroughUtc;
-            job.NextDueUtc = seed.NextDueUtc;
+            job.ReconciledThrough = seed.ReconciledThrough;
+            job.NextDueAt = seed.NextDueAt;
             job.EvaluationFingerprint = seed.EvaluationFingerprint;
 
-            if (earliest is null || seed.NextDueUtc < earliest.Value)
+            if (earliest is null || seed.NextDueAt < earliest.Value)
             {
-                earliest = seed.NextDueUtc;
+                earliest = seed.NextDueAt;
             }
         }
 
         return new CronSchedulePositionSeedResult
         {
-            StoreUtcNow = _StoreAnchorUtc,
+            StoreNow = _StoreAnchorUtc,
             AffectedRows = jobs.Length,
-            EarliestNextDueUtc = earliest,
+            EarliestNextDueAt = earliest,
         };
     }
 
@@ -1615,13 +1615,13 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         foreach (var job in jobs)
         {
-            if (seeder(job, _StoreAnchorUtc) is { } dueUtc)
+            if (seeder(job, _StoreAnchorUtc) is { } dueAt)
             {
-                job.ScheduledAt = dueUtc;
+                job.ScheduledAt = dueAt;
             }
         }
 
-        return new TimeJobDueTimeSeedResult { StoreUtcNow = _StoreAnchorUtc, AffectedRows = jobs.Length };
+        return new TimeJobDueTimeSeedResult { StoreNow = _StoreAnchorUtc, AffectedRows = jobs.Length };
     }
 
     private sealed class Sut

@@ -257,7 +257,7 @@ export default function CronJobsView() {
                     </Tag>
                   ) : (
                     <CellText>
-                      <Timestamp value={row.nextDueUtc} scheduled />
+                      <Timestamp value={row.nextDueAt} scheduled />
                     </CellText>
                   ),
                 kind: 'time',

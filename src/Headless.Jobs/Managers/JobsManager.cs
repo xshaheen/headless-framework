@@ -418,20 +418,20 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 _jobsHostScheduler.Restart();
             }
 
-            if (written.WorkflowDeadlineUtc is { } deadlineUtc)
+            if (written.WorkflowDeadlineAt is { } deadlineAt)
             {
-                _jobsHostScheduler.RestartIfNeeded(deadlineUtc);
+                _jobsHostScheduler.RestartIfNeeded(deadlineAt);
             }
         }
         else
         {
-            var earliestWake = written.ScheduledAtUtc;
+            var earliestWake = written.ScheduledAt;
             if (
-                written.WorkflowDeadlineUtc is { } deadlineUtc
-                && (earliestWake is null || deadlineUtc < earliestWake.Value)
+                written.WorkflowDeadlineAt is { } deadlineAt
+                && (earliestWake is null || deadlineAt < earliestWake.Value)
             )
             {
-                earliestWake = deadlineUtc;
+                earliestWake = deadlineAt;
             }
 
             _jobsHostScheduler.RestartIfNeeded(earliestWake);
@@ -508,15 +508,15 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
 
         var now = nodeUtcNow ?? timeProvider.GetUtcNow().UtcDateTime;
-        return due.ScheduledAtUtc is { } scheduledAt && scheduledAt <= now.Add(JobsDueSlack.Duration);
+        return due.ScheduledAt is { } scheduledAt && scheduledAt <= now.Add(JobsDueSlack.Duration);
     }
 
     private readonly record struct TimeJobDue(
         Guid Id,
-        DateTime? ScheduledAtUtc,
+        DateTime? ScheduledAt,
         TimeSpan? RelativeDelay,
         long WrittenAtTimestamp,
-        DateTime? WorkflowDeadlineUtc = null
+        DateTime? WorkflowDeadlineAt = null
     );
 
     // The roots of one write whose due time the store resolves, each with its delay after the store's instant. One
@@ -532,8 +532,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         public TimeSpan? DelayOf(Guid rootId) => _delays.TryGetValue(rootId, out var delay) ? delay : null;
 
-        private DateTime? _Seed(BaseJobEntity root, DateTime storeUtcNow) =>
-            _delays.TryGetValue(root.Id, out var delay) ? storeUtcNow + delay : null;
+        private DateTime? _Seed(BaseJobEntity root, DateTime storeNow) =>
+            _delays.TryGetValue(root.Id, out var delay) ? storeNow + delay : null;
     }
 
     private async Task<TCronJob> _AddCronJobAsync(
@@ -564,7 +564,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         _EnsureCronExpressionHasFutureOccurrence(entity, now.UtcDateTime);
 
         entity.FingerprintFailureCount = 0;
-        entity.FingerprintRetryAfterUtc = null;
+        entity.FingerprintRetryAfter = null;
 
         if (coordinated is { } context)
         {
@@ -581,7 +581,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     this,
                     context.Writer,
                     [entity],
-                    coordinatedSeed.EarliestNextDueUtc,
+                    coordinatedSeed.EarliestNextDueAt,
                     entity.Id.ToString()
                 ),
                 JobChangeKind.CronJob,
@@ -595,7 +595,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             .InsertCronJobsAsync([entity], _SeedCronSchedulePosition, cancellationToken)
             .ConfigureAwait(false);
 
-        _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueUtc);
+        _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueAt);
 
         await notificationHubSender.AddCronJobNotifyAsync(entity).ConfigureAwait(false);
 
@@ -612,25 +612,25 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     /// (<c>InternalJobsManager._InitializeSchedulePositionAsync</c>) — same watermark rule, same projection, same
     /// fingerprint — only anchored at creation instead of at first sight.
     /// </remarks>
-    private CronSchedulePositionSeed _SeedCronSchedulePosition(CronJobEntity definition, DateTime storeUtcNow)
+    private CronSchedulePositionSeed _SeedCronSchedulePosition(CronJobEntity definition, DateTime storeNow)
     {
         var nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
             definition.Expression,
-            storeUtcNow,
+            storeNow,
             definition.TimeZoneId
         );
 
         return new CronSchedulePositionSeed
         {
-            ReconciledThroughUtc = storeUtcNow,
+            ReconciledThrough = storeNow,
             // DateTime.MaxValue is the "no further occurrence" projection the advance path already uses; validation
             // above rejects an expression that has none at creation time.
-            NextDueUtc = nextOccurrence ?? DateTime.MaxValue,
+            NextDueAt = nextOccurrence ?? DateTime.MaxValue,
             EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId),
         };
     }
 
-    private void _EnsureCronExpressionHasFutureOccurrence(CronJobEntity entity, DateTime validationAnchorUtc)
+    private void _EnsureCronExpressionHasFutureOccurrence(CronJobEntity entity, DateTime validationAnchor)
     {
         DateTime? nextOccurrence;
 
@@ -638,7 +638,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         {
             nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
                 entity.Expression,
-                validationAnchorUtc,
+                validationAnchor,
                 entity.TimeZoneId
             );
         }
@@ -777,7 +777,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(cronJob.TimeZoneId);
         cronJob.FingerprintFailureCount = 0;
-        cronJob.FingerprintRetryAfterUtc = null;
+        cronJob.FingerprintRetryAfter = null;
 
         try
         {
@@ -1457,7 +1457,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 immediateTickers.Add(due.Id);
             }
             else if (
-                due.ScheduledAtUtc is { } scheduledAt
+                due.ScheduledAt is { } scheduledAt
                 && (earliestForNonImmediate == default || scheduledAt <= earliestForNonImmediate)
             )
             {
@@ -1560,7 +1560,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             }
 
             entity.FingerprintFailureCount = 0;
-            entity.FingerprintRetryAfterUtc = null;
+            entity.FingerprintRetryAfter = null;
             validEntities.Add(entity);
         }
 
@@ -1588,7 +1588,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     this,
                     context.Writer,
                     [.. validEntities],
-                    coordinatedSeed.EarliestNextDueUtc,
+                    coordinatedSeed.EarliestNextDueAt,
                     $"cron batch ({validEntities.Count})"
                 ),
                 JobChangeKind.CronJob,
@@ -1605,7 +1605,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         if (validEntities.Count != 0)
         {
             // Restart for the earliest position the STORE persisted, never a locally recomputed one.
-            _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueUtc);
+            _jobsHostScheduler.RestartIfNeeded(seed.EarliestNextDueAt);
 
             // Send notifications for all
             foreach (var entity in validEntities)
@@ -2013,7 +2013,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             cronJob.EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(cronJob.TimeZoneId);
             cronJob.FingerprintFailureCount = 0;
-            cronJob.FingerprintRetryAfterUtc = null;
+            cronJob.FingerprintRetryAfter = null;
 
             candidates.Add((cronJob, nextOccurrence.Value));
         }

@@ -43,7 +43,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         await manager.GetNextJobs(AbortToken);
 
         var after = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(_Now, "the due instant was dispatched");
+        after.ReconciledThrough.Should().Be(_Now, "the due instant was dispatched");
         after
             .EvaluationFingerprint.Should()
             .Be(
@@ -75,13 +75,13 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         var afterDue = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
         afterDue
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(
-                beforeDue.ReconciledThroughUtc,
+                beforeDue.ReconciledThrough,
                 "selection returned the earlier stored occurrence instead of this definition, so advancing its "
                     + "watermark would strand the instant with nothing materialized and no way to re-derive it"
             );
-        afterDue.NextDueUtc.Should().Be(beforeDue.NextDueUtc);
+        afterDue.NextDueAt.Should().Be(beforeDue.NextDueAt);
     }
 
     /// <summary>
@@ -99,8 +99,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         await manager.GetNextJobs(AbortToken);
 
         var after = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(before.NextDueUtc, "the dispatched instant is now accounted for");
-        after.NextDueUtc.Should().BeAfter(before.NextDueUtc, "the projection moves to the next occurrence");
+        after.ReconciledThrough.Should().Be(before.NextDueAt, "the dispatched instant is now accounted for");
+        after.NextDueAt.Should().BeAfter(before.NextDueAt, "the projection moves to the next occurrence");
     }
 
     [Fact]
@@ -115,10 +115,10 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         await manager.GetNextJobs(AbortToken);
 
         var futureAfter = (await provider.GetCronJobByIdAsync(future.Id, AbortToken))!;
-        futureAfter.ReconciledThroughUtc.Should().Be(futureBefore.ReconciledThroughUtc);
+        futureAfter.ReconciledThrough.Should().Be(futureBefore.ReconciledThrough);
         futureAfter
-            .NextDueUtc.Should()
-            .Be(futureBefore.NextDueUtc, "a definition that is not due must cost an index entry and nothing more");
+            .NextDueAt.Should()
+            .Be(futureBefore.NextDueAt, "a definition that is not due must cost an index entry and nothing more");
     }
 
     [Fact]
@@ -134,8 +134,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         functions.Should().BeEmpty();
         var after = (await provider.GetCronJobByIdAsync(paused.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(before.ReconciledThroughUtc);
-        after.NextDueUtc.Should().Be(before.NextDueUtc);
+        after.ReconciledThrough.Should().Be(before.ReconciledThrough);
+        after.NextDueAt.Should().Be(before.NextDueAt);
     }
 
     /// <summary>
@@ -172,7 +172,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         await manager.GetNextJobs(AbortToken);
 
         var after = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(_Now, "the due definition's advance committed during selection");
+        after.ReconciledThrough.Should().Be(_Now, "the due definition's advance committed during selection");
 
         var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == due.Id, AbortToken);
         occurrences
@@ -206,7 +206,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         functions.Should().BeEmpty("the succeeded occurrence already stands for this instant");
 
         var after = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(_Now, "the instant is accounted for, so the watermark advances past it");
+        after.ReconciledThrough.Should().Be(_Now, "the instant is accounted for, so the watermark advances past it");
 
         var occurrences = await provider.GetAllCronJobOccurrencesAsync(x => x.CronJobId == due.Id, AbortToken);
         occurrences.Should().ContainSingle("the completed run must not be joined by a re-materialized duplicate");
@@ -224,7 +224,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
     {
         var (manager, provider) = _Create();
         var uninitialized = _Definition(nextDue: default);
-        uninitialized.ReconciledThroughUtc = default;
+        uninitialized.ReconciledThrough = default;
         await provider.InsertCronJobsAsync([uninitialized], AbortToken);
 
         var (_, functions) = await manager.GetNextJobs(AbortToken);
@@ -233,9 +233,9 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         var after = (await provider.GetCronJobByIdAsync(uninitialized.Id, AbortToken))!;
         after
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(_Now, "the watermark anchors at the store's instant, so nothing before now counts as missed");
-        after.NextDueUtc.Should().BeAfter(_Now, "the projection is the first occurrence after that watermark");
+        after.NextDueAt.Should().BeAfter(_Now, "the projection is the first occurrence after that watermark");
 
         // The decisive anti-backlog assertion: no occurrence was materialized for any of the instants between year one
         // and now, which is what a history-derived initialization would have produced.
@@ -297,7 +297,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         activation.Deferred.Should().Be(1);
         functions.Should().ContainSingle().Which.ParentId.Should().Be(healthy.Id);
         var deferred = (await provider.GetCronJobByIdAsync(invalid.Id, AbortToken))!;
-        deferred.FingerprintRetryAfterUtc.Should().NotBeNull();
+        deferred.FingerprintRetryAfter.Should().NotBeNull();
     }
 
     /// <summary>
@@ -328,12 +328,12 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             .Should()
             .Contain(x => x.Type == JobType.TimeJob, "an unrelated time job must not be blocked by a cron definition");
         var stored = (await provider.GetCronJobByIdAsync(unresolvable.Id, AbortToken))!;
-        stored.FingerprintRetryAfterUtc.Should().BeNull("node-local evidence must never become fleet-visible state");
+        stored.FingerprintRetryAfter.Should().BeNull("node-local evidence must never become fleet-visible state");
         stored.FingerprintFailureCount.Should().Be(0);
         stored
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(
-                unresolvable.ReconciledThroughUtc,
+                unresolvable.ReconciledThrough,
                 "a definition this node cannot evaluate must not have its schedule position moved by this node"
             );
 
@@ -372,7 +372,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             .Should()
             .BeEmpty("the node that cannot resolve the zone dispatches nothing for it");
         (await provider.GetCronJobByIdAsync(zoned.Id, AbortToken))!
-            .FingerprintRetryAfterUtc.Should()
+            .FingerprintRetryAfter.Should()
             .BeNull("nothing durable may stand between the definition and a healthy peer");
 
         // The peer resolves the identifier; the row is otherwise exactly as the unhealthy node left it.
@@ -386,7 +386,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         after
             .ScheduleRevision.Should()
             .Be(revisionBefore, "the peer dispatched the definition as the unhealthy node left it");
-        after.ReconciledThroughUtc.Should().Be(_Now);
+        after.ReconciledThrough.Should().Be(_Now);
     }
 
     /// <summary>
@@ -422,7 +422,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             .Which.ParentId.Should()
             .Be(healthy.Id);
         var after = (await provider.GetCronJobByIdAsync(healthy.Id, AbortToken))!;
-        after.ReconciledThroughUtc.Should().Be(_Now, "the healthy definition really advanced, not just appeared");
+        after.ReconciledThrough.Should().Be(_Now, "the healthy definition really advanced, not just appeared");
     }
 
     [Fact]
@@ -537,7 +537,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
         var (manager, provider) = _Create();
         var definition = _Definition(nextDue: _Now.AddHours(-3));
         definition.Expression = "0 0 * * * *";
-        definition.ReconciledThroughUtc = _Now.AddHours(-4);
+        definition.ReconciledThrough = _Now.AddHours(-4);
         definition.OnMissedRun = MissedRunPolicy.Coalesce;
         definition.MissedRunGraceSeconds = 60;
         await provider.InsertCronJobsAsync([definition], AbortToken);
@@ -546,7 +546,7 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         var context = functions.Should().ContainSingle().Which;
         context.ScheduledAt.Should().Be(_Now.AddHours(-3));
-        context.RecoveredFromUtc.Should().Be(_Now.AddHours(-3));
+        context.RecoveredFrom.Should().Be(_Now.AddHours(-3));
     }
 
     /// <summary>
@@ -576,9 +576,9 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
 
         var after = (await provider.GetCronJobByIdAsync(divergent.Id, AbortToken))!;
 
-        after.ReconciledThroughUtc.Should().Be(_Now.AddSeconds(-15), "dispatch advances to the instant it dispatched");
+        after.ReconciledThrough.Should().Be(_Now.AddSeconds(-15), "dispatch advances to the instant it dispatched");
         after
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .Be(
                 _Now,
                 "the projection is the next occurrence after the DISPATCHED instant. Reusing the pending walk's "
@@ -669,8 +669,8 @@ public sealed class CronDispatchSelectionManagerTests : TestBase
             IsPaused = isPaused,
             ScheduleRevision = 0,
             // Exactly one pending instant, dispatched on time: these scenarios exercise NORMAL dispatch, not recovery.
-            ReconciledThroughUtc = _Now.AddSeconds(-30),
-            NextDueUtc = nextDue,
+            ReconciledThrough = _Now.AddSeconds(-30),
+            NextDueAt = nextDue,
             CreatedAt = new DateTimeOffset(_Now.AddHours(-1), TimeSpan.Zero),
             UpdatedAt = new DateTimeOffset(_Now.AddMinutes(-1), TimeSpan.Zero),
         };

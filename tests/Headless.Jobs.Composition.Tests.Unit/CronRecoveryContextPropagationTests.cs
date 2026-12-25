@@ -38,7 +38,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         foreach (var carrier in carriers)
         {
             carrier
-                .GetProperty("RecoveredFromUtc", BindingFlags.Public | BindingFlags.Instance)
+                .GetProperty("RecoveredFrom", BindingFlags.Public | BindingFlags.Instance)
                 .Should()
                 .NotBeNull(
                     "{0} carries a run toward execution, so it must carry the recovery stamp — a hop that drops it "
@@ -54,7 +54,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         var ordinary = new CronJobOccurrenceEntity<CronJobEntity>();
         ordinary.IsRecoveryRun.Should().BeFalse();
 
-        var recovered = new CronJobOccurrenceEntity<CronJobEntity> { RecoveredFromUtc = _EarliestMissed };
+        var recovered = new CronJobOccurrenceEntity<CronJobEntity> { RecoveredFrom = _EarliestMissed };
         recovered.IsRecoveryRun.Should().BeTrue("the marker is derived from the stamp so the two can never disagree");
     }
 
@@ -63,11 +63,11 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     {
         var ordinary = _Context(recoveredFrom: null);
         ordinary.IsRecoveryRun.Should().BeFalse();
-        ordinary.RecoveredFromUtc.Should().BeNull();
+        ordinary.RecoveredFrom.Should().BeNull();
 
         var recovered = _Context(_EarliestMissed);
         recovered.IsRecoveryRun.Should().BeTrue();
-        recovered.RecoveredFromUtc.Should().Be(_EarliestMissed);
+        recovered.RecoveredFrom.Should().Be(_EarliestMissed);
     }
 
     /// <summary>
@@ -82,7 +82,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
 
         var typed = new JobContext<string>(source, "payload");
 
-        typed.RecoveredFromUtc.Should().Be(_EarliestMissed, "the copy constructor must carry every base member");
+        typed.RecoveredFrom.Should().Be(_EarliestMissed, "the copy constructor must carry every base member");
         typed.IsRecoveryRun.Should().BeTrue();
         typed.Lateness.Should().Be(TimeSpan.FromMinutes(150));
         typed.ScheduledFor.Should().Be(source.ScheduledFor);
@@ -105,11 +105,11 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     public async Task execution_populates_recovery_context_and_preserves_it_across_retries()
     {
         var now = new DateTimeOffset(_EarliestMissed.AddHours(2).AddMinutes(30), TimeSpan.Zero);
-        var observed = new List<(DateTime? RecoveredFromUtc, TimeSpan Lateness, bool IsRecoveryRun, int RetryCount)>();
+        var observed = new List<(DateTime? RecoveredFrom, TimeSpan Lateness, bool IsRecoveryRun, int RetryCount)>();
         var attempts = 0;
         var state = _ExecutionState(_EarliestMissed, retries: 1, (_, context, _) =>
         {
-            observed.Add((context.RecoveredFromUtc, context.Lateness, context.IsRecoveryRun, context.RetryCount));
+            observed.Add((context.RecoveredFrom, context.Lateness, context.IsRecoveryRun, context.RetryCount));
 
             if (attempts++ == 0)
             {
@@ -122,7 +122,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         await _ExecuteAsync(state, new FakeTimeProvider(now));
 
         observed.Should().HaveCount(2, "the transient failure should exercise the retry path");
-        observed.Select(x => x.RecoveredFromUtc).Should().OnlyContain(x => x == _EarliestMissed);
+        observed.Select(x => x.RecoveredFrom).Should().OnlyContain(x => x == _EarliestMissed);
         observed.Select(x => x.Lateness).Should().OnlyContain(x => x == TimeSpan.FromMinutes(150));
         observed.Select(x => x.IsRecoveryRun).Should().OnlyContain(x => x);
         observed.Select(x => x.RetryCount).Should().Equal(0, 1);
@@ -144,7 +144,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
 
         observed.Should().NotBeNull();
         observed!.ScheduledFor.Should().Be(state.ScheduledAt);
-        observed.RecoveredFromUtc.Should().BeNull();
+        observed.RecoveredFrom.Should().BeNull();
         observed.IsRecoveryRun.Should().BeFalse();
         observed.Lateness.Should().Be(TimeSpan.Zero, "small store/node clock skew must never surface as negative");
     }
@@ -192,7 +192,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
             FunctionName = "cron-recovery-context",
             Type = JobType.CronJobOccurrence,
             ScheduledAt = _EarliestMissed,
-            RecoveredFromUtc = recoveredFrom,
+            RecoveredFrom = recoveredFrom,
             Retries = retries,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,
@@ -204,6 +204,6 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
         {
             FunctionName = "ctx",
             ScheduledFor = _EarliestMissed,
-            RecoveredFromUtc = recoveredFrom,
+            RecoveredFrom = recoveredFrom,
         };
 }

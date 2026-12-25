@@ -295,12 +295,12 @@ internal sealed record JobsRunView(
     public static JobsRunView From(JobRunSummary run)
     {
         var (type, message, stack) = JobsViews.ReadException(run.ExceptionMessage);
-        var waitDueUtc = JobContract.AuthoritativeWaitDeadlineUtc(
+        var waitDue = JobContract.AuthoritativeWaitDeadline(
             run.WaitArmedAt,
             run.WaitTimeoutTicks,
             fallbackScheduledAt: null
         );
-        DateTimeOffset? waitDueAt = waitDueUtc is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
+        DateTimeOffset? waitDueAt = waitDue is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
 
         return new(
             run.Id,
@@ -447,7 +447,7 @@ internal sealed record JobsCronJobView(
     bool DefinedInCode,
     CronOverlapPolicy OnOverlap,
     int Retries,
-    DateTime NextDueUtc,
+    DateTime NextDueAt,
     string? ValidationMessage,
     IReadOnlyList<DateTime> NextFires,
     JobsCronLastRunView? LastRun,
@@ -473,7 +473,7 @@ internal sealed record JobsCronJobView(
             JobsRules.IsDefinedInCode(cronJob),
             cronJob.OnOverlap,
             cronJob.Retries,
-            cronJob.NextDueUtc,
+            cronJob.NextDueAt,
             preview?.ValidationMessage,
             nextFires,
             lastRun is null ? null : new JobsCronLastRunView(lastRun.OccurrenceId, lastRun.Status, lastRun.ExecutedAt),

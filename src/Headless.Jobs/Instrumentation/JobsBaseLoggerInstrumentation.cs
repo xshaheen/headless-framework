@@ -43,8 +43,8 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         MissedRunPolicy policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedUtc,
-        DateTime latestMissedUtc,
+        DateTime earliestMissedAt,
+        DateTime latestMissedAt,
         int skippedOccurrenceCount
     )
     {
@@ -54,8 +54,8 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
             policy.ToString(),
             missedCount,
             countIsLowerBound,
-            earliestMissedUtc,
-            latestMissedUtc,
+            earliestMissedAt,
+            latestMissedAt,
             skippedOccurrenceCount
         );
     }
@@ -64,11 +64,11 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime scheduledAtUtc,
+        DateTime scheduledAt,
         bool isRecoveryRun
     )
     {
-        logger.CronOccurrenceSkippedForOverlap(cronJobId, functionName, occurrenceId, scheduledAtUtc, isRecoveryRun);
+        logger.CronOccurrenceSkippedForOverlap(cronJobId, functionName, occurrenceId, scheduledAt, isRecoveryRun);
     }
 
     public virtual void LogCronFingerprintRebased(
@@ -76,9 +76,9 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         string functionName,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThroughUtc,
-        DateTime previousNextDueUtc,
-        DateTime rebasedNextDueUtc
+        DateTime reconciledThrough,
+        DateTime previousNextDueAt,
+        DateTime rebasedNextDueAt
     )
     {
         logger.CronFingerprintRebased(
@@ -86,9 +86,9 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
             functionName,
             previousFingerprint,
             currentFingerprint,
-            reconciledThroughUtc,
-            previousNextDueUtc,
-            rebasedNextDueUtc
+            reconciledThrough,
+            previousNextDueAt,
+            rebasedNextDueAt
         );
     }
 
@@ -156,8 +156,8 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         EventId = 3240,
         Level = LogLevel.Warning,
         Message = "Cron {Function} ({CronJobId}) fell behind and was resolved by policy {Policy}: {MissedCount} "
-            + "missed occurrence(s) (lower bound: {CountIsLowerBound}) spanning {EarliestMissedUtc:O} to "
-            + "{LatestMissedUtc:O}; {SkippedOccurrenceCount} pending occurrence(s) retired."
+            + "missed occurrence(s) (lower bound: {CountIsLowerBound}) spanning {EarliestMissedAt:O} to "
+            + "{LatestMissedAt:O}; {SkippedOccurrenceCount} pending occurrence(s) retired."
     )]
     internal static partial void CronRecoveryApplied(
         this ILogger logger,
@@ -166,15 +166,15 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         string policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedUtc,
-        DateTime latestMissedUtc,
+        DateTime earliestMissedAt,
+        DateTime latestMissedAt,
         int skippedOccurrenceCount
     );
 
     [LoggerMessage(
         EventId = 3242,
         Level = LogLevel.Information,
-        Message = "Cron {Function} ({CronJobId}) occurrence {OccurrenceId} at {ScheduledAtUtc:O} skipped by overlap "
+        Message = "Cron {Function} ({CronJobId}) occurrence {OccurrenceId} at {ScheduledAt:O} skipped by overlap "
             + "policy: an earlier occurrence was still unfinished (recovery run: {IsRecoveryRun})."
     )]
     internal static partial void CronOccurrenceSkippedForOverlap(
@@ -182,7 +182,7 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         Guid cronJobId,
         string function,
         Guid occurrenceId,
-        DateTime scheduledAtUtc,
+        DateTime scheduledAt,
         bool isRecoveryRun
     );
 
@@ -190,8 +190,8 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         EventId = 3241,
         Level = LogLevel.Warning,
         Message = "Cron {Function} ({CronJobId}) changed evaluation fingerprint from {PreviousFingerprint} to "
-            + "{CurrentFingerprint}; projection {PreviousNextDueUtc:O} was re-derived from the kept watermark "
-            + "{ReconciledThroughUtc:O} to {RebasedNextDueUtc:O}, and any instant the new rules place before now is "
+            + "{CurrentFingerprint}; projection {PreviousNextDueAt:O} was re-derived from the kept watermark "
+            + "{ReconciledThrough:O} to {RebasedNextDueAt:O}, and any instant the new rules place before now is "
             + "handled by the missed-run policy."
     )]
     internal static partial void CronFingerprintRebased(
@@ -200,9 +200,9 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         string function,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThroughUtc,
-        DateTime previousNextDueUtc,
-        DateTime rebasedNextDueUtc
+        DateTime reconciledThrough,
+        DateTime previousNextDueAt,
+        DateTime rebasedNextDueAt
     );
 
     [LoggerMessage(

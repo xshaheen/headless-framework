@@ -25,11 +25,11 @@ public partial class InitialJobsOperationalStore : Migration
                 time_zone_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                 is_paused = table.Column<bool>(type: "boolean", nullable: false, defaultValue: false),
                 schedule_revision = table.Column<long>(type: "bigint", nullable: false, defaultValue: 0L),
-                reconciled_through_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
-                next_due_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                reconciled_through = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                next_due_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                 evaluation_fingerprint = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                 fingerprint_failure_count = table.Column<int>(type: "integer", nullable: false, defaultValue: 0),
-                fingerprint_retry_after_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                fingerprint_retry_after = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 missed_run_grace_seconds = table.Column<int>(type: "integer", nullable: false),
                 on_missed_run = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "Coalesce"),
                 on_overlap = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "Allow"),
@@ -153,7 +153,7 @@ public partial class InitialJobsOperationalStore : Migration
                 progress_message = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
                 progress_updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                 retry_count = table.Column<int>(type: "integer", nullable: false),
-                recovered_from_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                recovered_from = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
                 updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
             },
@@ -220,10 +220,10 @@ public partial class InitialJobsOperationalStore : Migration
             column: "expression");
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_jobs_fingerprint_retry_after_utc_id",
+            name: "ix_cron_jobs_fingerprint_retry_after_id",
             schema: "headless",
             table: "cron_jobs",
-            columns: new[] { "fingerprint_retry_after_utc", "id" });
+            columns: new[] { "fingerprint_retry_after", "id" });
 
         migrationBuilder.CreateIndex(
             name: "ix_cron_jobs_function_expression",
@@ -232,10 +232,10 @@ public partial class InitialJobsOperationalStore : Migration
             columns: new[] { "function", "expression" });
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_jobs_is_paused_next_due_utc",
+            name: "ix_cron_jobs_is_paused_next_due_at",
             schema: "headless",
             table: "cron_jobs",
-            columns: new[] { "is_paused", "next_due_utc" });
+            columns: new[] { "is_paused", "next_due_at" });
 
         migrationBuilder.CreateIndex(
             name: "ix_time_job_idempotency_reservations_expires_at",

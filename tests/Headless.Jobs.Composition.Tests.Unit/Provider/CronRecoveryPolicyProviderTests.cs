@@ -40,7 +40,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         result.Should().NotBeNull();
         result!.CoalescedRun.Should().NotBeNull();
         result.CoalescedRun!.ScheduledAt.Should().Be(_EarliestMissed);
-        result.CoalescedRun.RecoveredFromUtc.Should().Be(_EarliestMissed);
+        result.CoalescedRun.RecoveredFrom.Should().Be(_EarliestMissed);
         result.CoalescedRun.IsRecoveryRun.Should().BeTrue();
         result.SkippedOccurrenceCount.Should().Be(0);
 
@@ -48,7 +48,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         occurrence.Id.Should().Be(result.CoalescedRun.Id);
         occurrence.Status.Should().Be(JobStatus.Idle);
         (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(_RecoveredThrough);
     }
 
@@ -86,8 +86,8 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         }
 
         var persisted = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        persisted.ReconciledThroughUtc.Should().Be(_RecoveredThrough);
-        persisted.NextDueUtc.Should().BeAfter(_RecoveredThrough);
+        persisted.ReconciledThrough.Should().Be(_RecoveredThrough);
+        persisted.NextDueAt.Should().BeAfter(_RecoveredThrough);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         result.CoalescedRun!.Id.Should().Be(queued.Id);
         var stored = (await _OccurrencesAsync(provider, definition.Id)).Should().ContainSingle().Subject;
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.RecoveredFromUtc.Should().Be(_EarliestMissed);
+        stored.RecoveredFrom.Should().Be(_EarliestMissed);
         stored.Status.Should().Be(JobStatus.Idle);
     }
 
@@ -132,7 +132,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         }
 
         (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(_RecoveredThrough);
     }
 
@@ -173,7 +173,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         var stale = _Request(definition) with { ExpectedScheduleRevision = definition.ScheduleRevision + 1 };
 
         (await provider.ApplyCronRecoveryAsync(stale, AbortToken)).Should().BeNull();
-        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.ReconciledThroughUtc.Should().Be(_Watermark);
+        (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!.ReconciledThrough.Should().Be(_Watermark);
     }
 
     [Fact]
@@ -187,11 +187,11 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
             new CronScheduleAdvance
             {
                 CronJobId = definition.Id,
-                ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-                ObservedNextDueUtc = definition.NextDueUtc,
+                ObservedReconciledThrough = definition.ReconciledThrough,
+                ObservedNextDueAt = definition.NextDueAt,
                 ExpectedScheduleRevision = definition.ScheduleRevision,
-                ReconciledThroughUtc = definition.ReconciledThroughUtc,
-                NextDueUtc = rebasedProjection,
+                ReconciledThrough = definition.ReconciledThrough,
+                NextDueAt = rebasedProjection,
                 EvaluationFingerprint = "fingerprint-rebased",
             },
             AbortToken
@@ -200,8 +200,8 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
         (await provider.ApplyCronRecoveryAsync(request, AbortToken)).Should().BeNull();
         var stored = (await provider.GetCronJobByIdAsync(definition.Id, AbortToken))!;
-        stored.ReconciledThroughUtc.Should().Be(_Watermark);
-        stored.NextDueUtc.Should().Be(rebasedProjection);
+        stored.ReconciledThrough.Should().Be(_Watermark);
+        stored.NextDueAt.Should().Be(rebasedProjection);
         stored.EvaluationFingerprint.Should().Be("fingerprint-rebased");
         (await _OccurrencesAsync(provider, definition.Id)).Should().BeEmpty();
     }
@@ -239,7 +239,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
         result!.CoalescedRun.Should().NotBeNull();
         result.CoalescedRun!.ScheduledAt.Should().Be(_SecondMissed);
-        result.CoalescedRun.RecoveredFromUtc.Should().Be(_SecondMissed);
+        result.CoalescedRun.RecoveredFrom.Should().Be(_SecondMissed);
         var occurrences = await _OccurrencesAsync(provider, definition.Id);
         occurrences.Should().HaveCount(2);
         occurrences.Single(x => x.Id == finished.Id).Status.Should().Be(JobStatus.Succeeded);
@@ -287,14 +287,14 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
             _Request(definition, missedInstants: [_EarliestMissed, _SecondMissed]) with
             {
                 EvaluationSaturated = true,
-                BoundedProgressThroughUtc = _SecondMissed,
-                NextDueAfterBoundedProgressUtc = nPlusOne,
+                BoundedProgressThrough = _SecondMissed,
+                NextDueAfterBoundedProgress = nPlusOne,
             },
             AbortToken
         );
 
         first!.CoalescedRun.Should().BeNull();
-        first.ReconciledThroughUtc.Should().Be(_SecondMissed);
+        first.ReconciledThrough.Should().Be(_SecondMissed);
         (await _OccurrencesAsync(provider, definition.Id))
             .Single(x => x.Id == idleNPlusOne.Id)
             .Status.Should()
@@ -303,16 +303,16 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         var second = await provider.ApplyCronRecoveryAsync(
             _Request(definition, missedInstants: [nPlusOne]) with
             {
-                ObservedReconciledThroughUtc = _SecondMissed,
-                ObservedNextDueUtc = first.NextDueUtc,
-                EarliestMissedUtc = nPlusOne,
+                ObservedReconciledThrough = _SecondMissed,
+                ObservedNextDueAt = first.NextDueAt,
+                EarliestMissedAt = nPlusOne,
             },
             AbortToken
         );
 
         second!.CoalescedRun.Should().NotBeNull();
         second.CoalescedRun!.Id.Should().Be(idleNPlusOne.Id);
-        second.CoalescedRun.RecoveredFromUtc.Should().Be(nPlusOne);
+        second.CoalescedRun.RecoveredFrom.Should().Be(nPlusOne);
     }
 
     private static async Task<(
@@ -331,8 +331,8 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
             Function = "cron-recovery",
             Expression = "0 0 * * * *",
             ScheduleRevision = 4,
-            ReconciledThroughUtc = _Watermark,
-            NextDueUtc = _EarliestMissed,
+            ReconciledThrough = _Watermark,
+            NextDueAt = _EarliestMissed,
             OnMissedRun = policy,
             MissedRunGraceSeconds = 60,
             EvaluationFingerprint = evaluationFingerprint,
@@ -356,21 +356,21 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
         new()
         {
             CronJobId = definition.Id,
-            ObservedReconciledThroughUtc = _Watermark,
-            ObservedNextDueUtc = definition.NextDueUtc,
+            ObservedReconciledThrough = _Watermark,
+            ObservedNextDueAt = definition.NextDueAt,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            RecoveredThroughUtc = _RecoveredThrough,
-            NextDueUtc = _RecoveredThrough.AddMinutes(30),
+            RecoveredThrough = _RecoveredThrough,
+            NextDueAt = _RecoveredThrough.AddMinutes(30),
             EvaluationFingerprint = "fingerprint-current",
-            BoundedProgressThroughUtc = _RecoveredThrough,
-            NextDueAfterBoundedProgressUtc = _RecoveredThrough.AddMinutes(30),
+            BoundedProgressThrough = _RecoveredThrough,
+            NextDueAfterBoundedProgress = _RecoveredThrough.AddMinutes(30),
             EvaluationSaturated = false,
             Policy = policy,
-            EarliestMissedUtc = _EarliestMissed,
-            MissedInstantsUtc = missedInstants ?? [_EarliestMissed],
+            EarliestMissedAt = _EarliestMissed,
+            MissedInstants = missedInstants ?? [_EarliestMissed],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = _Now,
+            AuditAt = _Now,
         };
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(

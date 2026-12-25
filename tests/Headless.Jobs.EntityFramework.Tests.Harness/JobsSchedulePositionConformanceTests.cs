@@ -40,7 +40,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     public virtual Task advance_from_the_observed_watermark_persists_the_new_position() =>
         _RunWithCronAsync("advance-happy", async (persistence, cronId, seeded, ct) =>
         {
-            var newProjection = seeded.NextDueUtc.AddMinutes(1);
+            var newProjection = seeded.NextDueAt.AddMinutes(1);
 
             var result = await persistence.AdvanceCronScheduleAsync(_Advance(cronId, seeded), ct);
 
@@ -49,16 +49,16 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
             // Bounded rather than exact: PostgreSQL materializes at microsecond granularity while SQL Server datetime2(7)
             // keeps ticks, so a round-tripped instant is only ever equal to within the column's precision.
-            _AssertPositionCloseTo(advanced, seeded.NextDueUtc, newProjection);
+            _AssertPositionCloseTo(advanced, seeded.NextDueAt, newProjection);
             _AssertPositionCloseTo(
                 await fixture.ReadCronSchedulePositionAsync(cronId, ct),
-                seeded.NextDueUtc,
+                seeded.NextDueAt,
                 newProjection
             );
 
             // The returned instant is the store's, so it must sit near real time — this is what recovery later compares
             // the watermark against.
-            advanced.StoreUtcNow.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), TimeSpan.FromMinutes(1));
+            advanced.StoreNow.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), TimeSpan.FromMinutes(1));
         });
 
     [Fact]
@@ -69,7 +69,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             var result = await persistence.AdvanceCronScheduleAsync(
                 _Advance(cronId, seeded) with
                 {
-                    ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc.AddSeconds(-30),
+                    ObservedReconciledThrough = seeded.ReconciledThrough.AddSeconds(-30),
                 },
                 ct
             );
@@ -87,7 +87,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             var result = await persistence.AdvanceCronScheduleAsync(
                 _Advance(cronId, seeded) with
                 {
-                    ObservedNextDueUtc = seeded.NextDueUtc.AddMinutes(-30),
+                    ObservedNextDueAt = seeded.NextDueAt.AddMinutes(-30),
                 },
                 ct
             );
@@ -102,13 +102,13 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             "dispatch-after-rebase",
             async (persistence, cronId, dispatchRead, ct) =>
             {
-                var rebasedProjection = dispatchRead.NextDueUtc.AddSeconds(-30);
+                var rebasedProjection = dispatchRead.NextDueAt.AddSeconds(-30);
 
                 var rebased = await persistence.AdvanceCronScheduleAsync(
                     _Advance(cronId, dispatchRead) with
                     {
-                        ReconciledThroughUtc = dispatchRead.ReconciledThroughUtc,
-                        NextDueUtc = rebasedProjection,
+                        ReconciledThrough = dispatchRead.ReconciledThrough,
+                        NextDueAt = rebasedProjection,
                         EvaluationFingerprint = "fingerprint-rebased",
                     },
                     ct
@@ -124,7 +124,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(0);
                 _AssertPositionCloseTo(
                     await fixture.ReadCronSchedulePositionAsync(cronId, ct),
-                    dispatchRead.ReconciledThroughUtc,
+                    dispatchRead.ReconciledThrough,
                     rebasedProjection
                 );
             },
@@ -289,7 +289,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
         // The decisive outcome assertion: had the store instant come from this node, it would be ~2h ahead.
         accepted!
-            .StoreUtcNow.Should()
+            .StoreNow.Should()
             .BeCloseTo(
                 await fixture.ReadStoreUtcNowAsync(ct),
                 TimeSpan.FromMinutes(5),
@@ -297,7 +297,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 skew
             );
         accepted
-            .StoreUtcNow.Should()
+            .StoreNow.Should()
             .BeBefore(
                 (await fixture.ReadStoreUtcNowAsync(ct)).Add(skew).AddMinutes(-30),
                 "the returned instant must not carry this node's skew"
@@ -354,10 +354,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         };
 
         var claimed = await restartedHost
-            .Persistence.QueueCronJobOccurrencesAsync(
-                (materialized.SchedulePosition!.ReconciledThroughUtc, [context]),
-                ct
-            )
+            .Persistence.QueueCronJobOccurrencesAsync((materialized.SchedulePosition!.ReconciledThrough, [context]), ct)
             .ToArrayAsync(ct);
 
         claimed.Should().ContainSingle();
@@ -392,14 +389,14 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            seeded.NextDueUtc,
+            seeded.NextDueAt,
             ct
         );
 
         var (wake, functions) = await host.Services.GetRequiredService<IInternalJobManager>().GetNextJobs(ct);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().NotBeNull();
+        wake.WakeAtStore.Should().NotBeNull();
         wake.Remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
         (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Should().Be(((int)JobStatus.Idle, (string?)null));
     }
@@ -444,7 +441,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                     ownerId: null,
                     NodeDeathPolicy.Retry,
                     lockedUntil: null,
-                    seeded.NextDueUtc,
+                    seeded.NextDueAt,
                     ct
                 );
 
@@ -455,13 +452,13 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
                 result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceAlreadyTerminal);
                 result.OccurrenceId.Should().Be(occurrenceId);
-                _AssertPositionCloseTo(result.SchedulePosition!, seeded.NextDueUtc, seeded.NextDueUtc.AddMinutes(1));
+                _AssertPositionCloseTo(result.SchedulePosition!, seeded.NextDueAt, seeded.NextDueAt.AddMinutes(1));
                 (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(1);
                 (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Status.Should().Be((int)JobStatus.Succeeded);
                 _AssertPositionCloseTo(
                     await fixture.ReadCronSchedulePositionAsync(cronId, ct),
-                    seeded.NextDueUtc,
-                    seeded.NextDueUtc.AddMinutes(1)
+                    seeded.NextDueAt,
+                    seeded.NextDueAt.AddMinutes(1)
                 );
             },
             reconciledThroughOffsetSeconds: -600,
@@ -482,7 +479,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                     ownerId: null,
                     NodeDeathPolicy.Retry,
                     lockedUntil: null,
-                    seeded.NextDueUtc,
+                    seeded.NextDueAt,
                     ct
                 );
 
@@ -494,12 +491,12 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 result.Outcome.Should().Be(CronScheduleMaterializationOutcome.OccurrenceExists);
                 result.OccurrenceId.Should().Be(occurrenceId);
                 result.OccurrenceCreatedAt.Should().NotBeNull();
-                _AssertPositionCloseTo(result.SchedulePosition!, seeded.NextDueUtc, seeded.NextDueUtc.AddMinutes(1));
+                _AssertPositionCloseTo(result.SchedulePosition!, seeded.NextDueAt, seeded.NextDueAt.AddMinutes(1));
                 (await fixture.CountCronOccurrencesAsync(ct)).Should().Be(1);
                 _AssertPositionCloseTo(
                     await fixture.ReadCronSchedulePositionAsync(cronId, ct),
-                    seeded.NextDueUtc,
-                    seeded.NextDueUtc.AddMinutes(1)
+                    seeded.NextDueAt,
+                    seeded.NextDueAt.AddMinutes(1)
                 );
             },
             reconciledThroughOffsetSeconds: -600,
@@ -690,7 +687,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             initIdentifier: JobsSeedId.CronSeedMarker(JobsSeedId.DefaultOwner, "migrate-reset")
         );
         var before = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
-        before.NextDueUtc.Should().NotBe(default, "the seeded definition carries an initialized position");
+        before.NextDueAt.Should().NotBe(default, "the seeded definition carries an initialized position");
 
         await host.Persistence.MigrateDefinedCronJobsAsync(
             JobsSeedId.DefaultOwner,
@@ -709,9 +706,9 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
         var after = await fixture.ReadCronSchedulePositionAsync(cronId, ct);
         after
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(default, "the stale position must be re-derived under the new expression, not kept");
-        after.NextDueUtc.Should().Be(default, "the projection was derived under the old expression");
+        after.NextDueAt.Should().Be(default, "the projection was derived under the old expression");
     }
 
     [Fact]
@@ -729,19 +726,19 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             Id = Guid.NewGuid(),
             Function = "deferred",
             Expression = "0 * * * * *",
-            ReconciledThroughUtc = now.AddHours(-2),
-            NextDueUtc = now.AddHours(-1),
+            ReconciledThrough = now.AddHours(-2),
+            NextDueAt = now.AddHours(-1),
             EvaluationFingerprint = "stale",
             FingerprintFailureCount = 1,
-            FingerprintRetryAfterUtc = now.AddMinutes(-1),
+            FingerprintRetryAfter = now.AddMinutes(-1),
         };
         var healthy = new CronJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "healthy",
             Expression = "0 * * * * *",
-            ReconciledThroughUtc = now,
-            NextDueUtc = now.AddMinutes(5),
+            ReconciledThrough = now,
+            NextDueAt = now.AddMinutes(5),
             EvaluationFingerprint = "current",
         };
         (await host.Persistence.InsertCronJobsAsync([deferred, healthy], ct)).Should().Be(2);
@@ -779,8 +776,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 Id = Guid.NewGuid(),
                 Function = "excluded",
                 Expression = "0 * * * * *",
-                ReconciledThroughUtc = now,
-                NextDueUtc = now.AddMinutes(index + 1),
+                ReconciledThrough = now,
+                NextDueAt = now.AddMinutes(index + 1),
                 EvaluationFingerprint = "current",
             })
             .ToArray();
@@ -789,8 +786,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             Id = Guid.NewGuid(),
             Function = "healthy",
             Expression = "0 * * * * *",
-            ReconciledThroughUtc = now,
-            NextDueUtc = now.AddDays(1),
+            ReconciledThrough = now,
+            NextDueAt = now.AddDays(1),
             EvaluationFingerprint = "current",
         };
         (await persistence.InsertCronJobsAsync([.. excluded, healthy], ct)).Should().Be(excluded.Length + 1);
@@ -811,7 +808,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
             // The ordering key of the page's last row, exactly as the scheduler's containment loop resumes.
             var last = page.Candidates[^1];
-            after = new CronDispatchCandidateCursor(last.NextDueUtc, last.CronJobId);
+            after = new CronDispatchCandidateCursor(last.NextDueAt, last.CronJobId);
         } while (page.Candidates.All(x => x.CronJobId != healthy.Id) && pages <= excluded.Length);
 
         page.Should().NotBeNull();
@@ -857,13 +854,13 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
         var position = await fixture.ReadCronSchedulePositionAsync(definition.Id, ct);
         position
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .BeOnOrAfter(beforeInsert)
             .And.BeOnOrBefore(afterInsert, "the watermark is the store's instant at insertion, not this node's");
         position
-            .NextDueUtc.Should()
-            .BeAfter(position.ReconciledThroughUtc)
-            .And.BeOnOrBefore(position.ReconciledThroughUtc.AddHours(1), "the projection is the next hourly tick");
+            .NextDueAt.Should()
+            .BeAfter(position.ReconciledThrough)
+            .And.BeOnOrBefore(position.ReconciledThrough.AddHours(1), "the projection is the next hourly tick");
     }
 
     /// <summary>The bulk path seeds every definition it writes, from one anchor, exactly as the single path does.</summary>
@@ -887,15 +884,15 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         foreach (var id in (Guid[])[hourly.Id, everyMinute.Id])
         {
             var position = await fixture.ReadCronSchedulePositionAsync(id, ct);
-            position.ReconciledThroughUtc.Should().BeOnOrAfter(beforeInsert).And.BeOnOrBefore(afterInsert);
-            position.NextDueUtc.Should().BeAfter(position.ReconciledThroughUtc);
+            position.ReconciledThrough.Should().BeOnOrAfter(beforeInsert).And.BeOnOrBefore(afterInsert);
+            position.NextDueAt.Should().BeAfter(position.ReconciledThrough);
         }
 
         var minutePosition = await fixture.ReadCronSchedulePositionAsync(everyMinute.Id, ct);
         minutePosition
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .BeOnOrBefore(
-                minutePosition.ReconciledThroughUtc.AddMinutes(1),
+                minutePosition.ReconciledThrough.AddMinutes(1),
                 "each definition's projection is derived from its own expression, not copied from a sibling"
             );
     }
@@ -926,8 +923,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         var afterInsert = await fixture.ReadStoreUtcNowAsync(ct);
 
         var position = await fixture.ReadCronSchedulePositionAsync(definition.Id, ct);
-        position.ReconciledThroughUtc.Should().BeOnOrAfter(beforeInsert).And.BeOnOrBefore(afterInsert);
-        position.NextDueUtc.Should().BeAfter(position.ReconciledThroughUtc);
+        position.ReconciledThrough.Should().BeOnOrAfter(beforeInsert).And.BeOnOrBefore(afterInsert);
+        position.NextDueAt.Should().BeAfter(position.ReconciledThrough);
     }
 
     /// <summary>
@@ -981,7 +978,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 "the transaction has to be old for the seed to tell the clocks apart"
             );
         position
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .BeOnOrAfter(
                 beforeInsert,
                 "the seed reads the statement clock, so an ambient transaction's age cannot make a definition "
@@ -1004,7 +1001,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
         Guid definitionId;
-        DateTime seededNextDueUtc;
+        DateTime seededNextDueAt;
 
         // The creating process. It never polls; it writes the definition and disappears.
         await using (var creator = await fixture.StartHostAsync("ae3-creator", start: false, cancellationToken: ct))
@@ -1014,11 +1011,11 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
             definitionId = definition.Id;
             var seeded = await fixture.ReadCronSchedulePositionAsync(definitionId, ct);
-            seededNextDueUtc = seeded.NextDueUtc;
+            seededNextDueAt = seeded.NextDueAt;
         }
 
         // Let the seeded tick fall due, then hand the definition to a process that never saw it created.
-        var untilTick = seededNextDueUtc - await fixture.ReadStoreUtcNowAsync(ct);
+        var untilTick = seededNextDueAt - await fixture.ReadStoreUtcNowAsync(ct);
         if (untilTick > TimeSpan.Zero)
         {
             // real-wait: the seeded tick falls due on the database's clock (its now is read just above), which no host fake moves
@@ -1041,7 +1038,7 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             )
             .Which.ScheduledAt.Should()
             .BeCloseTo(
-                seededNextDueUtc,
+                seededNextDueAt,
                 _Tolerance,
                 "the occurrence is the seeded tick itself, not some instant after the restart"
             );
@@ -1053,8 +1050,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         var position = await fixture.ReadCronSchedulePositionAsync(definitionId, ct);
 
         position
-            .ReconciledThroughUtc.Should()
-            .BeOnOrAfter(seededNextDueUtc, "the watermark moved through the tick it resolved");
+            .ReconciledThrough.Should()
+            .BeOnOrAfter(seededNextDueAt, "the watermark moved through the tick it resolved");
     }
 
     private async Task _RunWithCronAsync(
@@ -1118,11 +1115,11 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         new()
         {
             CronJobId = cronJobId,
-            ObservedReconciledThroughUtc = observed.ReconciledThroughUtc,
-            ObservedNextDueUtc = observed.NextDueUtc,
+            ObservedReconciledThrough = observed.ReconciledThrough,
+            ObservedNextDueAt = observed.NextDueAt,
             ExpectedScheduleRevision = expectedScheduleRevision,
-            ReconciledThroughUtc = observed.NextDueUtc,
-            NextDueUtc = observed.NextDueUtc.AddMinutes(1),
+            ReconciledThrough = observed.NextDueAt,
+            NextDueAt = observed.NextDueAt.AddMinutes(1),
             RequireProjectionDue = requireProjectionDue,
         };
 
@@ -1152,30 +1149,26 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     }
 
     private static CronScheduleMaterialization _Materialization(Guid cronJobId, CronSchedulePosition position) =>
-        new()
-        {
-            Advance = _Advance(cronJobId, position, requireProjectionDue: true),
-            ScheduledAtUtc = position.NextDueUtc,
-        };
+        new() { Advance = _Advance(cronJobId, position, requireProjectionDue: true), ScheduledAt = position.NextDueAt };
 
     private static void _AssertPositionCloseTo(
         CronSchedulePosition actual,
-        DateTime expectedReconciledThroughUtc,
-        DateTime expectedNextDueUtc
+        DateTime expectedReconciledThrough,
+        DateTime expectedNextDueAt
     )
     {
-        actual.ReconciledThroughUtc.Should().BeCloseTo(expectedReconciledThroughUtc, _Tolerance);
-        actual.NextDueUtc.Should().BeCloseTo(expectedNextDueUtc, _Tolerance);
+        actual.ReconciledThrough.Should().BeCloseTo(expectedReconciledThrough, _Tolerance);
+        actual.NextDueAt.Should().BeCloseTo(expectedNextDueAt, _Tolerance);
     }
 
     private static void _AssertPositionCloseTo(
         CronScheduleAdvanceResult actual,
-        DateTime expectedReconciledThroughUtc,
-        DateTime expectedNextDueUtc
+        DateTime expectedReconciledThrough,
+        DateTime expectedNextDueAt
     )
     {
-        actual.ReconciledThroughUtc.Should().BeCloseTo(expectedReconciledThroughUtc, _Tolerance);
-        actual.NextDueUtc.Should().BeCloseTo(expectedNextDueUtc, _Tolerance);
+        actual.ReconciledThrough.Should().BeCloseTo(expectedReconciledThrough, _Tolerance);
+        actual.NextDueAt.Should().BeCloseTo(expectedNextDueAt, _Tolerance);
     }
 
     private async Task _AssertPositionUnchangedAsync(
@@ -1185,8 +1178,8 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
     ) =>
         _AssertPositionCloseTo(
             await fixture.ReadCronSchedulePositionAsync(cronJobId, cancellationToken),
-            expected.ReconciledThroughUtc,
-            expected.NextDueUtc
+            expected.ReconciledThrough,
+            expected.NextDueAt
         );
 }
 
@@ -1240,12 +1233,12 @@ internal sealed class FailAfterCronPositionUpdateInterceptor : DbCommandIntercep
             Volatile.Read(ref _armed) == 1
             && command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
             && (
-                command.CommandText.Contains("ReconciledThroughUtc", StringComparison.Ordinal)
-                || command.CommandText.Contains("reconciled_through_utc", StringComparison.Ordinal)
+                command.CommandText.Contains("ReconciledThrough", StringComparison.Ordinal)
+                || command.CommandText.Contains("reconciled_through", StringComparison.Ordinal)
             )
             && (
-                command.CommandText.Contains("NextDueUtc", StringComparison.Ordinal)
-                || command.CommandText.Contains("next_due_utc", StringComparison.Ordinal)
+                command.CommandText.Contains("NextDueAt", StringComparison.Ordinal)
+                || command.CommandText.Contains("next_due_at", StringComparison.Ordinal)
             )
         )
         {

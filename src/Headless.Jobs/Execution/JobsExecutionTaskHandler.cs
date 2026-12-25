@@ -579,7 +579,7 @@ internal sealed class JobsExecutionTaskHandler
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
         _metrics.QueueLag(
             queueLateness,
-            context.RecoveredFromUtc is not null ? JobsMetrics.TriggerRecovery
+            context.RecoveredFrom is not null ? JobsMetrics.TriggerRecovery
                 : runNow ? JobsMetrics.TriggerRunNow
                 : JobsMetrics.TriggerScheduled
         );
@@ -1364,7 +1364,7 @@ internal sealed class JobsExecutionTaskHandler
                                 RetryCount = retryCount,
                                 IsDue = isDue,
                                 ScheduledFor = context.ScheduledAt,
-                                RecoveredFromUtc = context.RecoveredFromUtc,
+                                RecoveredFrom = context.RecoveredFrom,
                                 JoinPolicy = context.JoinPolicy,
                                 WorkflowId = context.WorkflowId,
                                 StepName = context.StepName,

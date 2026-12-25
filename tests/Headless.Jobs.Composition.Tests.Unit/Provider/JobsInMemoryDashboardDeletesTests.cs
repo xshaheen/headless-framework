@@ -294,8 +294,8 @@ public sealed class JobsInMemoryDashboardDeletesTests : TestBase
             Id = Guid.NewGuid(),
             Function = "report.build",
             Expression = "0 0 * * * *",
-            ReconciledThroughUtc = _Now.UtcDateTime.AddHours(-1),
-            NextDueUtc = _Now.UtcDateTime.AddHours(1),
+            ReconciledThrough = _Now.UtcDateTime.AddHours(-1),
+            NextDueAt = _Now.UtcDateTime.AddHours(1),
             CreatedAt = _Now.AddDays(-1),
             UpdatedAt = _Now.AddDays(-1),
         };

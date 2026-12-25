@@ -1771,8 +1771,8 @@ public static class JobsWorkflowRetryScenarios
     )
     {
         var peek = await store.GetNextWorkflowDeadlineAsync(ct);
-        peek.StoreUtcNow.Should().NotBeNull();
-        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+        peek.StoreNow.Should().NotBeNull();
+        return new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
     }
 
     private static async Task<JobWorkflowRun> _WaitForStatusAsync(

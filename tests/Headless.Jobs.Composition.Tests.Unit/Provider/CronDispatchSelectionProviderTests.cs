@@ -41,7 +41,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
             .Candidates.Select(x => x.CronJobId)
             .Should()
             .Equal([soon.Id, middle.Id, late.Id], "the scheduler takes the earliest projection first");
-        result.StoreUtcNow.Should().Be(_Now.UtcDateTime);
+        result.StoreNow.Should().Be(_Now.UtcDateTime);
     }
 
     [Fact]
@@ -64,7 +64,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
     {
         var provider = _Create();
         var deferred = _Definition(nextDue: _Now.UtcDateTime.AddHours(-1));
-        deferred.FingerprintRetryAfterUtc = _Now.UtcDateTime.AddMinutes(-1);
+        deferred.FingerprintRetryAfter = _Now.UtcDateTime.AddMinutes(-1);
         var healthy = _Definition(nextDue: _Now.UtcDateTime.AddMinutes(5));
         await provider.InsertCronJobsAsync([deferred, healthy], AbortToken);
 
@@ -112,7 +112,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         var provider = _Create();
         // A watermark from before the pause: left in place it would read as a two-hour backlog on resume.
         var definition = _Definition(nextDue: _Now.UtcDateTime.AddHours(-2), isPaused: true);
-        definition.ReconciledThroughUtc = _Now.UtcDateTime.AddHours(-2);
+        definition.ReconciledThrough = _Now.UtcDateTime.AddHours(-2);
         await provider.InsertCronJobsAsync([definition], AbortToken);
         var replacementInstant = _Now.UtcDateTime.AddMinutes(1);
 
@@ -127,12 +127,12 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         resumed.Should().NotBeNull();
         resumed!.IsPaused.Should().BeFalse();
         resumed
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(_Now.UtcDateTime, "the resume instant is where the schedule restarts being accounted for");
-        resumed.NextDueUtc.Should().Be(replacementInstant);
+        resumed.NextDueAt.Should().Be(replacementInstant);
         resumed
-            .NextDueUtc.Should()
-            .BeAfter(resumed.ReconciledThroughUtc, "the projection is the first occurrence AFTER the watermark");
+            .NextDueAt.Should()
+            .BeAfter(resumed.ReconciledThrough, "the projection is the first occurrence AFTER the watermark");
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         var definition = _Definition(nextDue: _Now.UtcDateTime.AddMinutes(45));
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var edited = _Definition(nextDue: definition.NextDueUtc);
+        var edited = _Definition(nextDue: definition.NextDueAt);
         edited.Id = definition.Id;
         edited.Expression = "0 */5 * * * *";
         var replacementInstant = _Now.UtcDateTime.AddMinutes(5);
@@ -160,9 +160,9 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         results.Should().NotBeNull();
         var updated = results!.Single();
         updated.ScheduleRevision.Should().Be(definition.ScheduleRevision + 1);
-        updated.ReconciledThroughUtc.Should().Be(_Now.UtcDateTime, "the edit instant is the new reconciliation point");
+        updated.ReconciledThrough.Should().Be(_Now.UtcDateTime, "the edit instant is the new reconciliation point");
         updated
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .Be(replacementInstant, "the old expression's projection must not survive a schedule change");
     }
 
@@ -171,10 +171,10 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
     {
         var provider = _Create();
         var definition = _Definition(nextDue: _Now.UtcDateTime.AddMinutes(45));
-        definition.ReconciledThroughUtc = _Now.UtcDateTime.AddMinutes(-15);
+        definition.ReconciledThrough = _Now.UtcDateTime.AddMinutes(-15);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
-        var edited = _Definition(nextDue: definition.NextDueUtc);
+        var edited = _Definition(nextDue: definition.NextDueAt);
         edited.Id = definition.Id;
         edited.Expression = definition.Expression;
         edited.Retries = 9;
@@ -189,8 +189,8 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         var updated = results!.Single();
         updated.Retries.Should().Be(9);
         updated.ScheduleRevision.Should().Be(definition.ScheduleRevision, "metadata edits do not move the schedule");
-        updated.ReconciledThroughUtc.Should().Be(_Now.UtcDateTime.AddMinutes(-15));
-        updated.NextDueUtc.Should().Be(definition.NextDueUtc);
+        updated.ReconciledThrough.Should().Be(_Now.UtcDateTime.AddMinutes(-15));
+        updated.NextDueAt.Should().Be(definition.NextDueAt);
     }
 
     [Fact]
@@ -198,15 +198,15 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
     {
         var provider = _Create();
         var definition = _Definition(nextDue: _Now.UtcDateTime.AddMinutes(20));
-        definition.ReconciledThroughUtc = _Now.UtcDateTime.AddMinutes(-40);
+        definition.ReconciledThrough = _Now.UtcDateTime.AddMinutes(-40);
         await provider.InsertCronJobsAsync([definition], AbortToken);
 
         var paused = await provider.PauseCronJobAsync(definition.Id, _Now, AbortToken);
 
         paused.Should().NotBeNull();
         paused!.IsPaused.Should().BeTrue();
-        paused.ReconciledThroughUtc.Should().Be(_Now.UtcDateTime.AddMinutes(-40));
-        paused.NextDueUtc.Should().Be(definition.NextDueUtc);
+        paused.ReconciledThrough.Should().Be(_Now.UtcDateTime.AddMinutes(-40));
+        paused.NextDueAt.Should().Be(definition.NextDueAt);
 
         // Pause is enforced by exclusion from selection, not by moving the position.
         (await provider.GetEarliestCronDispatchCandidatesAsync(limit: 64, after: null, AbortToken)).Should().BeNull();
@@ -230,11 +230,11 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
             new CronScheduleAdvance
             {
                 CronJobId = due.Id,
-                ObservedReconciledThroughUtc = before.ReconciledThroughUtc,
-                ObservedNextDueUtc = before.NextDueUtc,
+                ObservedReconciledThrough = before.ReconciledThrough,
+                ObservedNextDueAt = before.NextDueAt,
                 ExpectedScheduleRevision = before.ScheduleRevision,
-                ReconciledThroughUtc = before.NextDueUtc,
-                NextDueUtc = before.NextDueUtc.AddMinutes(1),
+                ReconciledThrough = before.NextDueAt,
+                NextDueAt = before.NextDueAt.AddMinutes(1),
                 RequireProjectionDue = true,
             },
             AbortToken
@@ -245,12 +245,12 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
         result.Should().NotBeNull();
         var after = (await provider.GetCronJobByIdAsync(due.Id, AbortToken))!;
         after
-            .ReconciledThroughUtc.Should()
+            .ReconciledThrough.Should()
             .Be(
-                result!.ReconciledThroughUtc,
+                result!.ReconciledThrough,
                 "a successful advance is durable — the caller cannot discard it without losing the instant"
             );
-        after.NextDueUtc.Should().Be(result.NextDueUtc);
+        after.NextDueAt.Should().Be(result.NextDueAt);
     }
 
     private static JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> _Create()
@@ -270,8 +270,8 @@ public sealed class CronDispatchSelectionProviderTests : TestBase
             Expression = "0 * * * * *",
             IsPaused = isPaused,
             ScheduleRevision = 3,
-            ReconciledThroughUtc = _Now.UtcDateTime.AddMinutes(-1),
-            NextDueUtc = nextDue,
+            ReconciledThrough = _Now.UtcDateTime.AddMinutes(-1),
+            NextDueAt = nextDue,
             CreatedAt = _Now.AddHours(-1),
             UpdatedAt = _Now.AddMinutes(-1),
         };

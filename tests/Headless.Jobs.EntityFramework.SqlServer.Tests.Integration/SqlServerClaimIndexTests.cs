@@ -503,7 +503,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
 
         var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
-        peek.NextWakeUtc.Should().Be(deadline.UtcDateTime);
+        peek.NextWakeAt.Should().Be(deadline.UtcDateTime);
 
         var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             "%SELECT TOP (1) @readyDue = %@backedOffDue%",

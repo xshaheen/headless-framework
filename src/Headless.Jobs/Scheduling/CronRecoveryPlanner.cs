@@ -39,10 +39,8 @@ public static class CronRecoveryPlanner
 
         return new CronRecoveryWindow
         {
-            StartExclusiveUtc = request.ObservedReconciledThroughUtc,
-            EndInclusiveUtc = _IsBoundedInspection(request)
-                ? request.BoundedProgressThroughUtc
-                : request.RecoveredThroughUtc,
+            StartExclusive = request.ObservedReconciledThrough,
+            EndInclusive = _IsBoundedInspection(request) ? request.BoundedProgressThrough : request.RecoveredThrough,
         };
     }
 
@@ -77,21 +75,19 @@ public static class CronRecoveryPlanner
             RunSteps = _PlanRunSteps(request, rowsInWindow),
             WhenRunEstablished = new CronRecoveryResolution
             {
-                RetireFromExclusiveUtc = request.ObservedReconciledThroughUtc,
-                RetireThroughInclusiveUtc = request.RecoveredThroughUtc,
-                ReconciledThroughUtc = request.RecoveredThroughUtc,
-                NextDueUtc = request.NextDueUtc,
+                RetireFromExclusive = request.ObservedReconciledThrough,
+                RetireThroughInclusive = request.RecoveredThrough,
+                ReconciledThrough = request.RecoveredThrough,
+                NextDueAt = request.NextDueAt,
             },
             WhenNoRunEstablished = new CronRecoveryResolution
             {
-                RetireFromExclusiveUtc = request.ObservedReconciledThroughUtc,
-                RetireThroughInclusiveUtc = confinedWhenEmptyHanded
-                    ? request.BoundedProgressThroughUtc
-                    : request.RecoveredThroughUtc,
-                ReconciledThroughUtc = confinedWhenEmptyHanded
-                    ? request.BoundedProgressThroughUtc
-                    : request.RecoveredThroughUtc,
-                NextDueUtc = confinedWhenEmptyHanded ? request.NextDueAfterBoundedProgressUtc : request.NextDueUtc,
+                RetireFromExclusive = request.ObservedReconciledThrough,
+                RetireThroughInclusive = confinedWhenEmptyHanded
+                    ? request.BoundedProgressThrough
+                    : request.RecoveredThrough,
+                ReconciledThrough = confinedWhenEmptyHanded ? request.BoundedProgressThrough : request.RecoveredThrough,
+                NextDueAt = confinedWhenEmptyHanded ? request.NextDueAfterBoundedProgress : request.NextDueAt,
             },
         };
     }
@@ -118,7 +114,7 @@ public static class CronRecoveryPlanner
         // fully-accounted-for backlog produces no run at all.
         var steps = new List<CronRecoveryRunStep>();
 
-        foreach (var missedInstant in request.MissedInstantsUtc)
+        foreach (var missedInstant in request.MissedInstants)
         {
             var rowsAtInstant = rowsInWindow.Where(x => x.ScheduledAt == missedInstant).ToArray();
 
@@ -142,7 +138,7 @@ public static class CronRecoveryPlanner
                 steps.Add(
                     new CronRecoveryRunStep
                     {
-                        ScheduledAtUtc = missedInstant,
+                        ScheduledAt = missedInstant,
                         OccurrenceId = request.CoalescedOccurrenceId,
                         Kind = CronRecoveryRunStepKind.Create,
                     }
@@ -158,7 +154,7 @@ public static class CronRecoveryPlanner
                 steps.Add(
                     new CronRecoveryRunStep
                     {
-                        ScheduledAtUtc = missedInstant,
+                        ScheduledAt = missedInstant,
                         OccurrenceId = candidate.Id,
                         Kind = CronRecoveryRunStepKind.Repurpose,
                         ExistingCreatedAt = candidate.CreatedAt,

@@ -78,7 +78,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         var storeB = nodeB.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
         var peek = await storeA.GetNextWorkflowDeadlineAsync(ct);
-        var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+        var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
 
         var wf = JobWorkflow
             .Named("dl-two-nodes")
@@ -92,7 +92,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             async probeCt =>
             {
                 var p = await storeA.GetNextWorkflowDeadlineAsync(probeCt);
-                return new DateTimeOffset(DateTime.SpecifyKind(p.StoreUtcNow!.Value, DateTimeKind.Utc))
+                return new DateTimeOffset(DateTime.SpecifyKind(p.StoreNow!.Value, DateTimeKind.Utc))
                     >= run.DeadlineAt!.Value.AddMilliseconds(25);
             },
             static ok => ok,
@@ -139,10 +139,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var scheduler = aheadHost.Services.GetRequiredService<IJobScheduler>();
             var store = aheadHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var beforeStore = new DateTimeOffset(
-                DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
-                    DateTimeKind.Utc
-                )
+                DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
             );
 
             var wf = JobWorkflow
@@ -178,10 +175,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var scheduler = behindHost.Services.GetRequiredService<IJobScheduler>();
             var store = behindHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var storeNow = new DateTimeOffset(
-                DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
-                    DateTimeKind.Utc
-                )
+                DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
             );
 
             var wf = JobWorkflow
@@ -214,7 +208,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
         var beforeStore = new DateTimeOffset(
-            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value, DateTimeKind.Utc)
+            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
         );
 
         var rolledBackWf = JobWorkflow
@@ -268,10 +262,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var scheduler = sameHost.Services.GetRequiredService<IJobScheduler>();
             var store = sameHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var storeNow = new DateTimeOffset(
-                DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
-                    DateTimeKind.Utc
-                )
+                DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
             );
 
             var wf = JobWorkflow
@@ -314,10 +305,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
         >();
         var nowUtc = new DateTimeOffset(
-            DateTime.SpecifyKind(
-                (await workerStore.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
-                DateTimeKind.Utc
-            )
+            DateTime.SpecifyKind((await workerStore.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
         );
 
         var elapsedSinceWorkerReady = workerClock.GetElapsedTime(workerReadyAt);
@@ -358,7 +346,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var diagElapsed = workerClock.GetElapsedTime(workerReadyAt);
             throw new TimeoutException(
                 $"{ex.Message}\n[diag] elapsed={diagElapsed.TotalSeconds:F2}s deadlineFromEnqueue={deadlineFromEnqueue.TotalSeconds:F2}s "
-                    + $"peek=(now={diagPeek.StoreUtcNow:O}, next={diagPeek.NextWakeUtc:O}, due={diagPeek.HasDueExpired}) "
+                    + $"peek=(now={diagPeek.StoreNow:O}, next={diagPeek.NextWakeAt:O}, due={diagPeek.HasDueExpired}) "
                     + $"comp=(status={diagComp?.Status}, leaseState={diagComp?.Lease.State}, holder={diagComp?.Lease.Holder}, retries={diagComp?.RetryCount}, exec={diagComp?.ScheduledAt:O})",
                 ex
             );

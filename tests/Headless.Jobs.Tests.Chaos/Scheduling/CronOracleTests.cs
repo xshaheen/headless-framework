@@ -54,7 +54,7 @@ public sealed class CronOracleTests : TestBase
         [
             new("f", owed[0], "node-0"),
             new("f", owed[1], "node-0"),
-            new("f", owed[2], "node-1", RecoveredFromUtc: owed[2], FiredAtStoreUtc: owed[4]),
+            new("f", owed[2], "node-1", RecoveredFrom: owed[2], FiredAtStore: owed[4]),
             new("f", owed[5], "node-0"),
         ];
 
@@ -73,7 +73,7 @@ public sealed class CronOracleTests : TestBase
         List<CronFire> fires =
         [
             new("f", owed[0], "node-0"),
-            new("f", owed[1], "node-1", RecoveredFromUtc: owed[1], FiredAtStoreUtc: owed[3]),
+            new("f", owed[1], "node-1", RecoveredFrom: owed[1], FiredAtStore: owed[3]),
             new("f", owed[9], "node-0"),
         ];
 
@@ -91,7 +91,7 @@ public sealed class CronOracleTests : TestBase
         List<CronFire> fires =
         [
             new("f", owed[0], "node-0"),
-            new("f", owed[1], "node-1", RecoveredFromUtc: owed[1]),
+            new("f", owed[1], "node-1", RecoveredFrom: owed[1]),
             new("f", owed[3], "node-0"),
         ];
 
@@ -109,7 +109,7 @@ public sealed class CronOracleTests : TestBase
         List<CronFire> fires =
         [
             new("f", owed[0], "node-0"),
-            new("f", owed[1], "node-1", RecoveredFromUtc: owed[1], FiredAtStoreUtc: owed[1]),
+            new("f", owed[1], "node-1", RecoveredFrom: owed[1], FiredAtStore: owed[1]),
         ];
 
         var verdict = CronInstantVerdict.Evaluate(owed, _OnSchedule, fires);

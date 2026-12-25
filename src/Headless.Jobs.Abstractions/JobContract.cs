@@ -146,7 +146,7 @@ public static class JobContract
     /// <paramref name="waitArmedAt"/> and <paramref name="waitTimeoutTicks"/> so retry backoff on
     /// <c>ScheduledAt</c> can never extend the deadline or reopen an expired wait.
     /// </summary>
-    internal static DateTime? AuthoritativeWaitDeadlineUtc(
+    internal static DateTime? AuthoritativeWaitDeadline(
         DateTimeOffset? waitArmedAt,
         long? waitTimeoutTicks,
         DateTime? fallbackScheduledAt

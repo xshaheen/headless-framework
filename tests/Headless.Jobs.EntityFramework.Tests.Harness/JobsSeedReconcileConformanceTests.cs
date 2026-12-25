@@ -263,8 +263,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         restored.IsPaused.Should().BeFalse();
         restored.Expression.Should().Be(declared.Expression);
         restored.ScheduleRevision.Should().Be(revisionBefore + 1);
-        restored.ReconciledThroughUtc.Should().Be(default);
-        restored.NextDueUtc.Should().Be(default);
+        restored.ReconciledThrough.Should().Be(default);
+        restored.NextDueAt.Should().Be(default);
     }
 
     [Fact]
@@ -294,8 +294,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             initial.Id,
             row =>
             {
-                row.ReconciledThroughUtc = reconciledAt;
-                row.NextDueUtc = nextDue;
+                row.ReconciledThrough = reconciledAt;
+                row.NextDueAt = nextDue;
             },
             ct
         );
@@ -320,8 +320,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         after.Culture.Should().Be("de-DE");
         after.UICulture.Should().Be("ja-JP");
         after.ScheduleRevision.Should().Be(revisionBefore);
-        after.ReconciledThroughUtc.Should().Be(reconciledAt);
-        after.NextDueUtc.Should().Be(nextDue);
+        after.ReconciledThrough.Should().Be(reconciledAt);
+        after.NextDueAt.Should().Be(nextDue);
     }
 
     [Fact]

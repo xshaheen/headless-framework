@@ -220,7 +220,7 @@ public static class JobsExecutionTimeoutScenarios
                 await dlProbe.Attempt1Entered.Task.WaitAsync(_WaitBudget, ct);
 
                 var peek = await store.GetNextWorkflowDeadlineAsync(ct);
-                var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreUtcNow!.Value, DateTimeKind.Utc));
+                var storeNow = new DateTimeOffset(DateTime.SpecifyKind(peek.StoreNow!.Value, DateTimeKind.Utc));
                 await setWorkflowDeadlineAtAsync(wfId, storeNow.AddSeconds(-5), ct);
 
                 var run = await Eventually.UntilAsync(

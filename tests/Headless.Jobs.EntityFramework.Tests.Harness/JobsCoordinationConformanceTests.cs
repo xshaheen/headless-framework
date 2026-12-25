@@ -1634,8 +1634,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         resumed.Should().NotBeNull();
         resumeAnchor.Should().NotBeNull();
-        resumed!.ReconciledThroughUtc.Should().BeCloseTo(resumeAnchor!.Value, TimeSpan.FromMicroseconds(1));
-        resumed.NextDueUtc.Should().BeCloseTo(resumeAnchor.Value.AddMinutes(5), TimeSpan.FromMicroseconds(1));
+        resumed!.ReconciledThrough.Should().BeCloseTo(resumeAnchor!.Value, TimeSpan.FromMicroseconds(1));
+        resumed.NextDueAt.Should().BeCloseTo(resumeAnchor.Value.AddMinutes(5), TimeSpan.FromMicroseconds(1));
 
         DateTime? editAnchor = null;
         resumed.Expression = "0 */10 * * * *";
@@ -1651,8 +1651,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
 
         edited.Should().NotBeNull();
         editAnchor.Should().NotBeNull();
-        edited![0].ReconciledThroughUtc.Should().BeCloseTo(editAnchor!.Value, TimeSpan.FromMicroseconds(1));
-        edited[0].NextDueUtc.Should().BeCloseTo(editAnchor.Value.AddMinutes(10), TimeSpan.FromMicroseconds(1));
+        edited![0].ReconciledThrough.Should().BeCloseTo(editAnchor!.Value, TimeSpan.FromMicroseconds(1));
+        edited[0].NextDueAt.Should().BeCloseTo(editAnchor.Value.AddMinutes(10), TimeSpan.FromMicroseconds(1));
     }
 
     [Fact]

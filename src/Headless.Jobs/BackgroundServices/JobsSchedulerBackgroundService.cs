@@ -416,9 +416,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             // compared against a wake this node is sleeping towards. It is refreshed on every poll that reached the
             // store, and left alone otherwise so a read that observed nothing cannot silently reset a real skew to
             // zero.
-            if (wake.StoreUtcNow is { } observedStoreUtcNow)
+            if (wake.StoreNow is { } observedStoreNow)
             {
-                Interlocked.Exchange(ref _storeClockOffsetTicks, (observedStoreUtcNow - pollStartedAt).Ticks);
+                Interlocked.Exchange(ref _storeClockOffsetTicks, (observedStoreNow - pollStartedAt).Ticks);
             }
 
             // A poll that returns more than the peek window after the end of the sleep this loop planned (a late
@@ -520,11 +520,11 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
     }
 
-    // The scheduling clock's timestamp at which the store clock reads dueUtc. A day either way is as far as the loop
+    // The scheduling clock's timestamp at which the store clock reads dueAt. A day either way is as far as the loop
     // ever sleeps or needs to know, and the clamp keeps a far due time from overflowing the timestamp.
-    private long _ToTimestamp(DateTime dueUtc)
+    private long _ToTimestamp(DateTime dueAt)
     {
-        var untilDue = Math.Clamp((dueUtc - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
+        var untilDue = Math.Clamp((dueAt - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
 
         return _timeProvider.GetTimestamp() + (long)(untilDue * _timeProvider.TimestampFrequency);
     }
@@ -561,14 +561,14 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
     }
 
-    public void RestartIfNeeded(DateTime? dueAtStoreUtc)
+    public void RestartIfNeeded(DateTime? dueAtStore)
     {
-        if (!dueAtStoreUtc.HasValue)
+        if (!dueAtStore.HasValue)
         {
             return;
         }
 
-        _RecordRequestedDue(_ToTimestamp(dueAtStoreUtc.Value));
+        _RecordRequestedDue(_ToTimestamp(dueAtStore.Value));
 
         // Every value in this comparison is a STORE instant: the incoming due time, the planned wake the loop
         // recorded, and this node's estimate of store now. Comparing a store-domain due time against a node-domain
@@ -589,7 +589,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             return;
         }
 
-        var newTime = dueAtStoreUtc.Value;
+        var newTime = dueAtStore.Value;
         var threshold = TimeSpan.FromMilliseconds(500);
         var diff = nextPlannedOccurrence.Value - newTime;
 

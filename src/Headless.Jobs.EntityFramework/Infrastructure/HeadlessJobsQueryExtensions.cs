@@ -208,8 +208,8 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereScheduleAdvanceFenceHolds<TCronJob>(
         this IQueryable<TCronJob> q,
         Guid cronJobId,
-        DateTime observedReconciledThroughUtc,
-        DateTime observedNextDueUtc,
+        DateTime observedReconciledThrough,
+        DateTime observedNextDueAt,
         long expectedScheduleRevision
     )
         where TCronJob : CronJobEntity
@@ -218,8 +218,8 @@ public static class HeadlessJobsQueryExtensions
             e.Id == cronJobId
             && !e.IsPaused
             && e.ScheduleRevision == expectedScheduleRevision
-            && e.ReconciledThroughUtc == observedReconciledThroughUtc
-            && e.NextDueUtc == observedNextDueUtc
+            && e.ReconciledThrough == observedReconciledThrough
+            && e.NextDueAt == observedNextDueAt
         );
     }
 
@@ -235,7 +235,7 @@ public static class HeadlessJobsQueryExtensions
     internal static IQueryable<TCronJob> WhereProjectionIsDueUsingDatabaseClock<TCronJob>(this IQueryable<TCronJob> q)
         where TCronJob : CronJobEntity
     {
-        return q.Where(e => e.NextDueUtc <= DateTime.UtcNow);
+        return q.Where(e => e.NextDueAt <= DateTime.UtcNow);
     }
 
     /// <summary>

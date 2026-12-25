@@ -738,7 +738,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 """
                 INSERT INTO CronJobs (
                     Id, Function, Description, Expression, IsPaused, ScheduleRevision, Retries,
-                    CreatedAt, UpdatedAt, ChangedAt, OnNodeDeath, ReconciledThroughUtc, NextDueUtc,
+                    CreatedAt, UpdatedAt, ChangedAt, OnNodeDeath, ReconciledThrough, NextDueAt,
                     MissedRunGraceSeconds, OnMissedRun, ContractVersion, OnOverlap
                 ) VALUES (
                     {0}, 'unit-cron', 'unit-cron', '* * * * *', 0, 0, 0,

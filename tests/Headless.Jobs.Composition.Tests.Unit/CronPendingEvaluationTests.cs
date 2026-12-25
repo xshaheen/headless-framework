@@ -33,7 +33,7 @@ public sealed class CronPendingEvaluationTests : TestBase
 
         result.Should().Be(CronPendingEvaluation.None);
         result.IsRecovery.Should().BeFalse();
-        result.EarliestPendingUtc.Should().BeNull();
+        result.EarliestPendingAt.Should().BeNull();
     }
 
     /// <summary>A single occurrence delayed by less than the grace threshold dispatches normally.</summary>
@@ -45,7 +45,7 @@ public sealed class CronPendingEvaluationTests : TestBase
             .EvaluatePending(_Hourly, timeZoneId: null, _Now.AddMinutes(-30), _Now.AddSeconds(30), _Grace);
 
         result.PendingCount.Should().Be(1);
-        result.EarliestPendingUtc.Should().Be(_Now);
+        result.EarliestPendingAt.Should().Be(_Now);
         result.IsRecovery.Should().BeFalse("30s of lateness is inside the 60s grace threshold");
     }
 
@@ -57,7 +57,7 @@ public sealed class CronPendingEvaluationTests : TestBase
             .EvaluatePending(_Hourly, timeZoneId: null, _Now.AddMinutes(-30), _Now.AddSeconds(90), _Grace);
 
         result.PendingCount.Should().Be(1);
-        result.EarliestPendingUtc.Should().Be(_Now);
+        result.EarliestPendingAt.Should().Be(_Now);
         result.IsRecovery.Should().BeTrue("90s of lateness exceeds the 60s grace threshold");
     }
 
@@ -80,7 +80,7 @@ public sealed class CronPendingEvaluationTests : TestBase
         var result = _Cache().EvaluatePending(_EverySecond, timeZoneId: null, _Now, _Now.AddSeconds(10), _Grace);
 
         result.PendingCount.Should().Be(10);
-        result.EarliestPendingUtc.Should().Be(_Now.AddSeconds(1));
+        result.EarliestPendingAt.Should().Be(_Now.AddSeconds(1));
         result.CountSaturated.Should().BeFalse();
         result.IsRecovery.Should().BeTrue("ten pending instants is a backlog even though no single one is late");
     }
@@ -97,7 +97,7 @@ public sealed class CronPendingEvaluationTests : TestBase
         result.CountSaturated.Should().BeTrue("the count is a lower bound, not the real backlog size");
         result.IsRecovery.Should().BeTrue("saturation never changes the decision — it was settled at the 2nd instant");
         result
-            .EarliestPendingUtc.Should()
+            .EarliestPendingAt.Should()
             .Be(
                 _Now.AddSeconds(1),
                 "the earliest instant stays exact under saturation because the walk visits it first — that is what "
@@ -176,8 +176,8 @@ public sealed class CronPendingEvaluationTests : TestBase
         var result = _Cache().EvaluatePending(_EveryMinute, timeZoneId: null, _Now, _Now.AddMinutes(3), _Grace);
 
         result.PendingCount.Should().Be(3);
-        result.EarliestPendingUtc.Should().Be(_Now.AddMinutes(1));
-        result.LatestPendingUtc.Should().Be(_Now.AddMinutes(3));
+        result.EarliestPendingAt.Should().Be(_Now.AddMinutes(1));
+        result.LatestPendingAt.Should().Be(_Now.AddMinutes(3));
     }
 
     // Cairo falls back at 21:00Z on 29 October 2026: 24:00 (+03:00) becomes 23:00 (+02:00), so 23:00–23:59 repeats.
@@ -208,8 +208,8 @@ public sealed class CronPendingEvaluationTests : TestBase
             _Grace
         );
 
-        result.PendingInstantsUtc.Should().Equal(_CairoQuarterHours.Where(x => x > watermark));
-        result.NextAfterPendingUtc.Should().Be(storeNow.AddMinutes(15));
+        result.PendingInstants.Should().Equal(_CairoQuarterHours.Where(x => x > watermark));
+        result.NextAfterPendingAt.Should().Be(storeNow.AddMinutes(15));
     }
 
     [Fact]
@@ -227,9 +227,9 @@ public sealed class CronPendingEvaluationTests : TestBase
                 _Grace
             );
 
-            result.LatestPendingUtc.Should().Be(_CairoQuarterHours[i]);
+            result.LatestPendingAt.Should().Be(_CairoQuarterHours[i]);
             result
-                .NextAfterPendingUtc.Should()
+                .NextAfterPendingAt.Should()
                 .Be(cache.GetNextOccurrenceOrDefault("0 */15 * * * *", _CairoQuarterHours[i]));
         }
     }
@@ -244,26 +244,26 @@ public sealed class CronPendingEvaluationTests : TestBase
 
         var result = cache.EvaluatePending("0 30 23 * * *", timeZoneId: null, watermark, storeNow, _Grace);
 
-        result.PendingInstantsUtc.Should().Equal(_CairoFallBack.AddMinutes(-30));
+        result.PendingInstants.Should().Equal(_CairoFallBack.AddMinutes(-30));
         result.IsRecovery.Should().BeTrue("the first pass is 40 minutes late, past the 60s grace threshold");
 
         // The second pass at 23:30 (+02:00), 21:30Z, is not a fallback: the next run is 30 October's.
         var nextDay = new DateTime(2026, 10, 30, 21, 30, 0, DateTimeKind.Utc);
-        result.NextAfterPendingUtc.Should().Be(nextDay);
+        result.NextAfterPendingAt.Should().Be(nextDay);
 
         var coalesce = CronRecoveryPlanner.CreatePlan(
             _Recovery(cache, result, watermark, storeNow, MissedRunPolicy.Coalesce),
             []
         );
-        coalesce.RunSteps.Should().ContainSingle().Which.ScheduledAtUtc.Should().Be(_CairoFallBack.AddMinutes(-30));
-        coalesce.WhenRunEstablished.NextDueUtc.Should().Be(nextDay);
+        coalesce.RunSteps.Should().ContainSingle().Which.ScheduledAt.Should().Be(_CairoFallBack.AddMinutes(-30));
+        coalesce.WhenRunEstablished.NextDueAt.Should().Be(nextDay);
 
         var skip = CronRecoveryPlanner.CreatePlan(
             _Recovery(cache, result, watermark, storeNow, MissedRunPolicy.Skip),
             []
         );
         skip.RunSteps.Should().BeEmpty();
-        skip.WhenNoRunEstablished.NextDueUtc.Should().Be(nextDay);
+        skip.WhenNoRunEstablished.NextDueAt.Should().Be(nextDay);
     }
 
     [Fact]
@@ -300,25 +300,25 @@ public sealed class CronPendingEvaluationTests : TestBase
         MissedRunPolicy policy
     )
     {
-        var latest = pending.LatestPendingUtc!.Value;
+        var latest = pending.LatestPendingAt!.Value;
 
         return new CronRecoveryRequest
         {
             CronJobId = Guid.NewGuid(),
-            ObservedReconciledThroughUtc = watermark,
-            ObservedNextDueUtc = pending.EarliestPendingUtc!.Value,
+            ObservedReconciledThrough = watermark,
+            ObservedNextDueAt = pending.EarliestPendingAt!.Value,
             ExpectedScheduleRevision = 1,
-            RecoveredThroughUtc = storeNow,
-            NextDueUtc = cache.GetNextOccurrenceOrDefault("0 30 23 * * *", storeNow)!.Value,
+            RecoveredThrough = storeNow,
+            NextDueAt = cache.GetNextOccurrenceOrDefault("0 30 23 * * *", storeNow)!.Value,
             EvaluationFingerprint = "fingerprint-current",
-            BoundedProgressThroughUtc = latest,
-            NextDueAfterBoundedProgressUtc = cache.GetNextOccurrenceOrDefault("0 30 23 * * *", latest)!.Value,
+            BoundedProgressThrough = latest,
+            NextDueAfterBoundedProgress = cache.GetNextOccurrenceOrDefault("0 30 23 * * *", latest)!.Value,
             EvaluationSaturated = pending.CountSaturated,
             Policy = policy,
-            EarliestMissedUtc = pending.EarliestPendingUtc!.Value,
-            MissedInstantsUtc = pending.PendingInstantsUtc,
+            EarliestMissedAt = pending.EarliestPendingAt!.Value,
+            MissedInstants = pending.PendingInstants,
             CoalescedOccurrenceId = Guid.NewGuid(),
-            OperationTimeUtc = new DateTimeOffset(storeNow, TimeSpan.Zero),
+            AuditAt = new DateTimeOffset(storeNow, TimeSpan.Zero),
         };
     }
 }

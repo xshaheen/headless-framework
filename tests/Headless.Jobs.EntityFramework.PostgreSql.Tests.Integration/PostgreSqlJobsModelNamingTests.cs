@@ -74,7 +74,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
     {
         var cron = _Model.FindEntityType(typeof(CronJobEntity))!;
         cron.GetTableName().Should().Be("cron_jobs");
-        cron.ColumnName(nameof(CronJobEntity.NextDueUtc)).Should().Be("next_due_utc");
+        cron.ColumnName(nameof(CronJobEntity.NextDueAt)).Should().Be("next_due_at");
         cron.FindPrimaryKey()!.GetName().Should().Be("pk_cron_jobs");
         cron.IndexNames().Should().Contain("ix_cron_jobs_function_expression");
 

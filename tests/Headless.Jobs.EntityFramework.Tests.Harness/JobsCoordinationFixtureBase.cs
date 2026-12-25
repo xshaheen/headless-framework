@@ -1152,7 +1152,7 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken
     ) =>
         fixture.QuerySingleRowAsync(
-            $"SELECT \"ReconciledThroughUtc\", \"NextDueUtc\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;",
+            $"SELECT \"ReconciledThrough\", \"NextDueAt\" FROM {fixture.QualifiedCronJobsTable} WHERE \"Id\" = @id;",
             static (reader, _) =>
                 Task.FromResult(
                     new CronSchedulePosition(
@@ -1651,7 +1651,7 @@ public static partial class JobsCoordinationFixtureExtensions
     private const string _CronInsertColumns =
         "\"Id\", \"Function\", \"Description\", \"Expression\", \"TimeZoneId\", \"IsPaused\", \"ScheduleRevision\", "
         + "\"Retries\", \"CreatedAt\", \"UpdatedAt\", \"OnNodeDeath\", "
-        + "\"ReconciledThroughUtc\", \"NextDueUtc\", \"MissedRunGraceSeconds\", \"OnMissedRun\"";
+        + "\"ReconciledThrough\", \"NextDueAt\", \"MissedRunGraceSeconds\", \"OnMissedRun\"";
 
     private const string _CronOccurrenceInsertColumns =
         "\"Id\", \"CronJobId\", \"Status\", \"ScheduledAt\", "

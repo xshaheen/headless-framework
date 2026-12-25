@@ -25,11 +25,11 @@ internal static class CronJobOccurrenceFactory
         Argument.IsNotNull(cronScheduleCache);
         Argument.IsNotNull(guidGenerator);
 
-        return scheduleAnchorUtc =>
+        return scheduleAnchor =>
         {
             var storeAnchoredNext = cronScheduleCache.GetNextOccurrenceOrDefault(
                 definition.Expression,
-                scheduleAnchorUtc,
+                scheduleAnchor,
                 definition.TimeZoneId
             );
 

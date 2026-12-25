@@ -54,7 +54,7 @@ public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     public DateTimeOffset CreatedAt { get; set; } = createdAt;
 
     /// <summary>
-    /// The first unaccounted-for missed instant this row stands in for when it was materialized or repurposed by
+    /// The first unaccounted-for missed UTC instant this row stands in for when it was materialized or repurposed by
     /// misfire recovery; <see langword="null"/> for an ordinary occurrence.
     /// </summary>
     /// <remarks>
@@ -62,5 +62,5 @@ public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     /// row. Without it the stamp survives the store but is dropped on the way to execution, which silently demotes a
     /// coalesced run to an ordinary one — the same shape as a dropped retry counter.
     /// </remarks>
-    public DateTime? RecoveredFromUtc { get; set; }
+    public DateTime? RecoveredFrom { get; set; }
 }

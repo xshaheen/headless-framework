@@ -53,12 +53,8 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
                 .Disposition.Should()
                 .Be(CronOccurrenceDisposition.Accounted, "the skipped instant must never replay");
             (await fixture.ReadCronSchedulePositionAsync(cronId, ct))
-                .ReconciledThroughUtc.Should()
-                .BeCloseTo(
-                    seeded.NextDueUtc,
-                    TimeSpan.FromMicroseconds(1),
-                    "the schedule moves past a skipped instant"
-                );
+                .ReconciledThrough.Should()
+                .BeCloseTo(seeded.NextDueAt, TimeSpan.FromMicroseconds(1), "the schedule moves past a skipped instant");
         }
         else
         {
@@ -92,7 +88,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             ]);
 
         var atInstant = (await nodeA.Persistence.GetAllCronJobOccurrencesAsync(x => x.CronJobId == cronId, ct)).Where(
-            x => x.ScheduledAt != seeded.ReconciledThroughUtc
+            x => x.ScheduledAt != seeded.ReconciledThrough
         );
         atInstant.Should().ContainSingle().Which.Status.Should().Be(JobStatus.Skipped);
     }
@@ -179,7 +175,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
         var runningId = await _SeedEarlierAsync(cronId, seeded, JobStatus.InProgress, ct);
         var definition = (await host.Persistence.GetCronJobsAsync(x => x.Id == cronId, ct)).Single();
         definition.Expression = "0 30 * * * *";
-        var nextAt = seeded.NextDueUtc.AddHours(1);
+        var nextAt = seeded.NextDueAt.AddHours(1);
         var now = FixedInstants.LongPast;
 
         var updated = await host.Persistence.UpdateCronJobsAtomicallyAsync(
@@ -209,7 +205,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             .Which.Id.Should()
             .Be(runningId);
         (await fixture.ReadCronSchedulePositionAsync(cronId, ct))
-            .NextDueUtc.Should()
+            .NextDueAt.Should()
             .BeCloseTo(nextAt, TimeSpan.FromMicroseconds(1));
     }
 
@@ -231,7 +227,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             null,
             NodeDeathPolicy.Retry,
             null,
-            seeded.NextDueUtc,
+            seeded.NextDueAt,
             ct
         );
 
@@ -288,7 +284,7 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             owned ? "node-b@1" : null,
             NodeDeathPolicy.Retry,
             owned ? FixedInstants.FarFutureUtc : null,
-            seeded.ReconciledThroughUtc,
+            seeded.ReconciledThrough,
             ct
         );
 
@@ -301,34 +297,34 @@ public abstract class JobsOverlapConformanceTests<TFixture>(TFixture fixture) : 
             Advance = new CronScheduleAdvance
             {
                 CronJobId = cronId,
-                ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                ObservedNextDueUtc = seeded.NextDueUtc,
+                ObservedReconciledThrough = seeded.ReconciledThrough,
+                ObservedNextDueAt = seeded.NextDueAt,
                 ExpectedScheduleRevision = 0L,
-                ReconciledThroughUtc = seeded.NextDueUtc,
-                NextDueUtc = seeded.NextDueUtc.AddHours(1),
+                ReconciledThrough = seeded.NextDueAt,
+                NextDueAt = seeded.NextDueAt.AddHours(1),
                 RequireProjectionDue = true,
             },
-            ScheduledAtUtc = seeded.NextDueUtc,
+            ScheduledAt = seeded.NextDueAt,
         };
 
     private static CronRecoveryRequest _Recovery(Guid cronId, CronSchedulePosition seeded) =>
         new()
         {
             CronJobId = cronId,
-            ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-            ObservedNextDueUtc = seeded.NextDueUtc,
+            ObservedReconciledThrough = seeded.ReconciledThrough,
+            ObservedNextDueAt = seeded.NextDueAt,
             ExpectedScheduleRevision = 0L,
-            RecoveredThroughUtc = seeded.NextDueUtc.AddHours(2),
+            RecoveredThrough = seeded.NextDueAt.AddHours(2),
             EvaluationFingerprint = "fingerprint-current",
-            NextDueUtc = seeded.NextDueUtc.AddHours(3),
-            BoundedProgressThroughUtc = seeded.NextDueUtc.AddHours(2),
-            NextDueAfterBoundedProgressUtc = seeded.NextDueUtc.AddHours(3),
+            NextDueAt = seeded.NextDueAt.AddHours(3),
+            BoundedProgressThrough = seeded.NextDueAt.AddHours(2),
+            NextDueAfterBoundedProgress = seeded.NextDueAt.AddHours(3),
             EvaluationSaturated = false,
             Policy = MissedRunPolicy.Coalesce,
-            EarliestMissedUtc = seeded.NextDueUtc,
-            MissedInstantsUtc = [seeded.NextDueUtc],
+            EarliestMissedAt = seeded.NextDueAt,
+            MissedInstants = [seeded.NextDueAt],
             CoalescedOccurrenceId = Guid.NewGuid(),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            OperationTimeUtc = FixedInstants.LongPast,
+            AuditAt = FixedInstants.LongPast,
         };
 }

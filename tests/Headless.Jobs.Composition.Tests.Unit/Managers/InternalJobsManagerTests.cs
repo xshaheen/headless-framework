@@ -27,7 +27,7 @@ public sealed class InternalJobsManagerTests : TestBase
     public async Task should_notify_and_use_strict_next_utc_occurrence_when_cron_control_is_accepted()
     {
         var now = new DateTimeOffset(2026, 7, 17, 10, 30, 0, TimeSpan.Zero);
-        var scheduleAnchorUtc = now.UtcDateTime.AddHours(2);
+        var scheduleAnchor = now.UtcDateTime.AddHours(2);
         var occurrenceId = Guid.Parse("01981a13-d9c0-7000-8000-000000000001");
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(occurrenceId);
@@ -51,9 +51,9 @@ public sealed class InternalJobsManagerTests : TestBase
             )
             .Returns(call =>
             {
-                var occurrence = call.Arg<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>()(scheduleAnchorUtc)!;
+                var occurrence = call.Arg<Func<DateTime, CronJobOccurrenceEntity<FakeCronJob>?>>()(scheduleAnchor)!;
                 occurrence.Id.Should().Be(occurrenceId);
-                occurrence.ScheduledAt.Should().Be(scheduleAnchorUtc.AddMinutes(1));
+                occurrence.ScheduledAt.Should().Be(scheduleAnchor.AddMinutes(1));
                 occurrence.Status.Should().Be(JobStatus.Idle);
                 definition.IsPaused = false;
                 return definition;
@@ -350,7 +350,7 @@ public sealed class InternalJobsManagerTests : TestBase
 
         if (viaGetNextJobs)
         {
-            _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [root] });
+            _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = _StoreNow, Jobs = [root] });
             sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(new[] { root }.ToAsyncEnumerable());
             (_, contexts) = await sut.Manager.GetNextJobs(AbortToken);
         }
@@ -575,7 +575,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var sut = _CreateSut();
         var first = _TimeJob("first", scheduledAt: _StoreNow);
         var second = _TimeJob("second", scheduledAt: _StoreNow);
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [first, second] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = _StoreNow, Jobs = [first, second] });
         sut.Provider.QueueTimeJobsAsync(default!, AbortToken)
             .ReturnsForAnyArgs(new[] { first, second }.ToAsyncEnumerable());
         // The FIRST notification fails, so a regression abandons both claims: the throwing row and everything the
@@ -599,7 +599,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var sut = _CreateSut();
         var claimed = _TimeJob("claimed", scheduledAt: _StoreNow);
         claimed.Lease = TestLeases.Held(_ClaimOwner, expiresAt: null);
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [claimed] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = _StoreNow, Jobs = [claimed] });
         sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(_ClaimThenFail(claimed));
 
         var act = () => sut.Manager.GetNextJobs(AbortToken);
@@ -641,10 +641,10 @@ public sealed class InternalJobsManagerTests : TestBase
         };
         var timeJob = _TimeJob("claimed", scheduledAt: _StoreNow);
         timeJob.Lease = TestLeases.Held(_ClaimOwner, expiresAt: null);
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [timeJob] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = _StoreNow, Jobs = [timeJob] });
         sut.Provider.GetEarliestAvailableCronOccurrenceAsync(default!, AbortToken).ReturnsForAnyArgs(occurrence);
         sut.Provider.GetNextWorkflowDeadlineAsync(AbortToken)
-            .ReturnsForAnyArgs(new WorkflowDeadlinePeek { StoreUtcNow = _StoreNow, HasDueExpired = true });
+            .ReturnsForAnyArgs(new WorkflowDeadlinePeek { StoreNow = _StoreNow, HasDueExpired = true });
         sut.Provider.QueueCronJobOccurrencesAsync(default!, AbortToken)
             .ReturnsForAnyArgs(new[] { occurrence }.ToAsyncEnumerable());
         sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(new[] { timeJob }.ToAsyncEnumerable());
@@ -684,12 +684,12 @@ public sealed class InternalJobsManagerTests : TestBase
     {
         var sut = _CreateSut();
         var future = _TimeJob("future", scheduledAt: _StoreNow.AddSeconds(30));
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [future] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = _StoreNow, Jobs = [future] });
 
         var (wake, functions) = await sut.Manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().Be(future.ScheduledAt);
+        wake.WakeAtStore.Should().Be(future.ScheduledAt);
         wake.Remaining.Should().Be(TimeSpan.FromSeconds(30));
         sut.Provider.DidNotReceiveWithAnyArgs().QueueTimeJobsAsync(default!, AbortToken);
     }
@@ -707,7 +707,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var late = _TimeJob("late", scheduledAt: _StoreNow.AddMilliseconds(900));
         _PeekReturns(
             sut.Provider,
-            new EarliestTimeJobs { StoreUtcNow = _StoreNow.AddMilliseconds(-500), Jobs = [early, late] }
+            new EarliestTimeJobs { StoreNow = _StoreNow.AddMilliseconds(-500), Jobs = [early, late] }
         );
         sut.Provider.QueueTimeJobsAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ => new[] { early, late }.ToAsyncEnumerable());
@@ -718,7 +718,7 @@ public sealed class InternalJobsManagerTests : TestBase
         beforeWake.Remaining.Should().Be(TimeSpan.FromMilliseconds(600));
         sut.Provider.DidNotReceiveWithAnyArgs().QueueTimeJobsAsync(default!, AbortToken);
 
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = early.ScheduledAt, Jobs = [early, late] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = early.ScheduledAt, Jobs = [early, late] });
 
         var (dueWake, dueFunctions) = await sut.Manager.GetNextJobs(AbortToken);
 
@@ -741,7 +741,7 @@ public sealed class InternalJobsManagerTests : TestBase
     {
         var sut = _CreateSut();
         var due = _TimeJob("anchorless", scheduledAt: _StoreNow);
-        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = null, Jobs = [due] });
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreNow = null, Jobs = [due] });
         sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(new[] { due }.ToAsyncEnumerable());
 
         var (wake, functions) = await sut.Manager.GetNextJobs(AbortToken);
@@ -760,7 +760,7 @@ public sealed class InternalJobsManagerTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = Guid.NewGuid(),
             ScheduledAt = earliestMissed,
-            RecoveredFromUtc = earliestMissed,
+            RecoveredFrom = earliestMissed,
             CronJob = new FakeCronJob { Function = "reclaimed-recovery" },
         };
         _TimedOutReturns(sut.Provider, occurrences: [occurrence]);
@@ -770,7 +770,7 @@ public sealed class InternalJobsManagerTests : TestBase
         var context = contexts.Should().ContainSingle().Which;
         context.JobId.Should().Be(occurrence.Id);
         context.ScheduledAt.Should().Be(earliestMissed);
-        context.RecoveredFromUtc.Should().Be(earliestMissed);
+        context.RecoveredFrom.Should().Be(earliestMissed);
     }
 
     [Fact]

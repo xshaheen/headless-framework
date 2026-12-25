@@ -245,7 +245,7 @@ export function CronFields({ cronJob }: { cronJob: CronJob }) {
           {cronJob.reading ?? cronJob.validationMessage ?? ''}
         </GridField>
         <GridField label="Next due" span={2}>
-          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueUtc} zone={zone} scheduled />}
+          {cronJob.isPaused ? 'Paused' : <Timestamp value={cronJob.nextDueAt} zone={zone} scheduled />}
         </GridField>
       </FieldGrid>
     </>

@@ -191,7 +191,7 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         {
             CronJobId = definition.Id,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
             ObservedEvaluationFingerprint = definition.EvaluationFingerprint,
             InitialDelay = TimeSpan.FromMinutes(1),
             MaximumDelay = TimeSpan.FromMinutes(5),
@@ -201,11 +201,11 @@ public sealed class PostgreSqlCommandTimeoutTests(PostgreSqlRetryingStrategyFixt
         new()
         {
             CronJobId = definition.Id,
-            ObservedReconciledThroughUtc = definition.ReconciledThroughUtc,
-            ObservedNextDueUtc = definition.NextDueUtc,
+            ObservedReconciledThrough = definition.ReconciledThrough,
+            ObservedNextDueAt = definition.NextDueAt,
             ExpectedScheduleRevision = definition.ScheduleRevision,
-            ReconciledThroughUtc = definition.ReconciledThroughUtc.AddMinutes(1),
-            NextDueUtc = definition.NextDueUtc.AddMinutes(1),
+            ReconciledThrough = definition.ReconciledThrough.AddMinutes(1),
+            NextDueAt = definition.NextDueAt.AddMinutes(1),
         };
 
     private static NpgsqlException _CommandTimeout(TimeoutException timeout) =>

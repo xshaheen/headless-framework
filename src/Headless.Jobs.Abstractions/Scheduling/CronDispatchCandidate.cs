@@ -26,11 +26,11 @@ public sealed record CronDispatchCandidate
     /// <summary>The definition version the advance must be fenced on.</summary>
     public required long ScheduleRevision { get; init; }
 
-    /// <summary>The watermark the advance must be fenced on.</summary>
-    public required DateTime ReconciledThroughUtc { get; init; }
+    /// <summary>The watermark (UTC) the advance must be fenced on.</summary>
+    public required DateTime ReconciledThrough { get; init; }
 
-    /// <summary>The projected instant of the first occurrence after the watermark — the indexed dispatch key.</summary>
-    public required DateTime NextDueUtc { get; init; }
+    /// <summary>The projected UTC instant of the first occurrence after the watermark — the indexed dispatch key.</summary>
+    public required DateTime NextDueAt { get; init; }
 
     /// <summary>Maximum retry attempts, carried onto materialized occurrences.</summary>
     public required int Retries { get; init; }
@@ -60,8 +60,8 @@ public sealed record CronDispatchCandidate
     /// <summary>Consecutive deterministic evaluation failures used by the durable defer backoff.</summary>
     public int FingerprintFailureCount { get; init; }
 
-    /// <summary>Provider-time retry boundary for a previously deferred definition.</summary>
-    public DateTime? FingerprintRetryAfterUtc { get; init; }
+    /// <summary>UTC retry boundary, on the provider's clock, for a previously deferred definition.</summary>
+    public DateTime? FingerprintRetryAfter { get; init; }
 }
 
 /// <summary>
@@ -74,22 +74,22 @@ public sealed record CronDispatchCandidate
 /// every poll, and a healthy later definition never enters the window (#830). Resuming past the rejected page keeps the
 /// bound on each read while still reaching every definition.
 /// <para>
-/// The cursor is the provider's own ordering key — <c>(NextDueUtc, CronJobId)</c> — and is opaque and provider-scoped:
+/// The cursor is the provider's own ordering key — <c>(NextDueAt, CronJobId)</c> — and is opaque and provider-scoped:
 /// backends order identifiers differently, so a cursor is only meaningful to the provider that produced it. Because the
 /// pair is unique, a resumed read strictly advances and paging terminates at the last definition.
 /// </para>
 /// </remarks>
-/// <param name="NextDueUtc">Projection of the last examined candidate.</param>
+/// <param name="NextDueAt">Projection (UTC) of the last examined candidate.</param>
 /// <param name="CronJobId">Identifier of the last examined candidate, breaking ties at the same projection.</param>
 [PublicAPI]
-public readonly record struct CronDispatchCandidateCursor(DateTime NextDueUtc, Guid CronJobId);
+public readonly record struct CronDispatchCandidateCursor(DateTime NextDueAt, Guid CronJobId);
 
 /// <summary>
 /// The earliest cron definitions by projection, together with the instant the STORE evaluated them against.
 /// </summary>
 /// <remarks>
-/// <see cref="StoreUtcNow"/> is read in the same statement as the projections, so comparing a candidate's
-/// <see cref="CronDispatchCandidate.NextDueUtc"/> against it is a store-side decision even though the comparison runs
+/// <see cref="StoreNow"/> is read in the same statement as the projections, so comparing a candidate's
+/// <see cref="CronDispatchCandidate.NextDueAt"/> against it is a store-side decision even though the comparison runs
 /// in the caller — both values come from one server snapshot, and neither carries the calling node's clock. The
 /// advance re-asserts due-ness inside its own atomic statement, so this comparison selects work rather than
 /// authorizing it.
@@ -100,6 +100,6 @@ public sealed record CronDispatchCandidates
     /// <summary>Non-paused, non-deferred definitions ordered by projection, earliest first.</summary>
     public required IReadOnlyList<CronDispatchCandidate> Candidates { get; init; }
 
-    /// <summary>The store's instant at the moment the candidates were read.</summary>
-    public required DateTime StoreUtcNow { get; init; }
+    /// <summary>The store's UTC instant at the moment the candidates were read.</summary>
+    public required DateTime StoreNow { get; init; }
 }

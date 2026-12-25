@@ -50,11 +50,11 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         var (wake, _) = await manager.GetNextJobs(AbortToken);
 
-        wake.StoreUtcNow.Should().Be(_StoreNow);
+        wake.StoreNow.Should().Be(_StoreNow);
         wake.Remaining.Should().Be(TimeSpan.FromSeconds(expectedRemainingSeconds));
         if (dueOffsetSeconds > 0)
         {
-            wake.WakeAtStoreUtc.Should().Be(_StoreNow.AddSeconds(dueOffsetSeconds));
+            wake.WakeAtStore.Should().Be(_StoreNow.AddSeconds(dueOffsetSeconds));
         }
     }
 
@@ -70,7 +70,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().Be(future.ScheduledAt);
+        wake.WakeAtStore.Should().Be(future.ScheduledAt);
         var stored = (await provider.GetTimeJobByIdAsync(future.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
@@ -120,9 +120,9 @@ public sealed class JobsWakeClockDomainTests : TestBase
         var (wake, functions) = await manager.GetNextJobs(AbortToken);
 
         functions.Should().BeEmpty();
-        wake.WakeAtStoreUtc.Should().BeNull();
+        wake.WakeAtStore.Should().BeNull();
         wake.Remaining.Should().Be(Timeout.InfiniteTimeSpan);
-        wake.StoreUtcNow.Should().Be(_StoreNow);
+        wake.StoreNow.Should().Be(_StoreNow);
     }
 
     [Fact]
@@ -514,8 +514,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         public JobsFallbackWake FallbackWake { get; } = new();
 
-        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc) =>
-            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStoreUtc)));
+        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStore) =>
+            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStore)));
 
         /// <summary>Runs the loop against <paramref name="poll"/>, which receives the poll's number from 1.</summary>
         public static SchedulerRig Polling(

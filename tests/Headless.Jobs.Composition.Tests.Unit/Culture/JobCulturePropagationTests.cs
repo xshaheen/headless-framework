@@ -581,8 +581,8 @@ public sealed class JobCulturePropagationTests : TestBase
         // Advance schedule position and attach a pending occurrence; a culture-only seed edit must keep both intact.
         var reconciledAt = new DateTime(2026, 7, 26, 12, 0, 0, DateTimeKind.Utc);
         var nextDue = new DateTime(2026, 7, 26, 12, 5, 0, DateTimeKind.Utc);
-        stored.ReconciledThroughUtc = reconciledAt;
-        stored.NextDueUtc = nextDue;
+        stored.ReconciledThrough = reconciledAt;
+        stored.NextDueAt = nextDue;
         await provider.UpdateCronJobsAsync([stored], AbortToken);
         var revisionBefore = (await provider.GetCronJobByIdAsync(initial.Id, AbortToken))!.ScheduleRevision;
 
@@ -617,8 +617,8 @@ public sealed class JobCulturePropagationTests : TestBase
         refreshed.Culture.Should().Be("de-DE");
         refreshed.UICulture.Should().Be("de-DE");
         refreshed.ScheduleRevision.Should().Be(revisionBefore);
-        refreshed.ReconciledThroughUtc.Should().Be(reconciledAt);
-        refreshed.NextDueUtc.Should().Be(nextDue);
+        refreshed.ReconciledThrough.Should().Be(reconciledAt);
+        refreshed.NextDueAt.Should().Be(nextDue);
         var occurrenceAfter = (
             await provider.GetAllCronJobOccurrencesAsync(x => x.Id == pendingOccurrence.Id, AbortToken)
         ).Single();

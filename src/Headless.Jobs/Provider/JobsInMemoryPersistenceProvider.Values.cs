@@ -413,11 +413,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var cron in _cronJobs.Values)
         {
-            if (_IsCronDispatchSelectable(cron) && cron.NextDueUtc < DateTime.MaxValue)
+            if (_IsCronDispatchSelectable(cron) && cron.NextDueAt < DateTime.MaxValue)
             {
                 _Consider(
                     ref earliest,
-                    new DateTimeOffset(DateTime.SpecifyKind(cron.NextDueUtc, DateTimeKind.Utc)),
+                    new DateTimeOffset(DateTime.SpecifyKind(cron.NextDueAt, DateTimeKind.Utc)),
                     now
                 );
             }

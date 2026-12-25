@@ -128,7 +128,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         {
             var (cronId, seeded) = await _SeedDueCronAsync("matrix-materialize", ct);
             var occurrenceId = Guid.NewGuid();
-            await _SeedCaseAsync(cronId, occurrenceId, testCase, seeded.NextDueUtc, ct);
+            await _SeedCaseAsync(cronId, occurrenceId, testCase, seeded.NextDueAt, ct);
 
             var result = await persistence.MaterializeCronScheduleOccurrenceAsync(_Materialization(cronId, seeded), ct);
 
@@ -189,7 +189,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
         foreach (var testCase in Matrix)
         {
             var (cronId, seeded) = await _SeedDueCronAsync("matrix-recovery", ct);
-            var missedInstant = seeded.NextDueUtc;
+            var missedInstant = seeded.NextDueAt;
             var occurrenceId = Guid.NewGuid();
             await _SeedCaseAsync(cronId, occurrenceId, testCase, missedInstant, ct);
             var coalescedId = Guid.NewGuid();
@@ -198,20 +198,20 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                 new CronRecoveryRequest
                 {
                     CronJobId = cronId,
-                    ObservedReconciledThroughUtc = seeded.ReconciledThroughUtc,
-                    ObservedNextDueUtc = seeded.NextDueUtc,
+                    ObservedReconciledThrough = seeded.ReconciledThrough,
+                    ObservedNextDueAt = seeded.NextDueAt,
                     ExpectedScheduleRevision = 0,
-                    RecoveredThroughUtc = missedInstant,
+                    RecoveredThrough = missedInstant,
                     EvaluationFingerprint = "fingerprint-current",
-                    NextDueUtc = missedInstant.AddMinutes(1),
-                    BoundedProgressThroughUtc = missedInstant,
-                    NextDueAfterBoundedProgressUtc = missedInstant.AddMinutes(1),
+                    NextDueAt = missedInstant.AddMinutes(1),
+                    BoundedProgressThrough = missedInstant,
+                    NextDueAfterBoundedProgress = missedInstant.AddMinutes(1),
                     EvaluationSaturated = false,
                     Policy = MissedRunPolicy.Coalesce,
-                    EarliestMissedUtc = missedInstant,
-                    MissedInstantsUtc = [missedInstant],
+                    EarliestMissedAt = missedInstant,
+                    MissedInstants = [missedInstant],
                     CoalescedOccurrenceId = coalescedId,
-                    OperationTimeUtc = FixedInstants.LongPast,
+                    AuditAt = FixedInstants.LongPast,
                 },
                 ct
             );
@@ -355,7 +355,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                 ownerId: null,
                 NodeDeathPolicy.Retry,
                 lockedUntil: null,
-                seeded.NextDueUtc,
+                seeded.NextDueAt,
                 ct
             );
 
@@ -453,13 +453,13 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             Advance = new CronScheduleAdvance
             {
                 CronJobId = cronJobId,
-                ObservedReconciledThroughUtc = position.ReconciledThroughUtc,
-                ObservedNextDueUtc = position.NextDueUtc,
+                ObservedReconciledThrough = position.ReconciledThrough,
+                ObservedNextDueAt = position.NextDueAt,
                 ExpectedScheduleRevision = 0,
-                ReconciledThroughUtc = position.NextDueUtc,
-                NextDueUtc = position.NextDueUtc.AddMinutes(1),
+                ReconciledThrough = position.NextDueAt,
+                NextDueAt = position.NextDueAt.AddMinutes(1),
                 RequireProjectionDue = true,
             },
-            ScheduledAtUtc = position.NextDueUtc,
+            ScheduledAt = position.NextDueAt,
         };
 }

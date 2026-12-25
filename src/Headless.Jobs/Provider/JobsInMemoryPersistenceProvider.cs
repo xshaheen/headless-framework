@@ -45,8 +45,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private readonly Lock _cronJobIdIndexLock = new();
     private readonly SortedSet<Guid> _cronJobIds = [];
     private readonly Lock _cronJobDueIndexLock = new();
-    private readonly SortedSet<(DateTime NextDueUtc, Guid CronJobId)> _cronJobsByNextDue = [];
-    private readonly Dictionary<Guid, (DateTime NextDueUtc, Guid CronJobId)> _cronJobDueEntries = [];
+    private readonly SortedSet<(DateTime NextDueAt, Guid CronJobId)> _cronJobsByNextDue = [];
+    private readonly Dictionary<Guid, (DateTime NextDueAt, Guid CronJobId)> _cronJobDueEntries = [];
 
     private readonly ConcurrentDictionary<Guid, CronJobOccurrenceEntity<TCronJob>> _cronOccurrences = new();
 
@@ -1148,7 +1148,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         if (minScheduledAt == null)
         {
-            return Task.FromResult(new EarliestTimeJobs { StoreUtcNow = now.UtcDateTime });
+            return Task.FromResult(new EarliestTimeJobs { StoreNow = now.UtcDateTime });
         }
 
         // Round the minimum scheduled time down to its second
@@ -1171,7 +1171,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             .Select(_ForQueueTimeJobs)
             .ToArray();
 
-        return Task.FromResult(new EarliestTimeJobs { StoreUtcNow = now.UtcDateTime, Jobs = result });
+        return Task.FromResult(new EarliestTimeJobs { StoreNow = now.UtcDateTime, Jobs = result });
     }
 
     public Task<int> UpdateTimeJobAsync(
@@ -3473,16 +3473,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             // Read once under the lock so every root of the call shares one anchor.
-            DateTime? storeUtcNow = null;
+            DateTime? storeNow = null;
             if (seeder is not null)
             {
-                storeUtcNow = _timeProvider.GetUtcNow().UtcDateTime;
-                TimeJobDueTimeSeeding.Apply(jobs, seeder, storeUtcNow.Value);
+                storeNow = _timeProvider.GetUtcNow().UtcDateTime;
+                TimeJobDueTimeSeeding.Apply(jobs, seeder, storeNow.Value);
             }
 
             return new TimeJobDueTimeSeedResult
             {
-                StoreUtcNow = storeUtcNow,
+                StoreNow = storeNow,
                 AffectedRows = _CommitValidatedSubtrees(flattened),
             };
         }
@@ -4525,11 +4525,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             // The stored projection was derived under the OLD expression. Reset the position to
                             // the uninitialized sentinel so the next wake re-derives it by the creation rule under
                             // the new expression — matching the relational provider's migrate path.
-                            updated.ReconciledThroughUtc = default;
-                            updated.NextDueUtc = default;
+                            updated.ReconciledThrough = default;
+                            updated.NextDueAt = default;
                             updated.EvaluationFingerprint = entry.EvaluationFingerprint;
                             updated.FingerprintFailureCount = 0;
-                            updated.FingerprintRetryAfterUtc = null;
+                            updated.FingerprintRetryAfter = null;
 
                             foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == entry.Id).ToArray())
                             {
@@ -4689,7 +4689,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             new CronFingerprintSweepPage
             {
                 Candidates = candidateRows,
-                StoreUtcNow = now,
+                StoreNow = now,
                 SnapshotHighWatermarkId = highWatermark,
                 HasMore = hasMore,
                 Wrapped = wrapped,
@@ -4725,7 +4725,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             !_cronJobs.TryGetValue(id, out var definition)
             || definition.IsPaused
             || (definition.EvaluationFingerprint is not null && known.Contains(definition.EvaluationFingerprint))
-            || (definition.FingerprintRetryAfterUtc is not null && definition.FingerprintRetryAfterUtc > now)
+            || (definition.FingerprintRetryAfter is not null && definition.FingerprintRetryAfter > now)
         )
         {
             return;
@@ -4742,8 +4742,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Expression = definition.Expression,
             TimeZoneId = definition.TimeZoneId,
             ScheduleRevision = definition.ScheduleRevision,
-            ReconciledThroughUtc = definition.ReconciledThroughUtc,
-            NextDueUtc = definition.NextDueUtc,
+            ReconciledThrough = definition.ReconciledThrough,
+            NextDueAt = definition.NextDueAt,
             Retries = definition.Retries,
             RetryDelays = definition.RetryDelays,
             OnNodeDeath = definition.OnNodeDeath,
@@ -4751,7 +4751,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             OnMissedRun = definition.OnMissedRun,
             EvaluationFingerprint = definition.EvaluationFingerprint,
             FingerprintFailureCount = definition.FingerprintFailureCount,
-            FingerprintRetryAfterUtc = definition.FingerprintRetryAfterUtc,
+            FingerprintRetryAfter = definition.FingerprintRetryAfter,
         };
 
     public Task<bool> DeferStaleFingerprintDefinitionAsync(
@@ -4769,7 +4769,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_cronJobs.TryGetValue(request.CronJobId, out var current)
                 || current.IsPaused
                 || current.ScheduleRevision != request.ExpectedScheduleRevision
-                || current.ReconciledThroughUtc != request.ObservedReconciledThroughUtc
+                || current.ReconciledThrough != request.ObservedReconciledThrough
                 || !string.Equals(
                     current.EvaluationFingerprint,
                     request.ObservedEvaluationFingerprint,
@@ -4784,7 +4784,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var delay = _FingerprintRetryDelay(request.InitialDelay, request.MaximumDelay, failureCount);
             var updated = _CloneCronJob(current);
             updated.FingerprintFailureCount = failureCount;
-            updated.FingerprintRetryAfterUtc = _timeProvider.GetUtcNow().UtcDateTime.Add(delay);
+            updated.FingerprintRetryAfter = _timeProvider.GetUtcNow().UtcDateTime.Add(delay);
             _SetCronJob(updated);
 
             return Task.FromResult(true);
@@ -4814,8 +4814,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_cronJobs.TryGetValue(request.CronJobId, out var current)
                 || current.IsPaused
                 || current.ScheduleRevision != request.ExpectedScheduleRevision
-                || current.ReconciledThroughUtc != request.ObservedReconciledThroughUtc
-                || current.NextDueUtc != request.ObservedNextDueUtc
+                || current.ReconciledThrough != request.ObservedReconciledThrough
+                || current.NextDueAt != request.ObservedNextDueAt
             )
             {
                 return Task.FromResult<CronRecoveryResult<TCronJob>?>(null);
@@ -4828,8 +4828,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var inWindow = _cronOccurrences
                 .Values.Where(x =>
                     x.CronJobId == request.CronJobId
-                    && x.ScheduledAt > window.StartExclusiveUtc
-                    && x.ScheduledAt <= window.EndInclusiveUtc
+                    && x.ScheduledAt > window.StartExclusive
+                    && x.ScheduledAt <= window.EndInclusive
                 )
                 .Select(projector)
                 .ToArray();
@@ -4849,11 +4849,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         Id = step.OccurrenceId,
                         CronJobId = request.CronJobId,
                         Status = JobStatus.Idle,
-                        ScheduledAt = step.ScheduledAtUtc,
-                        RecoveredFromUtc = step.ScheduledAtUtc,
+                        ScheduledAt = step.ScheduledAt,
+                        RecoveredFrom = step.ScheduledAt,
                         OnNodeDeath = request.OnNodeDeath,
-                        CreatedAt = request.OperationTimeUtc,
-                        UpdatedAt = request.OperationTimeUtc,
+                        CreatedAt = request.AuditAt,
+                        UpdatedAt = request.AuditAt,
                         ChangedAt = _NextChangeMarker(),
                         // Execution reads Function off this navigation; the relational provider gets it from an
                         // Include on the claim read, so attach it here to keep the two providers interchangeable.
@@ -4875,8 +4875,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var repurposed = _CloneCronOccurrence(_cronOccurrences[step.OccurrenceId]);
                 repurposed.Status = JobStatus.Idle;
                 repurposed.Lease = _Revoked(repurposed.Lease);
-                repurposed.RecoveredFromUtc = step.ScheduledAtUtc;
-                repurposed.UpdatedAt = request.OperationTimeUtc;
+                repurposed.RecoveredFrom = step.ScheduledAt;
+                repurposed.UpdatedAt = request.AuditAt;
                 repurposed.ChangedAt = _NextChangeMarker();
                 repurposed.CronJob ??= current;
                 _SetCronOccurrence(repurposed.Id, repurposed);
@@ -4892,8 +4892,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var toResolve = _cronOccurrences
                 .Values.Where(x =>
                     x.CronJobId == request.CronJobId
-                    && x.ScheduledAt > resolution.RetireFromExclusiveUtc
-                    && x.ScheduledAt <= resolution.RetireThroughInclusiveUtc
+                    && x.ScheduledAt > resolution.RetireFromExclusive
+                    && x.ScheduledAt <= resolution.RetireThroughInclusive
                 )
                 .ToArray();
 
@@ -4910,8 +4910,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var skipped = _CloneCronOccurrence(occurrence);
                 skipped.Status = JobStatus.Skipped;
                 skipped.Lease = _Revoked(skipped.Lease);
-                skipped.ExecutedAt = request.OperationTimeUtc;
-                skipped.UpdatedAt = request.OperationTimeUtc;
+                skipped.ExecutedAt = request.AuditAt;
+                skipped.UpdatedAt = request.AuditAt;
                 skipped.ChangedAt = _NextChangeMarker();
                 skipped.SkippedReason = "Cron occurrence missed and resolved by recovery";
                 // Recovery resolves the backlog: the single coalesced run (or, under Skip, deliberate nothing)
@@ -4937,8 +4937,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 var skippedRun = _CloneCronOccurrence(_cronOccurrences[coalescedRun.Id]);
                 skippedRun.Status = JobStatus.Skipped;
-                skippedRun.ExecutedAt = request.OperationTimeUtc;
-                skippedRun.UpdatedAt = request.OperationTimeUtc;
+                skippedRun.ExecutedAt = request.AuditAt;
+                skippedRun.UpdatedAt = request.AuditAt;
                 skippedRun.ChangedAt = _NextChangeMarker();
                 skippedRun.SkippedReason = CronOverlapRule.SkippedReason;
                 skippedRun.Disposition = CronOccurrenceDisposition.Accounted;
@@ -4948,8 +4948,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             var updated = _CloneCronJob(current);
-            updated.ReconciledThroughUtc = resolution.ReconciledThroughUtc;
-            updated.NextDueUtc = resolution.NextDueUtc;
+            updated.ReconciledThrough = resolution.ReconciledThrough;
+            updated.NextDueAt = resolution.NextDueAt;
             _ApplyEvaluationFingerprint(updated, request.EvaluationFingerprint);
             _SetCronJob(updated);
 
@@ -4959,8 +4959,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     CoalescedRun = coalescedRun,
                     SkippedOccurrenceCount = skippedCount,
                     OverlapSkippedRun = overlapSkippedRun,
-                    ReconciledThroughUtc = updated.ReconciledThroughUtc,
-                    NextDueUtc = updated.NextDueUtc,
+                    ReconciledThrough = updated.ReconciledThrough,
+                    NextDueAt = updated.NextDueAt,
                 }
             );
         }
@@ -4980,10 +4980,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // Every definition write updates this ordered projection while holding the same lock. Revalidate each
             // entry against the live row anyway so selection remains correct if future maintenance ever leaves a
             // stale entry behind; the scheduler only walks enough ordered entries to fill its bounded page.
-            IEnumerable<(DateTime NextDueUtc, Guid CronJobId)> selectable = _cronJobsByNextDue;
+            IEnumerable<(DateTime NextDueAt, Guid CronJobId)> selectable = _cronJobsByNextDue;
             if (after is { } cursor)
             {
-                var cursorEntry = (cursor.NextDueUtc, cursor.CronJobId);
+                var cursorEntry = (cursor.NextDueAt, cursor.CronJobId);
                 if (
                     _cronJobsByNextDue.Count == 0
                     || _cronJobsByNextDue.Comparer.Compare(cursorEntry, _cronJobsByNextDue.Max) > 0
@@ -5005,7 +5005,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         _cronJobs.TryGetValue(x.CronJobId, out var definition)
                         && _IsCronDispatchSelectable(definition)
                         && _runFilter.Allows(definition.Function)
-                        && definition.NextDueUtc == x.NextDueUtc
+                        && definition.NextDueAt == x.NextDueAt
                             ? definition
                             : null
                     )
@@ -5018,8 +5018,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         Expression = x.Expression,
                         TimeZoneId = x.TimeZoneId,
                         ScheduleRevision = x.ScheduleRevision,
-                        ReconciledThroughUtc = x.ReconciledThroughUtc,
-                        NextDueUtc = x.NextDueUtc,
+                        ReconciledThrough = x.ReconciledThrough,
+                        NextDueAt = x.NextDueAt,
                         Retries = x.Retries,
                         RetryDelays = x.RetryDelays,
                         OnNodeDeath = x.OnNodeDeath,
@@ -5036,7 +5036,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return Task.FromResult<CronDispatchCandidates?>(
-            new CronDispatchCandidates { Candidates = candidates, StoreUtcNow = _timeProvider.GetUtcNow().UtcDateTime }
+            new CronDispatchCandidates { Candidates = candidates, StoreNow = _timeProvider.GetUtcNow().UtcDateTime }
         );
     }
 
@@ -5058,8 +5058,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_cronJobs.TryGetValue(advance.CronJobId, out var current)
                 || current.IsPaused
                 || current.ScheduleRevision != advance.ExpectedScheduleRevision
-                || current.ReconciledThroughUtc != advance.ObservedReconciledThroughUtc
-                || current.NextDueUtc != advance.ObservedNextDueUtc
+                || current.ReconciledThrough != advance.ObservedReconciledThrough
+                || current.NextDueAt != advance.ObservedNextDueAt
             )
             {
                 return Task.FromResult<CronScheduleAdvanceResult?>(null);
@@ -5067,9 +5067,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             // TimeProvider is the coherent single-process authority for this provider — there is no separate
             // store whose clock could disagree — and it is the deterministic seam FakeTimeProvider drives in tests.
-            var storeUtcNow = _timeProvider.GetUtcNow().UtcDateTime;
+            var storeNow = _timeProvider.GetUtcNow().UtcDateTime;
 
-            if (advance.RequireProjectionDue && current.NextDueUtc > storeUtcNow)
+            if (advance.RequireProjectionDue && current.NextDueAt > storeNow)
             {
                 return Task.FromResult<CronScheduleAdvanceResult?>(null);
             }
@@ -5077,8 +5077,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // Copy-on-write, matching every other definition transition in this provider: a reader holding the prior
             // instance keeps a coherent snapshot instead of observing a half-updated position.
             var updated = _CloneCronJob(current);
-            updated.ReconciledThroughUtc = advance.ReconciledThroughUtc;
-            updated.NextDueUtc = advance.NextDueUtc;
+            updated.ReconciledThrough = advance.ReconciledThrough;
+            updated.NextDueAt = advance.NextDueAt;
             _ApplyEvaluationFingerprint(updated, advance.EvaluationFingerprint);
 
             _SetCronJob(updated);
@@ -5088,9 +5088,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return Task.FromResult<CronScheduleAdvanceResult?>(
                 new CronScheduleAdvanceResult
                 {
-                    ReconciledThroughUtc = updated.ReconciledThroughUtc,
-                    NextDueUtc = updated.NextDueUtc,
-                    StoreUtcNow = storeUtcNow,
+                    ReconciledThrough = updated.ReconciledThrough,
+                    NextDueAt = updated.NextDueAt,
+                    StoreNow = storeNow,
                 }
             );
         }
@@ -5105,12 +5105,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var advance = materialization.Advance;
 
         Argument.IsTrue(
-            materialization.ScheduledAtUtc == advance.ReconciledThroughUtc,
+            materialization.ScheduledAt == advance.ReconciledThrough,
             "The occurrence instant must equal the schedule position's reconciled-through instant.",
             nameof(materialization)
         );
         Argument.IsTrue(
-            materialization.ScheduledAtUtc == advance.ObservedNextDueUtc,
+            materialization.ScheduledAt == advance.ObservedNextDueAt,
             "The occurrence instant must equal the observed projection it materializes.",
             nameof(materialization)
         );
@@ -5123,8 +5123,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_cronJobs.TryGetValue(advance.CronJobId, out var current)
                 || current.IsPaused
                 || current.ScheduleRevision != advance.ExpectedScheduleRevision
-                || current.ReconciledThroughUtc != advance.ObservedReconciledThroughUtc
-                || current.NextDueUtc != advance.ObservedNextDueUtc
+                || current.ReconciledThrough != advance.ObservedReconciledThrough
+                || current.NextDueAt != advance.ObservedNextDueAt
             )
             {
                 return Task.FromResult(
@@ -5132,8 +5132,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 );
             }
 
-            var storeUtcNow = _timeProvider.GetUtcNow();
-            if (current.NextDueUtc > storeUtcNow.UtcDateTime)
+            var storeNow = _timeProvider.GetUtcNow();
+            if (current.NextDueAt > storeNow.UtcDateTime)
             {
                 return Task.FromResult(
                     new CronScheduleMaterializationResult { Outcome = CronScheduleMaterializationOutcome.NotDue }
@@ -5145,7 +5145,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // rather than the first, because accounting is an aggregate: several rows may share an instant and any
             // single accounting row takes it.
             var rowsAtInstant = _cronOccurrences
-                .Values.Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAtUtc)
+                .Values.Where(x => x.CronJobId == advance.CronJobId && x.ScheduledAt == materialization.ScheduledAt)
                 .Select(CronOccurrenceAccounting.InstantViewProjector<TCronJob>())
                 .ToArray();
 
@@ -5179,17 +5179,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         Id = _guidGenerator.Create(),
                         CronJobId = current.Id,
                         CronJob = current,
-                        ScheduledAt = materialization.ScheduledAtUtc,
+                        ScheduledAt = materialization.ScheduledAt,
                         Status = skipForOverlap ? JobStatus.Skipped : JobStatus.Idle,
                         OnNodeDeath = current.OnNodeDeath,
-                        CreatedAt = storeUtcNow,
-                        UpdatedAt = storeUtcNow,
+                        CreatedAt = storeNow,
+                        UpdatedAt = storeNow,
                         ChangedAt = _NextChangeMarker(),
                     };
 
                     if (skipForOverlap)
                     {
-                        created.ExecutedAt = storeUtcNow;
+                        created.ExecutedAt = storeNow;
                         created.SkippedReason = CronOverlapRule.SkippedReason;
                         created.Disposition = CronOccurrenceDisposition.Accounted;
                     }
@@ -5227,8 +5227,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     var retired = _CloneCronOccurrence(existingRow);
                     retired.Status = JobStatus.Skipped;
                     retired.Lease = _Revoked(retired.Lease);
-                    retired.ExecutedAt = storeUtcNow;
-                    retired.UpdatedAt = storeUtcNow;
+                    retired.ExecutedAt = storeNow;
+                    retired.UpdatedAt = storeNow;
                     retired.ChangedAt = _NextChangeMarker();
                     retired.SkippedReason = CronOverlapRule.SkippedReason;
                     retired.Disposition = CronOccurrenceDisposition.Accounted;
@@ -5240,8 +5240,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // No cancellation or fallible work is allowed between publishing the durable outcome and advancing the
             // position. The per-definition lock is this provider's single-process transaction boundary.
             var updated = _CloneCronJob(current);
-            updated.ReconciledThroughUtc = advance.ReconciledThroughUtc;
-            updated.NextDueUtc = advance.NextDueUtc;
+            updated.ReconciledThrough = advance.ReconciledThrough;
+            updated.NextDueAt = advance.NextDueAt;
             _ApplyEvaluationFingerprint(updated, advance.EvaluationFingerprint);
             _SetCronJob(updated);
 
@@ -5251,9 +5251,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     Outcome = outcome,
                     SchedulePosition = new CronScheduleAdvanceResult
                     {
-                        ReconciledThroughUtc = updated.ReconciledThroughUtc,
-                        NextDueUtc = updated.NextDueUtc,
-                        StoreUtcNow = storeUtcNow.UtcDateTime,
+                        ReconciledThrough = updated.ReconciledThrough,
+                        NextDueAt = updated.NextDueAt,
+                        StoreNow = storeNow.UtcDateTime,
                     },
                     OccurrenceId = occurrenceId,
                     OccurrenceCreatedAt = occurrenceCreatedAt,
@@ -5265,7 +5265,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<TCronJob?> PauseCronJobAsync(
         Guid cronJobId,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -5281,7 +5281,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var updated = _CloneCronJob(current);
             updated.IsPaused = true;
             updated.ScheduleRevision++;
-            updated.UpdatedAt = operationTimeUtc;
+            updated.UpdatedAt = auditAt;
             updated.ChangedAt = _NextChangeMarker();
 
             foreach (var pair in _cronOccurrences.Where(x => x.Value.CronJobId == cronJobId).ToArray())
@@ -5293,8 +5293,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 var skipped = _CloneCronOccurrence(pair.Value);
                 skipped.Status = JobStatus.Skipped;
-                skipped.ExecutedAt = operationTimeUtc;
-                skipped.UpdatedAt = operationTimeUtc;
+                skipped.ExecutedAt = auditAt;
+                skipped.UpdatedAt = auditAt;
                 skipped.ChangedAt = _NextChangeMarker();
                 skipped.SkippedReason = "Cron definition paused";
                 // A paused definition must not fire; resume creates its own occurrence. Nothing is owed at this
@@ -5313,7 +5313,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Guid cronJobId,
         long expectedScheduleRevision,
         Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -5330,8 +5330,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<TCronJob?>(null);
             }
 
-            var scheduleAnchorUtc = _timeProvider.GetUtcNow().UtcDateTime;
-            var nextOccurrence = nextOccurrenceFactory(scheduleAnchorUtc);
+            var scheduleAnchor = _timeProvider.GetUtcNow().UtcDateTime;
+            var nextOccurrence = nextOccurrenceFactory(scheduleAnchor);
             if (
                 nextOccurrence is null
                 || nextOccurrence.CronJobId != cronJobId
@@ -5344,15 +5344,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var updated = _CloneCronJob(current);
             updated.IsPaused = false;
             updated.ScheduleRevision++;
-            updated.UpdatedAt = operationTimeUtc;
+            updated.UpdatedAt = auditAt;
             updated.ChangedAt = _NextChangeMarker();
             // The position moves with the pause state and revision, so a resumed definition never carries a
             // pre-pause watermark that would read as a backlog spanning the whole pause.
-            updated.ReconciledThroughUtc = scheduleAnchorUtc;
-            updated.NextDueUtc = nextOccurrence.ScheduledAt;
+            updated.ReconciledThrough = scheduleAnchor;
+            updated.NextDueAt = nextOccurrence.ScheduledAt;
             updated.EvaluationFingerprint = nextOccurrence.CronJob?.EvaluationFingerprint;
             updated.FingerprintFailureCount = 0;
-            updated.FingerprintRetryAfterUtc = null;
+            updated.FingerprintRetryAfter = null;
 
             if (!_DefersReplacementToMaterialization(cronJobId, updated.OnOverlap))
             {
@@ -5371,7 +5371,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<TCronJob[]?> UpdateCronJobsAtomicallyAsync(
         CronJobAtomicUpdate<TCronJob>[] updates,
-        DateTimeOffset operationTimeUtc,
+        DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -5435,7 +5435,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 definition.IsPaused = current.IsPaused;
                 definition.ScheduleRevision = revisionChanged ? current.ScheduleRevision + 1 : current.ScheduleRevision;
                 definition.CreatedAt = current.CreatedAt;
-                definition.UpdatedAt = operationTimeUtc;
+                definition.UpdatedAt = auditAt;
                 definition.ChangedAt = _NextChangeMarker();
 
                 // Rebase the position on a schedule-changing edit so the old expression's projection cannot
@@ -5444,33 +5444,33 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 CronJobOccurrenceEntity<TCronJob>? replacement = null;
                 if (changed && !current.IsPaused)
                 {
-                    var scheduleAnchorUtc = _timeProvider.GetUtcNow().UtcDateTime;
-                    replacement = update.NextOccurrenceFactory!(scheduleAnchorUtc);
+                    var scheduleAnchor = _timeProvider.GetUtcNow().UtcDateTime;
+                    replacement = update.NextOccurrenceFactory!(scheduleAnchor);
                     if (replacement is null)
                     {
                         return Task.FromResult<TCronJob[]?>(null);
                     }
 
-                    definition.ReconciledThroughUtc = scheduleAnchorUtc;
-                    definition.NextDueUtc = replacement.ScheduledAt;
+                    definition.ReconciledThrough = scheduleAnchor;
+                    definition.NextDueAt = replacement.ScheduledAt;
                 }
                 else
                 {
-                    definition.ReconciledThroughUtc = current.ReconciledThroughUtc;
-                    definition.NextDueUtc = current.NextDueUtc;
+                    definition.ReconciledThrough = current.ReconciledThrough;
+                    definition.NextDueAt = current.NextDueAt;
                 }
 
                 if (revisionChanged)
                 {
                     definition.EvaluationFingerprint ??= current.EvaluationFingerprint;
                     definition.FingerprintFailureCount = 0;
-                    definition.FingerprintRetryAfterUtc = null;
+                    definition.FingerprintRetryAfter = null;
                 }
                 else
                 {
                     definition.EvaluationFingerprint = current.EvaluationFingerprint;
                     definition.FingerprintFailureCount = current.FingerprintFailureCount;
-                    definition.FingerprintRetryAfterUtc = current.FingerprintRetryAfterUtc;
+                    definition.FingerprintRetryAfter = current.FingerprintRetryAfter;
                 }
 
                 if (changed && !current.IsPaused)
@@ -5502,8 +5502,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                         var skipped = _CloneCronOccurrence(pair.Value);
                         skipped.Status = JobStatus.Skipped;
-                        skipped.ExecutedAt = operationTimeUtc;
-                        skipped.UpdatedAt = operationTimeUtc;
+                        skipped.ExecutedAt = auditAt;
+                        skipped.UpdatedAt = auditAt;
                         skipped.ChangedAt = _NextChangeMarker();
                         skipped.SkippedReason = "Cron definition updated";
                         // KTD1a: the SAME SkippedReason the seeding migration writes, and the opposite accounting
@@ -5629,15 +5629,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // This provider IS the store, so its TimeProvider is the store's statement clock by construction — there is no
         // transaction to be frozen at the start of, and no node/store divergence to escape.
-        var storeUtcNow = _timeProvider.GetUtcNow().UtcDateTime;
+        var storeNow = _timeProvider.GetUtcNow().UtcDateTime;
         var count = 0;
-        DateTime? earliestNextDueUtc = null;
+        DateTime? earliestNextDueAt = null;
 
         foreach (var job in jobs)
         {
-            var seed = seeder(job, storeUtcNow);
-            job.ReconciledThroughUtc = seed.ReconciledThroughUtc;
-            job.NextDueUtc = seed.NextDueUtc;
+            var seed = seeder(job, storeNow);
+            job.ReconciledThrough = seed.ReconciledThrough;
+            job.NextDueAt = seed.NextDueAt;
             job.EvaluationFingerprint = seed.EvaluationFingerprint;
 
             lock (_cronJobIdIndexLock)
@@ -5652,18 +5652,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             count++;
 
-            if (earliestNextDueUtc is null || seed.NextDueUtc < earliestNextDueUtc.Value)
+            if (earliestNextDueAt is null || seed.NextDueAt < earliestNextDueAt.Value)
             {
-                earliestNextDueUtc = seed.NextDueUtc;
+                earliestNextDueAt = seed.NextDueAt;
             }
         }
 
         return Task.FromResult(
             new CronSchedulePositionSeedResult
             {
-                StoreUtcNow = storeUtcNow,
+                StoreNow = storeNow,
                 AffectedRows = count,
-                EarliestNextDueUtc = earliestNextDueUtc,
+                EarliestNextDueAt = earliestNextDueAt,
             }
         );
     }
@@ -7124,7 +7124,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private static bool _IsCronDispatchSelectable(TCronJob definition)
     {
-        return !definition.IsPaused && definition.FingerprintRetryAfterUtc is null;
+        return !definition.IsPaused && definition.FingerprintRetryAfter is null;
     }
 
     private bool _TryAddCronJob(TCronJob definition)
@@ -7213,7 +7213,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         if (_IsCronDispatchSelectable(definition))
         {
-            var entry = (definition.NextDueUtc, definition.Id);
+            var entry = (definition.NextDueAt, definition.Id);
             _cronJobsByNextDue.Add(entry);
             _cronJobDueEntries[definition.Id] = entry;
         }
@@ -7247,7 +7247,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         updated.EvaluationFingerprint = fingerprint;
         updated.FingerprintFailureCount = 0;
-        updated.FingerprintRetryAfterUtc = null;
+        updated.FingerprintRetryAfter = null;
     }
 
     private static TCronJob _CloneCronJob(TCronJob job)
@@ -7349,14 +7349,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // The recovery stamp must survive every projection. Dropping it here would silently turn a coalesced
             // run back into an ordinary one the moment it round-trips — the same defect shape that once reset
             // RetryCount and handed a restarted job a fresh retry budget.
-            RecoveredFromUtc = occurrence.RecoveredFromUtc,
+            RecoveredFrom = occurrence.RecoveredFrom,
             ScheduledAt = occurrence.ScheduledAt,
             Lease = occurrence.Lease,
             OnNodeDeath = occurrence.OnNodeDeath,
             ExceptionMessage = occurrence.ExceptionMessage,
             FailureFingerprint = occurrence.FailureFingerprint,
             SkippedReason = occurrence.SkippedReason,
-            // Same reasoning as RecoveredFromUtc above: the occupied-instant rule reads this and nothing else, so a
+            // Same reasoning as RecoveredFrom above: the occupied-instant rule reads this and nothing else, so a
             // clone that dropped it would silently turn a seeding-migration retirement into an ordinary one.
             Disposition = occurrence.Disposition,
             ElapsedTime = occurrence.ElapsedTime,

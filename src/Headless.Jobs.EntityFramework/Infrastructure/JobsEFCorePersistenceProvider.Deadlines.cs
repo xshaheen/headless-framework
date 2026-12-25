@@ -774,8 +774,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             return new WorkflowDeadlinePeek
             {
-                StoreUtcNow = now.UtcDateTime,
-                NextWakeUtc = now.UtcDateTime,
+                StoreNow = now.UtcDateTime,
+                NextWakeAt = now.UtcDateTime,
                 HasDueExpired = true,
             };
         }
@@ -788,8 +788,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         return new WorkflowDeadlinePeek
         {
-            StoreUtcNow = now.UtcDateTime,
-            NextWakeUtc = earliest?.UtcDateTime,
+            StoreNow = now.UtcDateTime,
+            NextWakeAt = earliest?.UtcDateTime,
             HasDueExpired = false,
         };
     }

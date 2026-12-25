@@ -195,7 +195,7 @@ public sealed class JobsMetricsTests : TestBase
         if (recovered)
         {
             job.Type = JobType.CronJobOccurrence;
-            job.RecoveredFromUtc = scheduledAt;
+            job.RecoveredFrom = scheduledAt;
         }
 
         // when
@@ -640,8 +640,8 @@ public sealed class JobsMetricsTests : TestBase
             Function = function,
             Expression = "0 0 * * * *",
             ScheduleRevision = 0,
-            ReconciledThroughUtc = _Due.AddHours(-1),
-            NextDueUtc = _Due,
+            ReconciledThrough = _Due.AddHours(-1),
+            NextDueAt = _Due,
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             OnOverlap = CronOverlapPolicy.Skip,

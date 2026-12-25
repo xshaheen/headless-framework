@@ -275,7 +275,7 @@ function useNextTimeJob() {
 /** The next execution of either kind: the next cron fire or the next scheduled time job, whichever is sooner. */
 function useNextExecution(cronJob: CronJob | undefined) {
   const timeJob = useNextTimeJob().data
-  const fire = cronJob ? { at: cronJob.nextDueUtc, function: cronJob.function } : undefined
+  const fire = cronJob ? { at: cronJob.nextDueAt, function: cronJob.function } : undefined
   const scheduled = timeJob?.scheduledAt ? { at: timeJob.scheduledAt, function: timeJob.function } : undefined
 
   if (!fire || !scheduled) {
@@ -335,7 +335,7 @@ function useNextRecurringRuns() {
   const all = list.data?.items ?? []
   const next = all
     .filter((cronJob) => !cronJob.isPaused)
-    .sort((left, right) => Date.parse(left.nextDueUtc) - Date.parse(right.nextDueUtc))
+    .sort((left, right) => Date.parse(left.nextDueAt) - Date.parse(right.nextDueAt))
 
   return { list, total: all.length, next }
 }
@@ -378,7 +378,7 @@ function NextRecurringRuns({ list, total, next }: ReturnType<typeof useNextRecur
           name={<Link to={`/jobs/cron-jobs/${encodeURIComponent(cronJob.id)}`}>{cronJob.function}</Link>}
           meta={cronJob.expression}
           title={`${cronJob.function} ${cronJob.expression}`}
-          value={<Timestamp value={cronJob.nextDueUtc} scheduled />}
+          value={<Timestamp value={cronJob.nextDueAt} scheduled />}
         />
       ))}
     </Card>

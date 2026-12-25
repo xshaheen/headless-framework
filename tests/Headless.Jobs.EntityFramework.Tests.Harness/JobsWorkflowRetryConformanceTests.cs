@@ -31,7 +31,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         await using var host = await _StartLiveHostAsync("retry-time", AbortToken);
         await JobsWorkflowRetryScenarios.TimingAndWaitScenariosAsync(
             host.Services,
-            (stepId, scheduledAtUtc, ct) => _SetStepScheduledAtAsync(host.Services, stepId, scheduledAtUtc, ct),
+            (stepId, scheduledAt, ct) => _SetStepScheduledAtAsync(host.Services, stepId, scheduledAt, ct),
             AbortToken
         );
     }
@@ -85,7 +85,7 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
         var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var now = new DateTimeOffset(
-            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value, DateTimeKind.Utc)
+            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
         );
         var wfId = Guid.NewGuid();
         var childId = Guid.NewGuid();
@@ -623,13 +623,13 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
     protected static async Task _SetStepScheduledAtAsync(
         IServiceProvider services,
         Guid stepId,
-        DateTime scheduledAtUtc,
+        DateTime scheduledAt,
         CancellationToken ct
     )
     {
         var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var utc = DateTime.SpecifyKind(scheduledAtUtc, DateTimeKind.Utc);
+        var utc = DateTime.SpecifyKind(scheduledAt, DateTimeKind.Utc);
         var step = await db.Set<TimeJobEntity>()
             .AsNoTracking()
             .Where(x => x.Id == stepId)
