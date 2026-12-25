@@ -47,7 +47,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - To remove every value of a deleted tenant or user, call `DeleteAsync(providerName, providerKey)`. Every writable provider registered under that name deletes its own values. The Global provider keeps one scope, so it deletes every global value whatever key you pass. For a name no provider is registered under, the values left in the setting store are deleted, so you can clean up after a provider you removed.
-- To read a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
+- To read a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(name, userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
 - A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a scope inherit, write `null`, not a copy of the inherited value. See [Writing values](#writing-values).
 - Write through `ISettingManager`, `unit.Settings`, or the EF `ISettingValueRecordRepository` only. A raw SQL write, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
 - Normalize setting names, provider names, and provider keys at your own boundary. Every read and write throws `ArgumentException` for a key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate.
@@ -92,7 +92,7 @@ The Tenant level resolves from the ambient tenant. A read for a named user from 
 builder.Services.AddSingleton<IUserTenantResolver, MyUserTenantResolver>();
 ```
 
-`IUserTenantResolver.GetTenantIdAsync(userId, cancellationToken)` returns the tenant id, or `null` for a user that belongs to no tenant. The manager calls it only when a read names a user (`GetForUserAsync(userId, …)`, `IsTrueForUserAsync`, `GetAllForUserAsync`, `GetVersionedAsync` with `fallback`) and no tenant is ambient. The Tenant level then reads that tenant's value. A `null` answer keeps the host's chain. A write stores the value it receives and never calls the resolver. Cache the answer if resolving it requires I/O.
+`IUserTenantResolver.GetTenantIdAsync(userId, cancellationToken)` returns the tenant id, or `null` for a user that belongs to no tenant. The manager calls it only when a read names a user (`GetForUserAsync(name, userId, …)`, `IsTrueForUserAsync`, `GetAllForUserAsync`, `GetVersionedAsync` with `fallback`) and no tenant is ambient. The Tenant level then reads that tenant's value. A `null` answer keeps the host's chain. A write stores the value it receives and never calls the resolver. Cache the answer if resolving it requires I/O.
 
 Without a resolver, a host-scope read for a named user falls back through the host's chain, not the user's tenant. To see what the user sees without a resolver, read inside the user's tenant (`currentTenant.Change(tenantId)`). Calls for the current user, and calls inside a tenant, never ask the resolver.
 
@@ -107,7 +107,7 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, StorageJson.For(settingManager))`, which follows the host's [enum naming](serialization.md#enum-naming).
 - Clearing a value removes only the row stored under the exact key the provider resolves, not the setting under every key of that provider.
 - A write stores the value it receives, also when the value equals what the scope inherits. The scope then keeps that value when the default, the configuration, or a level it falls back to changes. To make the scope inherit again, write `null`; an empty string is a value and does not clear. With `SetAsync`, write only the values a user changed, because writing back every value a form displayed fixes all of them at that scope. A versioned save takes every name you read, with `null` for a name the scope does not set ([Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency)).
-- The typed helpers, such as `SetAsync<T>` and `SetForTenantAsync<T>`, serialize the value, so a `null` of type `T` is stored as the JSON text `null` and does not clear the setting. To clear a typed setting, call the string overload: `SetForTenantAsync(tenantId, name, null)`.
+- The typed helpers, such as `SetAsync<T>` and `SetForTenantAsync<T>`, serialize the value, so a `null` of type `T` is stored as the JSON text `null` and does not clear the setting. To clear a typed setting, call the string overload: `SetForTenantAsync(name, null, tenantId)`.
 - When a concurrent writer inserts or deletes one of the batch's rows during the write, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins.
 
 Scoped helpers on `ISettingManager`:
@@ -117,6 +117,8 @@ Scoped helpers on `ISettingManager`:
 - `GetGlobalAsync`, `SetGlobalAsync`, `GetAllGlobalAsync` (all or named batch), `SetAllGlobalAsync`.
 - `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch), `GetInConfigurationAsync`, `GetAllInConfigurationAsync` (all or named batch).
 - `IsTrueAsync`, `IsFalseAsync`, `GetAsync<T>` (deserializes JSON), and `SetAsync<T>` (serializes to JSON).
+
+The tenant or user id comes after the name and the value, as in `SetForTenantAsync(name, value, tenantId)` and `GetForUserAsync(name, userId)`. All of them are strings, so a call that passes the id first compiles. It then throws `ConflictException` with `g:setting_not_defined`, and the message names the id instead of a setting.
 
 A non-generic scoped `Get*` helper returns the raw `string?`. A generic `Get*<T>` helper deserializes the JSON value to `T`. The `GetAll*` helpers return `IReadOnlyList<SettingValue>`.
 
@@ -199,7 +201,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 {
     db.Tenants.Add(tenant);
     await db.SaveChangesAsync(ct);
-    await unit.Settings.SetForTenantAsync(tenant.Id, "App.Theme", "dark", cancellationToken: ct);
+    await unit.Settings.SetForTenantAsync("App.Theme", "dark", tenant.Id, cancellationToken: ct);
 }, ct);
 ```
 
@@ -402,7 +404,7 @@ public sealed class NotificationService(ISettingManager settingManager)
         settingManager.IsTrueAsync("Notifications.EmailEnabled", cancellationToken: ct);
 
     public Task SetTenantPreferenceAsync(string tenantId, string settingName, string value, CancellationToken ct) =>
-        settingManager.SetForTenantAsync(tenantId, settingName, value, cancellationToken: ct);
+        settingManager.SetForTenantAsync(settingName, value, tenantId, cancellationToken: ct);
 
     public Task SetUserPreferenceAsync(string userId, string settingName, string value, CancellationToken ct) =>
         settingManager.SetAsync(settingName, value, SettingValueProviderNames.User, userId, cancellationToken: ct);

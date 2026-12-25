@@ -122,6 +122,30 @@ public sealed class SettingManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_name_the_id_as_the_undefined_setting_when_a_scoped_call_passes_the_id_first()
+    {
+        // The id, the name, and the value are all strings, so the compiler accepts these calls.
+        _SetupSingle(new SettingDefinition("App.Theme"), _Provider("Tenant"), _Provider("User"));
+        _definitionManager.FindAsync("tenant-1", AbortToken).Returns((SettingDefinition?)null);
+        _definitionManager.FindAsync("user-1", AbortToken).Returns((SettingDefinition?)null);
+
+        (string Id, Func<Task> Call)[] calls =
+        [
+            ("tenant-1", async () => _ = await _sut.GetForTenantAsync("tenant-1", "App.Theme", true, AbortToken)),
+            ("tenant-1", () => _sut.SetForTenantAsync("tenant-1", "App.Theme", "dark", AbortToken)),
+            ("user-1", async () => _ = await _sut.GetForUserAsync("user-1", "App.Theme", true, AbortToken)),
+            ("user-1", () => _sut.SetForUserAsync("user-1", "App.Theme", "dark", AbortToken)),
+        ];
+
+        foreach (var (id, call) in calls)
+        {
+            var error = (await call.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
+            error.Code.Should().Be(SettingErrors.Codes.SettingNotDefined);
+            error.Message.Should().Contain(id);
+        }
+    }
+
+    [Fact]
     public async Task should_skip_to_specified_provider()
     {
         _SetupSingle(

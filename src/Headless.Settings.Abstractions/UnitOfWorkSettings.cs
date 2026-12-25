@@ -155,15 +155,15 @@ public sealed class UnitOfWorkSettings
     }
 
     /// <summary>Writes a setting value for a tenant inside the bound unit's transaction.</summary>
-    /// <param name="tenantId">The tenant id.</param>
     /// <param name="settingName">The setting name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the tenant's value.</param>
+    /// <param name="tenantId">The tenant id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForTenantAsync(
-        string tenantId,
         string settingName,
         string? value,
+        string tenantId,
         CancellationToken cancellationToken = default
     )
     {
@@ -171,15 +171,15 @@ public sealed class UnitOfWorkSettings
     }
 
     /// <summary>Writes a setting value for a user inside the bound unit's transaction.</summary>
-    /// <param name="userId">The user id.</param>
     /// <param name="settingName">The setting name.</param>
     /// <param name="value">The value; <see langword="null" /> clears the user's value.</param>
+    /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task SetForUserAsync(
-        string userId,
         string settingName,
         string? value,
+        string userId,
         CancellationToken cancellationToken = default
     )
     {
