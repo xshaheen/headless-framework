@@ -1,18 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Transactions;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
+using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
 
 /// <summary>
 /// Forces real SQL Server error 1205 deadlocks with two transactions and <c>SET DEADLOCK_PRIORITY HIGH</c> on the
-/// competitor, proving lease renewals (including the waiting-descendant lease slide) and EF store reads retry and
-/// preserve fencing.
+/// competitor, proving lease renewals (including the waiting-descendant lease slide), operator writes, reclaim passes, and
+/// EF store reads retry and preserve fencing.
 /// </summary>
 [Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture fixture) : TestBase
@@ -219,6 +221,158 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         var lease = await fixture.ReadCronOccurrenceClaimAsync(occurrenceId, ct);
         lease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task time_job_requeue_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-time-requeue", ct);
+        var id = await _SeedFailedTimeJobAsync(ct);
+
+        var outcome = await _LoseDeadlockOverTimeJobAsync(
+            id,
+            JobStatus.Failed,
+            () => host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct),
+            ct
+        );
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Idle);
+    }
+
+    [Fact]
+    public async Task time_job_requeue_inside_a_callers_transaction_surfaces_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-ambient-requeue", ct);
+        var id = await _SeedFailedTimeJobAsync(ct);
+
+        var act = () =>
+            _LoseDeadlockOverTimeJobAsync(
+                id,
+                JobStatus.Failed,
+                async () =>
+                {
+                    // The competitor connects outside this scope, which only the requeue joins.
+                    using var allowed = StrategyOwnedTransactions.AllowCallerTransaction();
+                    using var scope = new TransactionScope(
+                        TransactionScopeOption.Required,
+                        new TransactionOptions { IsolationLevel = System.Transactions.IsolationLevel.ReadCommitted },
+                        TransactionScopeAsyncFlowOption.Enabled
+                    );
+                    return await host.Persistence.RequeueTimeJobAsync(id, traceParent: null, ct);
+                },
+                ct
+            );
+
+        // EF wraps the fault; a second attempt on the ended transaction would report another error.
+        var thrown = (await act.Should().ThrowAsync<Exception>()).Which;
+        var fault = (thrown as SqlException ?? thrown.InnerException).Should().BeOfType<SqlException>().Which;
+        fault.Number.Should().Be(1205);
+        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Failed);
+    }
+
+    [Fact]
+    public async Task keyed_cancel_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-keyed-cancel", ct);
+        var key = new JobKey("deadlock-key");
+        var scheduled = await host.Persistence.ScheduleKeyedTimeJobAsync(
+            key,
+            new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "deadlock-keyed-cancel",
+                ScheduledAt = FixedInstants.FarFutureUtc,
+            },
+            cancellationToken: ct
+        );
+
+        var cancelled = await _LoseDeadlockOverTimeJobAsync(
+            scheduled.RunId!.Value,
+            JobStatus.Idle,
+            () =>
+                host.Persistence.CancelKeyedTimeJobAsync(
+                    new JobKeyScope("deadlock-keyed-cancel"),
+                    key,
+                    expectedGeneration: 1,
+                    ct
+                ),
+            ct
+        );
+
+        cancelled.Disposition.Should().Be(JobScheduleDisposition.Cancelled);
+    }
+
+    [Fact]
+    public async Task cron_occurrence_requeue_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-cron-requeue", ct);
+        var (cronId, occurrenceId) = await _SeedCronOccurrenceAsync(JobStatus.Failed, ct);
+
+        var outcome = await _LoseDeadlockOverCronJobAsync(
+            cronId,
+            () => host.Persistence.RequeueCronJobOccurrenceAsync(occurrenceId, traceParent: null, ct),
+            ct
+        );
+
+        outcome.Should().Be(JobRequeueOutcome.Requeued);
+        (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Status.Should().Be((int)JobStatus.Idle);
+    }
+
+    [Fact]
+    public async Task cron_pause_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-cron-pause", ct);
+        var (cronId, occurrenceId) = await _SeedCronOccurrenceAsync(JobStatus.Idle, ct);
+
+        var paused = await _LoseDeadlockOverCronJobAsync(
+            cronId,
+            () => host.Persistence.PauseCronJobAsync(cronId, FixedInstants.LongPast, ct),
+            ct
+        );
+
+        paused!.IsPaused.Should().BeTrue();
+        paused.ScheduleRevision.Should().Be(1, "the attempt that lost the deadlock left nothing behind");
+        (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Status.Should().Be((int)JobStatus.Skipped);
+    }
+
+    [Fact]
+    public async Task stalled_time_job_reclaim_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-stalled", ct);
+        var id = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(
+            id,
+            "deadlock-stalled",
+            (int)JobStatus.InProgress,
+            host.OwnerTag,
+            ct,
+            lockedUntil: FixedInstants.LongPastUtc
+        );
+
+        // The pass reads its candidates without this index and maintains it when it moves the row, so it blocks here
+        // only once it holds the row itself.
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_TimeJobs_RetryCount] ON {fixture.QualifiedTimeJobsTable} ([RetryCount]);",
+            ct
+        );
+
+        var counts = await _LoseDeadlockAsync(
+            () => host.Persistence.ReclaimStalledTimeJobsAsync(ct),
+            $"SELECT [RetryCount] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_TimeJobs_RetryCount])) WHERE [RetryCount] = 0;",
+            $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            id,
+            ct
+        );
+
+        counts.Released.Should().Be(1);
+        (await fixture.ReadTimeJobAsync(id, ct)).Status.Should().Be((int)JobStatus.Idle);
     }
 
     [Fact]
@@ -489,6 +643,97 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         job.Should().NotBeNull();
         job!.Id.Should().Be(parentId);
         job.Children.Should().ContainSingle().Which.Id.Should().Be(childId);
+    }
+
+    private async Task<Guid> _SeedFailedTimeJobAsync(CancellationToken ct)
+    {
+        var id = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(id, "deadlock-time-requeue", (int)JobStatus.Failed, ownerId: null, ct);
+        return id;
+    }
+
+    private async Task<(Guid CronId, Guid OccurrenceId)> _SeedCronOccurrenceAsync(
+        JobStatus status,
+        CancellationToken ct
+    )
+    {
+        var (cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronJobAsync(cronId, "deadlock-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)status,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            FixedInstants.LongPastUtc,
+            ct
+        );
+        return (cronId, occurrenceId);
+    }
+
+    // The competitor holds the row's status index key, which the write needs after it locked the row itself.
+    private Task<TResult> _LoseDeadlockOverTimeJobAsync<TResult>(
+        Guid id,
+        JobStatus status,
+        Func<Task<TResult>> write,
+        CancellationToken ct
+    ) =>
+        _LoseDeadlockAsync(
+            write,
+            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ScheduledAt])) WHERE [Status] = '{status}';",
+            $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            id,
+            ct
+        );
+
+    // The competitor holds the definition's occurrence index keys, which the write needs after it locked the definition.
+    private Task<TResult> _LoseDeadlockOverCronJobAsync<TResult>(
+        Guid cronId,
+        Func<Task<TResult>> write,
+        CancellationToken ct
+    ) =>
+        _LoseDeadlockAsync(
+            write,
+            $"SELECT [Status] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_CronJobOccurrences_CronJobId_ScheduledAt_Id])) WHERE [CronJobId] = @id;",
+            $"SELECT [Description] FROM {fixture.QualifiedCronJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            cronId,
+            ct
+        );
+
+    // Runs the write between the competitor's two locks, so SQL Server ends exactly one of them, and the priority makes
+    // that the write.
+    private async Task<TResult> _LoseDeadlockAsync<TResult>(
+        Func<Task<TResult>> write,
+        string holdSql,
+        string closeCycleSql,
+        Guid id,
+        CancellationToken ct
+    )
+    {
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
+        await _ExecuteAsync(competitor, tx, holdSql, ct, ("@id", id));
+
+        var writeTask = write();
+        var blockedTask = _WaitUntilBlockedByAsync(competitorSpid, ct);
+        if (await Task.WhenAny(writeTask, blockedTask) == writeTask)
+        {
+            // The write ended before it reached the competitor's lock: report its own fault, not the wait's timeout.
+            await writeTask;
+        }
+
+        await blockedTask;
+        await _ExecuteAsync(competitor, tx, closeCycleSql, ct, ("@id", id));
+        await tx.CommitAsync(ct);
+
+        (await _ReadDeadlockCountAsync(ct))
+            .Should()
+            .BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+        return await writeTask;
     }
 
     private async Task _SeedWaitingChildAsync(
