@@ -893,6 +893,8 @@ finally
 - Shared containers stay running after the run. Private containers are removed when the tests complete, or by Ryuk when the test process dies first.
 - A process that uses a shared container starts Ryuk if nothing started it yet, because Ryuk owns the process's lease volumes.
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
+- When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
+- `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 
 ## Tenant isolation
 
