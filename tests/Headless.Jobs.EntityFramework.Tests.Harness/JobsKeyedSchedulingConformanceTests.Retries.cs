@@ -211,6 +211,115 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         stored.Single(row => row.Id == child.Id).ParentId.Should().Be(root.Id);
     }
 
+    [Theory]
+    [InlineData("roots")]
+    [InlineData("chain")]
+    [InlineData("seeded-roots")]
+    [InlineData("cron")]
+    [InlineData("seeded-cron")]
+    public virtual async Task ordinary_insert_replay_starts_from_the_callers_values(string shape)
+    {
+        // given: a save interceptor that rewrites what it saves (one that encrypts the request, for example) edits the
+        // failed attempt's entities, and those edits must not reach the replacement attempt
+        var saves = new ArmedSaves();
+        var fault = _FailFirstArmedSave(saves, static context =>
+        {
+            foreach (var entry in context.ChangeTracker.Entries<RetryTimeJob>())
+            {
+                entry.Entity.Request![0] = 99;
+                entry.Entity.CustomLabel = "failed-attempt";
+            }
+
+            foreach (var entry in context.ChangeTracker.Entries<CronJobEntity>())
+            {
+                entry.Entity.Request = [99];
+            }
+        });
+        await using var host = await _CreateRetryHostAsync(fault);
+        var store = _RetryStore(host);
+        var root = _RetryCandidate();
+        var other = _RetryCandidate();
+        var cron = _CronCandidate();
+        cron.Request = [1, 2, 3];
+        var dueTimesSeen = new List<DateTime?>();
+        var positionsSeen = new List<DateTime>();
+        if (shape is "chain")
+        {
+            root.Children.Add(other);
+        }
+        else if (shape is "seeded-roots")
+        {
+            // No due time means run now: a replay that sees the failed attempt's seed would take it for the caller's.
+            root.ExecutionTime = null;
+        }
+
+        saves.Armed = true;
+
+        // when
+        await (
+            shape switch
+            {
+                "roots" => store.AddTimeJobsAsync([root, other], AbortToken),
+                "chain" => store.AddTimeJobsAsync([root], AbortToken),
+                "seeded-roots" => (Task)
+                    store.AddTimeJobsAsync(
+                        [root],
+                        (job, storeUtcNow) =>
+                        {
+                            dueTimesSeen.Add(((RetryTimeJob)job).ExecutionTime);
+                            return storeUtcNow;
+                        },
+                        AbortToken
+                    ),
+                "cron" => store.InsertCronJobsAsync([cron], AbortToken),
+                "seeded-cron" => store.InsertCronJobsAsync(
+                    [cron],
+                    (job, storeUtcNow) =>
+                    {
+                        positionsSeen.Add(job.ReconciledThroughUtc);
+                        return new CronSchedulePositionSeed
+                        {
+                            ReconciledThroughUtc = storeUtcNow,
+                            NextDueUtc = storeUtcNow.AddHours(1),
+                        };
+                    },
+                    AbortToken
+                ),
+                _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+            }
+        );
+
+        // then
+        saves.Contexts.Should().HaveCount(2, "each attempt inserts through its own context");
+        await using var context = await _CreateRetryContextAsync(host);
+        var storedJobs = await context.Set<RetryTimeJob>().ToListAsync(AbortToken);
+        var storedCrons = await context.Set<CronJobEntity>().ToListAsync(AbortToken);
+        storedJobs
+            .Should()
+            .HaveCount(
+                shape is "roots" or "chain" ? 2
+                : shape is "seeded-roots" ? 1
+                : 0
+            );
+        storedJobs.Should().AllSatisfy(row => row.Request.Should().Equal(1, 2, 3));
+        storedJobs.Should().AllSatisfy(row => row.CustomLabel.Should().Be("consumer-value"));
+        storedCrons.Should().HaveCount(shape is "cron" or "seeded-cron" ? 1 : 0);
+        storedCrons.Should().AllSatisfy(row => row.Request.Should().Equal(1, 2, 3));
+        if (shape is "seeded-roots")
+        {
+            dueTimesSeen.Should().HaveCount(2).And.OnlyContain(dueTime => dueTime == null);
+        }
+        else if (shape is "seeded-cron")
+        {
+            positionsSeen.Should().HaveCount(2).And.OnlyContain(position => position == default);
+        }
+
+        // The caller's own entities carry what was stored.
+        root.CustomLabel.Should().Be("consumer-value");
+        root.Request.Should().Equal(1, 2, 3);
+        cron.Request.Should().Equal(1, 2, 3);
+    }
+
     private Task<StartedJobsHost> _CreateNativeRetryHostAsync(string nodeId) =>
         _CreateSchemaHostAsync<JobsDbContext>(() =>
             Fixture.BuildCoordinatedEnqueueHost<JobsDbContext>(nodeId, ConfigureRetry)

@@ -445,6 +445,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         );
 
         return await _InsertAsync(
+                jobs,
                 async (dbContext, ct) =>
                 {
                     // The clock is read inside the retried operation so a retry re-anchors the due times at the
@@ -483,30 +484,44 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     /// </summary>
     /// <remarks>
     /// EF's own retry of a save starts again after a lost commit reply, so a retrying strategy always gets the explicit
-    /// transaction. Without one the save runs once and needs no extra round trips to begin and commit.
+    /// transaction. Without one the save runs once and needs no extra round trips to begin and commit. A replay inserts
+    /// the caller's own instances again, so it first gives them back the values the caller passed.
     /// </remarks>
     private async Task<TResult> _InsertAsync<TResult>(
+        IEnumerable<object> entities,
         Func<TDbContext, CancellationToken, Task<TResult>> insert,
         bool needsTransaction,
         CancellationToken cancellationToken
     )
     {
-        if (!needsTransaction)
+        JobsInsertIntent? intent = null;
+        await using (
+            var dbContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
+        )
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (!dbContext.Database.CreateExecutionStrategy().RetriesOnFailure)
+            if (dbContext.Database.CreateExecutionStrategy().RetriesOnFailure)
+            {
+                intent = JobsInsertIntent.Capture(dbContext, entities);
+            }
+            else if (!needsTransaction)
             {
                 return await insert(dbContext, cancellationToken).ConfigureAwait(false);
             }
         }
+
+        var isReplay = false;
 
         return await JobsStoreTransaction
             .ExecuteAsync(
                 DbContextFactory,
                 async (attempt, ct) =>
                 {
+                    if (isReplay)
+                    {
+                        intent?.Restore(attempt.DbContext);
+                    }
+
+                    isReplay = true;
                     var result = await insert(attempt.DbContext, ct).ConfigureAwait(false);
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
@@ -2034,6 +2049,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     public async Task<int> InsertCronJobsAsync(TCronJob[] jobs, CancellationToken cancellationToken = default)
     {
         var result = await _InsertAsync(
+                jobs,
                 async (dbContext, ct) =>
                 {
                     await dbContext.Set<TCronJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
@@ -2072,26 +2088,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // is what makes this safe on PostgreSQL, where an EF-translated DateTime.UtcNow would freeze at the
         // transaction's start instead — the same rule the coordinated path is bound by, kept identical here so the two
         // creation paths cannot drift.
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, CronSchedulePositionSeedResult>(
-                DbContextFactory,
-                async (attempt, _) =>
+        var result = await _InsertAsync(
+                jobs,
+                async (dbContext, ct) =>
                 {
-                    var dbContext = attempt.DbContext;
-
-                    var storeUtcNow = await JobsStoreClock
-                        .GetStatementUtcNowAsync(dbContext, cancellationToken)
-                        .ConfigureAwait(false);
+                    var storeUtcNow = await JobsStoreClock.GetStatementUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
                     var earliestNextDueUtc = _ApplySchedulePositionSeed(jobs, seeder, storeUtcNow);
 
-                    await dbContext.Set<TCronJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
+                    await dbContext.Set<TCronJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
                     var affected = await dbContext
-                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
+                        .SaveChangesAndStampAsync<TTimeJob, TCronJob>(ct)
                         .ConfigureAwait(false);
-                    await attempt.CommitAsync(cancellationToken).ConfigureAwait(false);
-
-                    await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
 
                     return new CronSchedulePositionSeedResult
                     {
@@ -2100,9 +2108,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         EarliestNextDueUtc = earliestNextDueUtc,
                     };
                 },
+                needsTransaction: true,
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        await InvalidateCronExpressionsCacheAsync().ConfigureAwait(false);
+
+        return result;
     }
 
     public async Task<int> UpdateCronJobsAsync(TCronJob[] cronJobs, CancellationToken cancellationToken = default)
