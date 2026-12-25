@@ -28,6 +28,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     private readonly IBus _bus = Substitute.For<IBus>();
     private readonly IEnlistableSettingValueProvider _writer = Substitute.For<IEnlistableSettingValueProvider>();
     private readonly IEnlistableSettingValueProvider _fallback = Substitute.For<IEnlistableSettingValueProvider>();
+    private readonly ISettingEncryptionService _encryption = Substitute.For<ISettingEncryptionService>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly SettingManager _sut;
@@ -53,7 +54,7 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
             _definitionManager,
             _valueStore,
             _valueProviderManager,
-            Substitute.For<ISettingEncryptionService>(),
+            _encryption,
             new DefaultSettingErrorsDescriptor(),
             hostIdentity,
             _currentTenant,
@@ -97,6 +98,72 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
             );
+    }
+
+    [Fact]
+    public async Task should_save_a_versioned_group_through_the_unit_and_announce_only_after_commit()
+    {
+        // given an encrypted setting whose plaintext the save does not change
+        var secret = new SettingDefinition("App.Secret", isEncrypted: true);
+        _definitionManager.FindAsync("App.Secret", AbortToken).Returns(secret);
+        _writer
+            .GetAllEnlistedAsync(_unit, Arg.Any<SettingDefinition[]>(), "tenant-a", AbortToken)
+            .Returns([new SettingValue("App.Secret", "ciphertext")]);
+        _encryption.DecryptAsync(secret, "ciphertext", _Writer, "tenant-a", AbortToken).Returns("same");
+        _writer
+            .SetAllVersionedEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(x => x.Single().Value == "ciphertext"),
+                "tenant-a",
+                "v1",
+                AbortToken
+            )
+            .Returns("v2");
+
+        // when
+        var version = await _sut.SetVersionedAsync(
+            _unit,
+            _Values("App.Secret", "same"),
+            _Writer,
+            "tenant-a",
+            "v1",
+            forceToSet: true,
+            AbortToken
+        );
+
+        // then the stored ciphertext was read inside the unit, not on another connection
+        version.Should().Be("v2");
+        await _writer.DidNotReceiveWithAnyArgs().GetAllVersionedAsync(default!, default, AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
+        await _CommitAsync();
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(SettingChangedMessage), null, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_a_stale_versioned_save_in_a_unit_and_register_no_announcement()
+    {
+        // given
+        _Define("App.Theme");
+        _writer
+            .SetAllVersionedEnlistedAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<string>(new System.Data.DBConcurrencyException("changed")));
+
+        // when
+        var act = () =>
+            _sut.SetVersionedAsync(
+                _unit,
+                _Values("App.Theme", "dark"),
+                _Writer,
+                "tenant-a",
+                "stale",
+                cancellationToken: AbortToken
+            );
+
+        // then
+        (await act.Should().ThrowExactlyAsync<VersionMismatchException>())
+            .Which.Error.Code.Should()
+            .Be(SettingErrors.Codes.SettingVersionMismatch);
+        _afterCommit.Should().BeEmpty();
     }
 
     [Fact]
