@@ -23,6 +23,10 @@ The tabular packages split cleanly into two independent layers:
 - Keep `TabularWriteOptions.FormulaInjection` at its default (`TabularFormulaInjectionPolicy.Escape`) for CSV exports meant for spreadsheets. Do not prefix `'` in `.xlsx` cells: plain `TabularCellValue.FromText(...)` cells are emitted as `inlineStr` and never write `<f>` elements; only explicit opt-in `TabularCellValue.Formula(...)` emits `<f>` for calculated template columns.
 - Use `ITabularWorkbookReader` when reading multiple worksheets from the same `.xlsx` (for example, a hidden `_meta` sheet followed by a main data sheet) so the zip archive is validated and opened once. Set `TabularReadOptions.HeaderRowIndex` and `StartRow` for templates with grouped banner rows; `.xlsx` `TabularRow.RowNumber` always reports the actual 1-based Excel row number (matching what users see in Excel even when blank rows are skipped).
 - Enlist chunk checkpoints in the same transaction as your domain writes by calling `await chunk.CommitCheckpointAsync(unit, ct)` (or `await unit.Tabular.RecordChunkCheckpointAsync(checkpoint, ct)`) inside `IUnitOfWorkFactory.RunAsync(...)`. A crash after chunk N then resumes at chunk N + 1 with zero duplicate rows.
+- Report a row your commit refused or skipped with `chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku")` before you commit the checkpoint. Do not throw for one bad row: an exception stops the import at that chunk. Pass a stable code, never a value from the file, because the code is stored.
+- Call `chunk.ClearReports()` first inside a `RunAsync` block that can replay. Reports live on the chunk, so without it a replay keeps the reports of the failed attempt.
+- Leave `TabularImportPreviewRequest.IncludeCellValues` and `TabularReadOptions.IncludeCellValues` off unless the caller may read the file. They return raw cell text, whole malformed records, and match keys, which can hold personal data.
+- Do not put cell values in `TabularRowError.Message`, `TabularRowError.Code`, or a handler's exception message. The framework returns the first two as they are and logs the exception.
 - Provision the staging blob container before the first `StageAsync` call (`IBlobContainerManager.EnsureContainerAsync` or IaC), and run `resources provision` before starting the host when using `UsePostgreSql` or `UseSqlServer`.
 - Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport).
 - Keep `UseInMemory()` out of multi-instance production hosts: its ledger lives in process memory and cannot enlist in a relational `IUnitOfWork`.
@@ -32,7 +36,7 @@ The tabular packages split cleanly into two independent layers:
 ### Zero-DB format and workbook layer (`Headless.Tabular`)
 
 - **Per-open limits (`TabularLimitsOptions`).** Every read enforces `MaxBytes` (default 50 MiB), `MaxRows` (default 250,000), `MaxColumns` (default 256), and `MaxRecordLength` (default 1 MiB). For `.xlsx`, `TabularZipGuard` validates `MaxEntries` (default 1,000), declared uncompressed size, and compression ratio, then streams every entry through an actual inflated-byte budget stream so forged zip headers cannot bypass decompression caps.
-- **CSV (`ITabularReader` / `ITabularWriter`).** Wraps CsvHelper with delimiter sniffing (`,;\t|`), Excel `sep=` directive support, strict encoding checks, malformed-row collection, and `CsvInjection.Escape` on write.
+- **CSV (`ITabularReader` / `ITabularWriter`).** Wraps CsvHelper with delimiter sniffing (`,;\t|`), Excel `sep=` directive support, strict encoding checks, malformed-row collection, and `CsvInjection.Escape` on write. A malformed record is skipped and listed in `ITabularRowReader.Errors`. `RowNumber` is 1 for the first row after the header and counts every later row, including blank lines and malformed records, so with a header on the first line the spreadsheet row is `RowNumber + 1`. A quoted field that spans lines is still one row.
 - **Single-sheet & multi-sheet `.xlsx` reading (`ITabularReader` / `ITabularWorkbookReader`).** Reads forward-only through Sylvan.Data.Excel behind `TabularZipGuard`. `ITabularWorkbookReader.OpenAsync` opens the archive once, exposes `WorksheetNames`, supports `HeaderRowIndex`, `StartRow`, and `SkipEmptyRows`, and reports actual 1-based Excel row numbers (`RowNumber`).
 - **Flat streaming `.xlsx` writing (`ITabularWriter` / `ITabularExportService`).** Zero-dependency streaming writer (`ZipArchive` + `XmlWriter`) emitting `inlineStr` cells with flat memory at 100k+ rows, non-seekable HTTP stream support, RTL (`rightToLeft="1"`), frozen headers, custom number formats, and XML 1.0 control-character stripping.
 - **Multi-sheet `.xlsx` workbook and template writing (`IXlsxWorkbookWriter`).** Zero-dependency streaming writer supporting multiple worksheets (`Visible`, `Hidden`, `VeryHidden`), workbook `definedNames`, `<dataValidations type="list">` dropdowns, `<mergeCells>` banners, deduplicated declarative `XlsxCellStyle` styles (bold/colored fonts, solid fills for header bands and error/valid row highlighting, text wrapping, thin borders), auto-estimated column widths (ignoring Unicode combining marks such as Arabic harakat), auto-estimated wrapped row heights, and explicit opt-in `TabularCellValue.Formula(...)` cells.
@@ -41,10 +45,53 @@ The tabular packages split cleanly into two independent layers:
 ### Preview-then-confirm import pipeline (`Headless.Tabular.Imports`)
 
 1. **Stage (`StageAsync`).** Streams the upload through `SizeLimitedReadStream`, computes its SHA-256 digest, uploads it to `IBlobStorage`, and records a `Staged` run with its owner, explicit parse culture, and preview expiry (`ExpiresAt`).
-2. **Preview (`PreviewAsync`).** Runs a validate-only pass through your `ITabularImportHandler<TRow>` (`ParseAndValidateAsync` + `ClassifyBatchAsync`), classifying every row into `New`, `Update`, `Skip`, or `Invalid` and collecting errors with `RowNumber`, `Column`, `Code`, `Message`, and `RawValue`. Writes no domain data.
+2. **Preview (`PreviewAsync`).** Runs a validate-only pass through your `ITabularImportHandler<TRow>` (`ParseAndValidateAsync` + `ClassifyBatchAsync`), classifying every row into `New`, `Update`, `Skip`, or `Invalid` and collecting errors with `RowNumber`, `Column`, `Code`, and `Message`. Set `IncludeCellValues` on the request to also get `RawValue` and each sample row's `Key`. Writes no domain data.
 3. **Confirm (`ConfirmAsync`).** Verifies `ExpectedContentSha256` (`g:tabular_import_hash_mismatch`), rejects expired previews (`g:tabular_import_expired`) and previews with invalid rows unless `AllowInvalidRows = true` (`g:tabular_import_has_invalid_rows`), and atomically transitions `Previewed -> Confirming`. Repeating `ConfirmAsync` with the same SHA-256 is idempotent (`NewlyConfirmed = false`). Dispatches inline (`Inline`), as a Headless Job (`Job`), or through the Messaging outbox queue (`Outbox`).
-4. **Chunked execution & crash resume (`ExecuteConfirmAsync`).** Acquires a fenced row lease (`FencedRows`, `LeaseTakeover.Allowed`), streams the staged blob skipping rows `<= LastCommittedRow`, commits chunks through `CommitChunkAsync`, updates `LastCommittedRow` and outcome counts while renewing the lease atomically in the same statement, and settles the run as `Completed` (or `Failed` on coded `TabularException`).
+4. **Chunked execution & crash resume (`ExecuteConfirmAsync`).** Acquires a fenced row lease (`FencedRows`, `LeaseTakeover.Allowed`), streams the staged blob skipping rows `<= LastCommittedRow`, commits chunks through `CommitChunkAsync`, updates `LastCommittedRow` and outcome counts while renewing the lease atomically in the same statement, and settles the run as `Completed` (or `Failed` on coded `TabularException`). Each checkpoint also stores the chunk's skipped and invalid rows, in the same transaction.
 5. **Multi-part blob exports (`ITabularBlobExportService`), expiry sweep (`ITabularImportSweeper`), and inspection (`ITabularImportInspector`).** Splits large exports into numbered parts with repeated headers and optional presigned download URLs, cleans up expired staged uploads with retry safety, and exposes lock-free tenant-scoped run queries.
+
+### Read what happened to each row
+
+`ITabularImportInspector.ListRowResultsAsync` lists the rows a confirmed import did not write: rows classified `Skip`, rows that failed parsing or validation, malformed CSV records, and rows your handler reported. Each result holds the row number, the outcome, and a code. It never holds a cell value. Rows that were written are not listed.
+
+```csharp
+public async ValueTask CommitChunkAsync(TabularImportChunk<ProductImportRow> chunk, CancellationToken cancellationToken)
+{
+    await units.RunAsync(
+        db,
+        async (unit, ct) =>
+        {
+            chunk.ClearReports();
+
+            foreach (var row in chunk.Rows.Where(row => row.Outcome is TabularRowOutcome.New or TabularRowOutcome.Update))
+            {
+                if (!await TrySaveAsync(row.Value, ct))
+                {
+                    chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, "product:duplicate_sku");
+                }
+            }
+
+            await chunk.CommitCheckpointAsync(unit, ct);
+        },
+        cancellationToken
+    );
+}
+```
+
+```csharp
+var page = await inspector.ListRowResultsAsync(
+    importId,
+    new TabularImportRowResultQuery { Outcome = TabularRowOutcome.Invalid, AfterRowNumber = lastRowNumber },
+    cancellationToken
+);
+```
+
+- The committed counts follow your reports. Reporting a `New` row as `Invalid` lowers `CommittedNewCount` and raises `CommittedInvalidCount`.
+- `Code` is the reported code, or the first error code of a row that failed parsing or validation, cut to 128 characters. It is `null` when `ClassifyBatchAsync` alone returned `Skip` or `Invalid`.
+- Reporting a row after `CommitCheckpointAsync` throws `InvalidOperationException` when `CommitChunkAsync` returns, because nothing would store the report.
+- A chunk is the unit of resume. If your handler saves rows in transactions of its own and the process stops halfway through the chunk, the resumed import runs `ClassifyBatchAsync` on the whole chunk again. Return `Skip` there for a row that is already saved.
+
+**Verify:** confirm a file with one bad row and `AllowInvalidRows = true`, then assert that `ListRowResultsAsync` returns that row's number and code.
 
 ## Choosing a Provider (Imports Pipeline)
 
@@ -170,7 +217,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 
 ## Headless.Tabular.Imports.PostgreSql
 
-PostgreSQL import-run ledger provider backed by `tabular_import_runs` and `tabular_import_run_generations` (via shared `Headless.Tabular.Imports.Sql`).
+PostgreSQL import-run ledger provider backed by `tabular_import_runs`, `tabular_import_row_results`, and `tabular_import_run_generations` (via shared `Headless.Tabular.Imports.Sql`).
 
 ```bash
 dotnet add package Headless.Tabular.Imports.PostgreSql
@@ -191,7 +238,7 @@ builder.Services.AddHeadlessTabularImports(tabular =>
 
 ## Headless.Tabular.Imports.SqlServer
 
-SQL Server import-run ledger provider backed by `TabularImportRuns` and `TabularImportRunGenerations` (via shared `Headless.Tabular.Imports.Sql`).
+SQL Server import-run ledger provider backed by `TabularImportRuns`, `TabularImportRowResults`, and `TabularImportRunGenerations` (via shared `Headless.Tabular.Imports.Sql`).
 
 ```bash
 dotnet add package Headless.Tabular.Imports.SqlServer

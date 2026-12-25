@@ -363,6 +363,189 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_store_skipped_refused_and_invalid_rows_with_the_checkpoint(bool enlistInUnitOfWork)
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, enlistInUnitOfWork: enlistInUnitOfWork);
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        state.Existing["R2"] = 2.00m;
+        state.RefusedAtCommit["R4"] = "product:duplicate_sku";
+
+        // Rows: 1 new, 2 already present, 3 invalid, 4 refused by the commit, 5 malformed CSV, 6 new.
+        var staged = await _StageAndPreviewAsync(
+            pipeline,
+            "sku,price\nR1,1.00\nR2,2.00\nR3,bad\nR4,4.00\n\"R5\"x,5.00\nR6,6.00\n"
+        );
+        (await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken)).Items.Should().BeEmpty();
+
+        var confirmed = await _ConfirmInlineAsync(pipeline, staged);
+
+        confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
+        confirmed.Run.Progress.CommittedSkipCount.Should().Be(1);
+        confirmed.Run.Progress.CommittedInvalidCount.Should().Be(3);
+        confirmed.Run.Progress.CommittedTotalCount.Should().Be(confirmed.Run.Progress.TotalRows);
+
+        var all = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        all.HasMore.Should().BeFalse();
+        all.Items.Should()
+            .Equal(
+                new TabularImportRowResult { RowNumber = 2, Outcome = TabularRowOutcome.Skip },
+                new TabularImportRowResult
+                {
+                    RowNumber = 3,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Code = "product:invalid_price",
+                },
+                new TabularImportRowResult
+                {
+                    RowNumber = 4,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Code = "product:duplicate_sku",
+                },
+                new TabularImportRowResult
+                {
+                    RowNumber = 5,
+                    Outcome = TabularRowOutcome.Invalid,
+                    Code = TabularErrors.Codes.TabularMalformedRecord,
+                }
+            );
+
+        var firstPage = await inspector.ListRowResultsAsync(
+            staged.ImportId,
+            new TabularImportRowResultQuery { Outcome = TabularRowOutcome.Invalid, PageSize = 2 },
+            AbortToken
+        );
+        firstPage.HasMore.Should().BeTrue();
+        firstPage.Items.Select(static r => r.RowNumber).Should().Equal(3, 4);
+
+        var lastPage = await inspector.ListRowResultsAsync(
+            staged.ImportId,
+            new TabularImportRowResultQuery
+            {
+                Outcome = TabularRowOutcome.Invalid,
+                PageSize = 2,
+                AfterRowNumber = 4,
+            },
+            AbortToken
+        );
+        lastPage.HasMore.Should().BeFalse();
+        lastPage.Items.Select(static r => r.RowNumber).Should().Equal(5);
+
+        using (sp.GetRequiredService<ICurrentTenant>().Change($"other-{Guid.NewGuid():N}"))
+        {
+            var foreign = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+            foreign.Items.Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_store_row_results_of_a_rolled_back_chunk_and_store_them_once_after_resume()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, enlistInUnitOfWork: true);
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        state.RefusedAtCommit["K4"] = "product:duplicate_sku";
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\n\"K1\"x,1.00\nK2,2.00\nK3,3.00\nK4,4.00\n");
+
+        state.RollbackAfterEnlistedCheckpointOnChunk = 2;
+        var act = () => _ConfirmInlineAsync(pipeline, staged);
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*Rolled back chunk*");
+
+        var mid = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        mid.Items.Select(static r => r.RowNumber).Should().Equal(1);
+
+        state.RollbackAfterEnlistedCheckpointOnChunk = null;
+        await Fixture.AdvanceStoreClockAsync(staged.TenantId, staged.ImportId, TimeSpan.FromMinutes(10), AbortToken);
+        var finished = await pipeline.ExecuteConfirmAsync(staged.ImportId, AbortToken);
+
+        finished.Status.Should().Be(TabularImportStatus.Completed);
+        finished.Progress.CommittedInvalidCount.Should().Be(2);
+        var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        results.Items.Select(static r => r.RowNumber).Should().Equal(1, 4);
+    }
+
+    [Fact]
+    public async Task should_complete_when_the_handler_records_checkpoints_through_the_unit_receiver()
+    {
+        var (sp, _, state) = await _CreateHostAsync(chunkSize: 2, enlistInUnitOfWork: true);
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        state.RecordThroughUnitReceiver = true;
+        state.RefusedAtCommit["V2"] = "product:duplicate_sku";
+        var staged = await _StageAndPreviewAsync(pipeline, "sku,price\nV1,1.00\nV2,2.00\nV3,3.00\n");
+
+        var confirmed = await _ConfirmInlineAsync(pipeline, staged);
+
+        confirmed.Run.Status.Should().Be(TabularImportStatus.Completed);
+        confirmed.Run.Progress.CommittedNewCount.Should().Be(2);
+        var results = await inspector.ListRowResultsAsync(staged.ImportId, cancellationToken: AbortToken);
+        results.Items.Select(static r => r.RowNumber).Should().Equal(2);
+    }
+
+    [Fact]
+    public async Task should_store_more_row_results_than_one_command_holds()
+    {
+        var (sp, _, _) = await _CreateHostAsync(chunkSize: 2_000);
+        await using var _ = sp;
+        var pipeline = sp.GetRequiredService<ITabularImportPipeline>();
+        var inspector = sp.GetRequiredService<ITabularImportInspector>();
+        var csv = new StringBuilder("sku,price\n");
+        for (var i = 1; i <= 1_001; i++)
+        {
+            csv.Append(CultureInfo.InvariantCulture, $"B{i},bad\n");
+        }
+
+        var staged = await _StageAndPreviewAsync(pipeline, csv.ToString());
+        await _ConfirmInlineAsync(pipeline, staged);
+
+        var page = await inspector.ListRowResultsAsync(
+            staged.ImportId,
+            new TabularImportRowResultQuery { AfterRowNumber = 1, PageSize = 1_000 },
+            AbortToken
+        );
+        page.HasMore.Should().BeFalse();
+        page.Items.Select(static r => r.RowNumber).Should().Equal(Enumerable.Range(2, 1_000));
+    }
+
+    private async Task<TabularImportRun> _StageAndPreviewAsync(ITabularImportPipeline pipeline, string csv)
+    {
+        await using var content = new MemoryStream(Encoding.UTF8.GetBytes(csv));
+        var staged = await pipeline.StageAsync(
+            new TabularImportStageRequest
+            {
+                ImportType = "catalog.products",
+                Format = TabularFormat.Csv,
+                FileName = "rows.csv",
+                Content = content,
+            },
+            AbortToken
+        );
+        await pipeline.PreviewAsync(staged.ImportId, cancellationToken: AbortToken);
+
+        return staged;
+    }
+
+    private async Task<TabularImportConfirmResult> _ConfirmInlineAsync(
+        ITabularImportPipeline pipeline,
+        TabularImportRun staged
+    ) =>
+        await pipeline.ConfirmAsync(
+            staged.ImportId,
+            new TabularImportConfirmRequest
+            {
+                ExpectedContentSha256 = staged.ContentSha256,
+                Mode = TabularConfirmMode.Inline,
+                AllowInvalidRows = true,
+            },
+            AbortToken
+        );
+
     private async Task<(
         ServiceProvider Provider,
         InMemoryTestBlobStorage Blobs,
@@ -425,9 +608,11 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
     {
         public Dictionary<string, decimal> Existing { get; } = [with(StringComparer.Ordinal)];
         public ConcurrentQueue<string> CommittedSkus { get; } = new();
+        public Dictionary<string, string> RefusedAtCommit { get; } = [with(StringComparer.Ordinal)];
         public int? FailOnChunkNumber { get; set; }
         public int? RollbackAfterEnlistedCheckpointOnChunk { get; set; }
         public bool EnlistInUnitOfWork { get; init; }
+        public bool RecordThroughUnitReceiver { get; set; }
         public required ITabularImportFixture Fixture { get; init; }
         private int _chunkCounter;
 
@@ -514,6 +699,15 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                 throw new InvalidOperationException($"Simulated crash on chunk {chunkNumber}.");
             }
 
+            chunk.ClearReports();
+            foreach (var row in chunk.Rows)
+            {
+                if (state.RefusedAtCommit.TryGetValue(row.MatchKey, out var code))
+                {
+                    chunk.Report(row.RowNumber, TabularRowOutcome.Invalid, code);
+                }
+            }
+
             if (state.EnlistInUnitOfWork)
             {
                 await using var connection = state.Fixture.CreateConnection();
@@ -526,7 +720,16 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                     .Fixture.BeginOwnedAsync(unitOfWorkFactory, connection, cancellationToken)
                     .ConfigureAwait(false);
 
-                await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
+                if (state.RecordThroughUnitReceiver)
+                {
+                    await unit
+                        .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
+                }
 
                 if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
                 {
@@ -537,7 +740,7 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                 await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            foreach (var row in chunk.Rows)
+            foreach (var row in chunk.Rows.Where(row => !state.RefusedAtCommit.ContainsKey(row.MatchKey)))
             {
                 state.CommittedSkus.Enqueue(row.MatchKey);
                 state.Existing[row.MatchKey] = row.Value.Price;

@@ -232,7 +232,13 @@ internal sealed class TabularImportPipeline(
             ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
 
         var culture = _ResolveCulture(run.CultureName);
-        var readOptions = _BuildReadOptions(stored.ReadOptions, culture, resolver.CurrentFormatOptions.Limits);
+        var includeCellValues = request?.IncludeCellValues ?? false;
+        var readOptions = _BuildReadOptions(
+            stored.ReadOptions,
+            culture,
+            resolver.CurrentFormatOptions.Limits,
+            includeCellValues
+        );
         var maxErrors = request?.MaxErrors ?? options.DefaultMaxPreviewErrors;
         var maxSampleRows = Math.Max(0, request?.MaxSampleRows ?? 50);
 
@@ -248,6 +254,7 @@ internal sealed class TabularImportPipeline(
                 options.ChunkSize,
                 maxErrors,
                 maxSampleRows,
+                includeCellValues,
                 scope.ServiceProvider,
                 cancellationToken
             )
@@ -476,7 +483,12 @@ internal sealed class TabularImportPipeline(
                 ?? throw new TabularException(TabularImportsErrors.TabularImportBlobMissing(importId));
 
             var culture = _ResolveCulture(run.CultureName);
-            var readOptions = _BuildReadOptions(stored.ReadOptions, culture, resolver.CurrentFormatOptions.Limits);
+            var readOptions = _BuildReadOptions(
+                stored.ReadOptions,
+                culture,
+                resolver.CurrentFormatOptions.Limits,
+                includeCellValues: false
+            );
 
             await using var rowReader = await reader
                 .OpenAsync(download.Stream, run.Format, readOptions, cancellationToken)
@@ -491,7 +503,7 @@ internal sealed class TabularImportPipeline(
                     culture,
                     options.ChunkSize,
                     (uow, checkpoint, ct) =>
-                        store.RecordChunkCheckpointAsync(uow, checkpoint, options.ConfirmLeaseDuration, ct),
+                        _RecordCheckpointAsync(uow, key, checkpoint, options.ConfirmLeaseDuration, ct),
                     scope.ServiceProvider,
                     cancellationToken
                 )
@@ -543,6 +555,39 @@ internal sealed class TabularImportPipeline(
         return store.CancelAsync(key, cancellationToken);
     }
 
+    private async ValueTask _RecordCheckpointAsync(
+        IUnitOfWork? unitOfWork,
+        TabularImportRunKey key,
+        TabularImportCheckpoint checkpoint,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await store
+                .RecordChunkCheckpointAsync(unitOfWork, checkpoint, leaseDuration, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TabularException ex)
+            when (unitOfWork is null
+                && string.Equals(
+                    ex.Code,
+                    TabularImportsErrors.Codes.TabularImportLeaseConflict,
+                    StringComparison.Ordinal
+                )
+            )
+        {
+            // A handler that recorded the checkpoint through unit.Tabular leaves the chunk unmarked, so this second
+            // write is refused although the chunk is stored. After a real takeover the next fenced write still fails.
+            var current = await store.GetAsync(key, cancellationToken).ConfigureAwait(false);
+            if (current?.Progress.LastCommittedRow != checkpoint.LastCommittedRow)
+            {
+                throw;
+            }
+        }
+    }
+
     private async ValueTask _TryFailSafelyAsync(
         TabularImportRunKey key,
         long leaseGeneration,
@@ -592,7 +637,8 @@ internal sealed class TabularImportPipeline(
     private static TabularReadOptions _BuildReadOptions(
         TabularImportStoredOptions stored,
         CultureInfo culture,
-        TabularLimitsOptions limits
+        TabularLimitsOptions limits,
+        bool includeCellValues
     ) =>
         new()
         {
@@ -604,6 +650,7 @@ internal sealed class TabularImportPipeline(
             HasHeaderRow = stored.HasHeaderRow,
             TrimWhitespace = stored.TrimWhitespace,
             Limits = limits,
+            IncludeCellValues = includeCellValues,
         };
 }
 

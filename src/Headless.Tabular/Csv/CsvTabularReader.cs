@@ -22,6 +22,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
     private readonly List<TabularRowError> _errors;
     private readonly string[] _headers;
     private readonly Dictionary<string, int> _headerIndex;
+    private readonly RowCounter _rowCounter;
+    private readonly int _preReadFirstDataRowNumber;
     private readonly bool _hasPreReadFirstDataRow;
     private string?[]? _preReadFirstDataRow;
     private bool _disposed;
@@ -32,9 +34,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
         TabularLimitsOptions limits,
         TabularReadOptions options,
         List<TabularRowError> errors,
+        RowCounter rowCounter,
         string[] headers,
         Dictionary<string, int> headerIndex,
-        string?[]? preReadFirstDataRow
+        string?[]? preReadFirstDataRow,
+        int preReadFirstDataRowNumber
     )
     {
         _input = input;
@@ -42,9 +46,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
         _limits = limits;
         _options = options;
         _errors = errors;
+        _rowCounter = rowCounter;
         _headers = headers;
         _headerIndex = headerIndex;
         _preReadFirstDataRow = preReadFirstDataRow;
+        _preReadFirstDataRowNumber = preReadFirstDataRowNumber;
         _hasPreReadFirstDataRow = preReadFirstDataRow is not null;
     }
 
@@ -66,6 +72,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
             .ConfigureAwait(false);
 
         var errors = new List<TabularRowError>();
+        var rowCounter = new RowCounter();
+        var countBlankLines = !options.HasHeaderRow;
         CsvReader? reader = null;
 
         try
@@ -77,12 +85,28 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 TrimWhitespace = options.TrimWhitespace,
                 MaxRecordSize = limits.MaxRecordLength,
                 TrackLineNumbers = true,
-                SkipEmptyLines = true,
+                // The parser drops empty lines without a trace, so they are skipped here, where they can be counted.
+                SkipEmptyLines = false,
+                ShouldSkipRecord = record =>
+                {
+                    if (!record.RawRecord.IsEmpty)
+                    {
+                        return false;
+                    }
+
+                    if (countBlankLines)
+                    {
+                        rowCounter.SkipBlankLine();
+                    }
+
+                    return true;
+                },
                 Separator = string.IsNullOrEmpty(options.Delimiter) ? null : options.Delimiter[0],
                 MalformedData = CsvMalformedDataHandling.Skip,
                 OnMalformedRecord = malformed =>
                 {
-                    var rowNumber = (int)Math.Max(1, malformed.RecordNumber);
+                    // The parser's record number does not count skipped records, so the next good row would repeat it.
+                    var rowNumber = rowCounter.Next();
                     errors.Add(
                         new TabularRowError
                         {
@@ -90,7 +114,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
                             Column = null,
                             Code = TabularErrors.Codes.TabularMalformedRecord,
                             Message = TabularErrors.TabularMalformedRecord(rowNumber).Description,
-                            RawValue = malformed.RawRecord,
+                            RawValue = options.IncludeCellValues ? malformed.RawRecord : null,
                         }
                     );
                 },
@@ -102,12 +126,21 @@ internal sealed class CsvTabularReader : ITabularRowReader
 
             string[] headers;
             string?[]? firstRow = null;
+            var firstRowNumber = 0;
 
             if (options.HasHeaderRow)
             {
                 try
                 {
                     await reader.ReadHeaderAsync(cancellationToken).ConfigureAwait(false);
+
+                    // An empty line above the header was read as the header: take the next record that has content.
+                    if (reader.Headers is [""] && await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        await reader.ReadHeaderAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    countBlankLines = true;
                 }
                 catch (DecoderFallbackException ex)
                 {
@@ -156,6 +189,7 @@ internal sealed class CsvTabularReader : ITabularRowReader
 
                 if (hasFirst)
                 {
+                    firstRowNumber = rowCounter.Next();
                     var count = reader.FieldCount;
                     if (count > limits.MaxColumns)
                     {
@@ -177,7 +211,18 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
 
             var headerIndex = _BuildHeaderIndex(headers);
-            return new CsvTabularReader(input, reader, limits, options, errors, headers, headerIndex, firstRow);
+            return new CsvTabularReader(
+                input,
+                reader,
+                limits,
+                options,
+                errors,
+                rowCounter,
+                headers,
+                headerIndex,
+                firstRow,
+                firstRowNumber
+            );
         }
         catch
         {
@@ -197,18 +242,15 @@ internal sealed class CsvTabularReader : ITabularRowReader
     {
         Ensure.NotDisposed(_disposed, this);
 
-        var dataRowNumber = 0;
-
         if (_hasPreReadFirstDataRow && _preReadFirstDataRow is { } preRead)
         {
             _preReadFirstDataRow = null;
-            dataRowNumber = 1;
-            if (dataRowNumber > _limits.MaxRows)
+            if (_limits.MaxRows < 1)
             {
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
 
-            yield return new TabularRow(dataRowNumber, _headers, preRead, _headerIndex);
+            yield return new TabularRow(_preReadFirstDataRowNumber, _headers, preRead, _headerIndex);
         }
 
         while (true)
@@ -230,10 +272,11 @@ internal sealed class CsvTabularReader : ITabularRowReader
             }
             catch (Exception ex) when (_IsRecordTooLarge(ex))
             {
+                var oversizedRowNumber = _rowCounter.Next();
                 throw new TabularException(
-                    TabularErrors.TabularRecordLengthExceeded(dataRowNumber + 1, _limits.MaxRecordLength),
+                    TabularErrors.TabularRecordLengthExceeded(oversizedRowNumber, _limits.MaxRecordLength),
                     ex,
-                    rowNumber: dataRowNumber + 1
+                    rowNumber: oversizedRowNumber
                 );
             }
 
@@ -242,8 +285,8 @@ internal sealed class CsvTabularReader : ITabularRowReader
                 yield break;
             }
 
-            dataRowNumber++;
-            if (dataRowNumber > _limits.MaxRows)
+            var dataRowNumber = _rowCounter.Next();
+            if (_rowCounter.RecordCount > _limits.MaxRows)
             {
                 throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
             }
@@ -317,6 +360,26 @@ internal sealed class CsvTabularReader : ITabularRowReader
         }
 
         return map;
+    }
+
+    /// <summary>
+    /// Numbers good records, malformed records, and blank lines in one sequence, so a row number names the row a
+    /// spreadsheet shows and no two records share one.
+    /// </summary>
+    private sealed class RowCounter
+    {
+        private int _last;
+
+        /// <summary>Gets the number of records so far, without blank lines, which do not count toward the row limit.</summary>
+        public int RecordCount { get; private set; }
+
+        public int Next()
+        {
+            RecordCount++;
+            return ++_last;
+        }
+
+        public void SkipBlankLine() => _last++;
     }
 
     private static bool _IsRecordTooLarge(Exception ex)

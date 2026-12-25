@@ -89,6 +89,9 @@ public sealed record TabularImportRowMatch<TRow>
 public sealed class TabularImportChunk<TRow>
 {
     private readonly Func<IUnitOfWork, TabularImportCheckpoint, CancellationToken, ValueTask> _commitCheckpoint;
+    private readonly TabularImportCheckpoint _classifiedCheckpoint;
+    private readonly Dictionary<int, TabularImportRowResult> _reports = [];
+    private HashSet<int>? _rowNumbers;
 
     public TabularImportChunk(
         TabularImportRun run,
@@ -104,7 +107,7 @@ public sealed class TabularImportChunk<TRow>
 
         Run = run;
         Rows = rows;
-        Checkpoint = checkpoint;
+        _classifiedCheckpoint = checkpoint;
         _commitCheckpoint = commitCheckpoint;
     }
 
@@ -114,11 +117,67 @@ public sealed class TabularImportChunk<TRow>
     /// <summary>Gets the classified valid rows in this chunk (in ascending <see cref="TabularImportRowMatch{TRow}.RowNumber" /> order).</summary>
     public IReadOnlyList<TabularImportRowMatch<TRow>> Rows { get; }
 
-    /// <summary>Gets the checkpoint metadata for this chunk.</summary>
-    public TabularImportCheckpoint Checkpoint { get; }
+    /// <summary>
+    /// Gets the checkpoint for this chunk: the classified counts and row results, with every <see cref="Report" /> made
+    /// so far applied.
+    /// </summary>
+    public TabularImportCheckpoint Checkpoint => _reports.Count == 0 ? _classifiedCheckpoint : _ApplyReports();
 
     /// <summary>Gets whether <see cref="CommitCheckpointAsync" /> was already called inside the handler's unit of work.</summary>
     public bool IsCheckpointCommitted { get; private set; }
+
+    /// <summary>Whether a report was made after the last checkpoint commit, so nothing has stored it.</summary>
+    internal bool HasUncommittedReports { get; private set; }
+
+    /// <summary>
+    /// Records what happened to one of <see cref="Rows" /> when it differs from its classified outcome, for example a
+    /// row a unique index refused. The import's counts and stored row results follow the report.
+    /// </summary>
+    /// <remarks>
+    /// Call it before <see cref="CommitCheckpointAsync" />. The last report for a row wins. In a unit of work that can
+    /// replay, call <see cref="ClearReports" /> first in the block, so a replay does not keep the failed attempt's reports.
+    /// </remarks>
+    /// <param name="rowNumber">The <see cref="TabularImportRowMatch{TRow}.RowNumber" /> of a row in <see cref="Rows" />.</param>
+    /// <param name="outcome">What the commit did with the row.</param>
+    /// <param name="code">A stable reason code. Never pass a value from the file.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="rowNumber" /> is not in <see cref="Rows" />, or <paramref name="code" /> is blank or longer than
+    /// <see cref="TabularImportFieldLimits.RowResultCodeMaxLength" />.
+    /// </exception>
+    public void Report(int rowNumber, TabularRowOutcome outcome, string? code = null)
+    {
+        Argument.IsInEnum(outcome);
+
+        if (code is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(code);
+            Argument.HasMaxLength(code, TabularImportFieldLimits.RowResultCodeMaxLength);
+        }
+
+        _rowNumbers ??= [.. Rows.Select(static row => row.RowNumber)];
+        if (!_rowNumbers.Contains(rowNumber))
+        {
+            throw new ArgumentException(
+                string.Create(CultureInfo.InvariantCulture, $"Row {rowNumber} is not in this chunk."),
+                nameof(rowNumber)
+            );
+        }
+
+        _reports[rowNumber] = new TabularImportRowResult
+        {
+            RowNumber = rowNumber,
+            Outcome = outcome,
+            Code = code,
+        };
+        HasUncommittedReports = true;
+    }
+
+    /// <summary>Discards every <see cref="Report" /> made so far, so <see cref="Checkpoint" /> is the classified one again.</summary>
+    public void ClearReports()
+    {
+        _reports.Clear();
+        HasUncommittedReports = false;
+    }
 
     /// <summary>
     /// Enlists this chunk's checkpoint, outcome counts, and lease renewal in <paramref name="unitOfWork" /> so the
@@ -130,6 +189,44 @@ public sealed class TabularImportChunk<TRow>
 
         await _commitCheckpoint(unitOfWork, Checkpoint, cancellationToken).ConfigureAwait(false);
         IsCheckpointCommitted = true;
+        HasUncommittedReports = false;
+    }
+
+    private TabularImportCheckpoint _ApplyReports()
+    {
+        var counts = new Dictionary<TabularRowOutcome, int>();
+        var results = _classifiedCheckpoint.RowResults.ToDictionary(static result => result.RowNumber);
+
+        foreach (var row in Rows)
+        {
+            if (!_reports.TryGetValue(row.RowNumber, out var report))
+            {
+                continue;
+            }
+
+            counts[row.Outcome] = counts.GetValueOrDefault(row.Outcome) - 1;
+            counts[report.Outcome] = counts.GetValueOrDefault(report.Outcome) + 1;
+
+            if (report.Outcome is TabularRowOutcome.Skip or TabularRowOutcome.Invalid)
+            {
+                results[row.RowNumber] = report;
+            }
+            else
+            {
+                results.Remove(row.RowNumber);
+            }
+        }
+
+        return _classifiedCheckpoint with
+        {
+            DeltaNewCount = _classifiedCheckpoint.DeltaNewCount + counts.GetValueOrDefault(TabularRowOutcome.New),
+            DeltaUpdateCount =
+                _classifiedCheckpoint.DeltaUpdateCount + counts.GetValueOrDefault(TabularRowOutcome.Update),
+            DeltaSkipCount = _classifiedCheckpoint.DeltaSkipCount + counts.GetValueOrDefault(TabularRowOutcome.Skip),
+            DeltaInvalidCount =
+                _classifiedCheckpoint.DeltaInvalidCount + counts.GetValueOrDefault(TabularRowOutcome.Invalid),
+            RowResults = [.. results.Values.OrderBy(static result => result.RowNumber)],
+        };
     }
 }
 
@@ -160,7 +257,8 @@ public interface ITabularImportHandler<TRow> : ITabularImportHandler
     /// <summary>
     /// Commits one chunk of classified rows. Call <see cref="TabularImportChunk{TRow}.CommitCheckpointAsync" /> inside
     /// your <see cref="IUnitOfWork" /> to commit business writes and the import checkpoint in one transaction; if not
-    /// called, the pipeline commits the checkpoint autonomously after this method returns.
+    /// called, the pipeline commits the checkpoint autonomously after this method returns. Call
+    /// <see cref="TabularImportChunk{TRow}.Report" /> for a row the commit refused or skipped.
     /// </summary>
     ValueTask CommitChunkAsync(TabularImportChunk<TRow> chunk, CancellationToken cancellationToken);
 }

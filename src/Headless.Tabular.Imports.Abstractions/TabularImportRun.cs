@@ -152,6 +152,13 @@ public sealed record TabularImportPreviewRequest
 
     /// <summary>Maximum number of classified sample rows returned in <see cref="TabularImportPreview.SampleRows" />. Default: 50.</summary>
     public int MaxSampleRows { get; init; } = 50;
+
+    /// <summary>
+    /// Whether the preview returns text from the file: <see cref="TabularRowError.RawValue" /> and
+    /// <see cref="TabularImportPreviewRow.Key" />. Both may hold personal data, so turn it on only for a caller allowed
+    /// to read the file. Default: <see langword="false" />.
+    /// </summary>
+    public bool IncludeCellValues { get; init; }
 }
 
 /// <summary>A single classified row returned in a validate-only import preview.</summary>
@@ -160,6 +167,10 @@ public sealed record TabularImportPreviewRow
 {
     public required int RowNumber { get; init; }
 
+    /// <summary>
+    /// The row's match key, or <see langword="null" /> for an invalid row and when
+    /// <see cref="TabularImportPreviewRequest.IncludeCellValues" /> is off.
+    /// </summary>
     public string? Key { get; init; }
 
     public required TabularRowOutcome Outcome { get; init; }
@@ -231,6 +242,31 @@ public sealed record TabularImportCheckpoint
     public required int DeltaSkipCount { get; init; }
 
     public required int DeltaInvalidCount { get; init; }
+
+    /// <summary>
+    /// The chunk's rows that wrote nothing (<see cref="TabularRowOutcome.Skip" /> or
+    /// <see cref="TabularRowOutcome.Invalid" />), stored in the same transaction as the counts.
+    /// </summary>
+    public IReadOnlyList<TabularImportRowResult> RowResults { get; init; } = [];
+}
+
+/// <summary>
+/// The stored outcome of one row that a confirmed import skipped or refused. It never holds a value from the file.
+/// </summary>
+[PublicAPI]
+public sealed record TabularImportRowResult
+{
+    /// <summary>1-based row number, as in <see cref="TabularRow.RowNumber" />.</summary>
+    public required int RowNumber { get; init; }
+
+    /// <summary><see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" />.</summary>
+    public required TabularRowOutcome Outcome { get; init; }
+
+    /// <summary>
+    /// The reason code: the one passed to <see cref="TabularImportChunk{TRow}.Report" />, or the first error code of a
+    /// row that failed parsing or validation. <see langword="null" /> when classification alone decided the outcome.
+    /// </summary>
+    public string? Code { get; init; }
 }
 
 /// <summary>Summary returned by <see cref="ITabularImportSweeper.SweepExpiredAsync" />.</summary>

@@ -14,6 +14,7 @@ namespace Headless.Tabular.Imports.PostgreSql;
 internal static class PostgreSqlTabularSchemaContribution
 {
     public const string StepVersion = "1";
+    public const string RowResultsStepVersion = "2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
     {
@@ -24,6 +25,8 @@ internal static class PostgreSqlTabularSchemaContribution
         var revoked = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
+        var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
+        var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
 
@@ -96,6 +99,20 @@ internal static class PostgreSqlTabularSchemaContribution
                 WHERE {t.BlobDeleted} = FALSE;
             """;
 
+        var rowResultsSql = $"""
+            CREATE TABLE IF NOT EXISTS {t.RowResultsTable} (
+                {t.TenantId} varchar({TabularImportFieldLimits.TenantIdMaxLength}) COLLATE "C" NOT NULL,
+                {t.ImportId} varchar({TabularImportFieldLimits.ImportIdMaxLength}) COLLATE "C" NOT NULL,
+                {t.RowNumber} integer NOT NULL,
+                {t.Outcome} smallint NOT NULL,
+                {t.Code} varchar({TabularImportFieldLimits.RowResultCodeMaxLength}) NULL,
+                CONSTRAINT {name("PK_TabularImportRowResults")} PRIMARY KEY ({t.TenantId}, {t.ImportId}, {t.RowNumber}),
+                CONSTRAINT {name("FK_TabularImportRowResults_Run")} FOREIGN KEY ({t.TenantId}, {t.ImportId})
+                    REFERENCES {t.Table} ({t.TenantId}, {t.ImportId}) ON DELETE CASCADE,
+                CONSTRAINT {name("CK_TabularImportRowResults_Outcome")} CHECK ({t.Outcome} IN ({skip}, {invalid}))
+            );
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: PostgreSqlSchemaDialect.Instance,
@@ -108,8 +125,18 @@ internal static class PostgreSqlTabularSchemaContribution
                     "Create the tabular import generation sequence, runs table, and inspection/sweep indexes.",
                     sql
                 ),
+                new SchemaStep(
+                    RowResultsStepVersion,
+                    "Create the table of skipped and refused import rows.",
+                    rowResultsSql
+                ),
             ],
-            objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
+            objects:
+            [
+                SchemaObject.Sequence(t.SequenceName),
+                SchemaObject.Table(t.TableName),
+                SchemaObject.Table(t.RowResultsTableName),
+            ]
         );
     }
 }

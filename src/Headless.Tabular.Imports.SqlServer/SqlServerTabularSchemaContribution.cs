@@ -14,6 +14,7 @@ namespace Headless.Tabular.Imports.SqlServer;
 internal static class SqlServerTabularSchemaContribution
 {
     public const string StepVersion = "1";
+    public const string RowResultsStepVersion = "2";
     private const string _KeyCollation = "Latin1_General_100_BIN2";
 
     public static SchemaContribution Create(RelationalTabularOptions options, TabularStorageOptions storageOptions)
@@ -26,6 +27,8 @@ internal static class SqlServerTabularSchemaContribution
         var revoked = TabularImportRunTable.LeaseStateLiteral(RowLeaseState.Revoked);
         var staged = TabularImportRunTable.StatusLiteral(TabularImportStatus.Staged);
         var cancelled = TabularImportRunTable.StatusLiteral(TabularImportStatus.Cancelled);
+        var skip = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Skip);
+        var invalid = TabularImportRunTable.OutcomeLiteral(TabularRowOutcome.Invalid);
         var tableName = $"{schema}.{t.TableName}";
         var sequenceName = $"{schema}.{t.SequenceName}";
         var ixCreated = $"IX_{t.TableName}_Tenant_CreatedAt";
@@ -113,6 +116,23 @@ internal static class SqlServerTabularSchemaContribution
                 WHERE {t.BlobDeleted} = 0;
             """;
 
+        var rowResultsSql = $"""
+            IF OBJECT_ID(N'{schema}.{t.RowResultsTableName}', N'U') IS NULL
+                CREATE TABLE {t.RowResultsTable} (
+                    {t.TenantId} nvarchar({TabularImportFieldLimits.TenantIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.ImportId} nvarchar({TabularImportFieldLimits.ImportIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.RowNumber} int NOT NULL,
+                    {t.Outcome} smallint NOT NULL,
+                    {t.Code} nvarchar({TabularImportFieldLimits.RowResultCodeMaxLength}) NULL,
+                    CONSTRAINT {name(
+                "PK_TabularImportRowResults"
+            )} PRIMARY KEY ({t.TenantId}, {t.ImportId}, {t.RowNumber}),
+                    CONSTRAINT {name("FK_TabularImportRowResults_Run")} FOREIGN KEY ({t.TenantId}, {t.ImportId})
+                        REFERENCES {t.Table} ({t.TenantId}, {t.ImportId}) ON DELETE CASCADE,
+                    CONSTRAINT {name("CK_TabularImportRowResults_Outcome")} CHECK ({t.Outcome} IN ({skip}, {invalid}))
+                );
+            """;
+
         return new SchemaContribution(
             feature: "Tabular",
             dialect: SqlServerSchemaDialect.Instance,
@@ -125,8 +145,18 @@ internal static class SqlServerTabularSchemaContribution
                     "Create the tabular import generation sequence, runs table, and inspection/sweep indexes.",
                     sql
                 ),
+                new SchemaStep(
+                    RowResultsStepVersion,
+                    "Create the table of skipped and refused import rows.",
+                    rowResultsSql
+                ),
             ],
-            objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
+            objects:
+            [
+                SchemaObject.Sequence(t.SequenceName),
+                SchemaObject.Table(t.TableName),
+                SchemaObject.Table(t.RowResultsTableName),
+            ]
         );
     }
 }
