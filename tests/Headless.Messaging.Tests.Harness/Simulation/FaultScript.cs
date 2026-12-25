@@ -11,6 +11,7 @@ public enum StorageOperation
     AdmitReceivedMessage,
     IsInboxMessageAdmitted,
     DeferReceivedInboxOrphan,
+    DeferReceivedMissingSubscription,
     ConfirmReceivedInboxRoutable,
     GetReceivedInboxOrphansOfNeedRetry,
     GetInboxHistoryRetentionCutoffs,

@@ -273,6 +273,26 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
         );
     }
 
+    public ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return _RunAsync(
+            StorageOperation.DeferReceivedMissingSubscription,
+            () =>
+                Inner.DeferReceivedMissingSubscriptionAsync(
+                    message,
+                    missingSubscriptionTimeout,
+                    delay,
+                    cancellationToken
+                ),
+            cancellationToken
+        );
+    }
+
     public ValueTask<bool> ConfirmReceivedInboxRoutableAsync(
         MediumMessage message,
         CancellationToken cancellationToken = default
@@ -902,13 +922,13 @@ public sealed class FaultInjectingDataStorage(IDataStorage inner, FaultScript fa
 
     public ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     )
     {
         return _RunAsync(
             StorageOperation.GetReceivedMessagesOfNeedRetry,
-            () => Inner.GetReceivedMessagesOfNeedRetryAsync(lane, consumerIdentities, cancellationToken),
+            () => Inner.GetReceivedMessagesOfNeedRetryAsync(lane, filter, cancellationToken),
             cancellationToken
         );
     }

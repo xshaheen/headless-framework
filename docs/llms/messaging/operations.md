@@ -5,7 +5,7 @@ packages:
 
 # Messaging operations
 
-> Part of [Messaging](../messaging.md). Readiness checks, broker reachability, the host manifest, operator APIs, orphaned inbox rows, and history retention.
+> Part of [Messaging](../messaging.md). Readiness checks, broker reachability, the host manifest, operator APIs, orphaned inbox rows, messages that wait for a runtime subscription, and history retention.
 
 ## Health checks
 
@@ -196,6 +196,23 @@ An inbox row whose consumer is not registered on the host that picks it up becom
 - **`ConsumeOnly` hosts** never classify a row outside their filter, so only a host that runs the consumer, or an unfiltered host, marks that consumer's rows as orphans.
 - **Probing.** Known orphans are left out of ordinary retry pickup. Each lane probes them separately, every `setup.Options.OrphanProbeInterval` (default 5 minutes, positive) in batches of `OrphanProbeBatchSize` (default 10, 1 to 100,000). The interval is a delay, not a recovery deadline. A first discovery can take ordinary retry capacity once, so a growing backlog of unclassified rows has no latency guarantee.
 - **No automatic expiry.** An orphan without a live claim allows `Hold`, `ReleaseHold`, and, when unheld, `Purge`. A live claim blocks them. `ForceReprocess` stays terminal-only. A hold blocks purge and retention cleanup but does not pause execution: a held orphan can recover and keeps its hold after completion.
+
+## Messages waiting for a runtime subscription
+
+A [runtime subscription](consumers.md#runtime-subscriptions) exists only on the hosts that attached it. When the host that stored one of its messages stops, or the subscription detaches, the message waits for a host that attaches a subscription with the same identity and a matching message name. The wait spends no retry.
+
+- **Limit.** `setup.Options.MissingSubscriptionTimeout` (default 24 hours, positive, at most 3,650 days) bounds the wait. It counts on the store's clock from the time the message's next attempt was due. After it passes, any host ends the message as `Failed` with reason `PermanentFailure`, and `OnTerminal` runs once.
+- **One identity, several message names.** A host that runs the identity for another message name cannot run this one. It puts the message back at each retry poll and logs EventId 4162 `MessageWaitsForSubscription`. On such a host the message also ends once it was stored longer ago than the limit. When you share one explicit `Identity` between subscriptions, attach all of them on every host that attaches one.
+- **Finding them.** A waiting row is `Scheduled` or `Failed`, holds no lease, and has a `NextRetryAt` in the past. It counts in the [backlog](observability.md#outbox-and-inbox-backlog), so an oldest pending age that keeps growing while handlers succeed points at a subscription no host attaches.
+- **Every host needs the same value.** The first host whose limit passes ends the message.
+- **An outage counts too.** The wait runs while every host is down, and a restarted host can poll before it calls `SubscribeAsync`. Set the limit above the longest outage your messages must survive.
+- **Class consumers** keep an inbox record and follow [Orphaned inbox rows](#orphaned-inbox-rows) instead.
+
+```csharp
+setup.Options.MissingSubscriptionTimeout = TimeSpan.FromHours(6);
+```
+
+**Verify:** no startup signal. Dispose the `RuntimeSubscriptionHandle` while a failed message waits for its next attempt: the row keeps its `NextRetryAt` and `Retries` past that time, and succeeds after you subscribe again.
 
 ## Operation history retention
 

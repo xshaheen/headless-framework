@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Checks;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
 using Headless.Sql;
@@ -1276,6 +1277,80 @@ internal sealed partial class RelationalDataStorage
         return deferred.IsAccepted;
     }
 
+    public async ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(message);
+        Argument.IsPositive(missingSubscriptionTimeout);
+        Argument.IsPositiveOrZero(delay);
+
+        var leaseTable = _t.ReceivedLease;
+        var write = _Write(
+            set: delay.HasValue ? _deferReceivedRetrySet : _t.StampChange,
+            condition: _missingSubscriptionCondition[delay.HasValue ? 1 : 0],
+            returning: _leaseAndDueReturning,
+            bind: command =>
+            {
+                _BindLane(command, message.Lane);
+                _dialect.AddDuration(command, _MissingSubscriptionTimeoutParameter, missingSubscriptionTimeout);
+                if (delay is { } retryDelay)
+                {
+                    _dialect.AddDuration(command, "RetryDelay", retryDelay);
+                }
+            }
+        );
+
+        var written = await _RunAsync(
+                "messaging.defer_received_missing_subscription",
+                transaction: null,
+                (connection, tx, ct) =>
+                    FencedRows
+                        .ReleaseAsync(
+                            leaseTable,
+                            connection,
+                            tx,
+                            _LeaseRow(leaseTable, message),
+                            write,
+                            _ReadLeaseAndDueAsync,
+                            ct
+                        )
+                        .AsTask(),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!written.IsAccepted)
+        {
+            return false;
+        }
+
+        (message.Lease, message.NextRetryAt) = written.Match(static (stored, _) => stored, static _ => default);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Renders when a row may still wait for its subscription: the exact opposite of when a retry claim takes a row
+    /// whose identity its host does not run, so a row claimed as past the limit is never put back.
+    /// </summary>
+    private string _RenderMissingSubscriptionCondition(bool delayed)
+    {
+        var limit = _dialect.ShiftByDuration(
+            SqlDialectTokens.Now,
+            _MissingSubscriptionTimeoutParameter,
+            subtract: true
+        );
+        var condition =
+            $"{_t.IntentType}=@IntentType AND {_t.IsInboxRecord} = {_t.False} AND {_terminalGuard} AND {_t.NextRetryAt} >= {limit}";
+
+        // The delay moves the due time the limit counts from, so a row that is put back this way ends by its age.
+        return delayed ? $"{condition} AND {_t.Added} >= {limit}" : condition;
+    }
+
     public ValueTask<bool> DeferReceivedInboxOrphanAsync(
         MediumMessage message,
         CancellationToken cancellationToken = default
@@ -1311,7 +1386,7 @@ internal sealed partial class RelationalDataStorage
         var write = _Write(
             set: _inboxRoutabilitySet[orphaned ? 1 : 0],
             condition: _inboxRoutabilityCondition,
-            returning: _inboxRoutabilityReturning,
+            returning: _leaseAndDueReturning,
             bind: command =>
             {
                 _dialect.AddDuration(command, "ProbeInterval", Options.OrphanProbeInterval);
@@ -1333,10 +1408,10 @@ internal sealed partial class RelationalDataStorage
                 async (connection, tx, ct) =>
                     orphaned
                         ? await FencedRows
-                            .ReleaseAsync(leaseTable, connection, tx, row, write, _ReadRoutabilityAsync, ct)
+                            .ReleaseAsync(leaseTable, connection, tx, row, write, _ReadLeaseAndDueAsync, ct)
                             .ConfigureAwait(false)
                         : await FencedRows
-                            .WriteAsync(leaseTable, connection, tx, row, write, _ReadRoutabilityAsync, ct)
+                            .WriteAsync(leaseTable, connection, tx, row, write, _ReadLeaseAndDueAsync, ct)
                             .ConfigureAwait(false),
                 cancellationToken
             )
@@ -1358,8 +1433,8 @@ internal sealed partial class RelationalDataStorage
         return true;
     }
 
-    /// <summary>Reads the lease and the next retry time a routability write returns.</summary>
-    private static async ValueTask<(RowLeaseSnapshot Lease, DateTimeOffset? NextRetryAt)> _ReadRoutabilityAsync(
+    /// <summary>Reads the lease and the next retry time a write returning both reads back.</summary>
+    private static async ValueTask<(RowLeaseSnapshot Lease, DateTimeOffset? NextRetryAt)> _ReadLeaseAndDueAsync(
         DbDataReader reader,
         CancellationToken cancellationToken
     )

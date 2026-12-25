@@ -69,6 +69,33 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
+    public void should_wait_a_day_for_a_missing_subscription_by_default()
+    {
+        var options = new MessagingOptions();
+
+        options.MissingSubscriptionTimeout.Should().Be(TimeSpan.FromHours(24));
+        new MessagingOptionsValidator().Validate(options).IsValid.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(3651)]
+    public void should_reject_a_missing_subscription_timeout_the_store_cannot_count(int days)
+    {
+        // Past about ten years the store would subtract the limit from its clock and leave the range it can hold.
+        var options = new MessagingOptions { MissingSubscriptionTimeout = TimeSpan.FromDays(days) };
+
+        var result = new MessagingOptionsValidator().Validate(options);
+
+        result
+            .Errors.Should()
+            .ContainSingle()
+            .Which.PropertyName.Should()
+            .Be(nameof(MessagingOptions.MissingSubscriptionTimeout));
+    }
+
+    [Fact]
     public void should_validate_topic_name_length()
     {
         // given

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Headless.Checks;
 using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Messaging.Internal;
@@ -824,6 +825,55 @@ internal sealed partial class InMemoryDataStorage(
         return ValueTask.FromResult(false);
     }
 
+    public ValueTask<bool> DeferReceivedMissingSubscriptionAsync(
+        MediumMessage message,
+        TimeSpan missingSubscriptionTimeout,
+        TimeSpan? delay,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(message);
+        Argument.IsPositive(missingSubscriptionTimeout);
+        Argument.IsPositiveOrZero(delay);
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = new MessageLeaseIdentity(message.StorageId, message.Lease.Generation, message.Lane);
+
+        lock (_receivedUpsertLock)
+        {
+            if (!ReceivedMessages.TryGetValue(message.StorageId, out var current))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            lock (current)
+            {
+                var now = timeProvider.GetUtcNow();
+                if (
+                    current.InboxKey is not null
+                    || current.NextRetryAt is not { } due
+                    || now - due > missingSubscriptionTimeout
+                    // The delay moves the due time the limit counts from, so a row put back this way ends by its age.
+                    || (delay.HasValue && now - current.Added > missingSubscriptionTimeout)
+                    || !_TryReleaseLease(current, identity, now)
+                )
+                {
+                    return ValueTask.FromResult(false);
+                }
+
+                if (delay is { } retryDelay)
+                {
+                    current.NextRetryAt = now.Add(retryDelay);
+                }
+
+                _StampChange(current);
+                message.Lease = current.Lease;
+                message.NextRetryAt = current.NextRetryAt;
+
+                return ValueTask.FromResult(true);
+            }
+        }
+    }
+
     public ValueTask<bool> DeferReceivedInboxOrphanAsync(
         MediumMessage message,
         CancellationToken cancellationToken = default
@@ -1464,7 +1514,7 @@ internal sealed partial class InMemoryDataStorage(
 
     public ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     )
     {
@@ -1475,7 +1525,7 @@ internal sealed partial class InMemoryDataStorage(
                     ReceivedMessages,
                     lane,
                     orphaned: false,
-                    consumerIdentities: consumerIdentities,
+                    mayClaim: filter is null ? null : (row, dueFor) => _MayClaim(filter, row, dueFor),
                     cancellationToken: cancellationToken
                 )
             );
@@ -1495,7 +1545,9 @@ internal sealed partial class InMemoryDataStorage(
                     ReceivedMessages,
                     lane,
                     orphaned: true,
-                    consumerIdentities: consumerIdentities,
+                    mayClaim: consumerIdentities is null
+                        ? null
+                        : (row, _) => consumerIdentities.Contains(row.ConsumerIdentity, StringComparer.Ordinal),
                     cancellationToken: cancellationToken
                 )
             );
@@ -1728,7 +1780,7 @@ internal sealed partial class InMemoryDataStorage(
         ConcurrentDictionary<Guid, MemoryMessage> source,
         MessageLane lane,
         bool? orphaned = null,
-        IReadOnlyCollection<string>? consumerIdentities = null,
+        Func<MemoryMessage, TimeSpan, bool>? mayClaim = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -1808,7 +1860,21 @@ internal sealed partial class InMemoryDataStorage(
             && candidate.Lane == lane
             && (!orphaned.HasValue || candidate.IsInboxOrphaned == orphaned.Value)
             && string.Equals(candidate.Version, version, StringComparison.Ordinal)
-            && consumerIdentities?.Contains(candidate.ConsumerIdentity, StringComparer.Ordinal) != false;
+            && mayClaim?.Invoke(candidate, now - due) != false;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="filter"/> lets its host claim <paramref name="row"/>, which has been due for
+    /// <paramref name="dueFor"/>.
+    /// </summary>
+    private static bool _MayClaim(ReceivedRetryFilter filter, MemoryMessage row, TimeSpan dueFor)
+    {
+        if (filter.ConsumerIdentities.Contains(row.ConsumerIdentity, StringComparer.Ordinal))
+        {
+            return true;
+        }
+
+        return row.InboxKey is null ? dueFor > filter.MissingSubscriptionTimeout : !filter.LimitsInboxRows;
     }
 
     private static bool _IsSupportedLane(MessageLane lane)
