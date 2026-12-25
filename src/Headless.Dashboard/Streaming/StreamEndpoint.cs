@@ -200,9 +200,15 @@ internal static class StreamEndpoint
     {
         var config = context.RequestServices.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_AuthenticationName);
 
-        if (config.Mode == AuthMode.None)
+        if (config.Mode == AuthMode.Anonymous)
         {
             return null;
+        }
+
+        // No limit means an open dashboard, so a mode that admits nobody closes the stream at once instead.
+        if (config.Mode is not (AuthMode.Basic or AuthMode.ApiKey or AuthMode.Host))
+        {
+            return TimeSpan.Zero;
         }
 
         var now = timeProvider.GetUtcNow();

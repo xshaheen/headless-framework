@@ -67,7 +67,7 @@ export interface BootstrapModule {
   refusal?: BootstrapRefusal
 }
 
-export type AuthMode = 'none' | 'basic' | 'apiKey' | 'host'
+export type AuthMode = 'anonymous' | 'basic' | 'apiKey' | 'host'
 
 /** The page state the server inlines, so the first render needs no API round trip. */
 export interface BootstrapState {
@@ -88,7 +88,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isAuthMode(value: unknown): value is AuthMode {
-  return value === 'none' || value === 'basic' || value === 'apiKey' || value === 'host'
+  return value === 'anonymous' || value === 'basic' || value === 'apiKey' || value === 'host'
 }
 
 function isPermission(value: unknown): value is Permission | null | undefined {
@@ -299,7 +299,7 @@ export function sessionChannel(state: BootstrapState) {
 
 /** Whether the page needs a signed-in session; a dashboard without sign-in is open to everyone. */
 export function isSignedIn(state: BootstrapState) {
-  return state.authMode === 'none' || state.session.authenticated
+  return state.authMode === 'anonymous' || state.session.authenticated
 }
 
 /** What `GET api/auth/info` answers: the session now, which the inlined state may predate. */
@@ -374,7 +374,7 @@ function readAuthInfo(value: unknown): AuthInfo | undefined {
  * operate and payload permissions in each. A refused module's permission is not compared, because its entry never carries one.
  */
 export function sessionMatches(state: BootstrapState, info: AuthInfo) {
-  if (state.authMode === 'none') {
+  if (state.authMode === 'anonymous') {
     return true
   }
 
@@ -423,7 +423,7 @@ export type SessionSettlement = { status: 'reloading' } | { status: 'ready'; inf
  * loop, and the page then renders from the inlined state.
  */
 export async function settleSession(state: BootstrapState, options: SettleSessionOptions): Promise<SessionSettlement> {
-  if (state.authMode === 'none') {
+  if (state.authMode === 'anonymous') {
     return { status: 'ready' }
   }
 

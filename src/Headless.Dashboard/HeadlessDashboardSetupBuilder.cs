@@ -153,7 +153,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder WithNoAuth()
     {
-        Auth.Mode = AuthMode.None;
+        Auth.Mode = AuthMode.Anonymous;
         AuthConfigured = true;
 
         return this;
