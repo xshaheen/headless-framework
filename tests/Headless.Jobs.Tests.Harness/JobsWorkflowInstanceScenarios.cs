@@ -251,7 +251,11 @@ public static class JobsWorkflowInstanceScenarios
             var finished = await WaitForWorkflowTerminalAsync(scheduler, workflowId, _WaitBudget, ct);
             finished.Status.Should().Be(JobWorkflowStatus.Cancelled);
             finished.CancelRequested.Should().BeTrue();
-            finished.StepCounts.GetValueOrDefault(JobStatus.Succeeded).Should().Be(1);
+            finished
+                .StepCounts.Where(static kv => JobsScenarioReads.Success.Contains(kv.Key))
+                .Sum(static kv => kv.Value)
+                .Should()
+                .Be(1);
         }
         finally
         {
