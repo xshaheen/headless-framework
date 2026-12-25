@@ -196,6 +196,47 @@ public sealed class HeadlessRedactionSetupBuilder
         return this;
     }
 
+    /// <summary>
+    /// Masks log text with a group of scanners that all read the original text: overlapping matches are merged and
+    /// replaced once, so no part of a value stays visible because another match was masked first.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Use it when shapes can overlap. Separate <c>MaskText</c> calls run one after another, each on the previous
+    /// result, so masking <c>ABCD</c> in <c>ABCDEF</c> hides a match of <c>CDEF</c> and leaves <c>EF</c>. The group is
+    /// one step in that sequence, and only the scanners inside it are merged.
+    /// </para>
+    /// <para>
+    /// Ranges that touch without overlapping are replaced separately. <paramref name="replacement"/> is literal text:
+    /// <c>$1</c> is not a substitution. A timed-out pattern replaces the whole text with
+    /// <paramref name="replacement"/>; any other scanner failure, a range outside the text included, replaces it with a
+    /// placeholder that names the exception type.
+    /// </para>
+    /// </remarks>
+    /// <param name="scanners">The scanners, in any order. Use <see cref="RegexLogTextScanner"/> for a pattern.</param>
+    /// <param name="replacement">The text that replaces each merged range.</param>
+    /// <param name="scope">Limits the categories and levels the group scans; every entry when omitted.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="scanners"/> or <paramref name="replacement"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException"><paramref name="scanners"/> is empty or holds a <see langword="null"/>.</exception>
+    public HeadlessRedactionSetupBuilder MaskText(
+        IEnumerable<ILogTextScanner> scanners,
+        string replacement = "***",
+        Action<LogTextRedactionScope>? scope = null
+    )
+    {
+        Argument.IsNotNull(scanners);
+        Argument.IsNotNull(replacement);
+
+        ILogTextScanner[] group = [.. scanners];
+        Argument.IsNotNullOrEmpty(group, paramName: nameof(scanners));
+        Argument.HasNoNulls(group, paramName: nameof(scanners));
+
+        return MaskText(new MergingLogTextRedactor(group, replacement), scope);
+    }
+
     // Private data and identifiers are what operators correlate on, so they are the classifications an HMAC key
     // pseudonymizes; a secret is never correlated on, so it is always erased.
     private static readonly DataClassificationSet[] _Pseudonymized =
