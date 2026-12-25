@@ -49,7 +49,8 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <remarks>
     /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
-    /// <see cref="SafeInvokeAsync"/> describe. An <see langword="async"/> lambda with one parameter binds to this overload.
+    /// <see cref="SafeInvokeAsync"/> describe. An <see langword="async"/> lambda with one parameter and no return value
+    /// binds to this overload.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     [OverloadResolutionPriority(1)] // An async lambda converts to the Task and the ValueTask overload alike.
@@ -80,13 +81,34 @@ public interface IAsyncEvent<TEvent> : IObservable<TEvent>
         return AddHandler((args, _) => callback(args) is { } task ? new ValueTask(task) : default);
     }
 
+    /// <summary>
+    /// Adds an asynchronous handler that receives the event args and returns a <see cref="ValueTask{TResult}"/>.
+    /// </summary>
+    /// <typeparam name="TResult">The type of the result, which the event ignores.</typeparam>
+    /// <param name="callback">The handler to add.</param>
+    /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
+    /// <remarks>
+    /// The event awaits the handler, and its exception reaches the caller as <see cref="InvokeAsync"/> and
+    /// <see cref="SafeInvokeAsync"/> describe. A discard, <c>args =&gt; _ = RunAsync(args)</c>, returns the work and is awaited
+    /// too. To start work without awaiting it, use a block body, <c>args =&gt; { _ = RunAsync(args).AsTask(); }</c>, and let
+    /// <c>RunAsync</c> handle its own exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
+    IDisposable AddHandler<TResult>(Func<TEvent, ValueTask<TResult>> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler(async (args, _) => await callback(args).ConfigureAwait(false));
+    }
+
     /// <summary>Adds a synchronous handler that receives the event args.</summary>
     /// <param name="callback">The handler to add.</param>
     /// <returns>An <see cref="IDisposable"/> that removes this specific registration when disposed.</returns>
     /// <remarks>
-    /// A lambda that calls a method returning <see cref="ValueTask{TResult}"/> without awaiting it binds to this overload,
-    /// and so does <c>args =&gt; service?.RunAsync(args)</c> when the method returns <see cref="ValueTask"/>. Nothing awaits
-    /// the call, and its exception is lost. Write such a handler as an <see langword="async"/> lambda instead.
+    /// Two lambdas that start asynchronous work bind to this overload, so nothing awaits the work and its exception is lost:
+    /// <c>args =&gt; service?.RunAsync(args)</c> when the method returns <see cref="ValueTask"/> or
+    /// <see cref="ValueTask{TResult}"/>, and a call that ends in <c>.ConfigureAwait(false)</c>. Write such a handler as an
+    /// <see langword="async"/> lambda that awaits the call.
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="callback"/> is <see langword="null"/>.</exception>
     IDisposable AddHandler(Action<TEvent> callback);
@@ -206,6 +228,14 @@ public sealed class AsyncEvent<TEvent>(bool parallelInvoke = false) : IAsyncEven
         Argument.IsNotNull(callback);
 
         return AddHandler((_, args, _) => callback(args) is { } task ? new ValueTask(task) : default);
+    }
+
+    /// <inheritdoc />
+    public IDisposable AddHandler<TResult>(Func<TEvent, ValueTask<TResult>> callback)
+    {
+        Argument.IsNotNull(callback);
+
+        return AddHandler(async (_, args, _) => await callback(args).ConfigureAwait(false));
     }
 
     /// <inheritdoc />

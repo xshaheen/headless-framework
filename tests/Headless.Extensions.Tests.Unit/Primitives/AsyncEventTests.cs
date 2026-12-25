@@ -8,7 +8,7 @@ namespace Tests.Primitives;
 
 public sealed class AsyncEventTests : TestBase
 {
-    private sealed class TestEventArgs : EventArgs;
+    internal sealed class TestEventArgs : EventArgs;
 
     [Fact]
     public async Task should_run_all_handlers_even_when_parallel_invoke_one_throws_synchronously()
@@ -257,6 +257,45 @@ public sealed class AsyncEventTests : TestBase
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task should_await_handler_that_returns_value_task_with_result(bool discardsResult)
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = discardsResult
+            ? asyncEvent.AddHandler(args => _ = new ValueTask<bool>(gate.Task))
+            : asyncEvent.AddHandler(args => new ValueTask<bool>(gate.Task));
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        var waitedForHandler = !raise.IsCompleted;
+        gate.SetResult(true);
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        waitedForHandler.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_surface_exception_from_value_task_with_result_after_first_await()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var _ = asyncEvent.AddHandler(_ => new ValueTask<bool>(gate.Task));
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        gate.SetException(new InvalidOperationException("boom"));
+        var exception = await Record.ExceptionAsync(() => raise.WaitAsync(AbortToken));
+
+        // then
+        exception.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Be("boom");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task should_surface_exception_thrown_after_first_await(bool parallelInvoke)
     {
         // given
@@ -355,6 +394,7 @@ public sealed class AsyncEventTests : TestBase
             }),
             asyncEvent.AddHandler(_ => recordAsync("task")),
             asyncEvent.AddHandler(_ => new ValueTask(recordAsync("value task"))),
+            asyncEvent.AddHandler(_ => ValueTask.FromResult(record("value task with result"))),
         ];
         await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
 
@@ -367,27 +407,37 @@ public sealed class AsyncEventTests : TestBase
         await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
 
         // then - each ran once, for the raise before the disposal
-        calls.Should().Equal("sync", "async lambda", "task", "value task");
+        calls.Should().Equal("sync", "async lambda", "task", "value task", "value task with result");
         asyncEvent.HasHandlers.Should().BeFalse();
 
         Task recordAsync(string kind)
         {
-            calls.Add(kind);
+            record(kind);
             return Task.CompletedTask;
+        }
+
+        bool record(string kind)
+        {
+            calls.Add(kind);
+            return true;
         }
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task should_await_handler_when_implementer_declares_only_the_original_overloads(bool returnsTask)
+    [InlineData("async lambda")]
+    [InlineData("task")]
+    [InlineData("value task with result")]
+    public async Task should_await_handler_when_implementer_declares_only_the_original_overloads(string handlerKind)
     {
         // given
         IAsyncEvent<TestEventArgs> asyncEvent = new MinimalAsyncEvent();
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var _ = returnsTask
-            ? asyncEvent.AddHandler(_ => gate.Task.WaitAsync(AbortToken))
-            : asyncEvent.AddHandler(async _ => await gate.Task);
+        using var _ = handlerKind switch
+        {
+            "async lambda" => asyncEvent.AddHandler(async _ => await gate.Task),
+            "task" => asyncEvent.AddHandler(_ => gate.Task.WaitAsync(AbortToken)),
+            _ => asyncEvent.AddHandler(_ => new ValueTask<bool>(waitWithResultAsync())),
+        };
 
         // when
         var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
@@ -397,6 +447,12 @@ public sealed class AsyncEventTests : TestBase
 
         // then
         waitedForHandler.Should().BeTrue();
+
+        async Task<bool> waitWithResultAsync()
+        {
+            await gate.Task;
+            return true;
+        }
     }
 
     [Theory]
@@ -460,7 +516,7 @@ public sealed class AsyncEventTests : TestBase
     }
 
     // Declares only the members without a default implementation, as an existing implementer does.
-    private sealed class MinimalAsyncEvent : IAsyncEvent<TestEventArgs>
+    internal sealed class MinimalAsyncEvent : IAsyncEvent<TestEventArgs>
     {
         private readonly AsyncEvent<TestEventArgs> _inner = new();
 
