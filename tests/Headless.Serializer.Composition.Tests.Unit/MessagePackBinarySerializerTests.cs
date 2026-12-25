@@ -53,6 +53,11 @@ public sealed class MessagePackBinarySerializerTests
         public required Guid Id { get; init; }
     }
 
+    public sealed class TypeContainer
+    {
+        public Type? Kind { get; init; }
+    }
+
     public sealed class NonSerializable
     {
         public required Action Action { get; init; }
@@ -161,6 +166,50 @@ public sealed class MessagePackBinarySerializerTests
 
         // then
         act.Should().Throw<MessagePackSerializationException>();
+    }
+
+    [Fact]
+    public void should_ignore_a_key_when_it_only_adds_a_trailing_nul_to_a_member_name()
+    {
+        // given
+        var payload = new Dictionary<string, object>(StringComparer.Ordinal) { ["Name"] = "Alice", ["Age\0"] = 99 };
+
+        // when
+        var result = _serializer.Deserialize<Person>(_serializer.SerializeToBytes(payload));
+
+        // then
+        result.Should().NotBeNull();
+        result.Name.Should().Be("Alice");
+        result.Age.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_throw_exception_when_a_type_member_names_a_deeply_nested_type()
+    {
+        // given
+        var typeName = "System.Int32" + string.Concat(Enumerable.Repeat("[]", 64));
+        var payload = new Dictionary<string, string>(StringComparer.Ordinal) { ["Kind"] = typeName };
+        var bytes = _serializer.SerializeToBytes(payload);
+
+        // when
+        var act = () => _serializer.Deserialize<TypeContainer>(bytes);
+
+        // then
+        act.Should().Throw<MessagePackSerializationException>();
+    }
+
+    [Fact]
+    public void should_round_trip_a_type_member_when_its_name_is_within_the_limits()
+    {
+        // given
+        var value = new TypeContainer { Kind = typeof(Dictionary<string, List<int[]>>) };
+
+        // when
+        var result = _serializer.Deserialize<TypeContainer>(_serializer.SerializeToBytes(value));
+
+        // then
+        result.Should().NotBeNull();
+        result.Kind.Should().Be(value.Kind);
     }
 
     [Fact]
