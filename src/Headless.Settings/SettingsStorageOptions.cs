@@ -35,6 +35,14 @@ public sealed class SettingsStorageOptions
     public string? SettingDefinitionsTableName { get; set; }
 
     /// <summary>
+    /// Gets or sets the name of the table that holds one lock row for each scope a setting value was written to. Default:
+    /// <see langword="null"/>, which uses the database's conventional name: <c>setting_value_scopes</c> on PostgreSQL,
+    /// <c>SettingValueScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the lengths of the
+    /// values table's <c>ProviderName</c> and <c>ProviderKey</c> columns.
+    /// </summary>
+    public string? SettingValueScopesTableName { get; set; }
+
+    /// <summary>
     /// Maximum length of the values table's <c>Name</c> column. Default: <see
     /// cref="SettingValueRecordConstants.NameMaxLength"/> (128).
     /// </summary>
@@ -52,13 +60,13 @@ public sealed class SettingsStorageOptions
     public int SettingValuesValueMaxLength { get; set; } = SettingValueRecordConstants.ValueMaxLength;
 
     /// <summary>
-    /// Maximum length of the values table's <c>ProviderName</c> column. Default: <see
+    /// Maximum length of the <c>ProviderName</c> column in the values and scopes tables. Default: <see
     /// cref="SettingValueRecordConstants.ProviderNameMaxLength"/> (64).
     /// </summary>
     public int SettingValuesProviderNameMaxLength { get; set; } = SettingValueRecordConstants.ProviderNameMaxLength;
 
     /// <summary>
-    /// Maximum length of the values table's <c>ProviderKey</c> column, the scope a value applies to. Default: <see
+    /// Maximum length of the <c>ProviderKey</c> column in the values and scopes tables, the scope a value applies to. Default: <see
     /// cref="SettingValueRecordConstants.ProviderKeyMaxLength"/> (64).
     /// </summary>
     public int SettingValuesProviderKeyMaxLength { get; set; } = SettingValueRecordConstants.ProviderKeyMaxLength;
@@ -111,6 +119,14 @@ public sealed class SettingsStorageOptions
     public string ResolveSettingDefinitionsTableName(StorageNamingStyle style)
     {
         return HeadlessStorageNaming.Resolve(SettingDefinitionsTableName, style, "SettingDefinitions");
+    }
+
+    /// <summary>Returns the setting value scopes table name to use on a database with <paramref name="style"/>.</summary>
+    /// <param name="style">The naming style of the target database.</param>
+    /// <returns>The configured name, or the conventional default for <paramref name="style"/>.</returns>
+    public string ResolveSettingValueScopesTableName(StorageNamingStyle style)
+    {
+        return HeadlessStorageNaming.Resolve(SettingValueScopesTableName, style, "SettingValueScopes");
     }
 }
 

@@ -53,6 +53,18 @@ END $EF$;
 DO $EF$
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
+    CREATE TABLE headless.setting_value_scopes (
+        provider_name character varying(64) NOT NULL,
+        provider_key character varying(64) NOT NULL,
+        revision bigint NOT NULL,
+        CONSTRAINT pk_setting_value_scopes PRIMARY KEY (provider_name, provider_key)
+    );
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
     CREATE UNIQUE INDEX ix_setting_definitions_name ON headless.setting_definitions (name);
     CREATE UNIQUE INDEX ix_setting_values_name_provider_name_provider_key ON headless.setting_values (name, provider_name, provider_key) WHERE "provider_key" IS NOT NULL;
     CREATE UNIQUE INDEX ix_setting_values_name_provider_name_null_provider_key ON headless.setting_values (name, provider_name) WHERE "provider_key" IS NULL;

@@ -24,6 +24,8 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
         var script = context.Database.GenerateCreateScript();
 
         script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NULL");
+        script.Should().Contain("[ProviderKey] nvarchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL");
+        script.Should().Contain("[PK_SettingValueScopes] PRIMARY KEY NONCLUSTERED ([ProviderName], [ProviderKey])");
     }
 
     [Fact]
@@ -43,6 +45,15 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
     public async Task should_accept_manual_mapping_that_inherits_the_required_model_collation()
     {
         using var host = _CreateHost<BinaryDefaultSettingsDbContext>();
+
+        await host.StartAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_accept_a_scope_entity_without_binary_collation()
+    {
+        // Keys that differ only in case then share a lock row, which makes writers wait longer but loses nothing.
+        using var host = _CreateHost<BinaryValuesOnlySettingsDbContext>();
 
         await host.StartAsync(AbortToken);
     }
@@ -75,6 +86,19 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.ConfigureHeadlessSettings(new SettingsStorageOptions(), StorageNamingStyle.PascalCase);
+        }
+    }
+
+    private sealed class BinaryValuesOnlySettingsDbContext(DbContextOptions<BinaryValuesOnlySettingsDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessSettings(new SettingsStorageOptions(), StorageNamingStyle.PascalCase);
+            modelBuilder
+                .Entity<SettingValueRecord>()
+                .Property(x => x.ProviderKey)
+                .UseCollation("Latin1_General_100_BIN2");
         }
     }
 

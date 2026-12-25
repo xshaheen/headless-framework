@@ -90,15 +90,17 @@ public sealed class SettingsStorageOptionsTests
         resolved.Schema.Should().Be("headless");
         resolved.SettingValuesTableName.Should().BeNull();
         resolved.SettingDefinitionsTableName.Should().BeNull();
+        resolved.SettingValueScopesTableName.Should().BeNull();
     }
 
     [Theory]
-    [InlineData(StorageNamingStyle.PascalCase, "SettingValues", "SettingDefinitions")]
-    [InlineData(StorageNamingStyle.SnakeCase, "setting_values", "setting_definitions")]
+    [InlineData(StorageNamingStyle.PascalCase, "SettingValues", "SettingDefinitions", "SettingValueScopes")]
+    [InlineData(StorageNamingStyle.SnakeCase, "setting_values", "setting_definitions", "setting_value_scopes")]
     public void should_resolve_default_table_names_in_the_database_naming_style(
         StorageNamingStyle style,
         string valuesTable,
-        string definitionsTable
+        string definitionsTable,
+        string scopesTable
     )
     {
         // given
@@ -107,6 +109,7 @@ public sealed class SettingsStorageOptionsTests
         // when / then
         options.ResolveSettingValuesTableName(style).Should().Be(valuesTable);
         options.ResolveSettingDefinitionsTableName(style).Should().Be(definitionsTable);
+        options.ResolveSettingValueScopesTableName(style).Should().Be(scopesTable);
     }
 
     [Fact]
@@ -117,11 +120,13 @@ public sealed class SettingsStorageOptionsTests
         {
             SettingValuesTableName = "MyValues",
             SettingDefinitionsTableName = "MyDefinitions",
+            SettingValueScopesTableName = "MyScopes",
         };
 
         // when / then
         options.ResolveSettingValuesTableName(StorageNamingStyle.SnakeCase).Should().Be("MyValues");
         options.ResolveSettingDefinitionsTableName(StorageNamingStyle.PascalCase).Should().Be("MyDefinitions");
+        options.ResolveSettingValueScopesTableName(StorageNamingStyle.PascalCase).Should().Be("MyScopes");
     }
 
     [Fact]
@@ -169,6 +174,37 @@ public sealed class SettingsStorageOptionsTests
         }
     }
 
+    // The scope table derives only pk_{scopes}, so its longest name that fits 63 bytes is 60 characters.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("setting_value_scopes", true)]
+    [InlineData("sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss", false)]
+    public void should_validate_the_scope_table_name(string scopes, bool accepted)
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessSettings(setup =>
+        {
+            setup.ConfigureStorage(options => options.SettingValueScopesTableName = scopes);
+            setup.UseEntityFramework<OptionsTestDbContext>();
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<SettingsStorageOptions>>().Value;
+
+        // then
+        if (accepted)
+        {
+            act.Should().NotThrow();
+        }
+        else
+        {
+            act.Should().Throw<OptionsValidationException>().WithMessage("*SettingValueScopesTableName*");
+        }
+    }
+
     private static ServiceCollection _ServicesWithTableNames(string values, string definitions)
     {
         var services = new ServiceCollection();
@@ -208,6 +244,7 @@ public sealed class SettingsStorageOptionsTests
             Schema = "custom_settings",
             SettingValuesTableName = "custom_setting_values",
             SettingDefinitionsTableName = "custom_setting_definitions",
+            SettingValueScopesTableName = "custom_setting_value_scopes",
         };
         using var context = new ExistingSettingsEntityDbContext(
             new DbContextOptionsBuilder<ExistingSettingsEntityDbContext>().UseSqlite("DataSource=:memory:").Options,
@@ -224,6 +261,10 @@ public sealed class SettingsStorageOptionsTests
         settingValueEntity.GetTableName().Should().Be("custom_setting_values");
         settingDefinitionEntity.Should().NotBeNull();
         settingDefinitionEntity!.GetTableName().Should().Be("custom_setting_definitions");
+        var scopeEntity = context.Model.FindEntityType(typeof(SettingValueScope));
+        scopeEntity.Should().NotBeNull();
+        scopeEntity!.GetSchema().Should().Be("custom_settings");
+        scopeEntity.GetTableName().Should().Be("custom_setting_value_scopes");
     }
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);

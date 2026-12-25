@@ -137,6 +137,7 @@ public abstract class SettingsTestBase(SettingsTestFixture fixture) : TestBase
                 options.Schema,
                 options.SettingValuesTableName,
                 options.SettingDefinitionsTableName,
+                options.SettingValueScopesTableName,
                 designTime
             );
         }

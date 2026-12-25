@@ -324,6 +324,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // when each sets a different name and leaves the other empty, so over an empty group they write no common row
         await _SaveAsync(first, ("dark", null), read.Version);
         var losing = saveSecondAsync();
+        await _WaitUntilBlockedAsync(losing);
         await firstTransaction.CommitAsync(AbortToken);
         await first.CompleteAsync(AbortToken);
 
@@ -370,6 +371,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 #pragma warning disable CA2025 // False positive: the save is awaited below, before its unit is disposed.
         var waiting = _SaveAsync(second, (null, "ar"), read.Version);
 #pragma warning restore CA2025
+        await _WaitUntilBlockedAsync(waiting);
         await first.RollbackAsync();
         var version = await waiting;
         await second.CompleteAsync(AbortToken);
@@ -413,12 +415,248 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             read.Version,
             AbortToken
         );
+        await _WaitUntilBlockedAsync(losing);
         await unit.CompleteAsync(AbortToken);
 
         // then
         var act = () => losing;
         await act.Should().ThrowExactlyAsync<VersionMismatchException>();
         (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("dark", null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_a_versioned_save_that_waited_for_an_ordinary_write(bool entityFramework)
+    {
+        // given an ordinary write of a name the group had no value for, not committed yet
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await unit.Settings.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken);
+
+        // when a versioned save starts from the version read before it
+        var losing = manager.SetVersionedAsync(
+            _Values((null, "ar")),
+            SettingValueProviderNames.Tenant,
+            "t1",
+            read.Version,
+            AbortToken
+        );
+        await _WaitUntilBlockedAsync(losing);
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        var act = () => losing;
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("dark", null);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_fail_a_versioned_save_whose_snapshot_hides_a_newer_write(
+        bool entityFramework,
+        bool scopeWrittenBefore
+    )
+    {
+        // given a transaction whose snapshot was taken before another write committed, so every read it makes still
+        // returns the version the caller holds
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+
+        if (scopeWrittenBefore)
+        {
+            // Cleared again, so only the lock row stays: two writes of one stored value would conflict without it.
+            await manager.SetForTenantAsync(_Setting, "light", "t1", cancellationToken: AbortToken);
+            await manager.SetForTenantAsync(_Setting, null, "t1", cancellationToken: AbortToken);
+        }
+
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await fixture.BeginSnapshotAsync(connection, AbortToken);
+        await using var unit = _Enlist(host, connection, transaction);
+        await host
+            .Services.GetRequiredService<ISettingValueRecordRepository>()
+            .GetListEnlistedAsync(unit, SettingValueProviderNames.Tenant, "t1", AbortToken);
+        await manager.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken);
+
+        // when
+        var act = async () => await _SaveAsync(unit, (null, "ar"), read.Version);
+
+        // then
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        await transaction.RollbackAsync(AbortToken);
+        await unit.RollbackAsync();
+        (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("dark", null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_save_two_groups_of_one_scope_one_after_the_other(bool entityFramework)
+    {
+        // given two groups that share no name
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        var theme = await readAsync(_Setting);
+        var locale = await readAsync(_OtherSetting);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+
+        // when the second save waits for the first
+        await unit.Settings.SetVersionedAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [_Setting] = "dark" },
+            SettingValueProviderNames.Tenant,
+            "t1",
+            theme.Version,
+            AbortToken
+        );
+        var waiting = manager.SetVersionedAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherSetting] = "ar" },
+            SettingValueProviderNames.Tenant,
+            "t1",
+            locale.Version,
+            AbortToken
+        );
+        await _WaitUntilBlockedAsync(waiting);
+        await unit.CompleteAsync(AbortToken);
+        await waiting;
+
+        // then
+        (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal("dark", "ar");
+
+        Task<VersionedSettingValues> readAsync(string name)
+        {
+            return manager.GetVersionedAsync(
+                [name],
+                SettingValueProviderNames.Tenant,
+                "t1",
+                cancellationToken: AbortToken
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_never_write_a_row_for_a_name_that_stays_empty(bool entityFramework)
+    {
+        // given a trigger that counts every row a statement touches in the values table
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+
+        foreach (var statement in fixture.CountValueWritesSql(_Schema, $"{_Schema}.orders"))
+        {
+            await _ExecuteAsync(connection, null, statement);
+        }
+
+        var read = await _ReadGroupAsync(manager);
+
+        // when one save changes nothing and one sets a single name
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            var version = await _SaveAsync(unit, (null, null), read.Version);
+            await _SaveAsync(unit, ("dark", null), version);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then
+        (await _CountOrdersAsync(connection)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_the_checked_version_when_another_write_commits_during_an_unchanged_save(
+        bool entityFramework
+    )
+    {
+        // given an ordinary write that commits right after the save read the group to check its version
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        var read = await _ReadGroupAsync(manager);
+        using var probe = new CommandProbe(() =>
+            manager.SetForTenantAsync(_Setting, "dark", "t1", cancellationToken: AbortToken)
+        );
+
+        // when
+        var version = await host
+            .Services.GetRequiredService<ISettingValueRecordRepository>()
+            .SaveIfVersionAsync(
+                [.. _Group],
+                SettingValueProviderNames.Tenant,
+                "t1",
+                read.Version,
+                [],
+                [],
+                [],
+                AbortToken
+            );
+
+        // then the caller does not get the version of values it never saw, so its next save still fails
+        probe.Fired.Should().BeTrue();
+        version.Should().Be(read.Version).And.NotBe((await _ReadGroupAsync(manager)).Version);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_hold_the_scope_of_an_unchanged_enlisted_save_until_the_unit_ends(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<ISettingManager>();
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = _Enlist(host, connection, transaction);
+
+        // when a rival saves the same group before the unit that changed nothing ends
+        (await _SaveAsync(unit, (null, null), read.Version)).Should().Be(read.Version);
+        var waiting = manager.SetVersionedAsync(
+            _Values((null, "ar")),
+            SettingValueProviderNames.Tenant,
+            "t1",
+            read.Version,
+            AbortToken
+        );
+        await _WaitUntilBlockedAsync(waiting);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+        await waiting;
+
+        // then a replay cannot skip the check either
+        unit.IsRetryPrevented.Should().BeTrue();
+        (await _ReadGroupAsync(manager)).Values.Select(x => x.Value).Should().Equal(null, "ar");
+    }
+
+    /// <summary>
+    /// Waits until the database reports <paramref name="sessions"/> sessions blocked by another one, so a test releases
+    /// the holder only after its rivals wait. It stops early when a rival already finished, which the assertion reports.
+    /// </summary>
+    private async Task _WaitUntilBlockedAsync(Task rival, int sessions = 1)
+    {
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var command = connection.CreateCommand();
+        command.CommandText = fixture.BlockedSessionsSql;
+
+        while (Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) < sessions)
+        {
+            rival.IsCompleted.Should().BeFalse("the rival must wait for the unit that holds the scope");
+        }
     }
 
     private static Task<string> _SaveAsync(IUnitOfWork unit, (string? Theme, string? Locale) values, string version)
@@ -515,12 +753,6 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
     private async Task<IHost> _StartHostAsync()
     {
-        await using (var connection = await _OpenAsync(fixture.ConnectionString))
-        {
-            // The fixture drops only the feature's own tables, and SQL Server keeps a schema that still owns another one.
-            await _ExecuteAsync(connection, null, $"DROP TABLE IF EXISTS {_Schema}.orders");
-        }
-
         await fixture.DropSchemaAsync(_Schema, AbortToken);
         var host = fixture.CreateHost(_Schema, configureServices: services =>
         {

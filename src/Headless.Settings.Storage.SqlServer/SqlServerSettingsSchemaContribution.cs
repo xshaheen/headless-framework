@@ -6,13 +6,15 @@ using Headless.Sql.SqlServer;
 namespace Headless.Settings.SqlServer;
 
 /// <summary>
-/// The Settings feature's schema contribution for SQL Server: definition and value tables, indexes, and ordinal scope keys.
+/// The Settings feature's schema contribution for SQL Server: definition and value tables, indexes, ordinal
+/// scope keys, and the scope lock table.
 /// </summary>
 internal static class SqlServerSettingsSchemaContribution
 {
     public const string TablesStepVersion = "1";
     public const string IndexesStepVersion = "2";
     private const string _OrdinalScopeStepVersion = "3";
+    private const string _ScopesStepVersion = "4";
 
     private static readonly RelationalSettingsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -93,11 +95,28 @@ internal static class SqlServerSettingsSchemaContribution
             """
         );
 
+        // One lock row per scope: every write to a scope's values updates it first. The key columns match the values
+        // table's, so two keys that select the same values share one row, and a null key is stored as an empty string.
+        // Nonclustered, because a clustered key stops at 900 bytes and the values table's indexes allow 1,700.
+        var scopesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            IF OBJECT_ID(N'{schema}.{tables.ScopesName}', N'U') IS NULL
+                CREATE TABLE {tables.Scopes} (
+                    [ProviderName] nvarchar({lengths.SettingValuesProviderNameMaxLength}) NOT NULL,
+                    [ProviderKey] nvarchar({lengths.SettingValuesProviderKeyMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    [Revision] bigint NOT NULL,
+                    CONSTRAINT [PK_{tables.ScopesName}] PRIMARY KEY NONCLUSTERED ([ProviderName] ASC, [ProviderKey] ASC)
+                );
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Settings",
                 (valuesName, _Defaults.ValuesName),
-                (definitionsName, _Defaults.DefinitionsName)
+                (definitionsName, _Defaults.DefinitionsName),
+                (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: SqlServerSchemaDialect.Instance,
             createConnection: () => SqlServerDialect.Instance.CreateConnection(providerOptions.ConnectionString),
@@ -115,9 +134,15 @@ internal static class SqlServerSettingsSchemaContribution
                     "Compare setting value scope keys ordinally.",
                     ordinalScopeSql
                 ),
+                new SchemaStep(_ScopesStepVersion, "Create the setting value scope lock table.", scopesSql),
             ],
             hostStateTables: [definitionsName],
-            objects: [SchemaObject.Table(definitionsName), SchemaObject.Table(valuesName)]
+            objects:
+            [
+                SchemaObject.Table(definitionsName),
+                SchemaObject.Table(valuesName),
+                SchemaObject.Table(tables.ScopesName),
+            ]
         );
     }
 }
