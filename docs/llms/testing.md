@@ -565,6 +565,8 @@ public void should_map_only_valid_endpoints()
 - A JSON and a form variant of one route pass, although a request without a `Content-Type` header still answers 500 there.
 - Constraints that overlap, such as `{id:int}` and `{id:long}`, are not reported, although `/a/5` answers 500. The same goes for segments that mix text and a parameter, such as `pre{x:int}` and `pre{x}`, and for one constraint written in two ways, such as `range(1,10)` and `range(1, 10)`. Check them by hand.
 - Dynamic endpoints, such as `MapDynamicControllerRoute`, are not checked.
+- Endpoints that a policy tells apart by the request, such as API versions or MVC action constraints, are not checked against each other. Two copies with the same version pass, although a request to them answers 500.
+- One route in two pipeline branches, such as `/health` at the root and inside `app.Map("/admin", ...)` with its own `UseRouting`, is reported although both requests succeed, because a host lists the endpoints of all its branches together. Call `WithOrder(1)` on one of them. Routing compares orders only within a branch, so set it on every endpoint there that could match the same path.
 
 ### Messages without a validator
 

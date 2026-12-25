@@ -338,6 +338,38 @@ public sealed class EndpointClashTests : TestBase
     }
 
     [Fact]
+    public async Task should_leave_copies_to_a_policy_that_chooses_by_the_request()
+    {
+        await using var app = await _StartAsync(
+            static app =>
+            {
+                app.MapGet("/a", static () => "one").WithMetadata(new VersionAttribute("1"));
+                app.MapGet("/a", static () => "two").WithMetadata(new VersionAttribute("1"));
+            },
+            static services => services.AddSingleton<MatcherPolicy>(new VersionPolicy())
+        );
+
+        await _ShouldBeAmbiguousAsync(app, HttpMethod.Get, "/a?version=1");
+        _ShouldPass(app);
+    }
+
+    [Fact]
+    public async Task should_report_one_route_in_two_pipeline_branches_until_their_orders_differ()
+    {
+        await using var app = await _StartAsync(static app => _MapHealthTwice(app, order: 0));
+        await using var ordered = await _StartAsync(static app => _MapHealthTwice(app, order: 1));
+
+        foreach (var host in new[] { app, ordered })
+        {
+            await _ShouldAnswerAsync(host, HttpMethod.Get, "/health", "root");
+            await _ShouldAnswerAsync(host, HttpMethod.Get, "/admin/health", "admin");
+        }
+
+        _Failure(app).Should().Contain("GET /health; GET /health");
+        _ShouldPass(ordered);
+    }
+
+    [Fact]
     public async Task should_report_endpoints_that_share_the_empty_state_of_a_policy_of_the_application()
     {
         await using var app = await _StartAsync(
@@ -495,6 +527,17 @@ public sealed class EndpointClashTests : TestBase
         await app.StartAsync(AbortToken);
 
         return app;
+    }
+
+    // The branch has its own routing, so each request sees one of the two endpoints.
+    private static void _MapHealthTwice(WebApplication app, int order)
+    {
+        app.MapGet("/health", static () => "root");
+        ((IApplicationBuilder)app).Map("/admin", branch =>
+        {
+            branch.UseRouting();
+            branch.UseEndpoints(endpoints => endpoints.MapGet("/health", static () => "admin").WithOrder(order));
+        });
     }
 
     private static string _Create() => "created";
