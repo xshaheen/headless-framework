@@ -540,6 +540,15 @@ def select_affected(
         for key in changed:
             affected.update(projects[key].dependents)
 
+    # A shared harness that scans a changed file cannot run on its own, so its scan reaches every project that
+    # references it (transitively through other harnesses) without marking those dependents as changed.
+    pending_readers = list(readers)
+    while pending_readers:
+        for dependent in projects[pending_readers.pop()].dependents:
+            if dependent not in readers:
+                readers.add(dependent)
+                pending_readers.append(dependent)
+
     # A test project covers the affected set when it is in it, references a member directly, or reads a changed file.
     covering = readers | {
         key
