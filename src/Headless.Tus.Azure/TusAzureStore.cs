@@ -270,12 +270,48 @@ public sealed partial class TusAzureStore : ITusRequestSnapshotStore
     }
 
     /// <summary>
-    /// The condition of every write that creates an upload. An id provider the application wrote can hand out an id
-    /// twice, and the new upload must then fail (409) instead of replacing the one that has the id.
+    /// Whether the store generates the upload ids itself. Those never repeat, whereas an id provider the application
+    /// wrote can hand out an id twice.
     /// </summary>
-    private static BlobRequestConditions _IfAbsent()
+    private bool GeneratesOwnIds => ReferenceEquals(_fileIdProvider, _DefaultFileIdProvider);
+
+    /// <summary>
+    /// Runs the write that creates an upload's blob, under the condition that no blob has its name, and returns the
+    /// blob's ETag. The condition keeps a repeated id from replacing the upload that has it.
+    /// </summary>
+    /// <remarks>
+    /// The SDK sends a write again when the connection broke before the answer. If the first send had landed, storage
+    /// refuses the second one. Under an id the store generated, the blob that is there can only be this upload's own,
+    /// so the creation goes on with it; under an id of the application it can be another upload's, so the refusal
+    /// stands. The condition holds for the store's own ids too, because a first send can also arrive after the second
+    /// one and would then empty an upload that already has content.
+    /// </remarks>
+    /// <exception cref="RequestFailedException">
+    /// The id came from the application's id provider and already has a blob (409 or 412).
+    /// </exception>
+    private async Task<ETag> _CreateBlobAsync(
+        BlobBaseClient client,
+        Func<BlobRequestConditions, Task<Response<BlobContentInfo>>> write,
+        CancellationToken cancellationToken
+    )
     {
-        return new BlobRequestConditions { IfNoneMatch = ETag.All };
+        try
+        {
+            var created = await write(new BlobRequestConditions { IfNoneMatch = ETag.All }).ConfigureAwait(false);
+
+            return created.Value.ETag;
+        }
+        catch (RequestFailedException e)
+            when (GeneratesOwnIds
+                && (e.ErrorCode == BlobErrorCode.BlobAlreadyExists || e.ErrorCode == BlobErrorCode.ConditionNotMet)
+            )
+        {
+            var properties = await client
+                .GetPropertiesAsync(cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            return properties.Value.ETag;
+        }
     }
 
     private static async Task<List<BlobBlock>> _GetCommittedBlocksAsync(BlockBlobClient client, CancellationToken token)

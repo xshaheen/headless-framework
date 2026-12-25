@@ -56,7 +56,10 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// </param>
     /// <param name="cancellationToken">token to cancel the operation</param>
     /// <returns>the unique file identifier assigned to the new partial upload</returns>
-    /// <exception cref="RequestFailedException">An upload with the generated id already exists (409).</exception>
+    /// <exception cref="RequestFailedException">
+    /// The application's file id provider returned an id that already has a blob (409 or 412): another upload's, or
+    /// this one's own when the connection broke after the write and the SDK sent it again.
+    /// </exception>
     public async Task<string> CreatePartialFileAsync(
         long uploadLength,
         string? metadata,
@@ -79,21 +82,22 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             var httpHeaders = await _blobHttpHeadersProvider
                 .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
                 .ConfigureAwait(false);
-            var created = await blobClient
-                .UploadAsync(
-                    content: Stream.Null,
-                    httpHeaders: httpHeaders,
-                    metadata: blobMetadata.ToAzure(),
-                    conditions: _IfAbsent(),
-                    cancellationToken: cancellationToken
+            var etag = await _CreateBlobAsync(
+                    blobClient,
+                    conditions =>
+                        blobClient.UploadAsync(
+                            content: Stream.Null,
+                            httpHeaders: httpHeaders,
+                            metadata: blobMetadata.ToAzure(),
+                            conditions: conditions,
+                            cancellationToken: cancellationToken
+                        ),
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
 
             // As for CreateFileAsync: the rest of the creating request starts from the blob just written.
-            _memo.Set(
-                blobClient.Name,
-                TusAzureFile.Created(fileId, blobClient.Name, created.Value.ETag, blobMetadata, httpHeaders)
-            );
+            _memo.Set(blobClient.Name, TusAzureFile.Created(fileId, blobClient.Name, etag, blobMetadata, httpHeaders));
 
             _logger.LogCreatedPartialFile(fileId, uploadLength);
 
@@ -141,7 +145,9 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
     /// not been fully uploaded
     /// </exception>
     /// <exception cref="RequestFailedException">
-    /// thrown if an upload with the generated id already exists (409); its content stays as it was
+    /// thrown if the application's file id provider returned an id that already has a blob (409 or 412), which stays
+    /// as it was: another upload's, or this one's own when the connection broke after the commit and the SDK sent it
+    /// again
     /// </exception>
     public async Task<string> CreateFinalFileAsync(
         string[] partialFiles,
@@ -254,22 +260,30 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
             // opaque Azure 400 the commit below would otherwise raise.
             blobMetadata.EnsureWithinAzureMetadataLimit();
 
-            // Commit all blocks to create the final file, applying the same content-type/HTTP headers and the same
-            // condition as the regular and partial create paths (CreateFileAsync / CreatePartialFileAsync).
+            // Commit all blocks to create the final file, applying the same content-type/HTTP headers as the regular
+            // and partial create paths (CreateFileAsync / CreatePartialFileAsync).
             _EnsureWithinBlockLimit(blockIds.Count);
-            var commitOptions = new CommitBlockListOptions
-            {
-                Metadata = blobMetadata.ToAzure(),
-                HttpHeaders = await _blobHttpHeadersProvider
-                    .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
-                    .ConfigureAwait(false),
-                Conditions = _IfAbsent(),
-            };
+            var httpHeaders = await _blobHttpHeadersProvider
+                .GetBlobHttpHeadersAsync(blobMetadata.ToUser())
+                .ConfigureAwait(false);
 
             // A cancelled commit may still land, and nobody would then know the id of the upload it created.
             cancellationToken.ThrowIfCancellationRequested();
-            var committed = await blockBlobClient
-                .CommitBlockListAsync(blockIds, commitOptions, CancellationToken.None)
+            var etag = await _CreateBlobAsync(
+                    blockBlobClient,
+                    conditions =>
+                        blockBlobClient.CommitBlockListAsync(
+                            blockIds,
+                            new CommitBlockListOptions
+                            {
+                                Metadata = blobMetadata.ToAzure(),
+                                HttpHeaders = httpHeaders,
+                                Conditions = conditions,
+                            },
+                            CancellationToken.None
+                        ),
+                    CancellationToken.None
+                )
                 .ConfigureAwait(false);
 
             _logger.LogCreatedFinalFile(fileId, partialFiles.Length, totalSize);
@@ -280,7 +294,7 @@ public sealed partial class TusAzureStore : ITusConcatenationStore
                         _GetBlobClient(fileId),
                         fileId,
                         blobMetadata,
-                        committed.Value.ETag,
+                        etag,
                         _tenantScope?.GetSegment()
                     )
                     .ConfigureAwait(false);

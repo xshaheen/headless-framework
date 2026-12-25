@@ -36,7 +36,10 @@ public sealed partial class TusS3Store
     /// <exception cref="InvalidOperationException">
     /// The file id provider returned the id of an upload that is already finished.
     /// </exception>
-    /// <exception cref="AmazonS3Exception">An upload in progress already has the generated id (412).</exception>
+    /// <exception cref="AmazonS3Exception">
+    /// The application's file id provider returned the id of an upload in progress (412 or 409): another upload, or
+    /// this one when the connection broke after its first write and the SDK sent that write again.
+    /// </exception>
     public Task<string> CreateFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         return _CreateAsync(uploadLength, metadata, concat: null, cancellationToken);
@@ -55,7 +58,10 @@ public sealed partial class TusS3Store
     /// <exception cref="InvalidOperationException">
     /// The file id provider returned the id of an upload that is already finished.
     /// </exception>
-    /// <exception cref="AmazonS3Exception">An upload in progress already has the generated id (412).</exception>
+    /// <exception cref="AmazonS3Exception">
+    /// The application's file id provider returned the id of an upload in progress (412 or 409): another upload, or
+    /// this one when the connection broke after its first write and the SDK sent that write again.
+    /// </exception>
     public Task<string> CreatePartialFileAsync(long uploadLength, string? metadata, CancellationToken cancellationToken)
     {
         return _CreateAsync(uploadLength, metadata, new TusS3ConcatInfo(TusS3ConcatKind.Partial), cancellationToken);
@@ -103,7 +109,9 @@ public sealed partial class TusS3Store
                     ?? TusUploadLifetime.After(now, _InterruptedCreationExpiration);
             }
 
-            var upload = await _stateStore.CreateAsync(keys, fileId, state, cancellationToken).ConfigureAwait(false);
+            var upload = await _stateStore
+                .CreateAsync(keys, fileId, state, GeneratesOwnIds, cancellationToken)
+                .ConfigureAwait(false);
 
             if (length == 0)
             {
@@ -122,17 +130,22 @@ public sealed partial class TusS3Store
         }
     }
 
+    /// <summary>
+    /// Whether the store generates the upload ids itself. Those never repeat, whereas an id provider the application
+    /// wrote can hand out an id twice.
+    /// </summary>
+    private bool GeneratesOwnIds => ReferenceEquals(_fileIdProvider, _DefaultFileIdProvider);
+
     /// <summary>Asks the id provider for the id of a new upload, and refuses one that a finished upload has.</summary>
     /// <exception cref="InvalidOperationException">A finished upload already has the id.</exception>
     private async Task<string> _CreateFileIdAsync(TusS3Keys keys, string? metadata, CancellationToken cancellationToken)
     {
         var fileId = TusS3Keys.EnsureValid(await _fileIdProvider.CreateId(metadata).ConfigureAwait(false));
 
-        // An id provider the application wrote can hand out an id twice. The new upload's state would hide the finished
-        // upload that has it, and finishing or removing the new one would replace or delete that upload. The ids the
-        // store generates itself never repeat, so they do not pay for the read.
+        // The new upload's state would hide the finished upload that has the id, and finishing or removing the new one
+        // would replace or delete that upload. The store's own ids never repeat, so they do not pay for the read.
         if (
-            !ReferenceEquals(_fileIdProvider, _DefaultFileIdProvider)
+            !GeneratesOwnIds
             && await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false) is not null
         )
         {

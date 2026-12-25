@@ -485,7 +485,7 @@ public sealed class TusS3PartWriterTests : TestBase
 
     private async Task _SeedAsync(TusS3UploadState state)
     {
-        await _StateStore.CreateAsync(_keys, _FileId, state, AbortToken);
+        await _StateStore.CreateAsync(_keys, _FileId, state, isOwnId: true, AbortToken);
         _s3.ClearRequests();
     }
 

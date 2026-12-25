@@ -14,7 +14,7 @@ namespace Tests.TestSetup;
 /// costs; holding lines up two writers racing on the same upload deterministically, as the Azure suite's blob write
 /// gate does.
 /// </summary>
-internal sealed class S3RequestGate : DelegatingHandler
+internal sealed class S3RequestGate(HttpMessageHandler connection) : DelegatingHandler(connection)
 {
     private readonly ConcurrentDictionary<string, int> _counts = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _release = new(0);
@@ -26,9 +26,6 @@ internal sealed class S3RequestGate : DelegatingHandler
     private Action? _onAnswerLost;
     private Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? _answer;
     private int _total;
-
-    public S3RequestGate()
-        : base(new SocketsHttpHandler()) { }
 
     /// <summary>The number of requests sent through this gate since the last <see cref="Reset" />.</summary>
     public int TotalRequests => Volatile.Read(ref _total);
