@@ -14,9 +14,9 @@ public sealed class AuthServiceTests : TestBase
     private readonly ILogger<AuthService> _logger = Substitute.For<ILogger<AuthService>>();
 
     [Fact]
-    public async Task returns_success_for_none_mode()
+    public async Task returns_success_for_anonymous_mode()
     {
-        var config = new AuthConfig { Mode = AuthMode.None };
+        var config = new AuthConfig { Mode = AuthMode.Anonymous };
         var service = new AuthService(config, _logger);
         var context = new DefaultHttpContext();
 
@@ -24,6 +24,24 @@ public sealed class AuthServiceTests : TestBase
 
         result.IsAuthenticated.Should().BeTrue();
         result.Username.Should().Be("anonymous");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData((AuthMode)99)]
+    public async Task refuses_a_credential_when_the_mode_is_unset_or_undefined(AuthMode? mode)
+    {
+        var credentials = "admin:password".ToBase64();
+        var config = new AuthConfig { Mode = mode, BasicCredentials = credentials };
+        var service = new AuthService(config, _logger);
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = $"Basic {credentials}";
+
+        var result = await service.AuthenticateAsync(context, AbortToken);
+
+        result.IsAuthenticated.Should().BeFalse();
+        service.GetAuthInfo().Mode.Should().Be(mode);
+        service.GetAuthInfo().IsEnabled.Should().BeTrue();
     }
 
     [Fact]

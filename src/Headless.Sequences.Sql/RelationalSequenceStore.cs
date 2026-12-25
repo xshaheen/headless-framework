@@ -60,7 +60,7 @@ internal sealed class RelationalSequenceStore(
             // too; the value it wrote was never returned, so the retry leaves a gap, never a duplicate.
             return SqlAutonomousTransaction.RetryAsync(
                 "sequences.increment",
-                (_, ct) => _IncrementAutocommitAsync(sql, key, insertValue, delta, ct),
+                (attempt, ct) => _IncrementAutocommitAsync(attempt, sql, key, insertValue, delta, ct),
                 _timeProvider,
                 onRetry: null,
                 cancellationToken
@@ -81,6 +81,7 @@ internal sealed class RelationalSequenceStore(
     }
 
     private async Task<long> _IncrementAutocommitAsync(
+        SqlAutonomousAttempt attempt,
         string sql,
         SequenceKey key,
         long insertValue,
@@ -90,6 +91,7 @@ internal sealed class RelationalSequenceStore(
     {
         await using var connection = _dialect.CreateConnection(_options.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        attempt.MarkConnectionOpened();
 
         return await _ExecuteAsync(connection, transaction: null, sql, key, insertValue, delta, cancellationToken)
             .ConfigureAwait(false);

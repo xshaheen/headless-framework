@@ -489,7 +489,22 @@ internal sealed class SubscribeExecutor(
             );
         }
 
-        if (needsLease)
+        if (!needsLease && message.FirstAttemptLease is { HasStarted: false })
+        {
+            // The row's admission already took the lease and reserved this attempt, so it starts with no write at all
+            // unless the row waited long enough to need a longer lease.
+            if (
+                !FirstAttemptLease.TryStart(message, timeProvider)
+                && !await _ExtendFirstAttemptLeaseAsync(message, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                _ReleaseHalfOpenProbe(message);
+                return MessagingRetryAttempt.Completed(OperateResult.Success);
+            }
+
+            _outcomes.RecordInboxMetric(message, InboxMetricKind.Attempt, InboxMetricOutcome.Reserved);
+        }
+        else if (needsLease)
         {
             // Fresh-dispatch fast path: acquire the lease AND durably reserve the first attempt in
             // one statement instead of two sequential writes (lease + reserve) on the same row.
@@ -1265,8 +1280,29 @@ internal sealed class SubscribeExecutor(
         return reserved;
     }
 
+    /// <summary>
+    /// Extends the lease the row's admission took to the full dispatch lease, or takes the row again under the same
+    /// reserved attempt when that lease already lapsed. Refused when another attempt took the row meanwhile.
+    /// </summary>
+    private async Task<bool> _ExtendFirstAttemptLeaseAsync(MediumMessage message, CancellationToken cancellationToken)
+    {
+        return await dataStorage
+                .RenewReceiveLeaseAsync(message, _retryPolicy.DispatchTimeout, cancellationToken)
+                .ConfigureAwait(false)
+            || await dataStorage
+                .LeaseReceiveAndReserveAttemptAsync(
+                    message,
+                    _retryPolicy.DispatchTimeout,
+                    message.InlineAttempts,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+    }
+
     private async Task<bool> _ReserveAttemptAsync(MediumMessage message, CancellationToken cancellationToken)
     {
+        // The reservation renews the lease to its full length.
+        message.FirstAttemptLease = null;
         var originalInlineAttempts = message.InlineAttempts;
         message.InlineAttempts++;
         var reserved = await dataStorage

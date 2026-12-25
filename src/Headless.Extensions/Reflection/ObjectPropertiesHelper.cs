@@ -345,8 +345,8 @@ public static class ObjectPropertiesHelper
     {
         var memberExpression = propertySelector.Body.NodeType switch
         {
-            ExpressionType.Convert => propertySelector.Body.As<UnaryExpression>()?.Operand.As<MemberExpression>(),
-            ExpressionType.MemberAccess => propertySelector.Body.As<MemberExpression>(),
+            ExpressionType.Convert => (propertySelector.Body as UnaryExpression)?.Operand as MemberExpression,
+            ExpressionType.MemberAccess => propertySelector.Body as MemberExpression,
             _ => null,
         };
 

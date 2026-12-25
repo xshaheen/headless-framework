@@ -311,11 +311,11 @@ internal sealed class HeadlessSaveChangesPipeline(
                 saved = await _SaveWithinTransactionAsync(state, transaction, unitOfWork, commitTransaction: true)
                     .ConfigureAwait(false);
             }
-            catch (Exception) when (!state.SaveContext.CommitStarted)
+            catch (Exception fault) when (!state.SaveContext.CommitStarted)
             {
                 // The transaction rolls back when it is disposed below; tell the unit so participants observe a
                 // rollback (not an abandon), and read the retry marker before the unit reaches its terminal state.
-                retryPrevented = unitOfWork.IsRetryPrevented;
+                retryPrevented = unitOfWork.IsRetryPrevented || CommandTimeoutFaults.IsDriverTimeout(fault);
                 await _RollBackQuietlyAsync(unitOfWork).ConfigureAwait(false);
 
                 throw;
@@ -343,6 +343,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         catch (Exception exception) when (state.SaveContext.CommitStarted || retryPrevented)
         {
             // Commit outcomes may be unknown, and writes enlisted in the unit are absent from the retained tracker.
+            // A command that ran past its timeout would only hold the caller for that long again.
             // Rethrow outside the execution strategy so it cannot replay an incomplete unit of work.
             state.SaveContext.NonRetryableFailure ??= ExceptionDispatchInfo.Capture(exception);
             return 0;
@@ -363,9 +364,9 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 saved = _SaveWithinTransaction(state, transaction, unitOfWork, commitTransaction: true);
             }
-            catch (Exception) when (!state.SaveContext.CommitStarted)
+            catch (Exception fault) when (!state.SaveContext.CommitStarted)
             {
-                retryPrevented = unitOfWork.IsRetryPrevented;
+                retryPrevented = unitOfWork.IsRetryPrevented || CommandTimeoutFaults.IsDriverTimeout(fault);
                 _RunBlocking(() => _RollBackQuietlyAsync(unitOfWork));
 
                 throw;
@@ -391,6 +392,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         catch (Exception exception) when (state.SaveContext.CommitStarted || retryPrevented)
         {
             // Commit outcomes may be unknown, and writes enlisted in the unit are absent from the retained tracker.
+            // A command that ran past its timeout would only hold the caller for that long again.
             // Rethrow outside the execution strategy so it cannot replay an incomplete unit of work.
             state.SaveContext.NonRetryableFailure ??= ExceptionDispatchInfo.Capture(exception);
             return 0;

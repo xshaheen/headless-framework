@@ -17,27 +17,38 @@ internal static class SqlAutonomousFakes
             : new FakeDbException(isTransient: false, sqlState: fault);
     }
 
+    /// <summary>
+    /// The shape Npgsql gives a command that ran past its timeout: a driver exception it marks transient, directly
+    /// around a <see cref="TimeoutException" />. A login that timed out has the same shape.
+    /// </summary>
+    public static FakeDbException DriverTimeout()
+    {
+        return new FakeDbException(isTransient: true, innerException: new TimeoutException("Timeout during reading"));
+    }
+
     public static FakeConnection Track(
         List<FakeConnection> connections,
         Exception? beginFault = null,
-        Exception? commitFault = null
+        Exception? commitFault = null,
+        Exception? openFault = null
     )
     {
-        var connection = new FakeConnection(beginFault, commitFault);
+        var connection = new FakeConnection(beginFault, commitFault, openFault);
         connections.Add(connection);
 
         return connection;
     }
 }
 
-internal sealed class FakeDbException(bool isTransient, string? sqlState = null) : DbException("database fault")
+internal sealed class FakeDbException(bool isTransient, string? sqlState = null, Exception? innerException = null)
+    : DbException("database fault", innerException)
 {
     public override bool IsTransient { get; } = isTransient;
 
     public override string? SqlState { get; } = sqlState;
 }
 
-internal sealed class FakeConnection(Exception? beginFault, Exception? commitFault) : DbConnection
+internal sealed class FakeConnection(Exception? beginFault, Exception? commitFault, Exception? openFault) : DbConnection
 {
     private ConnectionState _state = ConnectionState.Closed;
 
@@ -60,7 +71,15 @@ internal sealed class FakeConnection(Exception? beginFault, Exception? commitFau
 
     public override void Close() => _state = ConnectionState.Closed;
 
-    public override void Open() => _state = ConnectionState.Open;
+    public override void Open()
+    {
+        if (openFault is not null)
+        {
+            throw openFault;
+        }
+
+        _state = ConnectionState.Open;
+    }
 
     public override ValueTask DisposeAsync()
     {

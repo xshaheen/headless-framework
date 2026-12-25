@@ -13,8 +13,6 @@ namespace Headless.Permissions;
 public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore)
     : StorePermissionGrantProvider(grantStore)
 {
-    private readonly IPermissionGrantStore _grantStore = grantStore;
-
     /// <summary>The fixed provider name (<c>"User"</c>) used as the <c>providerName</c> key in the grant store.</summary>
     public const string ProviderName = PermissionGrantProviderNames.User;
 
@@ -35,31 +33,36 @@ public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore
             return new MultiplePermissionGrantStatusResult(permissionNames, [], PermissionGrantStatus.Undefined);
         }
 
-        var result = new MultiplePermissionGrantStatusResult();
-        var statusMap = await _grantStore
+        var statusMap = await Store
             .IsGrantedAsync(permissionNames, Name, userId, cancellationToken)
             .ConfigureAwait(false);
+
+        return ToResult(permissionNames, userId, permissionNames.ConvertAll(name => statusMap.GetValueOrDefault(name)));
+    }
+
+    /// <summary>Reports the status the user holds for each name; <paramref name="statuses"/> is indexed like the names.</summary>
+    internal static MultiplePermissionGrantStatusResult ToResult(
+        List<string> permissionNames,
+        string userId,
+        List<PermissionGrantStatus> statuses
+    )
+    {
+        var result = new MultiplePermissionGrantStatusResult();
 
         // Identical for every iteration; hoisted so one array serves all results.
         string[] providerKeys = [userId];
 
-        foreach (var permissionName in permissionNames)
+        for (var i = 0; i < permissionNames.Count; i++)
         {
-            if (!statusMap.TryGetValue(permissionName, out var status))
-            {
-                result.Add(permissionName, PermissionGrantResult.Undefined(providerKeys));
-
-                continue;
-            }
-
-            var permissionGrantResult = status switch
-            {
-                PermissionGrantStatus.Granted => PermissionGrantResult.Granted(providerKeys),
-                PermissionGrantStatus.Prohibited => PermissionGrantResult.Prohibited(providerKeys),
-                _ => PermissionGrantResult.Undefined(providerKeys),
-            };
-
-            result.Add(permissionName, permissionGrantResult);
+            result.Add(
+                permissionNames[i],
+                statuses[i] switch
+                {
+                    PermissionGrantStatus.Granted => PermissionGrantResult.Granted(providerKeys),
+                    PermissionGrantStatus.Prohibited => PermissionGrantResult.Prohibited(providerKeys),
+                    _ => PermissionGrantResult.Undefined(providerKeys),
+                }
+            );
         }
 
         return result;

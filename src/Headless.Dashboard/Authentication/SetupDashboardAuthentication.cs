@@ -195,7 +195,7 @@ public static class SetupDashboardAuthentication
     /// </summary>
     /// <remarks>
     /// The mode of the <see cref="AuthConfig"/> named <paramref name="authenticationName"/> decides the rule when the
-    /// host builds its endpoints: <see cref="AuthMode.None"/> allows anonymous access; Basic and API key modes require
+    /// host builds its endpoints: <see cref="AuthMode.Anonymous"/> allows anonymous access; Basic and API key modes require
     /// a user the dashboard's authentication scheme signed in with the dashboard's own credential, and refuse any other
     /// request with <c>401</c>. Under <see cref="AuthMode.Host"/>, it requires a dashboard session whose user passes
     /// <see cref="DashboardHostAuthenticationOptions.ViewPolicy"/>, or the host's default policy when it is empty, and
@@ -214,7 +214,7 @@ public static class SetupDashboardAuthentication
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// When the host builds its endpoints: no <c>AddDashboardAuthentication</c> call registered
-    /// <paramref name="authenticationName"/>.
+    /// <paramref name="authenticationName"/>, or its mode is unset or undefined.
     /// </exception>
     public static TBuilder RequireDashboardAuthentication<TBuilder>(this TBuilder builder, string authenticationName)
         where TBuilder : IEndpointConventionBuilder
@@ -228,7 +228,7 @@ public static class SetupDashboardAuthentication
 
             switch (auth.Mode)
             {
-                case AuthMode.None:
+                case AuthMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());
                     break;
                 case AuthMode.Host:
@@ -236,10 +236,12 @@ public static class SetupDashboardAuthentication
                         new AuthorizeAttribute(DashboardHostSession.ViewPolicyName(authenticationName))
                     );
                     break;
-                default:
+                case AuthMode.Basic or AuthMode.ApiKey:
                     endpoint.Metadata.Add(new DashboardEndpointMetadata(authenticationName));
                     endpoint.Metadata.Add(new AuthorizeAttribute(authenticationName));
                     break;
+                default:
+                    throw UndefinedMode(authenticationName);
             }
         });
 
@@ -253,7 +255,7 @@ public static class SetupDashboardAuthentication
     /// <remarks>
     /// Under <see cref="AuthMode.Host"/>, the session's user must also pass <see cref="DashboardHostAuthenticationOptions.OperatePolicy"/>, or the view policy when it is empty, and is
     /// refused with <c>403</c> otherwise. Other modes add nothing: Basic and API key share one credential for viewing
-    /// and operating, and <see cref="AuthMode.None"/> is open.
+    /// and operating, and <see cref="AuthMode.Anonymous"/> is open.
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder, such as a route handler.</typeparam>
     /// <param name="builder">The operator-action endpoints.</param>
@@ -265,7 +267,7 @@ public static class SetupDashboardAuthentication
     /// </exception>
     /// <exception cref="InvalidOperationException">
     /// When the host builds its endpoints: no <c>AddDashboardAuthentication</c> call registered
-    /// <paramref name="authenticationName"/>.
+    /// <paramref name="authenticationName"/>, or its mode is unset or undefined.
     /// </exception>
     public static TBuilder RequireDashboardOperation<TBuilder>(this TBuilder builder, string authenticationName)
         where TBuilder : IEndpointConventionBuilder
@@ -277,15 +279,32 @@ public static class SetupDashboardAuthentication
         {
             var auth = _GetRegisteredConfig(endpoint, authenticationName);
 
-            if (auth.Mode == AuthMode.Host)
+            switch (auth.Mode)
             {
-                endpoint.Metadata.Add(
-                    new AuthorizeAttribute(DashboardHostSession.OperatePolicyName(authenticationName))
-                );
+                case AuthMode.Host:
+                    endpoint.Metadata.Add(
+                        new AuthorizeAttribute(DashboardHostSession.OperatePolicyName(authenticationName))
+                    );
+                    break;
+                case AuthMode.Anonymous or AuthMode.Basic or AuthMode.ApiKey:
+                    break;
+                default:
+                    throw UndefinedMode(authenticationName);
             }
         });
 
         return builder;
+    }
+
+    /// <summary>
+    /// The error that stops an endpoint from being built when the mode names no rule to protect it with. Options
+    /// validation refuses such a mode first; this keeps an endpoint closed if a host replaces that validation.
+    /// </summary>
+    internal static InvalidOperationException UndefinedMode(string authenticationName)
+    {
+        return new InvalidOperationException(
+            $"Dashboard authentication '{authenticationName}': {AuthConfigValidator.ModeRequiredMessage}"
+        );
     }
 
     private static AuthConfig _GetRegisteredConfig(EndpointBuilder endpoint, string authenticationName)
@@ -297,9 +316,9 @@ public static class SetupDashboardAuthentication
 
     private static void _EnsureRegistered(IServiceProvider services, string authenticationName)
     {
-        // An unconfigured name reads as a default AuthConfig whose mode is None, which would publish the endpoint
-        // openly; AddDashboardAuthentication registers a scheme under every name it configures, so a missing scheme
-        // means a typo or a missing registration, and the endpoint must fail closed.
+        // An unconfigured name reads as a default AuthConfig that no validator checks. AddDashboardAuthentication
+        // registers a scheme under every name it configures, so a missing scheme means a typo or a missing
+        // registration, and the endpoint must fail closed with an error that says so.
         var schemes = services.GetRequiredService<IOptions<AuthenticationOptions>>().Value;
         if (!schemes.SchemeMap.ContainsKey(authenticationName))
         {

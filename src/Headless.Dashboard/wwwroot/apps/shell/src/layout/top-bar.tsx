@@ -336,7 +336,7 @@ export function TopBar({ product, goTo, attention, onMany, menu }: TopBarProps) 
           </>
         ) : null}
         {medium ? <PauseButton paused={paused !== null} onToggle={togglePause} labelled /> : null}
-        {state.authMode === 'none' ? null : (
+        {state.authMode === 'anonymous' ? null : (
           <>
             <Button
               variant="ghost"

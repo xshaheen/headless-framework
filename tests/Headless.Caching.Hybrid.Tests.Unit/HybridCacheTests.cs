@@ -566,6 +566,43 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(-300)]
+    public async Task should_evict_from_an_l2_that_is_not_an_entry_store_when_the_duration_is_not_positive(int seconds)
+    {
+        // given — an L2 with only the ICache contract, which rejects a negative expiration
+        using var store = new InMemoryCache(DefaultClock, new InMemoryCacheOptions());
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.UpsertAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                store.UpsertAsync(
+                    call.ArgAt<string>(0),
+                    call.ArgAt<int>(1),
+                    call.ArgAt<TimeSpan?>(2),
+                    call.ArgAt<CancellationToken>(3)
+                )
+            );
+        var cache = CreateHybridCache(CreateLocalCache(), l2);
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(key, 1, TimeSpan.FromMinutes(5), AbortToken);
+        (await store.ExistsAsync(key, AbortToken)).Should().BeTrue();
+
+        // when — the clock moves between stamping the entry and writing it to L2, as a real one does
+        FakeTime.AutoAdvanceAmount = TimeSpan.FromMilliseconds(1);
+        await cache.UpsertEntryAsync(
+            key,
+            2,
+            new CacheEntryOptions { Duration = TimeSpan.FromSeconds(seconds) },
+            AbortToken
+        );
+
+        // then
+        (await store.ExistsAsync(key, AbortToken))
+            .Should()
+            .BeFalse("the old value must not outlive an expire-now write");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task should_publish_invalidation_only_when_try_insert_adds_the_key(bool keyAlreadyInL2)

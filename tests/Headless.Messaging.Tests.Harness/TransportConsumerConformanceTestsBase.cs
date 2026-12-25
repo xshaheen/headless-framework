@@ -6,8 +6,10 @@ using Headless.Messaging;
 using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Tests.Capabilities;
 using Tests.Guarantees;
+using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
 
 namespace Tests;
@@ -49,7 +51,8 @@ public sealed record TransportConformanceSessionOptions
 /// <remarks>
 /// Every receive timeout, no-redelivery window, and publish retry pause runs on <see cref="TimeProvider"/>: the system
 /// clock for a real broker, or a simulator's clock, which moves only while the test waits, so the same test body runs
-/// against both.
+/// against both. A leaf whose client logs through <see cref="ILogger"/> passes the list its
+/// <see cref="CapturingLoggerProvider"/> fills as <c>clientLog</c>, so a timeout reports what the client was waiting on.
 /// </remarks>
 [PublicAPI]
 public sealed class TransportConsumerConformanceSession(
@@ -60,7 +63,8 @@ public sealed class TransportConsumerConformanceSession(
     Func<ValueTask>? disposeProviderResources = null,
     TimeSpan? listeningTimeout = null,
     Func<CancellationToken, ValueTask<TransportConsumerConformanceSession>>? createReplacementSession = null,
-    TimeProvider? timeProvider = null
+    TimeProvider? timeProvider = null,
+    List<(LogLevel Level, EventId EventId, string Message)>? clientLog = null
 ) : IAsyncDisposable
 {
     private static readonly TimeSpan _PublishRetryPause = TimeSpan.FromMilliseconds(500);
@@ -264,12 +268,24 @@ public sealed class TransportConsumerConformanceSession(
             await _listeningCts.CancelAsync().ConfigureAwait(false);
         }
 
-        // On the session clock, so a simulator's clock can move the client's own shutdown bound while this waits.
-        await Consumer
-            .ShutdownAsync(timeout, CancellationToken.None)
-            .AsTask()
-            .WaitAsync(timeout + TimeSpan.FromSeconds(1), TimeProvider)
-            .ConfigureAwait(false);
+        var stopping = TimeProvider.GetTimestamp();
+        var shutdown = Consumer.ShutdownAsync(timeout, CancellationToken.None).AsTask();
+
+        try
+        {
+            // On the session clock, so a simulator's clock can move the client's own shutdown bound while this waits.
+            await shutdown.WaitAsync(timeout + TimeSpan.FromSeconds(1), TimeProvider).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex) when (!shutdown.IsCompleted)
+        {
+            throw new TimeoutException(
+                $"The client's ShutdownAsync did not return within its {timeout} budget; the listener's task status is "
+                    + $"{_listeningTask?.Status}. Diagnostics:{Environment.NewLine}{_FormatDiagnostics()}",
+                ex
+            );
+        }
+
+        var shutdownTook = TimeProvider.GetElapsedTime(stopping);
 
         if (_listeningTask is not null)
         {
@@ -292,7 +308,8 @@ public sealed class TransportConsumerConformanceSession(
             catch (TimeoutException ex)
             {
                 throw new TimeoutException(
-                    $"Consumer listener did not stop within {timeout}. "
+                    $"Consumer listener did not stop within {timeout}. The client's ShutdownAsync returned after "
+                        + $"{shutdownTook}, and ListeningAsync was still running {TimeProvider.GetElapsedTime(stopping) - shutdownTook} later. "
                         + $"Cancellation requested: {_listeningCts?.IsCancellationRequested}; task status: {_listeningTask.Status}. "
                         + $"Diagnostics:{Environment.NewLine}{_FormatDiagnostics()}",
                     ex
@@ -301,8 +318,23 @@ public sealed class TransportConsumerConformanceSession(
         }
     }
 
-    private string _FormatDiagnostics() =>
-        string.Join(Environment.NewLine, _logs.Select(log => $"{log.LogType}: {log.Reason}"));
+    private string _FormatDiagnostics()
+    {
+        var events = _logs.Select(log => $"{log.LogType}: {log.Reason}");
+        if (clientLog is null)
+        {
+            return string.Join(Environment.NewLine, events);
+        }
+
+        // The capturing provider writes under the same lock, and a client that is still running still logs.
+        lock (clientLog)
+        {
+            return string.Join(
+                Environment.NewLine,
+                [.. events, .. clientLog.Select(entry => $"{entry.Level} {entry.EventId.Id}: {entry.Message}")]
+            );
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
@@ -311,37 +343,36 @@ public sealed class TransportConsumerConformanceSession(
             return;
         }
 
+        // Every step runs whatever an earlier one did, and the failures are reported together at the end.
+        var failures = new List<Exception>();
+        await _CaptureAsync(() => new ValueTask(StopAsync(TimeSpan.FromSeconds(2))), failures).ConfigureAwait(false);
+        await _CaptureAsync(Consumer.DisposeAsync, failures).ConfigureAwait(false);
+        await _CaptureAsync(producer.DisposeAsync, failures).ConfigureAwait(false);
+        if (disposeProviderResources is not null)
+        {
+            await _CaptureAsync(disposeProviderResources, failures).ConfigureAwait(false);
+        }
+
+        _listeningCts?.Dispose();
+
+        // Thrown from here, a cleanup failure would replace the failure of the test body that `await using` is unwinding.
+        if (failures.Count > 0 && !SessionCleanupFailures.TryDefer(failures))
+        {
+            SessionCleanupFailures.Throw(failures);
+        }
+    }
+
+    private static async Task _CaptureAsync(Func<ValueTask> step, List<Exception> failures)
+    {
         try
         {
-            await StopAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            await step().ConfigureAwait(false);
         }
-        finally
+#pragma warning disable CA1031 // Reported once every step ran.
+        catch (Exception ex)
+#pragma warning restore CA1031
         {
-            try
-            {
-                await Consumer.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                try
-                {
-                    await producer.DisposeAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    try
-                    {
-                        if (disposeProviderResources is not null)
-                        {
-                            await disposeProviderResources().ConfigureAwait(false);
-                        }
-                    }
-                    finally
-                    {
-                        _listeningCts?.Dispose();
-                    }
-                }
-            }
+            failures.Add(ex);
         }
     }
 
@@ -525,6 +556,8 @@ public sealed class TransportConsumerConformanceSession(
 [PublicAPI]
 public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
 {
+    private readonly SessionCleanupFailures _cleanupFailures = SessionCleanupFailures.Register();
+
     protected abstract string ProviderName { get; }
 
     protected abstract ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
@@ -548,6 +581,12 @@ public abstract class TransportConsumerConformanceSessionTestsBase : TestBase
         var evidence = support.IssueUrl is null ? support.Rationale : $"{support.Rationale} {support.IssueUrl}";
         // skip: the conformance manifest marks the scenario unsupported, with a rationale or issue
         Assert.Skip($"{ProviderName} {scenario}: {support.Status}. {evidence}");
+    }
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await base.DisposeAsyncCore();
+        _cleanupFailures.ThrowIfAny();
     }
 }
 

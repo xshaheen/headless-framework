@@ -963,6 +963,8 @@ public sealed class FeatureManagerTests : TestBase
     {
         // given
         var cache = Substitute.For<ICache>();
+        // A cache that does not say it has a memory tier, such as a decorator over a remote one.
+        cache.Events.Returns(CacheEvents.NoOp);
         var store = new FeatureValueStore(
             _definitionManager,
             Substitute.For<IFeatureValueRecordRepository>(),
@@ -1013,6 +1015,57 @@ public sealed class FeatureManagerTests : TestBase
         result["FromEdition"].Provider!.Name.Should().Be(EditionFeatureValueProvider.ProviderName);
         await cache.ReceivedWithAnyArgs(1).GetAllAsync<FeatureValueCacheItem>(default!, AbortToken);
         await cache.DidNotReceiveWithAnyArgs().GetAsync<FeatureValueCacheItem>(default!, AbortToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_no_provider_after_the_one_that_answers_when_the_cache_has_an_in_process_tier(
+        bool batch
+    )
+    {
+        // given the tenant overrides the feature, so no read ever fills the edition's entry
+        var cache = Substitute.For<ICache>();
+        var events = Substitute.For<ICacheEvents>();
+        cache.Events.Returns(events);
+        var store = new FeatureValueStore(
+            _definitionManager,
+            Substitute.For<IFeatureValueRecordRepository>(),
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            NullLogger<FeatureValueStore>.Instance
+        );
+        var tenant = Substitute.For<ICurrentTenant>();
+        tenant.Id.Returns("tenant-1");
+        _valueProviderManager.ValueProviders.Returns([
+            new TenantFeatureValueProvider(store, tenant),
+            new EditionFeatureValueProvider(store, tenant),
+        ]);
+        var feature = new FeatureDefinition("Feature");
+        _definitionManager.FindAsync("Feature", AbortToken).Returns(feature);
+        _definitionManager.GetFeaturesAsync(AbortToken).Returns([feature]);
+        var tenantKey = FeatureValueCacheItem.CalculateCacheKey(
+            "Feature",
+            TenantFeatureValueProvider.ProviderName,
+            "tenant-1"
+        );
+        cache
+            .GetAsync<FeatureValueCacheItem>(tenantKey, AbortToken)
+            .Returns(new CacheValue<FeatureValueCacheItem>(new FeatureValueCacheItem("tenant-value"), hasValue: true));
+
+        // when
+        var result = batch
+            ? (await _sut.GetAllAsync(new HashSet<string>(StringComparer.Ordinal) { "Feature" }, AbortToken))["Feature"]
+            : await _sut.GetAsync("Feature", cancellationToken: AbortToken);
+
+        // then
+        result.Value.Should().Be("tenant-value");
+        result.Provider!.Name.Should().Be(TenantFeatureValueProvider.ProviderName);
+        cache
+            .ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name.StartsWith("Get", StringComparison.Ordinal))
+            .Should()
+            .Be(1);
     }
 
     [Fact]

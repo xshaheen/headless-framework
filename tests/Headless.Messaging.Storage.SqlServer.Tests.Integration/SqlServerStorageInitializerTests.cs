@@ -121,11 +121,10 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
     [Theory]
     [InlineData("MessagingPublished")]
     [InlineData("MessagingReceived")]
-    public Task should_create_status_added_composite_index(string table)
+    public Task should_create_the_unsucceeded_status_index(string table)
     {
-        // #508 — the tables step creates the final ([StatusName],[Added]) dashboard index directly.
-        const string schema = "status_added_index_test";
-        var indexName = $"IX_{table}_StatusName_Added";
+        const string schema = "unsucceeded_index_test";
+        var indexName = $"IX_{table}_Unsucceeded";
         return _WithSchemaAsync(schema, async connection =>
         {
             var compositeKeyColumns = await _GetIndexColumnsAsync(connection, schema, table, indexName);
@@ -133,9 +132,9 @@ public sealed class SqlServerStorageInitializerTests(SqlServerTestFixture fixtur
                 .Should()
                 .BeEquivalentTo(["StatusName", "Added", "Id"], opts => opts.WithStrictOrdering());
 
-            // The dashboard counts filter on IntentType too; carrying it lets them read the index alone.
+            // The dashboard counts and the backlog read these columns too; carrying them lets both read the index alone.
             var includedColumns = await _GetIndexColumnsAsync(connection, schema, table, indexName, included: true);
-            includedColumns.Should().BeEquivalentTo(["IntentType"]);
+            includedColumns.Should().BeEquivalentTo(["IntentType", "ExpiresAt", "NextRetryAt"]);
         });
     }
 

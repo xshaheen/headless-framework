@@ -333,6 +333,23 @@ internal sealed class ConsumerBatcher
     }
 
     /// <summary>
+    /// The messages of the consumer with circuit key <paramref name="circuitKey"/> that joined a batch which has not
+    /// started, still gathering or waiting for a slot; zero when it holds none.
+    /// </summary>
+    public int BufferedOf(string circuitKey)
+    {
+        if (!_consumers.TryGetValue(circuitKey, out var consumer))
+        {
+            return 0;
+        }
+
+        lock (consumer.Sync)
+        {
+            return consumer.Buffered;
+        }
+    }
+
+    /// <summary>
     /// Closes every open batch at once, as if its wait had passed, and hands it to a free slot without the clock moving;
     /// a test on a frozen clock uses it instead of advancing past the maximum wait.
     /// </summary>

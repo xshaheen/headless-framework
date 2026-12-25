@@ -45,10 +45,16 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     private readonly CancellationTokenSource _stopping = new();
     private readonly Lock _stopGate = new();
     private Task? _stop;
+
+    // The lease last confirmed: the one the holder came with until a renewal confirms the first full one.
     private long _lastConfirmedAt;
+    private TimeSpan _confirmedDuration;
+    private TimeSpan _cadence;
     private int _lost;
 
     private LeaseRenewalLoop(
+        long takenAt,
+        TimeSpan takenDuration,
         TimeSpan leaseDuration,
         TimeSpan interval,
         Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew,
@@ -67,7 +73,9 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         _clock = clock;
         _timeoutClock = timeoutClock;
         _work = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        _lastConfirmedAt = clock.GetTimestamp();
+        _lastConfirmedAt = takenAt;
+        _confirmedDuration = takenDuration;
+        _cadence = _CadenceOf(takenDuration, leaseDuration, interval);
         Completion = _RenewLoopAsync();
     }
 
@@ -113,11 +121,53 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        return Start(
+            clock.GetTimestamp(),
+            leaseDuration,
+            leaseDuration,
+            interval,
+            renew,
+            onRenewalFailed,
+            onLost,
+            clock,
+            timeoutClock,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Starts renewing a lease the caller took earlier, for a shorter time than each renewal grants. Until a renewal
+    /// confirms the first full lease, the loop renews on a third of the shorter one, counted from when it was taken.
+    /// </summary>
+    /// <param name="takenAt">
+    /// The <paramref name="clock"/> timestamp the lease counts from, read no later than the store stamped it.
+    /// </param>
+    /// <param name="takenDuration">
+    /// How long the lease the caller took lasts; no longer than <paramref name="leaseDuration"/>.
+    /// </param>
+    /// <inheritdoc cref="Start(TimeSpan, TimeSpan, Func{CancellationToken, ValueTask{LeaseRenewalOutcome}}, Action{Exception}, Action{Exception?}, TimeProvider, TimeProvider, CancellationToken)"/>
+    public static LeaseRenewalLoop Start(
+        long takenAt,
+        TimeSpan takenDuration,
+        TimeSpan leaseDuration,
+        TimeSpan interval,
+        Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew,
+        Action<Exception> onRenewalFailed,
+        Action<Exception?> onLost,
+        TimeProvider clock,
+        TimeProvider timeoutClock,
+        CancellationToken cancellationToken
+    )
+    {
         // A zero interval would renew in a tight loop, and one as long as the lease would renew it too late.
         Argument.IsPositive(interval);
         Argument.IsLessThan(interval, leaseDuration);
+        Argument.IsPositive(takenDuration);
+        Argument.IsLessThanOrEqualTo(takenDuration, leaseDuration);
 
         return new LeaseRenewalLoop(
+            takenAt,
+            takenDuration,
             leaseDuration,
             interval,
             renew,
@@ -158,6 +208,14 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         }
     }
 
+    // A lease shorter than the renewals grant needs its own cadence: the full lease's may be longer than all of it.
+    private static TimeSpan _CadenceOf(TimeSpan takenDuration, TimeSpan leaseDuration, TimeSpan interval)
+    {
+        var third = takenDuration / 3;
+
+        return takenDuration < leaseDuration && third < interval ? third : interval;
+    }
+
     private async Task _StopCoreAsync()
     {
         await _stopping.CancelAsync().ConfigureAwait(false);
@@ -166,31 +224,36 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
 
     private async Task _RenewLoopAsync()
     {
-        // Waits one interval before the first renewal: work that ends within one interval causes no renewal.
+        // Waits one interval before the first renewal: work that ends within one interval causes no renewal. A lease
+        // taken before the loop started has already used part of that wait.
+        var elapsed = _clock.GetElapsedTime(_lastConfirmedAt);
+        var wait = elapsed < _cadence ? _cadence - elapsed : TimeSpan.Zero;
+
         while (true)
         {
             try
             {
-                await Task.Delay(_interval, _clock, _stopping.Token).ConfigureAwait(false);
+                await Task.Delay(wait, _clock, _stopping.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 return;
             }
 
+            wait = _cadence;
             var renewalStartedAt = _clock.GetTimestamp();
             LeaseRenewalOutcome outcome;
             Exception? failure = null;
             try
             {
                 // Bounded by one interval, not by the stop signal; see the remarks.
-                using var timeout = new CancellationTokenSource(_interval, _timeoutClock);
+                using var timeout = new CancellationTokenSource(_cadence, _timeoutClock);
                 outcome = await _renew(timeout.Token).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
                 // Lost only once the last confirmed lease could lapse before the next tick; until then, try again.
-                if (_clock.GetElapsedTime(_lastConfirmedAt) + _interval < _leaseDuration)
+                if (_clock.GetElapsedTime(_lastConfirmedAt) + _cadence < _confirmedDuration)
                 {
                     _onRenewalFailed(exception);
                     continue;
@@ -204,6 +267,9 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
             {
                 case LeaseRenewalOutcome.Renewed:
                     _lastConfirmedAt = renewalStartedAt;
+                    _confirmedDuration = _leaseDuration;
+                    _cadence = _interval;
+                    wait = _interval;
                     break;
                 case LeaseRenewalOutcome.CannotRenew:
                     return;

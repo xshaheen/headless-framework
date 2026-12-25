@@ -8,8 +8,8 @@ using Headless.Jobs;
 namespace Tests.Cluster;
 
 /// <summary>
-/// Reads one run's time-job rows straight from its database, on the test's own connection, so what it reports does not
-/// depend on any node being reachable.
+/// Reads one run's time-job rows from its database over the harness's own route, so what it reports does not depend on
+/// any node being reachable.
 /// </summary>
 public sealed class ClusterStoreReader(ClusterStoreFixture store, string connectionString)
 {
@@ -19,7 +19,7 @@ public sealed class ClusterStoreReader(ClusterStoreFixture store, string connect
     /// <summary>The harness view of this run's database.</summary>
     public IJobsCoordinationFixture View { get; } = store.View(connectionString);
 
-    /// <summary>How many row observations by token-ignoring bodies failed to read the store.</summary>
+    /// <summary>How many row observations by job bodies failed to read the store.</summary>
     public int CountObservationFailures() => Volatile.Read(ref _observationFailures);
 
     /// <summary>Every time-job row.</summary>
@@ -71,7 +71,7 @@ public sealed class ClusterStoreReader(ClusterStoreFixture store, string connect
     }
 
     /// <summary>
-    /// What a body sees of its own row just before it returns: the lease, and whether the lease deadline has passed on
+    /// What a body sees of its own row when it starts or just before it returns: the lease, and whether the lease deadline has passed on
     /// the store's clock, the clock the completion fence judges it on. Null when the read itself failed.
     /// </summary>
     public async Task<RowObservation?> ObserveAsync(Guid id)
@@ -108,7 +108,7 @@ public sealed class ClusterStoreReader(ClusterStoreFixture store, string connect
         }
         catch (DbException)
         {
-            // The observation only sharpens the stale-settle check; a failed read is counted and reported instead.
+            // The observation only sharpens the generation and stale-settle checks; a failed read is counted and reported instead.
             Interlocked.Increment(ref _observationFailures);
             return null;
         }

@@ -2,7 +2,6 @@
 
 using Headless.Checks;
 using Headless.Threading;
-using File = System.IO.File;
 
 namespace Headless.IO;
 

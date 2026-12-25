@@ -40,7 +40,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.None);
+        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.Anonymous);
         services.AddDashboardAuthentication(_OtherName, cfg =>
         {
             cfg.Mode = AuthMode.Basic;
@@ -52,7 +52,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var first = scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_Name);
         var second = scope.ServiceProvider.GetRequiredKeyedService<IAuthService>(_OtherName);
 
-        first.GetAuthInfo().Mode.Should().Be(AuthMode.None);
+        first.GetAuthInfo().Mode.Should().Be(AuthMode.Anonymous);
         second.GetAuthInfo().Mode.Should().Be(AuthMode.Basic);
         (await first.AuthenticateAsync(new DefaultHttpContext(), AbortToken)).IsAuthenticated.Should().BeTrue();
         (await second.AuthenticateAsync(new DefaultHttpContext(), AbortToken)).IsAuthenticated.Should().BeFalse();
@@ -66,7 +66,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         services.AddLogging();
         services.AddKeyedSingleton(_Name, replacement);
 
-        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.None);
+        services.AddDashboardAuthentication(_Name, cfg => cfg.Mode = AuthMode.Anonymous);
 
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredKeyedService<IAuthService>(_Name).Should().BeSameAs(replacement);
@@ -89,7 +89,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var config = provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_Name);
         config.Mode.Should().Be(AuthMode.ApiKey);
         config.ApiKey.Should().Be("secret");
-        provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_OtherName).Mode.Should().Be(AuthMode.None);
+        provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get(_OtherName).Mode.Should().BeNull();
     }
 
     [Fact]
@@ -154,7 +154,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
     }
 
     [Theory]
-    [InlineData(AuthMode.None)]
+    [InlineData(AuthMode.Anonymous)]
     [InlineData(AuthMode.Host)]
     public void add_dashboard_authentication_passes_for_credentialless_modes(AuthMode mode)
     {
@@ -252,7 +252,7 @@ public sealed class SetupDashboardAuthenticationTests : TestBase
         var act = () =>
             _ResolveConfig(cfg =>
             {
-                cfg.Mode = AuthMode.None;
+                cfg.Mode = AuthMode.Anonymous;
                 cfg.Host.SessionIdleTimeout = TimeSpan.Zero;
             });
 

@@ -655,6 +655,71 @@ public sealed class RequestClientTests : TestBase
         _responder.Sent.Should().HaveCount(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_abort_the_call_when_the_host_begins_to_stop_without_waiting_for_the_confirm(
+        bool transportThrows
+    )
+    {
+        // given: the request reached the broker, whose confirm is still outstanding
+        await using var provider = await _StartHostAsync();
+        using var measurements = new RequestReplyMeasurements();
+        var confirm = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _responder.Confirm = () => confirm.Task;
+        var call = _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+        var request = await _responder.NextRequestAsync(AbortToken);
+
+        // when
+        await provider.GetRequiredService<Bootstrapper>().StopAsync(AbortToken);
+
+        // then: the call ended although the send has not
+        var thrown = await call.Awaiting(x => x.WaitAsync(TimeSpan.FromSeconds(10), AbortToken))
+            .Should()
+            .ThrowExactlyAsync<RequestAbortedException>();
+        thrown.Which.RequestId.Should().Be(request.Headers[Headers.RequestId]);
+        confirm.Task.IsCompleted.Should().BeFalse();
+
+        // and: the send that fails as the connection closes adds no second outcome
+        var closed = new ObjectDisposedException("connection");
+        if (transportThrows)
+        {
+            confirm.SetException(closed);
+        }
+        else
+        {
+            confirm.SetResult(OperateResult.Failed(closed));
+        }
+
+        await provider.DisposeAsync();
+        measurements.OutcomeValues.Should().Equal("aborted");
+    }
+
+    [Fact]
+    public async Task should_return_a_reply_that_arrived_before_the_stop_without_waiting_for_the_confirm()
+    {
+        // given: the responder answered while the broker's confirm is still outstanding
+        await using var provider = await _StartHostAsync();
+        var confirm = new TaskCompletionSource<OperateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _responder.Confirm = () => confirm.Task;
+        var call = _Client(provider)
+            .RequestAsync<PriceQuoteRequest, PriceQuote>(new PriceQuoteRequest("sku-1"), cancellationToken: AbortToken);
+        var request = await _responder.NextRequestAsync(AbortToken);
+        _Pending(provider).TryGet(request.Headers[Headers.RequestId]!, out var entry).Should().BeTrue();
+        var outcome = entry!.Call!.Outcome;
+        await Replies.SendOkAsync(provider, request, new PriceQuote(42m));
+        await outcome.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+
+        // when
+        await provider.GetRequiredService<Bootstrapper>().StopAsync(AbortToken);
+
+        // then
+        (await call.WaitAsync(TimeSpan.FromSeconds(10), AbortToken)).Should().Be(new PriceQuote(42m));
+        confirm.Task.IsCompleted.Should().BeFalse();
+        confirm.SetResult(OperateResult.Success);
+    }
+
     [Fact]
     public async Task should_keep_the_framework_message_id_and_request_headers_when_middleware_rewrites_the_message_id()
     {

@@ -119,7 +119,7 @@ public sealed class IdentityLoginCurrentUserTests : TestBase
         services
             .AddAuthentication()
             .AddApiKey<LoginUser, string, LoginApiKeyStore>()
-            .AddBasicSchema<LoginUser, string>();
+            .AddBasicScheme<LoginUser, string>();
         services.AddSingleton<IApiKeyStore<LoginUser, string>>(apiKeyStore);
 
         return services.BuildServiceProvider();

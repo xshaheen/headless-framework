@@ -303,7 +303,7 @@ public static class SetupAuthenticationJwtBearer
         /// <c>sid</c> liveness checks. Can be called multiple times for distinct authentication schemes and realms.
         /// </summary>
         public AuthenticationBuilder AddHeadlessJwtBearer(
-            string authenticationScheme = AuthenticationConstants.Schemas.Bearer,
+            string authenticationScheme = AuthenticationConstants.Schemes.Bearer,
             Action<JwtBearerOptions>? configureOptions = null,
             string? realm = null,
             Action<HeadlessAuthenticationAspNetCoreOptions>? configureAspNetCore = null

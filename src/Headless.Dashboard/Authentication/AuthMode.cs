@@ -9,9 +9,9 @@ namespace Headless.Dashboard;
 public enum AuthMode
 {
     /// <summary>
-    /// Disables authentication for a public dashboard.
+    /// Serves the dashboard to everyone who can reach it, with no sign-in.
     /// </summary>
-    None = 0,
+    Anonymous = 0,
 
     /// <summary>
     /// Uses basic authentication with a username and password.

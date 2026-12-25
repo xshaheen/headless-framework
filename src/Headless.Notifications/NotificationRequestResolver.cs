@@ -210,6 +210,35 @@ internal sealed class NotificationRequestResolver(
         return $"{options.CallbackBaseUrl}{separator}{Uri.EscapeDataString(options.CallbackTokenQueryParameter)}={Uri.EscapeDataString(callbackToken)}";
     }
 
+    /// <summary>
+    /// Finds the callback token under the parameter name <see cref="BuildCallbackUrl"/> writes. The exact name wins
+    /// over one that differs only in case, and a blank value counts as no token.
+    /// </summary>
+    public string? FindCallbackToken(IReadOnlyDictionary<string, string>? queryParameters)
+    {
+        if (queryParameters is null)
+        {
+            return null;
+        }
+
+        var name = CurrentOptions.CallbackTokenQueryParameter;
+
+        if (queryParameters.TryGetValue(name, out var token) && !string.IsNullOrWhiteSpace(token))
+        {
+            return token;
+        }
+
+        foreach (var (key, value) in queryParameters)
+        {
+            if (string.Equals(key, name, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
     public string ResolveLeaseHolder()
     {
         var configured = CurrentOptions.LeaseHolder;

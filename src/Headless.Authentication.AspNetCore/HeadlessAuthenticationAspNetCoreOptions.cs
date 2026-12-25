@@ -31,7 +31,7 @@ public enum StepUpValidationMode
 public sealed class HeadlessAuthenticationAspNetCoreOptions
 {
     /// <summary>Default authentication scheme configured for Headless JWT bearer tokens. Defaults to <c>"Bearer"</c>.</summary>
-    public string AuthenticationScheme { get; set; } = AuthenticationConstants.Schemas.Bearer;
+    public string AuthenticationScheme { get; set; } = AuthenticationConstants.Schemes.Bearer;
 
     /// <summary>Optional default JWT realm name registered via <c>AddJwtRealm</c>. <see langword="null"/> uses the default realm.</summary>
     public string? Realm { get; set; }

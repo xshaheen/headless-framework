@@ -93,7 +93,7 @@ public sealed class BasicAuthenticationHandler<TUser, TUserId>(
             credentialCache!.Set(Scheme.Name, key, userId, claimsPrincipal, Options);
         }
 
-        // The ticket names the scheme it was registered under, as AddBasicSchema("partner-basic") expects.
+        // The ticket names the scheme it was registered under, as AddBasicScheme("partner-basic") expects.
         var ticket = new AuthenticationTicket(claimsPrincipal, Scheme.Name);
 
         return AuthenticateResult.Success(ticket);

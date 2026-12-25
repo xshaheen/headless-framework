@@ -27,10 +27,11 @@ public sealed record LockChaosResult(
         string scenario,
         int seed,
         string faults,
-        bool negativeControl = false
+        bool negativeControl = false,
+        IReadOnlyList<string>? scenarioViolations = null
     )
     {
-        List<string> violations = [.. Verdict.Violations];
+        List<string> violations = [.. Verdict.Violations, .. scenarioViolations ?? []];
 
         if (Verdict.AcceptedWrites == 0)
         {
@@ -99,6 +100,68 @@ public static class LockChaosScenario
                 TimeUntilExpires = timeUntilExpires,
                 ReleaseOnDispose = false,
             }
+        );
+    }
+
+    /// <summary>
+    /// Runs the workload while <paramref name="crash"/> kills and restarts the server a fixed number of times, and
+    /// returns the violations, the re-acquire rule of <see cref="ReacquireVerdict"/> included.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> RunServerCrashesAsync(
+        string store,
+        IReadOnlyList<IDistributedLock> nodes,
+        int seed,
+        Func<Task<TimeSpan>> crash,
+        CancellationToken cancellationToken
+    )
+    {
+        var settings = ChaosRunSettings.Current;
+        var options = Options(settings.SoakDuration(TimeSpan.FromSeconds(90), TimeSpan.FromMinutes(15)));
+        var crashes = settings.Pick(2, 12);
+        var downtimes = new List<TimeSpan>();
+
+        var result = await RunAsync(
+                nodes,
+                options,
+                seed,
+                FencingContract.DurableSequence,
+                async (ledger, stop) =>
+                {
+                    // wall-clock: each crash has its place on the real timeline of the run
+                    var started = TimeProvider.System.GetTimestamp();
+                    var random = new Random(seed);
+                    var slot = options.Duration / crashes;
+
+                    for (var i = 0; i < crashes; i++)
+                    {
+                        var at = (slot * i) + (slot * (0.1 + (0.2 * random.NextDouble())));
+                        var wait = at - TimeProvider.System.GetElapsedTime(started);
+
+                        if (wait > TimeSpan.Zero)
+                        {
+                            // real-wait: the crash hits a real server at a seeded point of the soak
+                            await Task.Delay(wait, stop).ConfigureAwait(false);
+                        }
+
+                        ledger.ServerKilled();
+                        downtimes.Add(await crash().ConfigureAwait(false));
+                        ledger.ServerRestarted();
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        var reacquired = ReacquireVerdict.Evaluate(result.Ledger.Snapshot(), options.Resources, crashes);
+
+        return result.Report(
+            store,
+            "S8 server killed and restarted",
+            seed,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"server kills {downtimes.Count}, down [{string.Join(", ", downtimes.Select(down => down.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + "s"))}], locks held at a kill {reacquired.HeldAtKill}"
+            ),
+            scenarioViolations: reacquired.Violations
         );
     }
 

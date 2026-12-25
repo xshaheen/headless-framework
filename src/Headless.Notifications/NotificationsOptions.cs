@@ -50,8 +50,9 @@ public sealed class NotificationsOptions
     public string? CallbackBaseUrl { get; set; }
 
     /// <summary>
-    /// Gets or sets the query parameter name used when appending the callback token to
-    /// <see cref="CallbackBaseUrl"/>. Defaults to <c>token</c>.
+    /// Gets or sets the query parameter that carries the callback token, both in the link built from
+    /// <see cref="CallbackBaseUrl"/> and in the callbacks <see cref="INotificationCallbackProcessor"/> receives.
+    /// Defaults to <c>token</c>.
     /// </summary>
     public string CallbackTokenQueryParameter { get; set; } = "token";
 
@@ -81,10 +82,8 @@ internal sealed class NotificationsOptionsValidator : AbstractValidator<Notifica
 
         RuleFor(x => x.SweepBatchSize).InclusiveBetween(1, 1000);
 
-        RuleFor(x => x.CallbackTokenQueryParameter)
-            .NotEmpty()
-            .MaximumLength(64)
-            .When(x => !string.IsNullOrWhiteSpace(x.CallbackBaseUrl));
+        // Checked without CallbackBaseUrl too: the callback processor reads the token under this name either way.
+        RuleFor(x => x.CallbackTokenQueryParameter).NotEmpty().MaximumLength(64);
 
         RuleFor(x => x.CallbackBaseUrl)
             .Must(static url =>

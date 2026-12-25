@@ -1,19 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.Serializer;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
-using File = Headless.Primitives.File;
-using Image = Headless.Primitives.Image;
 
 namespace Headless.EntityFramework;
 
 /// <summary>
-/// Structural comparer for a <see cref="File"/> column stored as JSON. Equality covers the members the JSON
+/// Structural comparer for a <see cref="StoredFile"/> column stored as JSON. Equality covers the members the JSON
 /// converter stores for the declared type, so it answers the same question as comparing the stored JSON, without
 /// serializing on every change-detection pass.
 /// </summary>
 internal sealed class FileValueComparer(JsonSerializerOptions options)
-    : ValueComparer<File?>(
+    : ValueComparer<StoredFile?>(
         (left, right) => HeadlessMediaComparison.AreEqual(left, right, options),
         value => HeadlessMediaComparison.GetHashCode(value),
         value => HeadlessMediaComparison.SnapshotFile(value, options)
@@ -27,9 +26,9 @@ internal sealed class FileValueComparer(JsonSerializerOptions options)
         new FileValueComparer(naming.StorageJsonOptions);
 }
 
-/// <summary>Structural comparer for an <see cref="Image"/> column stored as JSON; see <see cref="FileValueComparer"/>.</summary>
+/// <summary>Structural comparer for a <see cref="StoredImage"/> column stored as JSON; see <see cref="FileValueComparer"/>.</summary>
 internal sealed class ImageValueComparer(JsonSerializerOptions options)
-    : ValueComparer<Image?>(
+    : ValueComparer<StoredImage?>(
         (left, right) => HeadlessMediaComparison.AreEqual(left, right, options),
         value => HeadlessMediaComparison.GetHashCode(value),
         value => HeadlessMediaComparison.SnapshotImage(value, options)
@@ -45,7 +44,7 @@ internal sealed class ImageValueComparer(JsonSerializerOptions options)
 
 internal static class HeadlessMediaComparison
 {
-    public static bool AreEqual(File? left, File? right, JsonSerializerOptions options)
+    public static bool AreEqual(StoredFile? left, StoredFile? right, JsonSerializerOptions options)
     {
         if (ReferenceEquals(left, right))
         {
@@ -71,9 +70,9 @@ internal static class HeadlessMediaComparison
             && HeadlessJsonValueEquality.AreEqual(left.Metadata, right.Metadata, options);
     }
 
-    public static bool AreEqual(Image? left, Image? right, JsonSerializerOptions options)
+    public static bool AreEqual(StoredImage? left, StoredImage? right, JsonSerializerOptions options)
     {
-        return AreEqual((File?)left, right, options)
+        return AreEqual((StoredFile?)left, right, options)
             && (
                 left is null
                 || (
@@ -84,7 +83,7 @@ internal static class HeadlessMediaComparison
             );
     }
 
-    public static int GetHashCode(File? value)
+    public static int GetHashCode(StoredFile? value)
     {
         return value is null
             ? 0
@@ -96,13 +95,13 @@ internal static class HeadlessMediaComparison
             );
     }
 
-    // The JSON comparer's snapshot was a round trip through the declared type, so a File snapshot is a File even when
-    // the property holds a derived instance: only File members are stored for a File column.
-    public static File? SnapshotFile(File? value, JsonSerializerOptions options)
+    // The JSON comparer's snapshot was a round trip through the declared type, so a StoredFile snapshot is a StoredFile
+    // even when the property holds a derived instance: only StoredFile members are stored for a StoredFile column.
+    public static StoredFile? SnapshotFile(StoredFile? value, JsonSerializerOptions options)
     {
         return value is null
             ? null
-            : new File
+            : new StoredFile
             {
                 Id = value.Id,
                 DisplayName = value.DisplayName,
@@ -118,11 +117,11 @@ internal static class HeadlessMediaComparison
             };
     }
 
-    public static Image? SnapshotImage(Image? value, JsonSerializerOptions options)
+    public static StoredImage? SnapshotImage(StoredImage? value, JsonSerializerOptions options)
     {
         return value is null
             ? null
-            : new Image
+            : new StoredImage
             {
                 Id = value.Id,
                 DisplayName = value.DisplayName,

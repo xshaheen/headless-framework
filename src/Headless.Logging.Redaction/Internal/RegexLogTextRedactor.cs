@@ -12,7 +12,7 @@ namespace Headless.Logging.Internal;
 /// </remarks>
 /// <param name="pattern">The shape to mask, for example <c>new Regex(@"\b\d{14}\b", RegexOptions.None, TimeSpan.FromMilliseconds(200))</c>.</param>
 /// <param name="replacement">The text that replaces each match. Defaults to <c>***</c>.</param>
-internal sealed class RegexLogTextRedactor(Regex pattern, string replacement = "***") : ILogTextRedactor
+internal sealed class RegexLogTextRedactor(Regex pattern, string replacement = "***") : ISpanLogTextRedactor
 {
     private readonly Regex _pattern = Argument.IsNotNull(pattern);
     private readonly string _replacement = Argument.IsNotNull(replacement);
@@ -32,7 +32,8 @@ internal sealed class RegexLogTextRedactor(Regex pattern, string replacement = "
         }
     }
 
-    internal bool IsMatch(ReadOnlySpan<char> text)
+    /// <inheritdoc />
+    public bool IsMatch(ReadOnlySpan<char> text)
     {
         try
         {

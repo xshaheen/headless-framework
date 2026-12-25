@@ -17,11 +17,6 @@ public sealed class MessagingConventions
     public MessageNamingConvention MessageNaming { get; set; } = MessageNamingConvention.TypeName;
 
     /// <summary>
-    /// Gets or sets an optional prefix to prepend to all generated message names.
-    /// </summary>
-    public string? MessageNamePrefix { get; set; }
-
-    /// <summary>
     /// Gets or sets an optional suffix to append to all generated message names.
     /// </summary>
     public string? MessageNameSuffix { get; set; }
@@ -41,17 +36,6 @@ public sealed class MessagingConventions
     public MessagingConventions UseTypeNameMessageNames()
     {
         MessageNaming = MessageNamingConvention.TypeName;
-        return this;
-    }
-
-    /// <summary>
-    /// Sets a prefix that is prepended to every generated message name.
-    /// </summary>
-    /// <param name="prefix">The prefix string, or <see langword="null"/> to clear a previously set prefix.</param>
-    /// <returns>The same <see cref="MessagingConventions"/> instance for chaining.</returns>
-    public MessagingConventions WithMessageNamePrefix(string? prefix)
-    {
-        MessageNamePrefix = prefix;
         return this;
     }
 
@@ -81,7 +65,7 @@ public sealed class MessagingConventions
             _ => messageType.Name,
         };
 
-        return $"{MessageNamePrefix}{baseName}{MessageNameSuffix}";
+        return $"{baseName}{MessageNameSuffix}";
     }
 
     /// <summary>

@@ -705,7 +705,7 @@ Other types:
 - `HeadlessRabbitMqFixture` creates a virtual host per fixture. Pass `VirtualHost` to the client options and `-p` to any `rabbitmqctl` command.
 - For a second database, take its name from `DerivedDatabaseName("suffix")` and create it with `CreateDatabaseAsync` (empty) or `CreateDatabaseFromTemplateAsync` (cloned from the fixture's `TemplateKey` template, throwing `InvalidOperationException` when `TemplateKey` is `null`), so it carries the owner's id and is cleaned up with it.
 - A fixture drops its own databases or virtual host on dispose. Every fixture start also drops those left by a dead test process: a database whose owner's session lock (`sp_getapplock`, `pg_try_advisory_lock`) is free, and a RabbitMQ virtual host with no connection that is at least two minutes old.
-- A RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the virtual host delete and removes the container. Each `rabbitmqctl` command the fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
+- A PostgreSQL, SQL Server, or RabbitMQ fixture on a private container (`ShareContainer => false`, or sharing off) skips the drop and removes the container, so a test may leave that server stopped. Each `rabbitmqctl` command the RabbitMQ fixture runs has a one-minute bound. A command that hangs runs once more within that bound, because `rabbitmqctl` occasionally hangs on ARM64 before it reaches the broker. A command that does not return in time fails the fixture's start or dispose with `TimeoutException` instead of holding the test run. A virtual host whose delete timed out is swept by the next fixture start.
 
 ### PostgreSQL test clock
 
@@ -893,6 +893,8 @@ finally
 - Shared containers stay running after the run. Private containers are removed when the tests complete, or by Ryuk when the test process dies first.
 - A process that uses a shared container starts Ryuk if nothing started it yet, because Ryuk owns the process's lease volumes.
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
+- When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
+- `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
 
 ## Tenant isolation
 

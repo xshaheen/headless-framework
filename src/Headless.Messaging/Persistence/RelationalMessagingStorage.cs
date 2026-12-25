@@ -82,35 +82,10 @@ internal sealed class RelationalMessagingStorage(
         CancellationToken cancellationToken
     )
     {
-        Exception? timeout = null;
-
         // The wait between attempts is back-off against a live server, so it runs on the system clock: a paused app
         // clock would never end it.
         return SqlAutonomousRead
-            .RunUnlessAsync(
-                operation,
-                CreateConnection,
-                readOnceAsync,
-                TimeProvider.System,
-                fault => ReferenceEquals(fault, timeout),
-                cancellationToken
-            )
+            .RunAsync(operation, CreateConnection, read, TimeProvider.System, cancellationToken)
             .AsTask();
-
-        async Task<T> readOnceAsync(DbConnection connection, CancellationToken ct)
-        {
-            try
-            {
-                return await read(connection, ct).ConfigureAwait(false);
-            }
-            // Npgsql reports its own command timeout as transient, so the retry would repeat it. SqlClient's is not in
-            // the transient set and needs no help here. A timeout raised while the connection opens is raised outside
-            // this method and is still retried, because no statement ran.
-            catch (DbException exception) when (exception.InnerException is TimeoutException)
-            {
-                timeout = exception;
-                throw;
-            }
-        }
     }
 }

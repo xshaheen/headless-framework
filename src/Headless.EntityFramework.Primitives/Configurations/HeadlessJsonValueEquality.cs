@@ -3,7 +3,7 @@
 namespace Headless.EntityFramework;
 
 /// <summary>
-/// Equality for loosely typed values stored inside a JSON column (a <c>File.Metadata</c> entry or an
+/// Equality for loosely typed values stored inside a JSON column (a <c>StoredFile.Metadata</c> entry or an
 /// <c>ExtraProperties</c> value): two values are equal when the column would store the same JSON for them.
 /// </summary>
 /// <remarks>

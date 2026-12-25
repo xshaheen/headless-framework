@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -24,6 +25,10 @@ public sealed class SqlServerClusterFixture : ClusterStoreFixture
     public override string Store => "SQL Server";
 
     protected override IAsyncLifetime Database => _sqlServer;
+
+    protected override IContainer DatabaseContainer => _sqlServer.Container;
+
+    protected override PublishedPortCheck DatabasePortCheck => _sqlServer.PortCheck;
 
     protected override int DatabaseHostPort =>
         int.Parse(
