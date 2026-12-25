@@ -291,6 +291,7 @@ public sealed partial class TusAzureStore : ITusChecksumStore
                 // The chunk counts only once this write lands; if it fails, the exception propagates and the upload
                 // stays resumable from the chunk's start.
                 file.Metadata.VerifiedOffset = null;
+                _DecideFinishedDeadline(file.Metadata, file.CurrentContentLength);
                 await _UpdateMetadataAsync(blobClient, file, CancellationToken.None).ConfigureAwait(false);
             }
 
@@ -378,6 +379,8 @@ public sealed partial class TusAzureStore : ITusChecksumStore
         file.Metadata.LastChunkChecksum = null;
         file.Metadata.LastChunkOffset = null;
         file.Metadata.VerifiedOffset = null;
+        // The chunk may have finished the upload when it was committed; without it the upload is unfinished again.
+        _DecideFinishedDeadline(file.Metadata, cumulative);
 
         // Fenced on the ETag read with the file: the prefix and the recorded chunk start describe the
         // blob this request saw, so a rollback over a block list another request has since committed
@@ -564,6 +567,13 @@ public sealed partial class TusAzureStore : ITusChecksumStore
             file.Metadata.LastChunkBlocks = null;
             file.Metadata.LastChunkChecksum = null;
             file.Metadata.VerifiedOffset = null;
+
+            // Without the length nobody can tell here whether the chunk finishes the upload. That takes a direct caller of
+            // the store, because an endpoint verifies a chunk in the request that staged it.
+            if (committedLength is { } length)
+            {
+                _DecideFinishedDeadline(file.Metadata, length);
+            }
 
             // ATOMIC: Commit blocks + update metadata in single operation, fenced on the ETag read with
             // the file so a staged range another request has since replaced or committed is never

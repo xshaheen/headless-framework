@@ -50,6 +50,7 @@ public sealed partial class TusFileSystemStore
     private readonly TusFileSystemStoreOptions _options;
     private readonly string _root;
     private readonly TusTenantScope? _tenantScope;
+    private readonly TusUploadLifetimeScope? _lifetimeScope;
     private readonly ITusFileIdProvider _fileIdProvider;
     private readonly ITusFileLockProvider _fileLockProvider;
     private readonly TimeProvider _timeProvider;
@@ -83,6 +84,7 @@ public sealed partial class TusFileSystemStore
         : this(
             options,
             tenantScope: null,
+            lifetimeScope: null,
             fileIdProvider,
             fileLockProvider,
             loggerFactory,
@@ -94,6 +96,7 @@ public sealed partial class TusFileSystemStore
     internal TusFileSystemStore(
         TusFileSystemStoreOptions options,
         TusTenantScope? tenantScope,
+        TusUploadLifetimeScope? lifetimeScope,
         ITusFileIdProvider? fileIdProvider,
         ITusFileLockProvider? fileLockProvider,
         ILoggerFactory? loggerFactory,
@@ -109,6 +112,7 @@ public sealed partial class TusFileSystemStore
         _options = options;
         _root = Path.GetFullPath(options.BaseDirectoryPath);
         _tenantScope = tenantScope;
+        _lifetimeScope = lifetimeScope;
         _fileIdProvider = fileIdProvider ?? _DefaultFileIdProvider;
         _fileLockProvider = fileLockProvider ?? InMemoryFileLockProvider.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -126,6 +130,7 @@ public sealed partial class TusFileSystemStore
         var folder = _CurrentFolder(create: false);
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
+        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
 
         var scanGeneration = _CaptureSeededScanGeneration();
 
@@ -156,6 +161,7 @@ public sealed partial class TusFileSystemStore
         var folder = _CurrentFolder(create: false);
         var store = _StoreFor(folder);
         await _ThrowIfMissingAsync(store, fileId, cancellationToken).ConfigureAwait(false);
+        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
 
         var scanGeneration = _CaptureSeededScanGeneration();
 
@@ -203,9 +209,22 @@ public sealed partial class TusFileSystemStore
     public async Task<string> CreateFileAsync(long uploadLength, string metadata, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: true);
-        var fileId = await _StoreFor(folder)
-            .CreateFileAsync(uploadLength, metadata, cancellationToken)
+        var store = _StoreFor(folder);
+
+        // An upload of no bytes is finished as soon as its length is stored, so the length goes last: whenever the
+        // upload counts as finished, the mark that removes it is there.
+        var declareLengthLast = uploadLength == 0 && _lifetimeScope?.Current?.FinishedUploadRetention is not null;
+
+        var fileId = await store
+            .CreateFileAsync(declareLengthLast ? -1 : uploadLength, metadata, cancellationToken)
             .ConfigureAwait(false);
+
+        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
+
+        if (declareLengthLast)
+        {
+            await store.SetUploadLengthAsync(fileId, uploadLength, cancellationToken).ConfigureAwait(false);
+        }
 
         await _SettleReservationAsync(folder, fileId, uploadLength, cancellationToken).ConfigureAwait(false);
 
@@ -264,6 +283,15 @@ public sealed partial class TusFileSystemStore
                     $"Upload length {uploadLength} is below the {offset} bytes file {fileId} already holds"
                 )
             );
+        }
+
+        await _MarkRetentionPendingAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
+
+        if (uploadLength == offset)
+        {
+            // This length finishes the upload, maybe long after its last byte. A pending retention counts from the
+            // data file's last write, so that write moves to now before the upload counts as finished.
+            File.SetLastWriteTimeUtc(Path.Combine(folder, fileId), _timeProvider.GetUtcNow().UtcDateTime);
         }
 
         await store.SetUploadLengthAsync(fileId, uploadLength, cancellationToken).ConfigureAwait(false);

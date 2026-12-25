@@ -23,6 +23,7 @@ internal sealed class TusConfigurationFactory(
     TusUploadAuthorizer authorizer,
     TusContentCheck contentCheck,
     TusUploadFinishing finishing,
+    TusUploadLifetimeScope lifetimeScope,
     TusMetrics metrics,
     ITusFileLockProvider? fileLockProvider = null
 )
@@ -35,7 +36,10 @@ internal sealed class TusConfigurationFactory(
 
         var caller = await TusUploadBinding.GetCallerAsync(context, endpoint).ConfigureAwait(false);
 
-        var stampedStore = new TusStampedStore(store, caller, bytes => metrics.BytesReceived(endpoint.Name, bytes));
+        var lifetime = new TusUploadLifetime(endpointOptions.Expiration, endpointOptions.FinishedUploadRetention);
+        var stampedStore = new TusStampedStore(store, caller, lifetimeScope, lifetime, bytes =>
+            metrics.BytesReceived(endpoint.Name, bytes)
+        );
 
         var configuration = new DefaultTusConfiguration
         {
@@ -97,7 +101,7 @@ internal sealed class TusConfigurationFactory(
                 // Counted before the finish handlers: the upload is finished whether or not a handler fails.
                 metrics.UploadFinished(endpoint.Name);
 
-                return finishing.FinishAsync(complete.FileId, endpoint, complete.HttpContext);
+                return finishing.FinishAsync(complete.FileId, endpoint, lifetime, complete.HttpContext);
             },
             OnBeforeCreateAsync = async create =>
             {
