@@ -36,7 +36,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then
         await act.Should()
             .ThrowAsync<ConflictException>()
-            .WithMessage("Conflict: g:feature_not_defined: The feature 'NotDefined' is undefined.");
+            .WithMessage("g:feature_not_defined: The feature 'NotDefined' is undefined.");
     }
 
     [Fact]
