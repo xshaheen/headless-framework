@@ -357,7 +357,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6");
     }
 
     [Fact]
@@ -1162,8 +1162,8 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     [Theory]
     [InlineData(
         "MessagingReceived",
-        "IX_MessagingReceived_Version_NextRetryAt",
-        "Version,IntentType,NextRetryAt",
+        "IX_MessagingReceived_RetryPickup",
+        "Version,IntentType,IsInboxOrphaned,NextRetryAt",
         "NextRetryAt",
         "IS NOT NULL"
     )]

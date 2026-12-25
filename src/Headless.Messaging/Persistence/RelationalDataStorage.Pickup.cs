@@ -141,8 +141,9 @@ internal sealed partial class RelationalDataStorage
             attemptAssignment,
             returning,
             "BatchSize",
-            // Every retry pickup compares Version, IntentType, and NextRetryAt, the key of the filtered retry index. SQL
-            // Server cannot see how few rows are due, so left to choose it reads the whole retained history.
+            // Every retry pickup compares the whole key of its table's filtered retry index: Version, IntentType, the
+            // orphan flag of a received row, and NextRetryAt. SQL Server cannot see how few rows are due, so left to
+            // choose it reads the whole retained history.
             seek: true
         );
 
