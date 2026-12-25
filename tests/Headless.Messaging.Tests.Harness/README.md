@@ -98,7 +98,8 @@ Provider leaves create an isolated `TransportConsumerConformanceSession` with a 
 - passes that exact value to `CommitAsync` or `RejectAsync`;
 - observes redelivery or its absence beyond the provider's configured settlement boundary;
 - bounds startup, receive, shutdown, and negative-observation windows;
-- includes consumer diagnostics when a delivery times out.
+- includes consumer diagnostics when a delivery, the client's shutdown, or the listener's end times out: the client's log callbacks, plus its `ILogger` output when the leaf passes `clientLog`;
+- reports a cleanup failure when the test class is disposed, so it appears beside the test body's failure instead of replacing it.
 
 The receive timeouts, no-redelivery windows, and publish retry pauses of a session, and the outage and reconnect windows of `NetworkFaultTestsBase`, run on the session's `TimeProvider`. It is the system clock unless the leaf passes one, so broker leaves keep real waits, while the simulator leaf passes a `SimulationWaitClock` that moves simulated time only while the test waits and the simulated broker has settled.
 
