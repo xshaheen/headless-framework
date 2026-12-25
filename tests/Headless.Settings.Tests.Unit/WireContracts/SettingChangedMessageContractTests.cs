@@ -144,7 +144,6 @@ public sealed class SettingChangedMessageContractTests : TestBase
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Theme"] = "light" },
                 SettingValueProviderNames.Global,
                 providerKey: null,
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 

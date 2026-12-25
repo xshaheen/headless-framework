@@ -28,21 +28,21 @@ public sealed class SettingValueRecord : AggregateRoot<Guid>, ICreateAudit, IUpd
     /// <summary>Initializes a new <see cref="SettingValueRecord"/>.</summary>
     /// <param name="id">Unique identifier for the record.</param>
     /// <param name="name">Setting name. Must not be <see langword="null"/>, empty, or white space.</param>
-    /// <param name="value">Setting value. Must not be <see langword="null"/>, empty, or white space.</param>
+    /// <param name="value">Setting value. Must not be <see langword="null"/>; an empty string is a value.</param>
     /// <param name="providerName">Name of the value provider. Must not be <see langword="null"/>, empty, or white space.</param>
     /// <param name="providerKey">Optional key scoping the value within the provider (e.g. tenant id).</param>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="name"/>, <paramref name="value"/>, or <paramref name="providerName"/> is <see langword="null"/>.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="name"/>, <paramref name="value"/>, or <paramref name="providerName"/> is empty or white space.
+    /// <paramref name="name"/> or <paramref name="providerName"/> is empty or white space.
     /// </exception>
     [SetsRequiredMembers]
     public SettingValueRecord(Guid id, string name, string value, string providerName, string? providerKey = null)
     {
         Id = id;
         Name = Argument.IsNotNullOrWhiteSpace(name);
-        Value = Argument.IsNotNullOrWhiteSpace(value);
+        Value = Argument.IsNotNull(value);
         ProviderName = Argument.IsNotNullOrWhiteSpace(providerName);
         ProviderKey = providerKey;
     }

@@ -3,18 +3,18 @@
 namespace Headless.Settings;
 
 /// <summary>
-/// Maps a user to the tenant it belongs to, so a setting read or write for a named user from host scope (no ambient
+/// Maps a user to the tenant it belongs to, so a setting read for a named user from host scope (no ambient
 /// tenant), such as an admin endpoint or a system job, falls back through that user's tenant instead of the host's.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Optional. Register one implementation as a singleton (<c>services.AddSingleton&lt;IUserTenantResolver, …&gt;()</c>).
-/// Without one, the Tenant level of a host-scope user read resolves the host's value, and a host-scope user write
-/// stores the value without comparing it against what the user inherits.
+/// Without one, the Tenant level of a host-scope user read resolves the host's value.
 /// </para>
 /// <para>
-/// The manager asks it only when a call names a user, such as <c>GetForUserAsync</c> or <c>SetForUserAsync</c> with a
-/// user id, and no tenant is ambient. Calls inside a tenant, and calls for the current user, use the ambient tenant. Implementations that read a store should cache the answer.
+/// The manager asks it only when a read names a user, such as <c>GetForUserAsync</c> with a user id, and no tenant is
+/// ambient. Reads inside a tenant, and reads for the current user, use the ambient tenant. A write stores the value it
+/// receives and never asks. Implementations that read a store should cache the answer.
 /// </para>
 /// </remarks>
 [PublicAPI]

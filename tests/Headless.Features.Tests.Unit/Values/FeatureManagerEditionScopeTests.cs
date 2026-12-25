@@ -15,10 +15,10 @@ using Tests.Fakes;
 namespace Tests.Values;
 
 /// <summary>
-/// The Edition fallback resolves the edition of the tenant being read or written, not the caller's: a host
-/// administrator acting for a tenant, a user of one tenant acting for another, and a job that restored only the
-/// tenant all see that tenant's edition (through <see cref="ITenantEditionResolver"/>), or keep the written value
-/// when no source can tell it.
+/// The Edition fallback resolves the edition of the tenant being read, not the caller's: a host administrator acting
+/// for a tenant, a user of one tenant acting for another, and a job that restored only the tenant all see that
+/// tenant's edition (through <see cref="ITenantEditionResolver"/>). A write stores the value it is given whatever the
+/// edition holds, so it never asks for one.
 /// </summary>
 public sealed class FeatureManagerEditionScopeTests : TestBase
 {
@@ -46,7 +46,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         _principalAccessor.Principal.Returns(_Principal());
         var sut = _CreateManager(editionResolver: null);
 
-        // when the administrator sets acme back to 10, which only equals the host's fallback (the default)
+        // when the administrator sets acme back to 10, which equals the default
         await sut.SetAsync(
             _Feature,
             "10",
@@ -55,12 +55,12 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             cancellationToken: AbortToken
         );
 
-        // then the value is stored: acme inherits 50 from its edition, so dropping it would be a silent no-op
+        // then the value is stored: acme would otherwise inherit 50 from its edition
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().Be("10");
     }
 
     [Fact]
-    public async Task should_not_compare_another_tenants_write_against_the_callers_edition()
+    public async Task should_store_another_tenants_write_that_equals_the_callers_edition()
     {
         // given a user of tenant-b on "basic" (10), and no edition resolver
         _principalAccessor.Principal.Returns(_Principal(tenantId: "tenant-b", editionId: "basic"));
@@ -76,26 +76,16 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             cancellationToken: AbortToken
         );
 
-        // then the value is stored rather than cleared against tenant-b's edition
+        // then
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().Be("10");
     }
 
     [Fact]
-    public async Task should_compare_a_host_write_against_the_tenants_resolved_edition()
+    public async Task should_keep_a_tenants_value_equal_to_its_edition_after_the_edition_changes()
     {
-        // given a host administrator and a resolver that knows acme is on "pro"
+        // given a host administrator who sets acme to 50, which "pro" already gives it
         _principalAccessor.Principal.Returns(_Principal());
         var sut = _CreateManager(_resolver);
-
-        // when the administrator sets acme to 10 (a real downgrade) and then to 50 (what "pro" already gives)
-        await sut.SetAsync(
-            _Feature,
-            "10",
-            TenantFeatureValueProvider.ProviderName,
-            _Tenant,
-            cancellationToken: AbortToken
-        );
-        var downgraded = _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant);
         await sut.SetAsync(
             _Feature,
             "50",
@@ -103,14 +93,41 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             _Tenant,
             cancellationToken: AbortToken
         );
+        await _resolver.DidNotReceiveWithAnyArgs().GetEditionIdAsync(default!, AbortToken);
 
-        // then the downgrade is stored, and the value equal to the edition's is cleared so acme inherits it
-        downgraded.Should().Be("10");
+        // when "pro" changes
+        await sut.SetForEditionAsync(_Feature, "100", "pro");
+
+        // then acme keeps what was set for it
+        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("50");
+
+        // and null returns acme to its edition
+        await sut.SetForTenantAsync(_Feature, null, _Tenant);
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().BeNull();
+        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("100");
     }
 
     [Fact]
-    public async Task should_clear_a_tenant_users_own_write_that_equals_its_edition_value()
+    public async Task should_keep_an_editions_value_equal_to_the_default_after_the_default_changes()
+    {
+        // given a "trial" edition set to 10, which the default already gives it
+        var sut = _CreateManager(editionResolver: null);
+        await sut.SetForEditionAsync(_Feature, "10", "trial");
+
+        // when the default changes
+        _definition.DefaultValue = "99";
+
+        // then the edition keeps what was set for it
+        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("10");
+
+        // and null returns the edition to the default
+        await sut.SetForEditionAsync(_Feature, null, "trial");
+        _store.Find(_Feature, EditionFeatureValueProvider.ProviderName, "trial").Should().BeNull();
+        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("99");
+    }
+
+    [Fact]
+    public async Task should_store_a_tenant_users_own_write_that_equals_its_edition_value()
     {
         // given a user of acme carrying the "pro" claim, in acme's request
         _principalAccessor.Principal.Returns(_Principal(tenantId: _Tenant, editionId: "pro"));
@@ -126,8 +143,8 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             cancellationToken: AbortToken
         );
 
-        // then the claim answers the fallback and the value is cleared, as before
-        _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().BeNull();
+        // then
+        _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().Be("50");
     }
 
     [Fact]

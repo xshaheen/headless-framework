@@ -201,7 +201,6 @@ public sealed class FeatureManager(
         string? providerKey,
         bool fallback,
         CancellationToken cancellationToken,
-        IUnitOfWork? unitOfWork = null,
         bool enterContext = true
     )
     {
@@ -237,10 +236,8 @@ public sealed class FeatureManager(
         // chain takes providerKey (SkipWhile guarantees it is the requested provider) and the rest read
         // the provider's default scope, exactly as the per-definition walk did.
         var pending = definitions.ToList();
-        var cached = unitOfWork is null
-            ? await _ReadCachedChainAsync(providerList, pending, providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false)
-            : null;
+        var cached = await _ReadCachedChainAsync(providerList, pending, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
         for (var i = 0; i < providerList.Length; i++)
         {
@@ -261,15 +258,9 @@ public sealed class FeatureManager(
 
             var allowedArray = allowed.ToArray();
             var values = _TryAnswerFromCache(cached?[i]?.Entries, allowedArray)
-                ?? (
-                    unitOfWork is null
-                        ? await provider
-                            .GetAllAsync(allowedArray, cached?[i]?.Key ?? pk, cancellationToken)
-                            .ConfigureAwait(false)
-                        : await provider
-                            .GetAllEnlistedAsync(unitOfWork, allowedArray, pk, cancellationToken)
-                            .ConfigureAwait(false)
-                );
+                ?? await provider
+                    .GetAllAsync(allowedArray, cached?[i]?.Key ?? pk, cancellationToken)
+                    .ConfigureAwait(false);
             var resolved = _ToResolvedValues(values);
 
             if (resolved.Count == 0)
@@ -338,7 +329,6 @@ public sealed class FeatureManager(
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -346,7 +336,7 @@ public sealed class FeatureManager(
 
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [name] = value };
 
-        return SetAsync(values, providerName, providerKey, forceToSet, cancellationToken);
+        return SetAsync(values, providerName, providerKey, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -356,7 +346,6 @@ public sealed class FeatureManager(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
@@ -365,7 +354,6 @@ public sealed class FeatureManager(
             values,
             providerName,
             providerKey,
-            forceToSet,
             expectedVersion: null,
             cancellationToken
         );
@@ -461,22 +449,13 @@ public sealed class FeatureManager(
         string providerName,
         string? providerKey,
         string version,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(values);
         Argument.IsNotNullOrWhiteSpace(version);
 
-        return _SetCoreAsync(
-            unitOfWork: null,
-            values,
-            providerName,
-            providerKey,
-            forceToSet,
-            version,
-            cancellationToken
-        );
+        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, version, cancellationToken);
     }
 
     /// <summary>Returns the definition of <paramref name="name"/> when it may be written through the provider.</summary>
@@ -561,35 +540,25 @@ public sealed class FeatureManager(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(unitOfWork);
 
-        return _SetCoreAsync(
-            unitOfWork,
-            values,
-            providerName,
-            providerKey,
-            forceToSet,
-            expectedVersion: null,
-            cancellationToken
-        );
+        return _SetCoreAsync(unitOfWork, values, providerName, providerKey, expectedVersion: null, cancellationToken);
     }
 
     /// <summary>
-    /// Validates every feature and the provider, clears values equal to their fallback, and writes them through each
-    /// provider registered under <paramref name="providerName"/>. With a unit, the fallback comparison and the writes
-    /// run inside its transaction and the change is announced after it commits. With <paramref name="expectedVersion"/>,
-    /// the one provider writes only while the group still has that version.
+    /// Validates every feature and the provider, and writes the values as given through each provider registered under
+    /// <paramref name="providerName"/>. With a unit, the writes run inside its transaction and the change is announced
+    /// after it commits. With <paramref name="expectedVersion"/>, the one provider writes only while the group still has
+    /// that version.
     /// </summary>
     private async Task<string> _SetCoreAsync(
         IUnitOfWork? unitOfWork,
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet,
         string? expectedVersion,
         CancellationToken cancellationToken
     )
@@ -624,23 +593,6 @@ public sealed class FeatureManager(
         {
             // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
             writeProviders.ForEach(static provider => _Enlistable(provider));
-        }
-
-        var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
-
-        // A batch of clears has nothing to compare, so it skips opening the provider context.
-        if (nextProvider is not null && !forceToSet && writes.Exists(write => write.Value is not null))
-        {
-            await _ClearFallbackEqualValuesAsync(
-                    writes,
-                    providers,
-                    providerName,
-                    providerKey,
-                    nextProvider.Name,
-                    unitOfWork,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
         }
 
         var committedVersion = string.Empty;
@@ -685,100 +637,6 @@ public sealed class FeatureManager(
         }
 
         return committedVersion;
-    }
-
-    /// <summary>
-    /// Replaces with <see langword="null"/> every value that equals what the next provider would supply, so the
-    /// feature keeps inheriting it instead of pinning a copy.
-    /// </summary>
-    private async Task _ClearFallbackEqualValuesAsync(
-        List<KeyValuePair<FeatureDefinition, string?>> writes,
-        List<IFeatureValueReadProvider> providers,
-        string providerName,
-        string? providerKey,
-        string nextProviderName,
-        IUnitOfWork? unitOfWork,
-        CancellationToken cancellationToken
-    )
-    {
-        await using (
-            await providers[0].HandleContextAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
-        )
-        {
-            // Without the edition of the tenant being written, the comparison would run against the wrong fallback
-            // (the default, or the caller's own edition) and could drop a value that differs from what the tenant
-            // really inherits. Keeping the value as written is the safe answer.
-            if (!await _CanResolveFallbackEditionAsync(providers, cancellationToken).ConfigureAwait(false))
-            {
-                return;
-            }
-
-            var fallbackCandidates = new List<FeatureDefinition>(writes.Count);
-
-            foreach (var (feature, value) in writes)
-            {
-                if (value is not null)
-                {
-                    fallbackCandidates.Add(feature);
-                }
-            }
-
-            if (fallbackCandidates.Count == 0)
-            {
-                return;
-            }
-
-            var resolvedFallback = await _GetAllFromProviderAsync(
-                    fallbackCandidates,
-                    nextProviderName,
-                    providerKey: null,
-                    fallback: true,
-                    cancellationToken,
-                    unitOfWork,
-                    enterContext: false
-                )
-                .ConfigureAwait(false);
-
-            var fallbackByName = new Dictionary<string, string?>(resolvedFallback.Count, StringComparer.Ordinal);
-
-            foreach (var item in resolvedFallback)
-            {
-                fallbackByName[item.Name] = item.Value;
-            }
-
-            for (var i = 0; i < writes.Count; i++)
-            {
-                var (feature, value) = writes[i];
-
-                if (
-                    value is not null
-                    && fallbackByName.TryGetValue(feature.Name, out var fallbackValue)
-                    && string.Equals(fallbackValue, value, StringComparison.Ordinal)
-                )
-                {
-                    // Clear the value if it is same as its fallback value
-                    writes[i] = new(feature, value: null);
-                }
-            }
-        }
-    }
-
-    private static async ValueTask<bool> _CanResolveFallbackEditionAsync(
-        List<IFeatureValueReadProvider> providers,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var i = 1; i < providers.Count; i++)
-        {
-            if (providers[i] is EditionFeatureValueProvider edition)
-            {
-                var resolution = await edition.ResolveCurrentEditionAsync(cancellationToken).ConfigureAwait(false);
-
-                return resolution.IsKnown;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>

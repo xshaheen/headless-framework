@@ -96,13 +96,12 @@ public interface IFeatureManager
 
     /// <summary>Sets the value of a feature for the given provider and key.</summary>
     /// <param name="name">The feature name.</param>
-    /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
+    /// <param name="value">
+    /// The value to store, also when it equals the inherited value. <see langword="null"/> clears the stored value, so
+    /// the scope inherits again.
+    /// </param>
     /// <param name="providerName">The provider to write the value to.</param>
     /// <param name="providerKey">Provider-specific key (e.g., tenant ID or edition ID).</param>
-    /// <param name="forceToSet">
-    /// When <see langword="false"/> and <paramref name="value"/> matches the fallback value, the write is skipped.
-    /// When <see langword="true"/>, the value is always written.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">
@@ -113,7 +112,6 @@ public interface IFeatureManager
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -122,15 +120,12 @@ public interface IFeatureManager
     /// <see cref="FeatureChangedMessage"/>.
     /// </summary>
     /// <param name="values">
-    /// The values keyed by feature name. A <see langword="null"/> value clears that feature. An empty dictionary
-    /// writes nothing and announces nothing.
+    /// The values keyed by feature name. Each value is stored as given, also when it equals the inherited value. A
+    /// <see langword="null"/> value clears that feature, so the scope inherits again. An empty dictionary writes nothing
+    /// and announces nothing.
     /// </param>
     /// <param name="providerName">The provider to write the values to.</param>
     /// <param name="providerKey">Provider-specific key (e.g., tenant ID or edition ID).</param>
-    /// <param name="forceToSet">
-    /// When <see langword="false"/>, a value that matches its fallback value is cleared instead of stored.
-    /// When <see langword="true"/>, every value is written as given.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// Every name, the provider, and its writability are checked before anything is written, so a rejected batch
@@ -147,7 +142,6 @@ public interface IFeatureManager
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -198,16 +192,12 @@ public interface IFeatureManager
     /// still matches that version in the same scope.
     /// </summary>
     /// <param name="values">
-    /// The new values keyed by feature name, for exactly the names the version was read for. A <see langword="null"/>
-    /// value clears that feature.
+    /// The new values keyed by feature name, for exactly the names the version was read for. Each value is stored as
+    /// given, also when it equals the inherited value. A <see langword="null"/> value clears that feature.
     /// </param>
     /// <param name="providerName">The provider that will store the values.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="GetVersionedAsync"/>.</param>
     /// <param name="version">The <see cref="VersionedFeatureValues.Version"/> the caller read.</param>
-    /// <param name="forceToSet">
-    /// When <see langword="true"/>, stores each value even when it equals the value the next provider would supply;
-    /// otherwise such a value is cleared instead so the feature keeps inheriting it.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// The check and the write run in one serializable transaction. Of two saves that change the same group from one
@@ -233,7 +223,6 @@ public interface IFeatureManager
         string providerName,
         string? providerKey,
         string version,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 

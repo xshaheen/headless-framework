@@ -235,44 +235,28 @@ public static class UserSettingManagerExtensions
         /// <param name="userId">The identifier of the user for which the setting is stored.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForUserAsync(
             string userId,
             string name,
             string? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.User,
-                userId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>Persists a string setting value scoped to the ambient current user.</summary>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentUserAsync(
-            string name,
-            string? value,
-            bool forceToSet = false,
-            CancellationToken cancellationToken = default
-        )
+        public Task SetForCurrentUserAsync(string name, string? value, CancellationToken cancellationToken = default)
         {
             return settingManager.SetAsync(
                 name,
                 value,
                 SettingValueProviderNames.User,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }
@@ -282,45 +266,29 @@ public static class UserSettingManagerExtensions
         /// <param name="userId">The identifier of the user for which the setting is stored.</param>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetForUserAsync<T>(
             string userId,
             string name,
             T? value,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.User,
-                userId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>Serializes <paramref name="value"/> to JSON and persists it scoped to the ambient current user.</summary>
         /// <typeparam name="T">The type of the value to serialize.</typeparam>
         /// <param name="name">The unique name of the setting to update.</param>
         /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="forceToSet">When <see langword="true"/>, bypasses provider-level read-only guards.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentUserAsync<T>(
-            string name,
-            T? value,
-            bool forceToSet = false,
-            CancellationToken cancellationToken = default
-        )
+        public Task SetForCurrentUserAsync<T>(string name, T? value, CancellationToken cancellationToken = default)
         {
             return settingManager.SetAsync(
                 name,
                 value,
                 SettingValueProviderNames.User,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }
@@ -334,22 +302,14 @@ public static class UserSettingManagerExtensions
         /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
         /// writes nothing and announces nothing.
         /// </param>
-        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForUserAsync(
             string userId,
             IReadOnlyDictionary<string, string?> values,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
-                values,
-                SettingValueProviderNames.User,
-                userId,
-                forceToSet,
-                cancellationToken
-            );
+            return settingManager.SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>
@@ -360,11 +320,9 @@ public static class UserSettingManagerExtensions
         /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
         /// writes nothing and announces nothing.
         /// </param>
-        /// <param name="forceToSet">When <see langword="true"/>, stores each value even when it equals the inherited fallback value.</param>
         /// <param name="cancellationToken">The abort token.</param>
         public Task SetAllForCurrentUserAsync(
             IReadOnlyDictionary<string, string?> values,
-            bool forceToSet = false,
             CancellationToken cancellationToken = default
         )
         {
@@ -372,7 +330,6 @@ public static class UserSettingManagerExtensions
                 values,
                 SettingValueProviderNames.User,
                 providerKey: null,
-                forceToSet,
                 cancellationToken
             );
         }

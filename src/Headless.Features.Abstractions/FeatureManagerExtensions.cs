@@ -260,7 +260,7 @@ public static class FeatureManagerExtensions
             throw Error.Conflict(orError);
         }
 
-        /// <summary>Grants a feature by setting its value to <c>"true"</c> for the given provider and key, forcing the write even when the value matches the fallback.</summary>
+        /// <summary>Grants a feature by setting its value to <c>"true"</c> for the given provider and key.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
@@ -274,17 +274,10 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                name,
-                "true",
-                providerName,
-                providerKey,
-                forceToSet: true,
-                cancellationToken
-            );
+            return featureManager.SetAsync(name, "true", providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <summary>Grants several features as one batch by setting each value to <c>"true"</c> for the given provider and key.</summary>
         /// <param name="names">The feature names to grant. Duplicate names fold into one entry.</param>
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
@@ -308,10 +301,10 @@ public static class FeatureManagerExtensions
                 values[name] = "true";
             }
 
-            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
+            return featureManager.SetAsync(values, providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key, forcing the write even when the value matches the fallback.</summary>
+        /// <summary>Revokes a feature by setting its value to <c>"false"</c> for the given provider and key.</summary>
         /// <param name="name">The feature name.</param>
         /// <param name="providerName">The provider to write the value to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
@@ -325,17 +318,10 @@ public static class FeatureManagerExtensions
             CancellationToken cancellationToken = default
         )
         {
-            return featureManager.SetAsync(
-                name,
-                "false",
-                providerName,
-                providerKey,
-                forceToSet: true,
-                cancellationToken
-            );
+            return featureManager.SetAsync(name, "false", providerName, providerKey, cancellationToken);
         }
 
-        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key, forcing every write even when it matches the fallback.</summary>
+        /// <summary>Revokes several features as one batch by setting each value to <c>"false"</c> for the given provider and key.</summary>
         /// <param name="names">The feature names to revoke. Duplicate names fold into one entry.</param>
         /// <param name="providerName">The provider to write the values to.</param>
         /// <param name="providerKey">The provider-specific key (e.g., tenant ID or edition ID).</param>
@@ -359,7 +345,7 @@ public static class FeatureManagerExtensions
                 values[name] = "false";
             }
 
-            return featureManager.SetAsync(values, providerName, providerKey, forceToSet: true, cancellationToken);
+            return featureManager.SetAsync(values, providerName, providerKey, cancellationToken);
         }
     }
 }

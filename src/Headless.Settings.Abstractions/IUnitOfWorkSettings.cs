@@ -6,9 +6,8 @@ using Headless.UnitOfWork;
 namespace Headless.Settings;
 
 /// <summary>
-/// Defines the enlisted setting writes behind <c>unit.Settings</c>: every read and write of a call, the inherited
-/// fallback comparison included, runs inside the unit's own transaction, so the unit's rollback discards the change and
-/// its commit makes it durable.
+/// Defines the enlisted setting writes behind <c>unit.Settings</c>: every write of a call runs inside the unit's own
+/// transaction, so the unit's rollback discards the change and its commit makes it durable.
 /// </summary>
 /// <remarks>
 /// A singleton registered by <c>AddHeadlessSettings</c>. It holds no unit: the caller's handle arrives per call, and
@@ -26,9 +25,6 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
     /// <param name="values">The setting names and values; a <see langword="null" /> value clears the setting.</param>
     /// <param name="providerName">The value provider name, for example <c>"Global"</c>, <c>"Tenant"</c>, or <c>"User"</c>.</param>
     /// <param name="providerKey">The provider-specific key, such as a tenant or user id.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the writes ran inside the unit's transaction.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="values" /> is <see langword="null" />.</exception>
@@ -40,7 +36,6 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -56,9 +51,6 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
     /// <param name="providerName">The value provider name.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="ISettingManager.GetVersionedAsync" />.</param>
     /// <param name="expectedVersion">The <see cref="VersionedSettingValues.Version" /> the caller read.</param>
-    /// <param name="forceToSet">
-    /// <see langword="true" /> to store a value even when it equals the inherited fallback value.
-    /// </param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>The group's version after the write. It is current only once the unit commits.</returns>
     /// <remarks>
@@ -84,7 +76,6 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
         string providerName,
         string? providerKey,
         string expectedVersion,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     )
     {

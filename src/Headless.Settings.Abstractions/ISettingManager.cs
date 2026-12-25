@@ -101,14 +101,14 @@ public interface ISettingManager
 
     /// <summary>Persists a setting value through a specific provider.</summary>
     /// <param name="settingName">The unique name of the setting to update.</param>
-    /// <param name="value">The new value to store, or <see langword="null"/> to clear it.</param>
+    /// <param name="value">
+    /// The new value to store, also when it equals the inherited value. <see langword="null"/> clears the stored value,
+    /// so the scope inherits again.
+    /// </param>
     /// <param name="providerName">The name of the provider that will store the value.</param>
     /// <param name="providerKey">
     /// A provider-specific discriminator (e.g. a tenant ID or user ID).
     /// Pass <see langword="null"/> to use the provider's default key.
-    /// </param>
-    /// <param name="forceToSet">
-    /// When <see langword="true"/>, bypasses provider-level read-only guards and forces the write.
     /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
@@ -122,7 +122,6 @@ public interface ISettingManager
         string? value,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -131,17 +130,14 @@ public interface ISettingManager
     /// <see cref="SettingChangedMessage"/>.
     /// </summary>
     /// <param name="values">
-    /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty
-    /// dictionary writes nothing and announces nothing.
+    /// The new values keyed by setting name. Each value is stored as given, also when it equals the inherited value. A
+    /// <see langword="null"/> value clears that setting, so the scope inherits again. An empty dictionary writes nothing
+    /// and announces nothing.
     /// </param>
     /// <param name="providerName">The name of the provider that will store the values.</param>
     /// <param name="providerKey">
     /// A provider-specific discriminator (e.g. a tenant ID or user ID).
     /// Pass <see langword="null"/> to use the provider's default key.
-    /// </param>
-    /// <param name="forceToSet">
-    /// When <see langword="true"/>, stores each value even when it equals the value the next provider would
-    /// supply; otherwise such a value is cleared instead so the setting keeps inheriting it.
     /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
@@ -159,7 +155,6 @@ public interface ISettingManager
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 
@@ -209,16 +204,12 @@ public interface ISettingManager
     /// still matches that version in the same scope.
     /// </summary>
     /// <param name="values">
-    /// The new values keyed by setting name, for exactly the names the version was read for. A <see langword="null"/>
-    /// value clears that setting.
+    /// The new values keyed by setting name, for exactly the names the version was read for. Each value is stored as
+    /// given, also when it equals the inherited value. A <see langword="null"/> value clears that setting.
     /// </param>
     /// <param name="providerName">The provider that will store the values.</param>
     /// <param name="providerKey">The provider-specific key, as passed to <see cref="GetVersionedAsync"/>.</param>
     /// <param name="version">The <see cref="VersionedSettingValues.Version"/> the caller read.</param>
-    /// <param name="forceToSet">
-    /// When <see langword="true"/>, stores each value even when it equals the value the next provider would supply;
-    /// otherwise such a value is cleared instead so the setting keeps inheriting it.
-    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
     /// The check and the write run in one serializable transaction. Of two saves that change the same group from one
@@ -244,7 +235,6 @@ public interface ISettingManager
         string providerName,
         string? providerKey,
         string version,
-        bool forceToSet = false,
         CancellationToken cancellationToken = default
     );
 

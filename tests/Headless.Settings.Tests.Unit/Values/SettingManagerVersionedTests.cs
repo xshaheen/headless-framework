@@ -86,6 +86,29 @@ public sealed class SettingManagerVersionedTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_save_a_value_equal_to_the_inherited_one()
+    {
+        // given the level below already supplies "dark"
+        var inherited = new FakeSettingValueProvider { Name = SettingValueProviderNames.Global };
+        inherited.SetValue("App.Theme", "dark");
+        _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store), inherited]);
+
+        // when
+        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+
+        // then
+        await _store
+            .Received(1)
+            .SetAllVersionedAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(x => x["App.Theme"] == "dark"),
+                "Store",
+                "t1",
+                "current",
+                AbortToken
+            );
+    }
+
     [Theory]
     [InlineData("dark", "existing-ciphertext")]
     [InlineData("light", "new-ciphertext")]

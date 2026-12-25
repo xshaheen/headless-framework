@@ -464,6 +464,32 @@ public sealed class FeatureValueStoreTests : TestBase
 
     #region SetAllAsync
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_store_a_blank_value(string blank)
+    {
+        // when
+        await _sut.SetAllAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { ["Theme"] = blank },
+            "Tenant",
+            "t1",
+            AbortToken
+        );
+
+        // then
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows =>
+                    rows.Count == 1 && rows.Single().Value == blank
+                ),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
+                Arg.Is<IReadOnlyCollection<FeatureValueRecord>>(rows => rows.Count == 0),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     [Fact]
     public async Task should_apply_a_batch_as_one_repository_change_set_and_refresh_the_cache()
     {
