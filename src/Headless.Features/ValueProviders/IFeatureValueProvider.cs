@@ -7,9 +7,8 @@ namespace Headless.Features;
 /// <summary>Read-write contract for a feature value provider; extends <see cref="IFeatureValueReadProvider"/> with mutation operations.</summary>
 /// <remarks>
 /// Core mutation members (<see cref="SetAsync"/>, <see cref="ClearAsync"/>, and <see cref="DeleteAllAsync"/>) are
-/// required. <see cref="SetAllEnlistedAsync" /> and <see cref="DeleteAllEnlistedAsync" /> default to throwing
-/// <see cref="NotSupportedException" />, so <c>unit.Features</c> refuses a provider that cannot write inside a unit of
-/// work; <see cref="StoreFeatureValueProvider" /> implements them.
+/// required. A provider whose writes can run inside a unit of work also implements
+/// <see cref="IEnlistableFeatureValueProvider"/>.
 /// </remarks>
 public interface IFeatureValueProvider : IFeatureValueReadProvider
 {
@@ -67,45 +66,6 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     }
 
     /// <summary>
-    /// Persists <paramref name="values"/> under <paramref name="providerKey"/> inside <paramref name="unitOfWork" />'s
-    /// transaction; a <see langword="null"/> value clears the feature.
-    /// </summary>
-    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
-    /// <param name="values">The feature definitions and the values to store.</param>
-    /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
-    /// <param name="cancellationToken">Token to cancel the operation.</param>
-    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
-    /// <exception cref="NotSupportedException">This provider cannot write inside a unit of work.</exception>
-    Task SetAllEnlistedAsync(
-        IUnitOfWork unitOfWork,
-        IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,
-        string? providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable(Name);
-    }
-
-    /// <summary>
-    /// Deletes every value this provider stores under <paramref name="providerKey"/> inside
-    /// <paramref name="unitOfWork" />'s transaction.
-    /// </summary>
-    /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>
-    /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
-    /// <param name="cancellationToken">Token to cancel the operation.</param>
-    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
-    /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">This provider cannot write inside a unit of work.</exception>
-    Task<IReadOnlyList<string>> DeleteAllEnlistedAsync(
-        IUnitOfWork unitOfWork,
-        string? providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable(Name);
-    }
-
-    /// <summary>
     /// Reads the values this provider stores for <paramref name="features"/> under <paramref name="providerKey"/>, with
     /// the version of that group.
     /// </summary>
@@ -148,14 +108,6 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
         return new NotSupportedException(
             $"The feature value provider '{Name}' cannot read or write a versioned group. Derive it from "
                 + "StoreFeatureValueProvider, or implement GetAllVersionedAsync and SetAllVersionedAsync."
-        );
-    }
-
-    private static NotSupportedException _NotEnlistable(string name)
-    {
-        return new NotSupportedException(
-            $"The feature value provider '{name}' cannot write inside a unit of work. Write through the injected "
-                + "IFeatureManager, or implement SetAllEnlistedAsync and DeleteAllEnlistedAsync."
         );
     }
 }

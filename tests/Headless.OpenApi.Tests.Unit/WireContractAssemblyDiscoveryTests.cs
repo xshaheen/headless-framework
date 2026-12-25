@@ -195,7 +195,7 @@ public sealed class WireContractAssemblyDiscoveryTests : TestBase
 
         var (catalogAssemblies, errorCodeClassAssemblies) = WireContractAssemblyDiscovery.Discover(provider, [], []);
 
-        catalogAssemblies.Should().Contain(typeof(Headless.Primitives.ApiResultErrorCodes).Assembly);
+        catalogAssemblies.Should().Contain(typeof(Headless.Primitives.CommonErrorCodes).Assembly);
         errorCodeClassAssemblies.Should().Contain(typeof(WireContractAssemblyDiscoveryTests).Assembly);
     }
 

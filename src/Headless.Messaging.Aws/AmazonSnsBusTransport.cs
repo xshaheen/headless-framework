@@ -94,7 +94,7 @@ internal sealed class AmazonSnsBusTransport(
             var missing = AwsTopology.Missing($"SNS topic '{normalizeForAws}'");
 
             return OperateResult.Failed(
-                new PublisherSentFailedException(missing.Message, missing),
+                new MessageSendFailedException(missing.Message, missing),
                 new OperateError { Code = "SNS", Description = missing.Message }
             );
         }

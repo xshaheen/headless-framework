@@ -171,7 +171,7 @@ public sealed class BusTests : TestBase
             );
 
         // then
-        await act.Should().ThrowAsync<PublisherSentFailedException>();
+        await act.Should().ThrowAsync<MessageSendFailedException>();
     }
 
     [Fact]

@@ -63,6 +63,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Run SQL Server 2022 or later, or Azure SQL, under an EF Core context on SQL Server. EF Core 11's `UseSqlServer` targets compatibility level 160 and translates `Math.Min`, `Math.Max`, and similar calls to `LEAST` and `GREATEST`, which SQL Server 2019 rejects with "'LEAST' is not a recognized built-in function name". On an older engine, call `UseSqlServer(connection, sql => sql.UseCompatibilityLevel(150))` yourself.
 - Install `Microsoft.Data.SqlClient.Extensions.Azure` to connect an EF Core context to SQL Server with Microsoft Entra ID. The driver no longer includes that login. See [SQL Server connection strings](sql.md#sql-server-connection-strings) for this rule, the pool wait, and `MultiSubnetFailover`.
 - On PostgreSQL 14 or 15, call `UseNpgsql(connection, npgsql => npgsql.SetPostgresVersion(14, 0))` with your server's version. Npgsql's EF Core 11 provider otherwise writes SQL for PostgreSQL 16: `Regex.Count` becomes `regexp_count`, which PostgreSQL 14 does not have.
+- Check a version the client sent with `db.Entry(entity).Property(x => x.Version).RequireConcurrencyToken(expected)` right after the load, not by assigning `OriginalValue`, which reports a stale version only when the save writes the row. See [Stale tokens](#stale-tokens).
 - Map concurrency versions natively: a `uint` property to `xmin` with `IsRowVersion()` on PostgreSQL, and a `byte[]` property to `rowversion` on SQL Server. Derive HTTP entity tags at the API boundary. Do not model a provider-neutral `byte[]` as a database-generated row version.
 - Lock rows with `query.ForUpdate()`, not `FromSql` with a hand-written `FOR UPDATE` or `UPDLOCK`, which drops the lock from composed queries and needs its own tenant predicate. Enable it with `UsePostgreSqlRowLocks()` or `UseSqlServerRowLocks()`, and run it inside a transaction. See [Row-lock queries](#row-lock-queries).
 - Map feature storage tables with the `ModelBuilder` extensions inside `OnModelCreating`: `ConfigureHeadlessAuditLog(...)`, `ConfigureHeadlessFeatures(...)`, `ConfigureHeadlessPermissions(...)`, and `ConfigureHeadlessSettings(...)`.
@@ -327,7 +328,7 @@ Converters accept optional EF Core mapping hints. Query and model helpers need n
 - **`Money` and `PhoneNumber` mapping.** Call `entity.HasComplexMoney(x => x.Price)` and `entity.HasComplexPhoneNumber(x => x.Phone)`. Both map the value as an EF Core complex type in the entity's own table, not as an owned type. The default columns are `Amount` and `Currency`, and `PhoneCountryCode` and `PhoneNumber`. Pass the column names when one entity has two values of the same type. Declare the property nullable (`Money?`) for an optional value, and its columns accept `NULL`.
 - **`LocalizedText` mapping and querying.** `LocalizedTextValueConverter` and `LocalizedTextValueComparer` map `LocalizedText` to a flat JSON object (`{"ar":"...","en":"..."}`). `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` (registered automatically by `HeadlessDbContext`) installs `HeadlessLocalizedTextModelConvention`, which maps `LocalizedText` properties (including owned and complex types) to `jsonb` on PostgreSQL, `nvarchar(max)` on SQL Server, and `TEXT` on SQLite, and translates `LocalizedTextFunctions.Value(e.Name, culture)` to `jsonb_extract_path_text`, `JSON_VALUE(col, '$."<culture>"')`, and `json_extract(col, '$."<culture>"')`. `PickExpression<TEntity>(selector, culture, defaultCulture)` emits a SQL `COALESCE` chain over `LocalizedText.GetFallbackChain(culture, defaultCulture)` for `Select`, `OrderByLocalized`, and `ThenByLocalized`. `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` filter in SQL on a specific culture (blank values are absent in JSON, so existence checks exclude whitespace).
 - **Cross-language search column.** `entity.HasLocalizedSearchColumn(e => e.Name, e => e.NameSearch)` (or the shadow-property overload) syncs a flattened `ToSearchText()` column on every insert and update. `HeadlessDbContext` runs the sync automatically in `HeadlessEntitySaveEntryProcessor`; a plain `DbContext` adds `LocalizedSearchSaveChangesInterceptor` on `DbContextOptionsBuilder`. Query it with `WhereLocalizedSearchContains(e => e.NameSearch, term)` across PostgreSQL, SQL Server, and SQLite. On PostgreSQL, prefer database-generated keys with `Headless.Search.PostgreSql.EntityFramework` (`HasArabicSearchKey` or `HasLocalizedTextSearchKey` with `localized_text_v1`, see [search.md](search.md)) for GIN trigram indexes and Arabic normalization.
-- `FirstByIdAsync(id, ct)` loads an `IEntity<TKey>` by key. `FirstOrNotFoundAsync(entity, key, ct)` returns the first element of any query, typically a projection, and requires a reference-type element. Both throw `EntityNotFoundException` (404 through the API exception handler) naming the entity type and key when nothing matches.
+- `FirstByIdAsync(id, ct)` loads an `IEntity<TKey>` by key. `FirstOrNotFoundAsync(entity, key, ct)` returns the first element of any query, typically a projection, and requires a reference-type element. Both throw `NotFoundException` (404 through the API exception handler), whose error names the entity type and key, when nothing matches.
 - `ToIndexPageAsync(index, size)` and `ToIndexPageAsync(request)` run one `COUNT` and one `Skip`/`Take` query and return that page with `TotalItems`. The `selector` overloads (`ToIndexPageAsync(selector, index, size)` and `ToIndexPageAsync(selector, request)`) count and slice the query before applying `Select(selector)`. Apply `OrderBy` and a unique `ThenBy` tie-breaker on the query before paging. A `null` request or selector throws `ArgumentNullException`, and a size below 1 throws `ArgumentOutOfRangeException`. `ToDataGridAsync(request)` applies `request.Orders`, then pages by `request.Page`.
 - `ToIndexPageAsync(index: -1, size: N)` returns the final page, not the last `N` rows, and sets the returned `IndexPage.Index` to the real zero-based page index. EF queries use `Skip` and `Take`, so the provider translates the slice to SQL.
 - `ToDataGridAsync(request, ct)` takes an `IDataGridRequest`. Derive your request from `DataGridRequest` and bind it from a JSON body (`{"page":{"index":1,"size":5}}`) or, in MVC, from the query string (`?page.index=1&page.size=5`). `Page` is the concrete, sealed `IndexPageRequest`, so the binder creates it without a converter. `ToDataGridAsync` throws `ArgumentOutOfRangeException` when `Page.Size` is zero or less, which the API exception handler answers with a 500, whatever the binding path. Validate the page with `RuleFor(x => x.Page).IndexPage()` from `Headless.Api.FluentValidation`, so a bad size answers 422. A JSON body whose `page` omits `index` or `size` fails binding with a 400. MVC query-string binding skips `required`, so a missing `page.size` binds as `0` and only the validator rejects it.
@@ -672,7 +673,7 @@ modelBuilder.Entity<Member>().HasIndex(x => x.Email).IsUnique().HasDatabaseName(
 // In the handler: the existence check gives the common case a clean error, the save covers the race.
 if (await db.Members.AnyAsync(x => x.Email == command.Email, ct))
 {
-    throw new ConflictException(MemberErrors.EmailTaken());
+    throw Error.Conflict(MemberErrors.EmailTaken());
 }
 
 db.Members.Add(member);
@@ -688,7 +689,34 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 - Name the constraint as the database holds it: `HasDatabaseName(...)` for an index, `HasName(...)` for a key or alternate key. EF's default names (`IX_<Table>_<Column>`, `AK_...`, `PK_...`) work too, but a naming convention such as snake_case rewrites them.
 - For custom handling, read the constraint name with `RelationalFaults.IsUniqueViolation`, `RelationalFaults.IsReferenceViolation`, `RelationalFaults.IsCheckViolation`, or `RelationalFaults.IsExclusionViolation` in `Headless.Extensions`. PostgreSQL reports it in its own field. SQL Server reports it in the English message for errors `2627`, `2601`, and `547`. Localized SQL Server messages and SQLite failures propagate unchanged because the helpers return no constraint name.
 
-**Verify:** in an integration test against your engine, insert a row, add a second row with the same value, and assert that `SaveChangesOrConflictAsync` throws `ConflictException` whose `Errors[0].Code` is your code.
+**Verify:** in an integration test against your engine, insert a row, add a second row with the same value, and assert that `SaveChangesOrConflictAsync` throws `ConflictException` whose `Error.Code` is your code.
+
+#### Stale tokens
+
+A handler that returns early when a request changes nothing sends no update, so a stale request succeeds and the client never learns that its version is old. Check the version it sent as soon as the row is loaded, with `RequireConcurrencyToken` (namespace `Microsoft.EntityFrameworkCore.ChangeTracking`):
+
+```csharp
+var order = await db.Orders.SingleAsync(x => x.Id == command.Id, ct); // a tracking query
+
+db.Entry(order).Property(x => x.Version).RequireConcurrencyToken(command.ExpectedVersion);
+
+if (order.Note == command.Note)
+{
+    return; // a stale request never reaches this line
+}
+
+order.Note = command.Note;
+await db.SaveChangesAsync(ct); // still throws when another writer committed after the load
+```
+
+- A mismatch throws `DbUpdateConcurrencyException` and leaves the entry unchanged. The exception's `Entries` is empty, because no save failed. The Headless API exception handler [answers it](api/errors-and-localization.md) with 412 after an accepted `If-Match` tag, and with 409 otherwise.
+- A match makes the expected value the token's `OriginalValue`, marks nothing as modified, and sends no query. A later save still compares the token with the database row.
+- The check reads the value that was loaded, not the database. When nothing is saved, a writer that commits after the load goes unnoticed.
+- The comparison uses the property's mapped `ValueComparer`, so a `byte[]` `rowversion` compares by content.
+- The entity must be loaded and tracked. A detached or added entity (an `AsNoTracking` result, a new row) throws `InvalidOperationException`, and so does a property that is not mapped with `IsConcurrencyToken()` or `IsRowVersion()`.
+- Do not put the check in a `RunAsync` block that replays conflicts with `EntityFrameworkConflictRetry`. The replay loads the row again, but the client's version stays stale, so every attempt fails.
+
+**Verify:** in an integration test, read a row's version, update the row through a second context, and assert that `RequireConcurrencyToken` with the first version throws `DbUpdateConcurrencyException` on a request that changes nothing.
 
 ### Design and runtime behavior
 

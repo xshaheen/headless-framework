@@ -46,6 +46,21 @@ public sealed class InMemoryQueueTransportTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_the_cause_in_a_message_send_failure_when_the_queue_throws()
+    {
+        var cause = new InvalidOperationException("The queue is broken.");
+
+        var result = await InMemoryTransportCore.SendCoreAsync(
+            _CreateTestMessage("msg-1", "jobs"),
+            _ => throw cause,
+            AbortToken
+        );
+
+        result.Succeeded.Should().BeFalse();
+        result.Exception.Should().BeOfType<MessageSendFailedException>().Which.InnerException.Should().BeSameAs(cause);
+    }
+
+    [Fact]
     public void should_return_in_memory_broker_address()
     {
         // when

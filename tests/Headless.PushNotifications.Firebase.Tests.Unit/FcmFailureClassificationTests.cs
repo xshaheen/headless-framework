@@ -76,7 +76,7 @@ public sealed class FcmFailureClassificationTests : TestBase
         // layer never resends a permanent code.
         _rig.Http.Requests.Should()
             .HaveCount(string.Equals(code, "THIRD_PARTY_AUTH_ERROR", StringComparison.Ordinal) ? 15 : 3);
-        _rig.Time.Timers.Should().BeEmpty();
+        _rig.Time.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -165,7 +165,7 @@ public sealed class FcmFailureClassificationTests : TestBase
 
         // when
         var send = sender.SendAsync(_Message, FcmTarget.Token("fid-1"), AbortToken);
-        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(1, AbortToken));
+        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
         var result = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then

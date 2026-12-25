@@ -113,6 +113,7 @@ public abstract class JobsKeyLockConformanceTests(Action<DbContextOptionsBuilder
         await _ScalarAsync(waiter, CreateProbeTableSql);
         await _ScalarAsync(waiter, $"INSERT INTO {ProbeTable} (id) VALUES (1)");
 
+        // wall-clock: the database server times the lock wait, so only real time shows its budget
         var elapsed = Stopwatch.StartNew();
         var acquire = async () => await _AcquireAsync(waiter);
         await acquire.Should().ThrowExactlyAsync<TimeoutException>();
@@ -150,6 +151,7 @@ public abstract class JobsKeyLockConformanceTests(Action<DbContextOptionsBuilder
         // The first lock frees halfway through the budget. A shared budget ends at one budget; a fresh budget per
         // lock would end half a budget later, past the upper bound.
         var budget = _ShortLockTimeout * 2;
+        // wall-clock: the database server times the lock wait, so only real time shows its budget
         var elapsed = Stopwatch.StartNew();
         await Task.WhenAll(assertTimeoutAsync(), releaseFirstAsync());
         elapsed.Elapsed.Should().BeGreaterThanOrEqualTo(budget - _ClockTolerance);

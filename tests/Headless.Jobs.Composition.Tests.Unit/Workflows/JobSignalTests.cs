@@ -471,7 +471,7 @@ public sealed class JobSignalTests : TestBase
         {
             var implicitAct = () =>
                 scheduler.SignalAsync(_Payment, "blank-ambient-implicit", new PaymentPayload("t1", 1m), AbortToken);
-            await implicitAct.Should().ThrowAsync<JobValidatorException>();
+            await implicitAct.Should().ThrowAsync<JobValidationException>();
 
             var explicitAct = () =>
                 scheduler.SignalAsync(
@@ -481,7 +481,7 @@ public sealed class JobSignalTests : TestBase
                     new JobSignalOptions { TenantId = "tenant-a" },
                     AbortToken
                 );
-            await explicitAct.Should().ThrowAsync<JobValidatorException>();
+            await explicitAct.Should().ThrowAsync<JobValidationException>();
         }
 
         (await store.GetUnmatchedSignalRepliesAsync(10, AbortToken))

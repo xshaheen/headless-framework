@@ -3,6 +3,7 @@
 using Headless.Api;
 using Headless.Api.Identity;
 using Headless.Captcha;
+using Headless.DistributedLocks;
 using Headless.Features;
 using Headless.FluentValidation;
 using Headless.Http;
@@ -27,13 +28,14 @@ internal static class FrameworkErrorCodes
     /// </summary>
     public static readonly IReadOnlyList<Type> AssemblyAnchors =
     [
-        typeof(ApiResultErrorCodes),
+        typeof(CommonErrorCodes),
         typeof(HttpHeaderNames),
         typeof(GeneralErrors),
         typeof(FluentValidatorErrorCodes),
         typeof(TenancyErrors),
         typeof(HttpIdempotencyErrors),
         typeof(CaptchaErrors),
+        typeof(DistributedLockErrors),
         typeof(IdentityErrors),
         typeof(FeatureErrors),
         typeof(PermissionErrors),

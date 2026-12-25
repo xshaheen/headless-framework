@@ -74,10 +74,11 @@ public interface IBlobStorage : IAsyncDisposable
     /// <param name="blobs">The blobs to upload. The <see cref="BlobUploadRequest.Path"/> of each is the container-relative key.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>
-    /// One <see cref="BlobBulkResult"/> per input blob, each carrying the raw container and path identity and a
-    /// <c>Result&lt;bool, Exception&gt;</c> (<c>Ok(true)</c> on success, or <c>Fail</c> with the upload exception). Invalid
-    /// per-entry paths keep their raw identity with a <see langword="null"/> <see cref="BlobBulkResult.Location"/>. A
-    /// per-entry failure does not abort the batch. Correlate results by identity, not position.
+    /// One <see cref="BlobBulkResult"/> per input blob, each carrying the raw container and path identity and an
+    /// <see cref="BlobBulkResult.Outcome"/>: <see cref="BlobBulkOutcome.Succeeded"/>, or
+    /// <see cref="BlobBulkOutcome.Failed"/> with the upload exception. Invalid per-entry paths keep their raw identity
+    /// with a <see langword="null"/> <see cref="BlobBulkResult.Location"/>. A per-entry failure does not abort the batch.
+    /// Correlate results by identity, not position.
     /// </returns>
     ValueTask<IReadOnlyList<BlobBulkResult>> BulkUploadAsync(
         string container,
@@ -100,9 +101,10 @@ public interface IBlobStorage : IAsyncDisposable
     /// <param name="paths">Container-relative object keys to delete. An empty collection returns an empty list immediately.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>
-    /// One <see cref="BlobBulkResult"/> per input key, each carrying the raw container and path identity and a
-    /// <c>Result&lt;bool, Exception&gt;</c> (<c>Ok(true)</c> when deleted, <c>Ok(false)</c> when not found, or <c>Fail</c> with the
-    /// per-blob exception). Invalid per-entry paths keep their raw identity with a <see langword="null"/>
+    /// One <see cref="BlobBulkResult"/> per input key, each carrying the raw container and path identity and an
+    /// <see cref="BlobBulkResult.Outcome"/>: <see cref="BlobBulkOutcome.Succeeded"/> when deleted,
+    /// <see cref="BlobBulkOutcome.NotFound"/>, or <see cref="BlobBulkOutcome.Failed"/> with the per-blob exception.
+    /// Invalid per-entry paths keep their raw identity with a <see langword="null"/>
     /// <see cref="BlobBulkResult.Location"/>. A per-entry failure does not abort the batch. Correlate by identity, not
     /// position.
     /// </returns>

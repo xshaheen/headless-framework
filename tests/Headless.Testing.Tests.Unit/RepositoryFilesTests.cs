@@ -27,7 +27,7 @@ public sealed class RepositoryFilesTests : TestBase
     [Theory]
     [InlineData("tests/Headless.Testing.Tests.Unit/Headless.Testing.Tests.Unit.csproj")] // the project's own file
     [InlineData("src/Headless.Testing/Headless.Testing.csproj")] // a file of a project it references
-    [InlineData("tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.cs")] // a file its scan matches
+    [InlineData("tests/Headless.Caching.Tests.Harness/CacheConformanceTestsBase.cs")] // a file its scan matches
     public void should_find_a_file_whose_change_runs_the_project(string file)
     {
         File.Exists(RepositoryFiles.FullPath(file)).Should().BeTrue();

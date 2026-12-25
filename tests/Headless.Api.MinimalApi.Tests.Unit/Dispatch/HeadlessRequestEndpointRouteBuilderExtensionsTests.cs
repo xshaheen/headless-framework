@@ -24,7 +24,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns(call => ApiResult<ItemView>.Ok(new ItemView(call.Arg<FindItem>().Id, call.Arg<FindItem>().Lang)));
+            .Returns(call => (Result<ItemView>)new ItemView(call.Arg<FindItem>().Id, call.Arg<FindItem>().Lang));
 
         // when
         endpoints.MapGetRequest<FindItem, ItemView>("/items/{id}");
@@ -49,7 +49,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<CreateItem>(), Arg.Any<CancellationToken>())
-            .Returns(call => ApiResult<ItemView>.Ok(new ItemView("a1", call.Arg<CreateItem>().Name)));
+            .Returns(call => (Result<ItemView>)new ItemView("a1", call.Arg<CreateItem>().Name));
 
         // when
         endpoints.MapPostRequest<CreateItem, ItemView>("/items");
@@ -79,7 +79,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         httpContext.Response.ContentType.Should().StartWith("application/problem+json");
-        await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
+        _ = await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
     }
 
     [Theory]
@@ -106,7 +106,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         httpContext.Response.ContentType.Should().StartWith("application/problem+json");
         httpContext.Response.Headers.Location.Should().BeEmpty();
         locationCalls.Should().Be(0);
-        await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
+        _ = await _sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<CreateItem>(), Arg.Any<CancellationToken>())
-            .Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+            .Returns((Result<ItemView>)new ItemView("a1", "Pen"));
 
         // when
         endpoints.MapPostRequest<CreateItem, ItemView>("/items", item => $"/items/{item.Id}");
@@ -139,7 +139,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
     {
         // given
         await using var services = _CreateServices();
-        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(ApiResult.Ok());
+        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns((Result<Success>)Result.Success);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),
@@ -174,7 +174,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         await using var services = _CreateServices();
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+            .Returns((Result<ItemView>)new ItemView("a1", "Pen"));
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Delete, static e => e.MapDeleteRequest<FindItem, ItemView>("/items/{id}")),
@@ -229,9 +229,9 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         _sender
             .Send(Arg.Any<FindItemQuery>(), Arg.Any<CancellationToken>())
             .Returns(call =>
-                ApiResult<ItemView>.Ok(new ItemView(call.Arg<FindItemQuery>().Id, call.Arg<FindItemQuery>().Lang ?? ""))
+                (Result<ItemView>)new ItemView(call.Arg<FindItemQuery>().Id, call.Arg<FindItemQuery>().Lang ?? "")
             );
-        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns(ApiResult.Ok());
+        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns((Result<Success>)Result.Success);
 
         // GET valued query
         var getEndpoints = new TestEndpointRouteBuilder(services);
@@ -279,8 +279,10 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         await using var services = _CreateServices();
         _sender
             .Send(Arg.Any<MutateItemCommand>(), Arg.Any<CancellationToken>())
-            .Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
-        _sender.Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>()).Returns(ApiResult.Ok());
+            .Returns((Result<ItemView>)new ItemView("a1", "Pen"));
+        _sender
+            .Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>())
+            .Returns((Result<Success>)Result.Success);
 
         // Created POST command
         var createdEndpoints = new TestEndpointRouteBuilder(services);
@@ -339,17 +341,17 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
 
     public sealed record ItemView(string Id, string Name);
 
-    public sealed record FindItem(string Id, string? Lang) : IRequest<ApiResult<ItemView>>;
+    public sealed record FindItem(string Id, string? Lang) : IRequest<Result<ItemView>>;
 
-    public sealed record CreateItem(string Name) : IRequest<ApiResult<ItemView>>;
+    public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
-    public sealed record ArchiveItem(string Id) : IRequest<ApiResult>;
+    public sealed record ArchiveItem(string Id) : IRequest<Result<Success>>;
 
-    public sealed record FindItemQuery(string Id, string? Lang) : IQuery<ApiResult<ItemView>>;
+    public sealed record FindItemQuery(string Id, string? Lang) : IQuery<Result<ItemView>>;
 
-    public sealed record CheckItemQuery(string Id) : IQuery<ApiResult>;
+    public sealed record CheckItemQuery(string Id) : IQuery<Result<Success>>;
 
-    public sealed record MutateItemCommand(string Id, string Name) : ICommand<ApiResult<ItemView>>;
+    public sealed record MutateItemCommand(string Id, string Name) : ICommand<Result<ItemView>>;
 
-    public sealed record ArchiveItemCommand(string Id) : ICommand<ApiResult>;
+    public sealed record ArchiveItemCommand(string Id) : ICommand<Result<Success>>;
 }

@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using BenchmarkDotNet.Attributes;
+using Headless.Benchmarks;
 using Headless.Coordination;
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,8 +28,8 @@ public class LivenessReadBenchmarks
     private IMembershipStore _store = null!;
     private NodeIdentity[] _identities = null!;
 
-    [Params(FencingProvider.PostgreSql, FencingProvider.SqlServer)]
-    public FencingProvider Provider { get; set; }
+    [Params(BenchmarkEngine.PostgreSql, BenchmarkEngine.SqlServer)]
+    public BenchmarkEngine Provider { get; set; }
 
     [GlobalSetup]
     public async Task SetupAsync()
@@ -39,7 +40,7 @@ public class LivenessReadBenchmarks
         services.AddLogging();
         services.AddHeadlessCoordination(setup =>
         {
-            if (Provider == FencingProvider.PostgreSql)
+            if (Provider == BenchmarkEngine.PostgreSql)
             {
                 setup.UsePostgreSql(_database.ConnectionString);
             }

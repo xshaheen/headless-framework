@@ -754,10 +754,9 @@ public abstract class BlobStorageTestsBase : TestBase
 
         var results = await storage.BulkDeleteAsync(container, ["norm.txt"], AbortToken);
         results.Should().ContainSingle();
-        results[0].Result.IsSuccess.Should().BeTrue();
         results[0]
-            .Result.Value.Should()
-            .BeTrue("bulk delete must normalize the container the same way the upload did (H1)");
+            .Outcome.Should()
+            .Be(BlobBulkOutcome.Succeeded, "bulk delete must normalize the container the same way the upload did (H1)");
         (await storage.ExistsAsync(location, AbortToken)).Should().BeFalse();
     }
 
@@ -778,7 +777,7 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkUploadAsync(ContainerName, blobs, AbortToken);
 
         results.Should().HaveCount(2);
-        results.Should().OnlyContain(r => r.Result.IsSuccess);
+        results.Should().OnlyContain(r => r.Outcome == BlobBulkOutcome.Succeeded);
         results.Select(r => r.Path).Should().BeEquivalentTo(["one.txt", "two.txt"]);
         (await storage.GetBlobContentAsync(_Loc("one.txt"), AbortToken)).Should().Be("one");
         (await storage.GetBlobContentAsync(_Loc("two.txt"), AbortToken)).Should().Be("two");
@@ -803,11 +802,8 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkUploadAsync(ContainerName, blobs, AbortToken);
 
         results.Should().HaveCount(3);
-        results.Count(r => r.Result.IsSuccess).Should().Be(2);
-        results
-            .Count(r => r.Result.IsFailure)
-            .Should()
-            .Be(1, "a path-traversal entry must fail without aborting the batch");
+        results.Count(r => r.Outcome is BlobBulkOutcome.Succeeded).Should().Be(2);
+        results.Count(r => r.IsFailed).Should().Be(1, "a path-traversal entry must fail without aborting the batch");
         (await storage.GetBlobContentAsync(_Loc("good-1.txt"), AbortToken)).Should().Be("a");
         (await storage.GetBlobContentAsync(_Loc("good-2.txt"), AbortToken)).Should().Be("c");
     }
@@ -828,11 +824,9 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkDeleteAsync(ContainerName, ["present.txt", "absent.txt"], AbortToken);
 
         results.Should().HaveCount(2);
-        var byPath = results.ToDictionary(r => r.Path, r => r.Result, StringComparer.Ordinal);
-        byPath["present.txt"].IsSuccess.Should().BeTrue();
-        byPath["present.txt"].Value.Should().BeTrue("the blob existed and was deleted");
-        byPath["absent.txt"].IsSuccess.Should().BeTrue();
-        byPath["absent.txt"].Value.Should().BeFalse("the blob did not exist");
+        var byPath = results.ToDictionary(r => r.Path, r => r.Outcome, StringComparer.Ordinal);
+        byPath["present.txt"].Should().Be(BlobBulkOutcome.Succeeded, "the blob existed and was deleted");
+        byPath["absent.txt"].Should().Be(BlobBulkOutcome.NotFound, "the blob did not exist");
         (await storage.ExistsAsync(_Loc("present.txt"), AbortToken)).Should().BeFalse();
     }
 
@@ -863,13 +857,13 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkDeleteAsync(ContainerName, names, AbortToken);
 
         results.Should().HaveCount(count);
-        var byPath = results.ToDictionary(r => r.Path, r => r.Result, StringComparer.Ordinal);
+        var byPath = results.ToDictionary(r => r.Path, r => r.Outcome, StringComparer.Ordinal);
 
         for (var i = 0; i < count; i++)
         {
+            var expected = i % 2 == 0 ? BlobBulkOutcome.Succeeded : BlobBulkOutcome.NotFound;
             byPath.Should().ContainKey(names[i]);
-            byPath[names[i]].IsSuccess.Should().BeTrue("entry {0} delete should not error", i);
-            byPath[names[i]].Value.Should().Be(i % 2 == 0, "result for {0} must reflect whether it existed", names[i]);
+            byPath[names[i]].Should().Be(expected, "result for {0} must reflect whether it existed", names[i]);
         }
     }
 
@@ -992,11 +986,8 @@ public abstract class BlobStorageTestsBase : TestBase
         var results = await storage.BulkDeleteAsync(ContainerName, ["ok.txt", "../escape.txt"], AbortToken);
 
         results.Should().HaveCount(2);
-        results.Count(r => r.Result.IsSuccess && r.Result.Value).Should().Be(1, "the valid entry is deleted");
-        results
-            .Count(r => r.Result.IsFailure)
-            .Should()
-            .Be(1, "the path-traversal entry fails without aborting the batch");
+        results.Count(r => r.Outcome is BlobBulkOutcome.Succeeded).Should().Be(1, "the valid entry is deleted");
+        results.Count(r => r.IsFailed).Should().Be(1, "the path-traversal entry fails without aborting the batch");
     }
 
     #endregion
@@ -1205,7 +1196,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
         var results = await storage.BulkDeleteAsync(ContainerName, keys, AbortToken);
 
-        return results.Count(r => r.Result.IsSuccess && r.Result.Value);
+        return results.Count(r => r.Outcome is BlobBulkOutcome.Succeeded);
     }
 
     private async Task _AddWorkMarkerIfNotExistAsync(IBlobStorage storage, string path)

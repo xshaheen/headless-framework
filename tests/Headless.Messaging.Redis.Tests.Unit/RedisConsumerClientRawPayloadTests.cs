@@ -96,12 +96,12 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
     }
 
     [Theory]
-    [InlineData(false, null, true, typeof(RedisConsumeMissingHeadersException), null, null, true)]
+    [InlineData(false, null, true, "is missing message headers.", null, null, true)]
     [InlineData(
         true,
         $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}""",
         true,
-        typeof(RedisConsumeInvalidHeadersException),
+        "has headers that are not a valid Messaging envelope.",
         typeof(InvalidDataException),
         $"The Redis delivery names message '{_StrictName}' but arrived on the address of '{_RawName}'.",
         true
@@ -110,7 +110,7 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
         false,
         $$"""{"{{MessagingHeaders.MessageName}}":"{{_StrictName}}"}""",
         true,
-        typeof(RedisConsumeInvalidHeadersException),
+        "has headers that are not a valid Messaging envelope.",
         null,
         "The Redis transport envelope is missing a required Messaging header.",
         false
@@ -119,17 +119,17 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
         true,
         "[1,2]",
         true,
-        typeof(RedisConsumeInvalidHeadersException),
+        "has headers that are not a valid Messaging envelope.",
         typeof(InvalidDataException),
         "The Redis message headers could not be parsed.",
         false
     )]
-    [InlineData(true, null, false, typeof(RedisConsumeMissingBodyException), null, null, false)]
+    [InlineData(true, null, false, "is missing message body.", null, null, false)]
     public async Task should_reject_invalid_stream_entry(
         bool isRaw,
         string? headersJson,
         bool hasBody,
-        Type expectedExceptionType,
+        string expectedReason,
         Type? expectedInnerType,
         string? expectedInnerMessage,
         bool assertAcked
@@ -145,7 +145,11 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
 
         // then
         message.Should().BeNull();
-        error!.Exception.Should().BeOfType(expectedExceptionType);
+        error!
+            .Exception.Should()
+            .BeOfType<MessageDeserializationException>()
+            .Which.Message.Should()
+            .Be($"Redis entry [{_EntryId}] {expectedReason}");
         if (expectedInnerType is not null)
         {
             error.Exception.InnerException.Should().BeOfType(expectedInnerType);
@@ -174,7 +178,7 @@ public sealed class RedisConsumerClientRawPayloadTests : TestBase
 
         // then
         message.Should().BeNull();
-        error!.Exception.Should().BeOfType<RedisConsumeInvalidHeadersException>();
+        error!.Exception.Should().BeOfType<MessageDeserializationException>();
         var reason = error.Exception.InnerException!.Message;
         reason.Should().Contain($"longer than {MessageOptions.MessageIdMaxLength} characters");
         reason.Should().NotContain(longId);

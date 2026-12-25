@@ -355,7 +355,7 @@ public sealed class FcmTypedApiTests : TestBase
 
         // when
         var send = service.SendToTopicAsync("news", _Message, AbortToken).AsTask();
-        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(1, AbortToken));
+        _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
         var result = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then

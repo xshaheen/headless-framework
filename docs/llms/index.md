@@ -46,6 +46,7 @@ Package READMEs only route to these guides; they are not API reference.
   - The relational stores of Sequences, Fencing, Idempotency, and Coordination wait out a deadlock on the registered clock, so a test with a fake clock advances it to let the retry run.
 - For your own reconnect loop, use `ReconnectBackoff` (`Headless.Threading`). It runs on the system clock unless you pass another.
 - Treat tenancy, authorization, transactions, retries, ordering, and external side effects as contracts owned by their guides. When a change crosses one of them, read every guide it touches.
+- Describe an expected failure once, with an `Error` factory. In a method that returns `Result<T>`, return it. In any other method, throw it: `throw Error.Conflict(...)`. An endpoint answers both the same way. [Extensions](extensions.md#return-throw-or-validate) says when to return, throw, or validate.
 - Before you write a helper, search [Extensions](extensions.md) for guards, results, value objects, collections, IO, concurrency, and URL helpers.
 
 ## Task router

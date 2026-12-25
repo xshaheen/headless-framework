@@ -1,6 +1,7 @@
 using Headless;
 using Headless.Features;
 using Headless.Features.Resources;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Tests.TestSetup;
@@ -35,7 +36,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         // then
         await act.Should()
             .ThrowAsync<ConflictException>()
-            .WithMessage("Conflict: g:feature_not_defined: The feature 'NotDefined' is undefined.");
+            .WithMessage("g:feature_not_defined: The feature 'NotDefined' is undefined.");
     }
 
     [Fact]
@@ -426,10 +427,8 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
             .BeEquivalentTo([new FeatureValue("Feature1", Value: null), new FeatureValue("Feature2", Value: null)]);
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
         exception
-            .Errors.Should()
-            .ContainSingle()
-            .Which.Should()
-            .BeEquivalentTo(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName));
+            .Error.Should()
+            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName)));
         var current = await featureManager.GetVersionedAsync(
             names,
             EditionFeatureValueProvider.ProviderName,

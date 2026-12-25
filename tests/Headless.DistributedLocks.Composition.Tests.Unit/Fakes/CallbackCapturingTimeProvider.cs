@@ -9,6 +9,7 @@ namespace Tests.Fakes;
 /// hand after the timer was rearmed. That reproduces a callback the runtime had already queued when another thread
 /// moved the timer, which <see cref="FakeTimeProvider.Advance"/> alone cannot produce.
 /// </summary>
+// create-timer: replays a stale queued callback, which the shared clock cannot produce
 internal sealed class CallbackCapturingTimeProvider : FakeTimeProvider
 {
     private readonly List<(TimerCallback Callback, object? State)> _timers = [];

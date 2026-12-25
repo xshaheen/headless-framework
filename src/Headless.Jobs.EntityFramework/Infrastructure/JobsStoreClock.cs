@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -87,8 +88,7 @@ internal static class JobsStoreClock
     private static async Task<DateTime> _ReadAsync(DbContext dbContext, string sql, CancellationToken cancellationToken)
     {
         var storeUtcNow = await dbContext
-            .Database.SqlQueryRaw<DateTime>(sql)
-            .SingleAsync(cancellationToken)
+            .RunStatementAsync(ct => dbContext.Database.SqlQueryRaw<DateTime>(sql).SingleAsync(ct), cancellationToken)
             .ConfigureAwait(false);
 
         // Both expressions are UTC by construction; the providers surface them as Kind=Unspecified.

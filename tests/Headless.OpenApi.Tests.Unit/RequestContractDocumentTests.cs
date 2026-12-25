@@ -67,7 +67,7 @@ public sealed class RequestContractDocumentTests : TestBase
     [Fact]
     public async Task should_document_the_missing_body_400_on_dispatched_request_endpoints()
     {
-        // The ApiResult result types publish no 400, so a dispatched endpoint relies on this transformer alone for
+        // The Result<Success> result types publish no 400, so a dispatched endpoint relies on this transformer alone for
         // the 400 it answers when the body is missing or a parameter does not bind.
         var document = await OpenApiTestHost.GetDocumentAsync(
             builder => builder.Services.AddHeadlessOpenApi(),
@@ -97,9 +97,9 @@ public sealed class RequestContractDocumentTests : TestBase
         }
     }
 
-    public sealed record CreateDispatchedItem(string Name) : Mediator.IRequest<Headless.Primitives.ApiResult<string>>;
+    public sealed record CreateDispatchedItem(string Name) : Mediator.IRequest<Headless.Primitives.Result<string>>;
 
-    public sealed record FindDispatchedItem(string Id) : Mediator.IRequest<Headless.Primitives.ApiResult<string>>;
+    public sealed record FindDispatchedItem(string Id) : Mediator.IRequest<Headless.Primitives.Result<string>>;
 
     [Fact]
     public async Task should_document_a_413_on_operations_with_a_body_unless_the_endpoint_lifts_the_limit()

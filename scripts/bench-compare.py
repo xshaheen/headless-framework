@@ -19,8 +19,14 @@ from pathlib import Path
 from typing import Any
 
 
-def load(directory: Path) -> dict[str, dict[str, Any]]:
+# The memory diagnoser's columns, which the first table already shows.
+_MEMORY_COLUMNS = {"Allocated", "Gen0", "Gen1", "Gen2"}
+
+
+def load(directory: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, float]]]:
+    """Return each benchmark's time, allocation, and calls, and every other metric it reported."""
     results: dict[str, dict[str, Any]] = {}
+    metrics: dict[str, dict[str, float]] = {}
     for report in sorted(directory.rglob("*-report*.json")):
         for benchmark in json.loads(report.read_text(encoding="utf-8")).get("Benchmarks", []):
             statistics = benchmark.get("Statistics") or {}
@@ -32,7 +38,12 @@ def load(directory: Path) -> dict[str, dict[str, Any]]:
                 "allocated": float(memory.get("BytesAllocatedPerOperation") or 0.0),
                 "calls": benchmark.get("Calls") or {},
             }
-    return results
+            metrics[benchmark["FullName"]] = {
+                metric["Descriptor"]["DisplayName"]: float(metric["Value"])
+                for metric in benchmark.get("Metrics") or []
+                if metric["Descriptor"]["DisplayName"] not in _MEMORY_COLUMNS
+            }
+    return results, metrics
 
 
 def format_time(nanoseconds: float) -> str:
@@ -53,7 +64,7 @@ def main() -> int:
     parser.add_argument("--base-label", default="base")
     args = parser.parse_args()
 
-    base, head = load(args.base), load(args.head)
+    (base, base_metrics), (head, head_metrics) = load(args.base), load(args.head)
     if not base or not head:
         print(f"[bench-compare] no JSON export found (base: {len(base)}, head: {len(head)} benchmarks)", file=sys.stderr)
         return 1
@@ -76,6 +87,16 @@ def main() -> int:
             f"| {name} | {format_time(before['mean'])} ±{format_time(before['error'])} | {format_time(after['mean'])} ±{format_time(after['error'])} "
             f"| {ratio(after['mean'], before['mean'])} | {before['allocated']:.0f} B | {after['allocated']:.0f} B | {ratio(after['allocated'], before['allocated'])} |{counts}"
         )
+
+    rows = [
+        f"| {name} | {metric} | {before:.2f} | {head_metrics[name][metric]:.2f} | {ratio(head_metrics[name][metric], before)} |"
+        for name in sorted(set(base_metrics) & set(head_metrics))
+        for metric, before in base_metrics[name].items()
+        if metric in head_metrics[name]
+    ]
+    if rows:
+        lines += ["", "| Benchmark | Metric | Before | After | Ratio |", "| --- | --- | --- | --- | --- |", *rows]
+
     print("\n".join(lines))
     return 0
 

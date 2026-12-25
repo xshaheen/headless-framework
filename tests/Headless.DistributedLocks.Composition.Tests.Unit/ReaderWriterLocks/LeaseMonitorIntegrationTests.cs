@@ -3,6 +3,7 @@
 using Headless;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.InMemory;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -25,7 +26,8 @@ public sealed class LeaseMonitorIntegrationTests : TestBase
     [InlineData(DistributedLockMode.Write)]
     public async Task should_renew_lease_when_auto_extend_succeeds(DistributedLockMode mode)
     {
-        var timeProvider = new CadenceTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var cadence = TimeSpan.FromSeconds(1);
         var provider = _CreateProvider(timeProvider: timeProvider);
         await using var handle = await _AcquireAsync(
             provider,
@@ -40,10 +42,10 @@ public sealed class LeaseMonitorIntegrationTests : TestBase
 
         for (var i = 0; i < 5; i++)
         {
-            await timeProvider.AdvanceCadenceAsync(cancellationToken: AbortToken);
+            await timeProvider.AdvanceCadenceAsync(cadence, AbortToken);
         }
 
-        await timeProvider.WaitForCadenceTickAsync(AbortToken);
+        await timeProvider.WaitForTimerAsync(cadence, AbortToken);
 
         handle.RenewalCount.Should().BeGreaterThanOrEqualTo(3);
         handle.LostToken.IsCancellationRequested.Should().BeFalse();

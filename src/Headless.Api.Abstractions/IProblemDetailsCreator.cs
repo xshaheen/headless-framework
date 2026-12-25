@@ -48,7 +48,7 @@ public interface IProblemDetailsCreator
 
     /// <summary>
     /// Builds a normalized 404 <see cref="ProblemDetails"/> for entity-not-found responses
-    /// (typically mapped from <see cref="Headless.EntityNotFoundException"/>).
+    /// (typically mapped from <see cref="Headless.Primitives.NotFoundException"/>).
     /// </summary>
     /// <param name="detail">
     /// Optional detail message. Defaults to the framework's generic entity-not-found message when
@@ -152,7 +152,7 @@ public interface IProblemDetailsCreator
 
     /// <summary>
     /// Builds a normalized 409 <see cref="ProblemDetails"/> for conflicts (typically mapped from
-    /// <see cref="Headless.ConflictException"/>, EF concurrency failures, or duplicate
+    /// <see cref="Headless.Primitives.ConflictException"/>, EF concurrency failures, or duplicate
     /// idempotency keys).
     /// </summary>
     /// <param name="errors">

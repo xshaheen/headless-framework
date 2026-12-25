@@ -84,7 +84,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: "t1", propagate: true);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -99,7 +99,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: null, propagate: true);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(cron, ambientTenant: null, propagate: true);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -134,7 +134,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: null, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
                 propagate: true
             );
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Theory]
@@ -161,7 +161,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: null, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -171,7 +171,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: "   ", propagate: true);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -193,7 +193,7 @@ public sealed class TenantPropagationScheduleMiddlewareTests : TestBase
 
         var act = () => _InvokeAsync(job, ambientTenant: "t1", propagate: true, rejectCrossTenant: true);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]

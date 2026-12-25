@@ -3,6 +3,7 @@
 using System.Net;
 using Headless.Http;
 using Headless.Idempotency;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -62,7 +63,7 @@ public sealed class IdempotencyInMemoryEndToEndTests : TestBase
     {
         var key = _UniqueKey();
         var gate = new IdempotencyTestApp.TestHandlerGate();
-        var clock = new IdempotencyTestApp.PollClock();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var app = await _CreateAppAsync(
             options =>
             {
@@ -79,11 +80,11 @@ public sealed class IdempotencyInMemoryEndToEndTests : TestBase
         var loserTask = _PostAsync(client, "/echo", key, "hello");
 
         // The loser arms its first poll delay once it saw the winner in flight and cannot move on until the clock does.
-        var firstPoll = await clock.WaitForPollDelayAsync(AbortToken).Bounded();
+        var firstPoll = await clock.WaitForPollDelayAsync(AbortToken);
         clock.Advance(firstPoll);
 
         // Its peek found the winner still running, so it armed a longer delay instead of finishing.
-        var secondPoll = await clock.WaitForPollDelayAsync(AbortToken).Bounded();
+        var secondPoll = await clock.WaitForPollDelayAsync(AbortToken);
         secondPoll.Should().BeGreaterThan(firstPoll);
         loserTask.IsCompleted.Should().BeFalse("the loser waits on the winner's admission");
 
@@ -123,7 +124,7 @@ public sealed class IdempotencyInMemoryEndToEndTests : TestBase
     private static Task<WebApplication> _CreateAppAsync(
         Action<HttpIdempotencyOptions>? configure = null,
         IdempotencyTestApp.TestHandlerGate? handlerGate = null,
-        IdempotencyTestApp.PollClock? clock = null
+        TimerSignalingFakeTimeProvider? clock = null
     )
     {
         return IdempotencyTestApp.CreateAsync(

@@ -6,9 +6,6 @@ using System.Runtime.InteropServices;
 using Headless.Fencing;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Storage;
 
 #pragma warning disable MA0048 // A topic file: the grant helper and the small records it reads and returns.
 namespace Headless.Jobs.Infrastructure;
@@ -260,25 +257,22 @@ internal static class JobsLeaseGrant
     public static JobsGrantColumns Columns<TEntity>(DbContext context)
         where TEntity : class
     {
-        var entity = context.Model.FindEntityType(typeof(TEntity))
-            ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped by the Jobs DbContext.");
-        var tableName = entity.GetTableName()
-            ?? throw new InvalidOperationException($"{typeof(TEntity).Name} is not mapped to a relational table.");
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sql = context.GetService<ISqlGenerationHelper>();
-        var lease = JobsLeaseColumns.Create(entity, store, sql);
-        var id = entity.FindProperty(nameof(TimeJobEntity.Id))?.GetColumnName(store)
-            ?? throw new InvalidOperationException($"{typeof(TEntity).Name}.Id has no column mapping.");
+        return JobsEntityTable
+            .For<TEntity>(context)
+            .Map(static table =>
+            {
+                var lease = JobsLeaseColumns.For(table);
 
-        return new JobsGrantColumns(
-            sql.DelimitIdentifier(tableName, entity.GetSchema()),
-            sql.DelimitIdentifier(id),
-            lease.Generation,
-            lease.State,
-            lease.ExpiresAt,
-            lease.Holder,
-            lease.TakeoverCount
-        );
+                return new JobsGrantColumns(
+                    table.Name,
+                    table.Column(nameof(TimeJobEntity.Id)),
+                    lease.Generation,
+                    lease.State,
+                    lease.ExpiresAt,
+                    lease.Holder,
+                    lease.TakeoverCount
+                );
+            });
     }
 }
 

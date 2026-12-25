@@ -220,8 +220,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
 
         // then
         var exception = act.Should().ThrowExactly<TooManyRequestsException>().Which;
-        exception.RetryAfter.Should().Be(TimeSpan.FromSeconds(50));
-        exception.Error.Should().Be(error);
+        exception.Error.Should().Be(Error.TooManyRequests(TimeSpan.FromSeconds(50), error));
     }
 
     [Fact]
@@ -287,6 +286,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
         thrown.InnerException.Should().BeSameAs(failure);
         thrown.Message.Should().NotContain("redis-prod-01");
         thrown.Should().BeAssignableTo<ServiceUnavailableException>();
+        thrown.Error.Should().Be(Error.ServiceUnavailable());
 
         var failures = new List<AttemptStoreFailureContext>();
         var policy = new AttemptAcquireOptions

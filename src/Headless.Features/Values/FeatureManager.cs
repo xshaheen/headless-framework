@@ -7,6 +7,7 @@ using Headless.Context;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
@@ -41,7 +42,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> is <see langword="null"/>. Also thrown for <paramref name="providerName"/> when <paramref name="fallback"/> is <see langword="false"/>.</exception>
-    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined.</exception>
     public async Task<FeatureValue> GetAsync(
         string name,
         string? providerName = null,
@@ -331,7 +332,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The feature named <paramref name="name"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         string name,
         string? value,
@@ -350,7 +351,7 @@ public sealed class FeatureManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
@@ -488,13 +489,13 @@ public sealed class FeatureManager(
         Argument.IsNotNull(name);
 
         var feature = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
 
         // A feature that names its providers (for example only "Edition") must not take a value from another one: a
         // tenant value would otherwise override what the plan grants.
         if (!_AllowsProvider(feature, providerName))
         {
-            throw new ConflictException(errorsDescriptor.ProviderNotAllowed(name, providerName));
+            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(name, providerName));
         }
 
         return feature;
@@ -507,9 +508,7 @@ public sealed class FeatureManager(
             .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0
-            ? throw new ConflictException(errorsDescriptor.ProviderNotFound(providerName))
-            : providers;
+        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -525,11 +524,21 @@ public sealed class FeatureManager(
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
                 provider as IFeatureValueProvider
-                    ?? throw new ConflictException(errorsDescriptor.ProviderIsReadonly(providerName))
+                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
             );
         }
 
         return writeProviders;
+    }
+
+    /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
+    private static IEnlistableFeatureValueProvider _Enlistable(IFeatureValueProvider provider)
+    {
+        return provider as IEnlistableFeatureValueProvider
+            ?? throw new NotSupportedException(
+                $"The feature value provider '{provider.Name}' cannot write inside a unit of work. Write through the "
+                    + $"injected IFeatureManager, or implement {nameof(IEnlistableFeatureValueProvider)}."
+            );
     }
 
     /// <summary>The one provider a versioned group belongs to: a version covers one store, never several.</summary>
@@ -611,6 +620,12 @@ public sealed class FeatureManager(
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
         }
 
+        if (unitOfWork is not null)
+        {
+            // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
+            writeProviders.ForEach(static provider => _Enlistable(provider));
+        }
+
         var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
 
         // A batch of clears has nothing to compare, so it skips opening the provider context.
@@ -642,7 +657,10 @@ public sealed class FeatureManager(
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(
+                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        innerException: exception
+                    );
                 }
             }
             else if (unitOfWork is null)
@@ -651,7 +669,7 @@ public sealed class FeatureManager(
             }
             else
             {
-                await provider
+                await _Enlistable(provider)
                     .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -865,7 +883,10 @@ public sealed class FeatureManager(
             );
         }
 
-        foreach (var provider in providers.OfType<IFeatureValueProvider>())
+        // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+        var enlistable = providers.OfType<IFeatureValueProvider>().Select(_Enlistable).ToList();
+
+        foreach (var provider in enlistable)
         {
             removedNames.UnionWith(
                 await provider.DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken).ConfigureAwait(false)
@@ -973,7 +994,7 @@ public sealed class FeatureManager(
         }
 
         var definition = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
 
         return await _CoreGetOrDefaultAsync(definition, providerName, providerKey, fallback, cancellationToken)
             .ConfigureAwait(false);

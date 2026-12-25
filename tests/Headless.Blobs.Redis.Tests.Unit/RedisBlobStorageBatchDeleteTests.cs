@@ -63,14 +63,11 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
         // then - 550 valid keys execute in 2 chunked EVALSHA calls (500 + 50), not 550
         batchSizes.Should().Equal(500, 50);
         results.Should().HaveCount(551);
-        results[2].Result.IsFailure.Should().BeTrue();
+        results[2].IsFailed.Should().BeTrue();
         results[2].Path.Should().Be("../escape.txt");
-        results[0].Result.IsSuccess.Should().BeTrue();
-        results[0].Result.Value.Should().BeTrue();
-        results[1].Result.IsSuccess.Should().BeTrue();
-        results[1].Result.Value.Should().BeFalse();
-        results[3].Result.IsSuccess.Should().BeTrue();
-        results[3].Result.Value.Should().BeTrue();
+        results[0].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
+        results[1].Outcome.Should().Be(BlobBulkOutcome.NotFound);
+        results[3].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
     }
 
     [Fact]
@@ -149,7 +146,7 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
         // then
         calls.Should().Be(1);
         results.Should().HaveCount(2);
-        results.Should().AllSatisfy(r => r.Result.IsFailure.Should().BeTrue());
+        results.Should().AllSatisfy(r => r.IsFailed.Should().BeTrue());
     }
 
     [Fact]
@@ -182,8 +179,8 @@ public sealed class RedisBlobStorageBatchDeleteTests : TestBase
 
         // then
         calls.Should().Be(2);
-        results[0].Result.Value.Should().BeTrue();
-        results[1].Result.Value.Should().BeFalse();
+        results[0].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
+        results[1].Outcome.Should().Be(BlobBulkOutcome.NotFound);
     }
 
     [Fact]

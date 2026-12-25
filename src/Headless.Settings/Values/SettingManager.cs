@@ -6,6 +6,7 @@ using Headless.Checks;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Serializer;
 using Headless.Settings.Resources;
 using Headless.UnitOfWork;
@@ -43,7 +44,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
     public Task<SettingValue> GetAsync(
         string settingName,
         string? providerName = null,
@@ -416,7 +417,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="settingName"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The setting named <paramref name="settingName"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
     public Task SetAsync(
         string settingName,
         string? value,
@@ -435,7 +436,7 @@ public sealed class SettingManager(
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
     public Task SetAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
@@ -568,11 +569,11 @@ public sealed class SettingManager(
         Argument.IsNotNull(settingName);
 
         var setting = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
+            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
 
         if (!_AllowsProvider(setting, providerName))
         {
-            throw new ConflictException(errorsDescriptor.ProviderNotAllowed(settingName, providerName));
+            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(settingName, providerName));
         }
 
         return setting;
@@ -585,9 +586,7 @@ public sealed class SettingManager(
             .Providers.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0
-            ? throw new ConflictException(errorsDescriptor.ProviderNotFound(providerName))
-            : providers;
+        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -603,7 +602,7 @@ public sealed class SettingManager(
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
                 provider as ISettingValueProvider
-                    ?? throw new ConflictException(errorsDescriptor.ProviderIsReadonly(providerName))
+                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
             );
         }
 
@@ -793,7 +792,10 @@ public sealed class SettingManager(
                 }
                 catch (DBConcurrencyException exception)
                 {
-                    throw new VersionMismatchException(errorsDescriptor.VersionMismatch(providerName), exception);
+                    throw new VersionMismatchException(
+                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        innerException: exception
+                    );
                 }
             }
             else if (unitOfWork is null)
@@ -1124,7 +1126,7 @@ public sealed class SettingManager(
         }
 
         var definition = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw new ConflictException(errorsDescriptor.NotDefined(settingName));
+            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
 
         return await _CoreGetOrDefaultAsync(
                 definition,

@@ -3,6 +3,7 @@
 using System.Data.Common;
 using System.Globalization;
 using BenchmarkDotNet.Attributes;
+using Headless.Benchmarks;
 using Headless.Hosting;
 using Headless.Sql;
 using Headless.Sql.PostgreSql;
@@ -35,8 +36,8 @@ public class StatusReadBenchmarks
     private FencedLease[] _callerLeases = null!;
     private DbConnection[] _callerConnections = null!;
 
-    [Params(FencingProvider.PostgreSql, FencingProvider.SqlServer)]
-    public FencingProvider Provider { get; set; }
+    [Params(BenchmarkEngine.PostgreSql, BenchmarkEngine.SqlServer)]
+    public BenchmarkEngine Provider { get; set; }
 
     [GlobalSetup]
     public async Task SetupAsync()
@@ -47,7 +48,7 @@ public class StatusReadBenchmarks
         services.AddLogging();
         services.AddHeadlessFencing(setup =>
         {
-            if (Provider == FencingProvider.PostgreSql)
+            if (Provider == BenchmarkEngine.PostgreSql)
             {
                 setup.UsePostgreSql(_database.ConnectionString);
             }
@@ -90,7 +91,7 @@ public class StatusReadBenchmarks
         // The same row by the same primary key, bound with the same parameter types the lease store binds, without the
         // database clock or the state the status read evaluates.
         (_dialect, _baselineSql) =
-            Provider == FencingProvider.PostgreSql
+            Provider == BenchmarkEngine.PostgreSql
                 ? (
                     (ISqlDialect)PostgreSqlDialect.Instance,
                     """SELECT generation FROM "headless"."fencing_leases" WHERE tenant_id = @TenantId AND kind = @Kind AND resource = @Resource;"""

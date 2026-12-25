@@ -3,6 +3,7 @@
 using Headless;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.InMemory;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -148,16 +149,17 @@ public sealed class LeaseLifecycleIntegrationTests : TestBase
     public async Task should_keep_lock_past_ttl_and_increment_renewal_count_when_auto_extend_is_enabled()
     {
         // Auto-extend mode renews via RenewAsync each cadence tick; storage row stays alive and renewals increment.
-        var timeProvider = new CadenceTimeProvider();
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var cadence = TimeSpan.FromSeconds(1);
         var provider = _CreateProvider(timeProvider: timeProvider);
         await using var handle = await _AcquireAsync(provider, TimeSpan.FromSeconds(3), LockMonitoringMode.AutoExtend);
 
         for (var i = 0; i < 5; i++)
         {
-            await timeProvider.AdvanceCadenceAsync(cancellationToken: AbortToken);
+            await timeProvider.AdvanceCadenceAsync(cadence, AbortToken);
         }
 
-        await timeProvider.WaitForCadenceTickAsync(AbortToken);
+        await timeProvider.WaitForTimerAsync(cadence, AbortToken);
 
         handle.LostToken.IsCancellationRequested.Should().BeFalse();
         handle.RenewalCount.Should().BeGreaterThanOrEqualTo(3);
@@ -322,7 +324,8 @@ public sealed class LeaseLifecycleIntegrationTests : TestBase
                 return new ValueTask<bool>(firstRenew.Task);
             },
         };
-        var timeProvider = new CadenceTimeProvider(TimeSpan.FromSeconds(5));
+        var timeProvider = new TimerSignalingFakeTimeProvider();
+        var cadence = TimeSpan.FromSeconds(5);
         var provider = _CreateProvider(
             options: new DistributedLockOptions { AutoExtensionCadenceFraction = 0.5 },
             storage: storage,
@@ -332,7 +335,7 @@ public sealed class LeaseLifecycleIntegrationTests : TestBase
 
         try
         {
-            await timeProvider.AdvanceCadenceAsync(cancellationToken: AbortToken);
+            await timeProvider.AdvanceCadenceAsync(cadence, AbortToken);
             await firstRenewSent.Task.Bounded();
             storage.RenewCalls.Should().Be(1, "pre-condition: the first renew is in flight");
 

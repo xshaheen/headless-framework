@@ -24,10 +24,20 @@ public abstract class TusConformanceTestsBase<TStore>(ITusConformanceBackend<TSt
     /// <summary>The store under test, created by the backend before each scenario.</summary>
     protected TStore Store { get; private set; } = null!;
 
+    /// <summary>Creates further stores over the storage <see cref="Store" /> uses.</summary>
+    protected ITusConformanceBackend<TStore> Backend { get; } = backend;
+
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        Store = await backend.CreateStoreAsync(LoggerFactory, timeProvider: null, AbortToken);
+        Store = await Backend.CreateStoreAsync(LoggerFactory, timeProvider: null, fileIdProvider: null, AbortToken);
+    }
+
+    /// <summary>Appends <paramref name="bytes" /> to an upload in one request.</summary>
+    protected async Task AppendAsync(string fileId, byte[] bytes)
+    {
+        await using var stream = new MemoryStream(bytes, writable: false);
+        await Store.AppendDataAsync(fileId, stream, AbortToken);
     }
 
     /// <summary>

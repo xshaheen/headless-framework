@@ -14,7 +14,7 @@ public interface IMethodInvocationFeatureCheckerService
     /// </summary>
     /// <param name="context">The context describing the method being checked.</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <exception cref="Headless.ConflictException">A required feature is not enabled.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A required feature is not enabled.</exception>
     Task CheckAsync(MethodInvocationFeatureCheckerContext context, CancellationToken cancellationToken = default);
 }
 

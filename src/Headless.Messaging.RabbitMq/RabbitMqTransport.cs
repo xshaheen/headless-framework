@@ -132,7 +132,7 @@ internal sealed class RabbitMqTransport(
                 await channel.DisposeAsync().ConfigureAwait(false);
             }
 
-            var wrapperEx = new PublisherSentFailedException(ex.Message, ex);
+            var wrapperEx = new MessageSendFailedException(ex.Message, ex);
 
             var errors = new OperateError
             {

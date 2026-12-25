@@ -30,7 +30,7 @@ public abstract class CacheConformanceTestsBase : TestBase
     /// Returns a task that completes once the cache has armed its next timer whose due time is <paramref name="dueTime"/>,
     /// so advancing time past it fires that timer. The default completes at once, which suits a provider on real
     /// time, where the timer runs whether or not the test waits for it. A fake-clock provider must override this
-    /// (usually through <see cref="TimerSignalingTimeProvider"/>): advancing a fake clock before the cache arms its
+    /// (usually through <see cref="TimerSignalingFakeTimeProvider"/>): advancing a fake clock before the cache arms its
     /// timeout timer leaves that timer unfired and the call pending.
     /// </summary>
     protected virtual Task WatchForTimer(TimeSpan dueTime)

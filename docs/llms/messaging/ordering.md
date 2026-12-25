@@ -50,6 +50,7 @@ await queue.EnqueueAsync(order, new QueueOptions { RoutingAffinityKey = order.Or
 ### Retries and waiting messages
 
 - **Retries hold the key.** Immediate retries run inside the first dispatch. A message waiting for a delayed retry keeps its key until it finishes: later messages of the key wait, other keys keep running. A message that keeps failing stalls only its own key, for as long as its failure policy retries it. A parked backlog resumes on retry pickup, not at once.
+- **A failed message releases its key.** Once a message ends `Failed` with no retry left (budget spent, a fail rule, or any other [terminal failure](retries.md#terminal-failure), the ones that call `OnTerminal`), later messages of its key run. `Sequential()` does not keep strict order past a terminal failure. If a later message is wrong without the failed one, detect the gap in the handler, for example with a per-key version on the message.
 - **A waiting message is not retried early.** A message is stored and acknowledged before it waits, and a stored row becomes eligible for retry pickup after `RetryPolicy.InitialDispatchGrace`. The host puts off that pickup while the message waits. A host that stops or crashes leaves its waiting rows to retry pickup, on whichever host claims them, at most one grace after the last deferral.
 - **Operator re-execution is not ordered.** A requeue or replay of a row that already ended runs without the store check.
 - **Every-instance consumers** cannot be sequential. Tuning one so fails startup.

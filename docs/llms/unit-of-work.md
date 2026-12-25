@@ -128,10 +128,10 @@ Replay is off by default, because it repeats any non-transactional effect in the
 
 - A failure the driver reports as transient, such as a dropped connection.
 - A serialization failure (SQLSTATE `40001`, SQL Server `3960`) or a deadlock (`40P01`, SQL Server `1205`).
-- On SQL Server, the error numbers EF Core's `EnableRetryOnFailure` replays (connection drops, Azure throttling, pool limits), read across every error the exception carries, plus a refused, reset, or dropped connection.
+- On SQL Server, the error numbers EF Core's `EnableRetryOnFailure` replays (connection drops, Azure throttling, pool limits), read across every error the exception carries, plus an unanswered, refused, reset, or dropped connection. When SqlClient reports that it could not recover a broken connection, its last connection attempt decides.
 - On SQLite, `SQLITE_BUSY` and `SQLITE_LOCKED`.
 
-An EF block and a raw-ADO block on the same database therefore replay the same faults. It never replays a cancellation, a constraint violation, a command that ran past its timeout, or anything that is not a database fault. Serializable workloads (CockroachDB, or PostgreSQL at `Serializable`) raise `40001` as normal operation and need this replay.
+An EF block and a raw-ADO block on the same database therefore replay the same faults. It never replays a cancellation, a constraint violation, a command that ran past its timeout, a rejected server certificate, or anything that is not a database fault. Serializable workloads (CockroachDB, or PostgreSQL at `Serializable`) raise `40001` as normal operation and need this replay.
 
 To write your own retry loop around `RunAsync`, classify faults with `RelationalTransientFaults.IsTransient(exception, cancellationToken)` from `Headless.UnitOfWork`, the same classification. Your loop must still never retry a fault raised by the commit, which may have succeeded on the server. `IsTransient` also returns `true` for a PostgreSQL command that ran past its timeout, because Npgsql reports it exactly like a connection that could not open in time. `RunAsync` never replays such a command, so your loop must not either: note when your block starts, and from then on stop when `RelationalFaults.FindDatabaseException(exception)` from `Headless.Extensions` returns a fault whose `InnerException` is a `TimeoutException`. It also finds the fault inside EF Core's `DbUpdateException`.
 
@@ -214,7 +214,7 @@ The first-party features and the setup call that registers each:
 | `unit.Permissions` | `Headless.Permissions.Abstractions` | `AddHeadlessPermissions` | [permissions.md § Writing grants inside a unit of work](permissions.md#writing-grants-inside-a-unit-of-work). Clears the grant cache only after the unit commits. |
 | `unit.Settings` | `Headless.Settings.Abstractions` | `AddHeadlessSettings` | [settings.md § Writing settings inside a unit of work](settings.md#writing-settings-inside-a-unit-of-work) |
 | `unit.Features` | `Headless.Features.Abstractions` | `AddHeadlessFeatures` | [features.md § Writing feature values inside a unit of work](features.md#writing-feature-values-inside-a-unit-of-work) |
-| `unit.Challenges`, `unit.Sessions` | `Headless.Authentication.Abstractions` | `AddChallenges`, `AddSessions` on `AddHeadlessAuthentication` | [authentication.md § Writing challenges and sessions inside a unit of work](authentication.md#writing-challenges-and-sessions-inside-a-unit-of-work). Verification and refresh never join. |
+| `unit.Challenges`, `unit.Sessions` | `Headless.Authentication.Abstractions` | `AddChallenges`, `AddSessions` on `AddHeadlessAuthentication` | [authentication.md § Writing challenges and sessions inside a unit of work](authentication.md#writing-challenges-and-sessions-inside-a-unit-of-work). Challenge verification and impersonation never join. A session revoked for a replayed refresh token stays revoked when the unit rolls back. |
 | `unit.Notifications` | `Headless.Notifications.Abstractions` | `AddHeadlessNotifications` | [notifications.md](notifications.md). Writes send-ledger rows and `unit.Outbox` fan-out messages in the unit's transaction. |
 | `unit.Tabular` | `Headless.Tabular.Imports.Abstractions` | `AddHeadlessTabularImports` | [tabular.md § Preview-then-confirm import pipeline](tabular.md#preview-then-confirm-import-pipeline) |
 

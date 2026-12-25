@@ -93,7 +93,7 @@ public sealed class AttemptResult
     {
         if (!IsAllowed)
         {
-            throw new TooManyRequestsException(RetryAfter, error);
+            throw Error.TooManyRequests(RetryAfter, error);
         }
     }
 }

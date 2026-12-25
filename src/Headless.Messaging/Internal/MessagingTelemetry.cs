@@ -773,7 +773,7 @@ internal sealed class MessagingTelemetry(
         return exception switch
         {
             SubscriberExecutionFailedException { InnerException: { } inner } => inner,
-            PublisherSentFailedException { InnerException: { } inner } => inner,
+            MessageSendFailedException { InnerException: { } inner } => inner,
             _ => exception,
         };
     }

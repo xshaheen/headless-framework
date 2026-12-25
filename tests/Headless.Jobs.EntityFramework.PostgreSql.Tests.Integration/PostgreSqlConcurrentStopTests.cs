@@ -119,20 +119,20 @@ public sealed class PostgreSqlConcurrentStopTests(PostgreSqlJobsCoordinationFixt
             var stop = node.StopAsync(ct);
             while (!stop.IsCompleted)
             {
+                // Membership is read before the row: the node may hand the job back and leave between the two reads, and
+                // that order is correct. A node that had already left while the row still names it left too early.
+                var wasAlive = await _IsAliveAsync(peer, nodeIdentity, ct);
                 var row = await _ReadAsync(peer, id, ct);
-                if (
+                var isHeld =
                     row.Status == JobStatus.InProgress
                     && string.Equals(
                         JobsCoordinationFixtureExtensions.ActiveHolder(row.Lease),
                         node.Services.GetRequiredService<INodeMembership>().GetOwnerTag(),
                         StringComparison.Ordinal
-                    )
-                )
-                {
-                    (await _IsAliveAsync(peer, nodeIdentity, ct))
-                        .Should()
-                        .BeTrue("the node must stay a member until its interrupted job is handed back");
-                }
+                    );
+                (isHeld && !wasAlive)
+                    .Should()
+                    .BeFalse("the node must stay a member until its interrupted job is handed back");
 
                 // real-wait: the stop ends when the scheduler cancels the job at its real-time release window, so membership is sampled across that elapsing time
                 await Task.Delay(TimeSpan.FromMilliseconds(100), ct);

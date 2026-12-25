@@ -233,13 +233,13 @@ public sealed class S3BlobStorageEngineTests : TestBase
             var expectedFailure = i % 2 == 0;
 
             results[i]
-                .Result.IsFailure.Should()
+                .IsFailed.Should()
                 .Be(expectedFailure, "result at index {0} must describe blobs[{0}] ({1})", i, blobs[i].Path);
             results[i].Path.Should().Be(blobs[i].Path);
 
             if (expectedFailure)
             {
-                results[i].Result.Error.Message.Should().Be(blobs[i].Path);
+                results[i].Exception!.Message.Should().Be(blobs[i].Path);
             }
         }
     }
@@ -288,10 +288,10 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         results.Should().HaveCount(2);
         results[0].Path.Should().Be("timeout.txt");
-        results[0].Result.IsFailure.Should().BeTrue();
-        results[0].Result.Error.Should().BeOfType<TaskCanceledException>();
+        results[0].IsFailed.Should().BeTrue();
+        results[0].Exception.Should().BeOfType<TaskCanceledException>();
         results[1].Path.Should().Be("ok.txt");
-        results[1].Result.Value.Should().BeTrue();
+        results[1].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
     }
 
     [Fact]
@@ -340,14 +340,14 @@ public sealed class S3BlobStorageEngineTests : TestBase
 
         results.Should().HaveCount(4);
         results[0].Path.Should().Be("ok.txt");
-        results[0].Result.Value.Should().BeTrue();
+        results[0].Outcome.Should().Be(BlobBulkOutcome.Succeeded);
         results[1].Path.Should().Be("fail.txt");
-        results[1].Result.IsFailure.Should().BeTrue();
+        results[1].IsFailed.Should().BeTrue();
         results[2].Path.Should().Be("absent.txt");
-        results[2].Result.Value.Should().BeFalse();
+        results[2].Outcome.Should().Be(BlobBulkOutcome.NotFound);
         results[3].Path.Should().Be("../escape.txt");
         results[3].Location.Should().BeNull();
-        results[3].Result.IsFailure.Should().BeTrue();
+        results[3].IsFailed.Should().BeTrue();
 
         await _s3.Received(1)
             .DeleteObjectsAsync(

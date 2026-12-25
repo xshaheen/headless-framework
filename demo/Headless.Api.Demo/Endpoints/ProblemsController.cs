@@ -39,7 +39,7 @@ public sealed class ProblemsController : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult GetEntityNotFound()
     {
-        throw new EntityNotFoundException("Entity", "Key");
+        throw Error.NotFound("Entity", "Key");
     }
 
     [HttpPost("internal-error")]
@@ -53,7 +53,7 @@ public sealed class ProblemsController : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult GetConflict()
     {
-        throw new ConflictException(new ErrorDescriptor("error-code", "Error message"));
+        throw Error.Conflict("error-code", "Error message");
     }
 
     [HttpPost("unprocessable-entity")]

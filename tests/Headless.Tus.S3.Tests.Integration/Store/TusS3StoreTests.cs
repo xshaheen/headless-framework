@@ -290,6 +290,22 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     }
 
     [Fact]
+    public virtual async Task should_read_once_before_creating_an_upload_with_an_id_of_the_application()
+    {
+        // given
+        var store = _CreateStore(_options, new FixedFileIdProvider(Guid.NewGuid().ToString("N")));
+        _client.Gate.Reset();
+
+        // when
+        await store.CreateFileAsync(100, metadata: null, AbortToken);
+
+        // then - the read that finds no finished upload with the id, then the state
+        _client.Gate.TotalRequests.Should().Be(2);
+        _client.Gate.Count(S3Operation.GetObject).Should().Be(1);
+        _client.Gate.Count(S3Operation.PutObject).Should().Be(1);
+    }
+
+    [Fact]
     public virtual async Task should_reject_a_stale_state_write_without_overwriting_the_winner()
     {
         // given - two stores on separate clients, so one writer can be held after it read the state
@@ -330,13 +346,6 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
             fileIdProvider: fileIdProvider,
             loggerFactory: LoggerFactory
         );
-    }
-
-    private sealed class FixedFileIdProvider(string fileId) : ITusFileIdProvider
-    {
-        public Task<string> CreateId(string metadata) => Task.FromResult(fileId);
-
-        public Task<bool> ValidateId(string fileId) => Task.FromResult(true);
     }
 }
 

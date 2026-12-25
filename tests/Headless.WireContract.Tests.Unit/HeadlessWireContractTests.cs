@@ -5,7 +5,9 @@ using Headless;
 using Headless.Api;
 using Headless.Api.Identity;
 using Headless.Api.Resources;
+using Headless.Primitives;
 using Headless.Testing.Tests;
+using File = System.IO.File;
 
 namespace Tests;
 
@@ -48,15 +50,13 @@ public sealed partial class HeadlessWireContractTests : TestBase
     [Fact]
     public void should_read_a_repeated_assembly_once()
     {
-        var once = HeadlessWireContract.FindErrorCodeClasses([
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
-        ]);
+        var once = HeadlessWireContract.FindErrorCodeClasses([typeof(Headless.Primitives.CommonErrorCodes).Assembly]);
         var twice = HeadlessWireContract.FindErrorCodeClasses([
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
+            typeof(Headless.Primitives.CommonErrorCodes).Assembly,
+            typeof(Headless.Primitives.CommonErrorCodes).Assembly,
         ]);
 
-        once.Should().Contain(typeof(Headless.Primitives.ApiResultErrorCodes));
+        once.Should().Contain(typeof(Headless.Primitives.CommonErrorCodes));
         twice.Should().Equal(once);
     }
 
@@ -131,7 +131,7 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Theory]
-    [InlineData(typeof(Headless.Primitives.ApiResultErrorCodes))]
+    [InlineData(typeof(Headless.Primitives.CommonErrorCodes))]
     [InlineData(typeof(Headless.FluentValidation.FluentValidatorErrorCodes))]
     public void should_register_framework_error_code_classes_as_resource_catalogs(Type errorCodesType)
     {
@@ -154,18 +154,20 @@ public sealed partial class HeadlessWireContractTests : TestBase
         fromCatalog.Should().Equal(reflected);
     }
 
-    [Theory]
-    [InlineData(typeof(UnauthorizedException))]
-    [InlineData(typeof(ForbiddenException))]
-    [InlineData(typeof(ConflictException))]
-    public void should_include_each_exception_default_code_in_the_wire_contract(Type exception)
+    [Fact]
+    public void should_include_the_default_code_of_each_error_kind_in_the_wire_contract()
     {
-        var code = (string)exception.GetField("DefaultErrorCode")!.GetRawConstantValue()!;
+        Error[] errors =
+        [
+            Error.Conflict("Taken."),
+            Error.Forbidden("Not yours."),
+            Error.Unauthorized(),
+            Error.PreconditionFailed(),
+            Error.TooManyRequests(TimeSpan.FromSeconds(1)),
+            Error.ServiceUnavailable(),
+        ];
 
-        FrameworkErrorCodes
-            .Read()
-            .Should()
-            .ContainSingle(entry => string.Equals(entry.Code, code, StringComparison.Ordinal));
+        FrameworkErrorCodes.Read().Select(entry => entry.Code).Should().Contain(errors.Select(error => error.Code));
     }
 
     [Theory]

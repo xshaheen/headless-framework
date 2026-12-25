@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Headless;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 
 namespace Tests.Core;
@@ -193,6 +194,29 @@ public sealed class FailureFingerprintTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
+    // One exception type covers every conflict, so the type and the stack alone would merge two causes thrown by one method.
+    [Fact]
+    public void should_separate_failures_of_one_type_by_the_code_of_the_error_they_carry()
+    {
+        var closed = _Catch(() => _ThrowError(Error.Conflict("orders:closed", "Order 1 is closed.")));
+        var closedAgain = _Catch(() => _ThrowError(Error.Conflict("orders:closed", "Order 2 is closed.")));
+        var paid = _Catch(() => _ThrowError(Error.Conflict("orders:paid", "Order 1 is paid.")));
+
+        var fingerprint = FailureFingerprint.Compute(closed);
+
+        fingerprint.Should().StartWith(FailureFingerprint.VersionPrefix);
+        fingerprint.Should().Be(FailureFingerprint.Compute(closedAgain));
+        fingerprint.Should().NotBe(FailureFingerprint.Compute(paid));
+    }
+
+    [Fact]
+    public void should_read_the_error_code_of_an_exception_that_only_implements_the_interface()
+    {
+        var exception = new TimeoutWithError(Error.ServiceUnavailable(new ErrorDescriptor("orders:busy", "Busy.")));
+
+        FailureFingerprint.Compute(exception).Should().Be(_Expected(typeof(TimeoutWithError).FullName!, "orders:busy"));
+    }
+
     #region Helpers
 
     private static string _Expected(string exceptionType, params string[] frames)
@@ -224,6 +248,9 @@ public sealed class FailureFingerprintTests : TestBase
     private static void _ThrowForOrder(string message) => throw new InvalidOperationException(message);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void _ThrowError(Error error) => throw error;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _ThrowTimeout() => throw new TimeoutException("timed out after 30 s");
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -234,6 +261,11 @@ public sealed class FailureFingerprintTests : TestBase
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _Parse(string value) => _ = int.Parse(value, CultureInfo.InvariantCulture);
+
+    private sealed class TimeoutWithError(Error error) : TimeoutException(error.Message), IHasError
+    {
+        public Error Error => error;
+    }
 
     private static class NestedWorker
     {

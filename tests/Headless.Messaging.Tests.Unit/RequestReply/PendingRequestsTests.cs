@@ -288,6 +288,7 @@ public sealed class PendingRequestsTests : TestBase
     /// gives that close a moment to finish before the timer is handed back, so a close that is not held off by the
     /// registration runs in the middle of it. It counts the call timers still live.
     /// </summary>
+    // create-timer: runs a close while a timer is being created and counts live timers
     private sealed class ClosingWhileArmingTimeProvider(PendingRequests pending) : TimeProvider
     {
         private int _liveTimeoutTimers;

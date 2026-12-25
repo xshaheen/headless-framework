@@ -139,7 +139,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             return await _ExecuteWithinCurrentTransactionAsync(state).ConfigureAwait(false);
         }
 
-        if (!_RequiresExplicitTransaction(auditEntries, saveContext, hasHandledDomainEvent))
+        if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
             _ValidateFinalTenantWrites(saveContext);
             var result = await baseSaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken).ConfigureAwait(false);
@@ -186,7 +186,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             return _ExecuteWithinCurrentTransaction(state);
         }
 
-        if (!_RequiresExplicitTransaction(auditEntries, saveContext, hasHandledDomainEvent))
+        if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
             _ValidateFinalTenantWrites(saveContext);
             var result = baseSaveChanges(acceptAllChangesOnSuccess);
@@ -928,6 +928,7 @@ internal sealed class HeadlessSaveChangesPipeline(
     }
 
     private static bool _RequiresExplicitTransaction(
+        DbContext context,
         IReadOnlyList<AuditLogEntryData>? auditEntries,
         HeadlessSaveEntryContext saveContext,
         bool hasHandledDomainEvent
@@ -935,7 +936,8 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         return _HasAuditEntries(auditEntries)
             || saveContext.IntegrationEventEmitters.Count > 0
-            || hasHandledDomainEvent;
+            || hasHandledDomainEvent
+            || context is IHeadlessDbContextRuntimeOwner { Runtime.RequiresSaveTransaction: true };
     }
 
     /// <summary>

@@ -3,6 +3,7 @@
 using System.Net;
 using Headless.Http;
 using Headless.Idempotency;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -24,7 +25,7 @@ public sealed class IdempotencyEndToEndTests(ResponseReplayPostgreSqlFixture fix
     private Task<WebApplication> _CreateAppAsync(
         Action<HttpIdempotencyOptions>? configure = null,
         IdempotencyTestApp.TestHandlerGate? handlerGate = null,
-        IdempotencyTestApp.PollClock? clock = null
+        TimerSignalingFakeTimeProvider? clock = null
     )
     {
         return IdempotencyTestApp.CreateAsync(
@@ -101,7 +102,7 @@ public sealed class IdempotencyEndToEndTests(ResponseReplayPostgreSqlFixture fix
     {
         var key = _UniqueKey();
         var gate = new IdempotencyTestApp.TestHandlerGate();
-        var clock = new IdempotencyTestApp.PollClock();
+        var clock = new TimerSignalingFakeTimeProvider();
         await using var app = await _CreateAppAsync(
             o =>
             {
@@ -120,11 +121,11 @@ public sealed class IdempotencyEndToEndTests(ResponseReplayPostgreSqlFixture fix
 
         // The loser must NOT complete while the winner is gated — it polls the store instead. It arms its first poll
         // delay once it saw the winner in flight and cannot move on until the clock does.
-        var firstPoll = await clock.WaitForPollDelayAsync(AbortToken).Bounded();
+        var firstPoll = await clock.WaitForPollDelayAsync(AbortToken);
         clock.Advance(firstPoll);
 
         // Its peek found the winner still running, so it armed a longer delay instead of finishing.
-        var secondPoll = await clock.WaitForPollDelayAsync(AbortToken).Bounded();
+        var secondPoll = await clock.WaitForPollDelayAsync(AbortToken);
         secondPoll.Should().BeGreaterThan(firstPoll);
         loserTask.IsCompleted.Should().BeFalse("loser is waiting on the winner's admission");
 
