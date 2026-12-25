@@ -261,6 +261,27 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         freshReadOnB.Value.Should().Be("v2", "node B must read the updated value from L2 after L1 invalidation");
     }
 
+    // Sets live only in L2, so a node also reads the members other nodes added. No invalidation is delivered here: a
+    // node that kept its own copy of the set would still answer from it.
+    [Fact]
+    public async Task should_read_every_member_when_two_nodes_change_one_set()
+    {
+        // given
+        await _FlushAsync();
+        await using var nodeA = _CreateHybrid("hybrid-set:");
+        await using var nodeB = _CreateHybrid("hybrid-set:");
+        var key = Faker.Random.AlphaNumeric(12);
+        await nodeA.SetAddAsync<string>(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        await nodeB.SetAddAsync<string>(key, ["c"], TimeSpan.FromMinutes(5), AbortToken);
+        await nodeA.SetRemoveAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        (await nodeA.GetAllSetMembersAsync<string>(key, AbortToken)).Value.Should().BeEquivalentTo("b", "c");
+        (await nodeB.GetAllSetMembersAsync<string>(key, AbortToken)).Value.Should().BeEquivalentTo("b", "c");
+    }
+
     private async Task _FlushAsync()
     {
         await fixture.FlushAllAsync(AbortToken);

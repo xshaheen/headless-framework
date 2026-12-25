@@ -825,9 +825,7 @@ public sealed partial class HybridCache
 
         var items = value.AsArray();
 
-        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed
-        // later. Wipe L1 so this node stops serving a set whose L2 state is now unknown (the mutation may have
-        // landed before the failure); the next read re-seeds from L2.
+        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed later.
         var addedCount = await _RunL2WriteWithBreakerGuardAsync(
                 key,
                 ct => l2Cache.SetAddAsync(key, items, expiration, ct),
@@ -836,20 +834,26 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        if (addedCount == items.Length)
+        // Null members and a zero expiration store nothing.
+        var stored = expiration is not { Ticks: <= 0 } && Array.Exists(items, static item => item is not null);
+
+        if (stored)
         {
-            var localExpiration = _GetLocalExpiration(expiration);
-            await _L1For(key).SetAddAsync(key, items, localExpiration, cancellationToken).ConfigureAwait(false);
+            // A removal of this key that still waits for replay is older than these members and would delete them.
+            RecoveryQueue?.OnSuccessfulL2Operation(key);
         }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-        }
+
+        // Sets live only in L2 (see _GetSetMembersAsync), but L1 can still hold a plain value stored under this key
+        // before it became a set. L2 has already changed, so a caller that cancels now must not keep that value here.
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken
+                // The add may have dropped a message that waited for replay. A caller that cancels now must not stop the
+                // one that takes its place, and a failed one has to wait in turn. An add that stored nothing dropped
+                // none, and queueing its message could replace a removal that is being replayed at this moment.
+                CancellationToken.None,
+                queueOnFailure: stored
             )
             .ConfigureAwait(false);
 
@@ -1338,9 +1342,7 @@ public sealed partial class HybridCache
 
         var items = value.AsArray();
 
-        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed
-        // later. Wipe L1 so this node stops serving a set whose L2 state is now unknown (the mutation may have
-        // landed before the failure); the next read re-seeds from L2.
+        // CAS / non-replay-safe set mutation: never queue recovery — the set delta can't be safely replayed later.
         var removedCount = await _RunL2WriteWithBreakerGuardAsync(
                 key,
                 ct => l2Cache.SetRemoveAsync(key, items, expiration, ct),
@@ -1349,15 +1351,9 @@ public sealed partial class HybridCache
             )
             .ConfigureAwait(false);
 
-        if (removedCount == items.Length)
-        {
-            await _L1For(key).SetRemoveAsync(key, items, expiration, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            // Partial success - remove to force re-fetch
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
-        }
+        // Sets live only in L2 (see _GetSetMembersAsync), but L1 can still hold a plain value stored under this key
+        // before it became a set. L2 has already changed, so a caller that cancels now must not keep that value here.
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if items were actually removed
         if (removedCount > 0)
