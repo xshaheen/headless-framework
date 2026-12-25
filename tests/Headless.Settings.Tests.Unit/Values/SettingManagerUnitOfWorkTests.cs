@@ -4,6 +4,7 @@ using Headless;
 using Headless.Context;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Settings;
 using Headless.Settings.Resources;
 using Headless.Testing.Tests;

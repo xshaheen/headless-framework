@@ -465,7 +465,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (!_functionRegistry.Functions.ContainsKey(root.Function))
             {
-                throw new JobValidatorException($"Cannot find a registered job with identity {root.Function}");
+                throw new JobValidationException($"Cannot find a registered job with identity {root.Function}");
             }
 
             _EnsureValidRetries(root);
@@ -689,7 +689,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
         if (errors.Count != 0)
         {
-            throw new JobValidatorException(errors);
+            throw new JobValidationException(errors);
         }
     }
 
@@ -732,14 +732,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             if (JobContract.IsWorkflowCompletionFunction(node.Function))
             {
-                throw new JobValidatorException(
+                throw new JobValidationException(
                     $"Job function '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion and cannot be enqueued directly."
                 );
             }
 
             if (!allowStepMetadata && JobContract.IsWorkflowWaitFunction(node.Function))
             {
-                throw new JobValidatorException(
+                throw new JobValidationException(
                     $"Job function '{JobContract.WorkflowWaitFunction}' is reserved for internal workflow waits and cannot be enqueued directly."
                 );
             }
@@ -754,7 +754,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     node.SelectedDecisionPath,
                     node.DecisionPath,
                     node.DeclaredDecisionPaths,
-                    static message => new JobValidatorException(message),
+                    static message => new JobValidationException(message),
                     node.SignalName,
                     node.SignalVersion,
                     node.SignalOccurrence,

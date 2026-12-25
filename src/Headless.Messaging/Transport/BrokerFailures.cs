@@ -60,7 +60,7 @@ public static class BrokerFailures
 
         var message = $"{brokerReason} Resending the same body cannot succeed: {_ClaimCheckFix}";
 
-        return OperateResult.Permanent(new PublisherSentFailedException(message, brokerException), errors);
+        return OperateResult.Permanent(new MessageSendFailedException(message, brokerException), errors);
     }
 
     /// <summary>
@@ -83,6 +83,6 @@ public static class BrokerFailures
         var message =
             $"{brokerReason} The broker rejected this message as invalid, so resending it cannot succeed. If its body is over the broker's size limit, {_ClaimCheckFix}";
 
-        return OperateResult.Permanent(new PublisherSentFailedException(message, brokerException), errors);
+        return OperateResult.Permanent(new MessageSendFailedException(message, brokerException), errors);
     }
 }

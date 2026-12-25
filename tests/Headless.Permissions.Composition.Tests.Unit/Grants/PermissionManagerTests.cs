@@ -95,7 +95,7 @@ public sealed class PermissionManagerTests : TestBase
         if (stale)
         {
             var exception = (await save.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-            exception.Errors.Should().ContainSingle().Which.Code.Should().Be("g:permission_version_mismatch");
+            exception.Error.Code.Should().Be("g:permission_version_mismatch");
             await _bus.DidNotReceive()
                 .PublishAsync(
                     Arg.Any<PermissionGrantChangedMessage>(),

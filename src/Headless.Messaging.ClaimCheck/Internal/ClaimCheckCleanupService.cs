@@ -135,12 +135,12 @@ internal sealed partial class ClaimCheckCleanupService(
 
                 foreach (var result in results)
                 {
-                    if (result.Result.TryGetError(out var error))
+                    if (result.IsFailed)
                     {
                         failed++;
-                        firstFailure ??= error;
+                        firstFailure ??= result.Exception;
                     }
-                    else if (result.Result.Value)
+                    else if (result.Outcome is BlobBulkOutcome.Succeeded)
                     {
                         deleted++;
                     }

@@ -1020,12 +1020,12 @@ public static class JobsSignalScenarios
         );
         stillArmed.Status.Should().Be(JobStatus.Idle);
 
-        // 2. Strict cross-tenant mode: ambient tenant-b targeting tenant-a throws JobValidatorException!
+        // 2. Strict cross-tenant mode: ambient tenant-b targeting tenant-a throws JobValidationException!
         using (currentTenant.Change("tenant-b"))
         {
             var crossTenantAct = () =>
                 scheduler.SignalAsync(PaymentKeyV1, occ, receipt, new JobSignalOptions { TenantId = "tenant-a" }, ct);
-            await crossTenantAct.Should().ThrowAsync<JobValidatorException>();
+            await crossTenantAct.Should().ThrowAsync<JobValidationException>();
         }
 
         // 3. System-scope sender targeting tenant-a explicitly delivers and completes tenant-a's workflow!

@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Api;
+using Headless.Primitives;
 
 namespace ConformanceHost;
 
@@ -22,7 +23,7 @@ public sealed class NoteStore
     public NoteView? Find(Guid id) => _notes.GetValueOrDefault(id);
 
     /// <summary>Replaces the text when <paramref name="expected"/> is the note's current tag.</summary>
-    /// <exception cref="PreconditionFailedException">The note changed since the caller read the tag.</exception>
+    /// <exception cref="Headless.Primitives.PreconditionFailedException">The note changed since the caller read the tag.</exception>
     public NoteView? Update(Guid id, string text, EntityTag expected)
     {
         lock (_writeLock)
@@ -34,7 +35,7 @@ public sealed class NoteStore
 
             if (current.GetEntityTag() != expected)
             {
-                throw new PreconditionFailedException("The note changed since its entity tag was read.");
+                throw Error.PreconditionFailed();
             }
 
             var updated = current with { Text = text, Version = current.Version + 1 };

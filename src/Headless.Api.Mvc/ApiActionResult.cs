@@ -13,9 +13,9 @@ using Microsoft.AspNetCore.Mvc.Infrastructure;
 namespace Headless.Api;
 
 /// <summary>
-/// The MVC action result of a valued <see cref="ApiResult{T}"/>: 200 OK with the value on success, or the mapped
-/// problem-details response on failure. Declaring it as an action's return type publishes that whole response contract
-/// to the OpenAPI document.
+/// The MVC action result of a <see cref="Result{T}"/>: 200 OK with the value on success, 204 No Content for
+/// <see cref="Success"/>, or the mapped problem-details response on failure. Declaring it as an action's return type
+/// publishes the success response to the OpenAPI document.
 /// </summary>
 /// <typeparam name="T">The success value type.</typeparam>
 /// <remarks>
@@ -35,54 +35,25 @@ public sealed class ApiActionResult<T> : IConvertToActionResult, IEndpointMetada
 
     IActionResult IConvertToActionResult.Convert() => Result;
 
-    /// <summary>Publishes the complete HTTP response contract for OpenAPI discovery.</summary>
+    /// <summary>Publishes the success response for OpenAPI discovery.</summary>
     /// <param name="method">The action method that returns this result.</param>
     /// <param name="builder">The endpoint builder receiving response metadata.</param>
     public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
     {
         Argument.IsNotNull(method);
         Argument.IsNotNull(builder);
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status200OK, typeof(T));
+        SuccessResponseMetadata.Populate(
+            builder,
+            typeof(T) == typeof(Success) ? StatusCodes.Status204NoContent : StatusCodes.Status200OK,
+            typeof(T)
+        );
     }
 }
 
 /// <summary>
-/// The MVC action result of a unit <see cref="ApiResult"/>: 204 No Content on success, or the mapped problem-details
-/// response on failure. Declaring it as an action's return type publishes that whole response contract to the OpenAPI
-/// document.
-/// </summary>
-/// <remarks>
-/// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
-/// <see cref="NoContentResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
-/// </remarks>
-[PublicAPI]
-public sealed class ApiActionResult : IConvertToActionResult, IEndpointMetadataProvider
-{
-    internal ApiActionResult(ActionResult result)
-    {
-        Result = result;
-    }
-
-    /// <summary>The action result MVC executes.</summary>
-    public ActionResult Result { get; }
-
-    IActionResult IConvertToActionResult.Convert() => Result;
-
-    /// <summary>Publishes the complete HTTP response contract for OpenAPI discovery.</summary>
-    /// <param name="method">The action method that returns this result.</param>
-    /// <param name="builder">The endpoint builder receiving response metadata.</param>
-    public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
-    {
-        Argument.IsNotNull(method);
-        Argument.IsNotNull(builder);
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status204NoContent, successType: null);
-    }
-}
-
-/// <summary>
-/// The MVC action result of a valued <see cref="ApiResult{T}"/>: 201 Created with the value and a <c>Location</c>
-/// field on success, or the mapped problem-details response on failure. Declaring it as an action's return type
-/// publishes that whole response contract to the OpenAPI document.
+/// The MVC action result of a <see cref="Result{T}"/>: 201 Created with the value and a <c>Location</c> field on success,
+/// without a body for <see cref="Success"/>, or the mapped problem-details response on failure. Declaring it as an
+/// action's return type publishes the success response to the OpenAPI document.
 /// </summary>
 /// <typeparam name="T">The created resource type.</typeparam>
 /// <remarks>
@@ -102,21 +73,21 @@ public sealed class ApiCreatedActionResult<T> : IConvertToActionResult, IEndpoin
 
     IActionResult IConvertToActionResult.Convert() => Result;
 
-    /// <summary>Publishes the complete HTTP response contract for OpenAPI discovery.</summary>
+    /// <summary>Publishes the success response for OpenAPI discovery.</summary>
     /// <param name="method">The action method that returns this result.</param>
     /// <param name="builder">The endpoint builder receiving response metadata.</param>
     public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
     {
         Argument.IsNotNull(method);
         Argument.IsNotNull(builder);
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status201Created, typeof(T));
+        SuccessResponseMetadata.Populate(builder, StatusCodes.Status201Created, typeof(T));
     }
 }
 
 /// <summary>
-/// The MVC action result of a valued <see cref="ApiResult{T}"/>: 202 Accepted with the value, and a <c>Location</c>
-/// field when one was given, on success, or the mapped problem-details response on failure. Declaring it as an
-/// action's return type publishes that whole response contract to the OpenAPI document.
+/// The MVC action result of a <see cref="Result{T}"/>: 202 Accepted with the value on success, without a body for
+/// <see cref="Success"/>, and with a <c>Location</c> field when one was given, or the mapped problem-details response on
+/// failure. Declaring it as an action's return type publishes the success response to the OpenAPI document.
 /// </summary>
 /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
 /// <remarks>
@@ -136,46 +107,13 @@ public sealed class ApiAcceptedActionResult<T> : IConvertToActionResult, IEndpoi
 
     IActionResult IConvertToActionResult.Convert() => Result;
 
-    /// <summary>Publishes the complete HTTP response contract for OpenAPI discovery.</summary>
+    /// <summary>Publishes the success response for OpenAPI discovery.</summary>
     /// <param name="method">The action method that returns this result.</param>
     /// <param name="builder">The endpoint builder receiving response metadata.</param>
     public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
     {
         Argument.IsNotNull(method);
         Argument.IsNotNull(builder);
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status202Accepted, typeof(T));
-    }
-}
-
-/// <summary>
-/// The MVC action result of a unit <see cref="ApiResult"/>: 202 Accepted without a body, with a <c>Location</c> field
-/// when one was given, on success, or the mapped problem-details response on failure. Declaring it as an action's
-/// return type publishes that whole response contract to the OpenAPI document.
-/// </summary>
-/// <remarks>
-/// MVC converts it to <see cref="Result"/> before result filters run, so filters and the response see the same
-/// <see cref="AcceptedResult"/>, <see cref="NotFoundObjectResult"/>, or other typed result the controller helpers create.
-/// </remarks>
-[PublicAPI]
-public sealed class ApiAcceptedActionResult : IConvertToActionResult, IEndpointMetadataProvider
-{
-    internal ApiAcceptedActionResult(ActionResult result)
-    {
-        Result = result;
-    }
-
-    /// <summary>The action result MVC executes.</summary>
-    public ActionResult Result { get; }
-
-    IActionResult IConvertToActionResult.Convert() => Result;
-
-    /// <summary>Publishes the complete HTTP response contract for OpenAPI discovery.</summary>
-    /// <param name="method">The action method that returns this result.</param>
-    /// <param name="builder">The endpoint builder receiving response metadata.</param>
-    public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
-    {
-        Argument.IsNotNull(method);
-        Argument.IsNotNull(builder);
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status202Accepted, successType: null);
+        SuccessResponseMetadata.Populate(builder, StatusCodes.Status202Accepted, typeof(T));
     }
 }

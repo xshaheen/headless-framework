@@ -298,16 +298,19 @@ public static class BlobStorageHelpers
     /// <see cref="BlobBulkResult"/> per input indexed to its enumeration position (so <c>results[i]</c> always
     /// describes <c>items[i]</c> even though the parallel bodies start out of order). For each item it builds the
     /// validated <see cref="BlobLocation"/> from <paramref name="container"/> + <paramref name="pathSelector"/>, runs
-    /// <paramref name="body"/>, and records <c>Ok(value)</c>. An unaddressable key or any throw other than the
+    /// <paramref name="body"/>, and records whether it found the blob. An unaddressable key or any throw other than the
     /// caller's cancellation — including a backend-internal timeout <see cref="OperationCanceledException"/> that does
-    /// not carry the caller's token — fails that one item (<c>Fail</c>) without aborting the batch. This is the shared
-    /// orchestration for the providers' <c>BulkUpload</c>/<c>BulkDelete</c> per-item paths.
+    /// not carry the caller's token — fails that one item without aborting the batch. This is the shared orchestration
+    /// for the providers' <c>BulkUpload</c>/<c>BulkDelete</c> per-item paths.
     /// </summary>
     /// <param name="container">The top-level container the items are addressed in.</param>
     /// <param name="items">The items to process; an empty collection returns an empty result list.</param>
     /// <param name="maxParallelism">The maximum number of items processed concurrently.</param>
     /// <param name="pathSelector">Selects each item's container-relative object key.</param>
-    /// <param name="body">The per-item operation. Receives the validated location and the item.</param>
+    /// <param name="body">
+    /// The per-item operation. Receives the validated location and the item, and returns <see langword="false"/> when the
+    /// blob does not exist.
+    /// </param>
     /// <param name="cancellationToken">A token that aborts the whole batch when cancelled.</param>
     /// <returns>One <see cref="BlobBulkResult"/> per input item, position-aligned with <paramref name="items"/>.</returns>
     public static async ValueTask<IReadOnlyList<BlobBulkResult>> RunBulkAsync<T>(
@@ -344,8 +347,9 @@ public static class BlobStorageHelpers
                     // Build the location (validates) inside the body so an unaddressable key (traversal sequence
                     // or reserved sidecar suffix) fails that one item only, never the whole batch.
                     var location = new BlobLocation(container, path);
-                    var value = await body(location, item, ct).ConfigureAwait(false);
-                    results[i] = new BlobBulkResult(location, Result<bool, Exception>.Ok(value));
+                    results[i] = await body(location, item, ct).ConfigureAwait(false)
+                        ? BlobBulkResult.Succeeded(location)
+                        : BlobBulkResult.NotFound(location);
                 }
                 catch (OperationCanceledException oce)
                     when (oce.CancellationToken == cancellationToken || oce.CancellationToken == ct)
@@ -357,7 +361,7 @@ public static class BlobStorageHelpers
                 }
                 catch (Exception e)
                 {
-                    results[i] = new BlobBulkResult(container, path, Result<bool, Exception>.Fail(e));
+                    results[i] = BlobBulkResult.Failed(container, path, e);
                 }
             })
             .ConfigureAwait(false);
@@ -466,17 +470,14 @@ public static class BlobStorageHelpers
     /// <summary>Counts successful deletes and throws when a bulk delete returned per-entry failures.</summary>
     public static int CountDeletedOrThrow(IReadOnlyCollection<BlobBulkResult> results, string operation)
     {
-        var failures = results
-            .Where(static result => result.Result.IsFailure)
-            .Select(static result => result.Result.Error)
-            .ToList();
+        var failures = results.Select(static result => result.Exception).OfType<Exception>().ToList();
 
         if (failures.Count > 0)
         {
             throw new AggregateException($"{operation} failed for {failures.Count} blob(s).", failures);
         }
 
-        return results.Count(static result => result.Result is { IsSuccess: true, Value: true });
+        return results.Count(static result => result.Outcome is BlobBulkOutcome.Succeeded);
     }
 
     /// <summary>

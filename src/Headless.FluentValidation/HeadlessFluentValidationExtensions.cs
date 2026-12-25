@@ -109,7 +109,7 @@ public static class HeadlessFluentValidationExtensions
     }
 
     /// <summary>
-    /// Groups <see cref="ValidationFailure"/> instances by property path and converts each into an
+    /// Groups <see cref="ValidationFailure"/> instances by camelCase property path and converts each into an
     /// <see cref="ErrorDescriptor"/>, mapping FluentValidation built-in codes via
     /// <see cref="HeadlessFluentValidationErrorCodeMapper.MapToHeadlessErrorCode"/>.
     /// </summary>
@@ -130,7 +130,9 @@ public static class HeadlessFluentValidationExtensions
     {
         return failures
             .GroupBy(
-                failure => failure.PropertyName,
+                // Two rules can spell one property differently (a nameof and a camelCase literal), and both name the same
+                // field in the response, so the key is made camelCase before it groups.
+                failure => failure.PropertyName.CamelizePropertyPath(),
                 failure =>
                 {
                     var paramsDictionary = _ToResponseParams(failure.FormattedMessagePlaceholderValues);
@@ -173,7 +175,7 @@ public static class HeadlessFluentValidationExtensions
                 StringComparer.Ordinal
             )
             .ToDictionary(
-                failureGroup => failureGroup.Key.CamelizePropertyPath(),
+                failureGroup => failureGroup.Key,
                 IReadOnlyList<ErrorDescriptor> (failureGroup) => failureGroup.ToList(),
                 StringComparer.Ordinal
             );

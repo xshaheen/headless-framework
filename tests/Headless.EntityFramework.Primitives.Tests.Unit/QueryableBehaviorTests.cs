@@ -37,9 +37,8 @@ public sealed class QueryableBehaviorTests : TestBase
         Func<Task> missing = async () => await fixture.Context.Rows.FirstByIdAsync(99, AbortToken);
 
         found.Name.Should().Be("beta");
-        var exception = await missing.Should().ThrowAsync<EntityNotFoundException>();
-        exception.Which.Entity.Should().Be(nameof(QueryRow));
-        exception.Which.Key.Should().Be("99");
+        var exception = await missing.Should().ThrowAsync<NotFoundException>();
+        exception.Which.Error.Should().Be(Error.NotFound(nameof(QueryRow), 99));
     }
 
     [Fact]
@@ -58,9 +57,8 @@ public sealed class QueryableBehaviorTests : TestBase
                 .FirstOrNotFoundAsync(nameof(GuidQueryRow), Guid.Empty, AbortToken);
 
         found.Name.Should().Be("beta");
-        var exception = await missing.Should().ThrowAsync<EntityNotFoundException>();
-        exception.Which.Entity.Should().Be(nameof(GuidQueryRow));
-        exception.Which.Key.Should().Be(Guid.Empty.ToString());
+        var exception = await missing.Should().ThrowAsync<NotFoundException>();
+        exception.Which.Error.Should().Be(Error.NotFound(nameof(GuidQueryRow), Guid.Empty));
     }
 
     [Fact]

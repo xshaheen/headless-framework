@@ -5,7 +5,6 @@
   "errors": {
     "concurrency_failure": "Another operation changed this resource at the same time.",
     "unique_violation": "A record with the same unique value already exists.",
-    "resource_busy": "Another request is updating this resource. Try again shortly.",
     "if_match_required": "A strong If-Match entity tag is required.",
     "if_match_invalid": "If-Match must contain exactly one strong entity tag.",
     "if_none_match_invalid": "To create the resource only when none exists, send If-None-Match: * alone, without If-Match.",

@@ -14,6 +14,7 @@
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.Identity\Headless.Api.Identity.csproj" />
     <ProjectReference Include="..\..\src\Headless.Captcha.AspNetCore\Headless.Captcha.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.Abstractions\Headless.DistributedLocks.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Extensions\Headless.Extensions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.FluentValidation\Headless.FluentValidation.csproj" />

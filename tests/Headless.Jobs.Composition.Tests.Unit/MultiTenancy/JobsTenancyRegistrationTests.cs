@@ -19,7 +19,7 @@ public sealed class JobsTenancyRegistrationTests : TestBase
         // A blank explicit tenant is rejected by structural validation only when the middleware actually dispatched.
         var act = () => _DispatchScheduleAsync(provider, _TimeJob(tenantId: "   "));
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -37,7 +37,7 @@ public sealed class JobsTenancyRegistrationTests : TestBase
 
         var act = () => _DispatchScheduleAsync(secondHost, _TimeJob(tenantId: "   "));
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]

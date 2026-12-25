@@ -174,7 +174,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var act = () => _InvokeScheduleAsync(job, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var act = () => _InvokeScheduleAsync(job, propagate: false);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -424,7 +424,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var act = () => manager.AddBatchAsync([validRoot, invalidRoot], AbortToken);
 
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
         rollbackChild.Culture.Should().BeNull();
         rollbackChild.UICulture.Should().BeNull();
     }
@@ -465,7 +465,7 @@ public sealed class JobCulturePropagationTests : TestBase
         var invalidResult = await cronManager.UpdateAsync(invalidCron, AbortToken);
 
         invalidResult.IsSucceeded.Should().BeFalse();
-        invalidResult.Exception.Should().BeOfType<JobValidatorException>();
+        invalidResult.Exception.Should().BeOfType<JobValidationException>();
         await persistence
             .DidNotReceive()
             .UpdateCronJobsAtomicallyAsync(
@@ -821,14 +821,14 @@ public sealed class JobCulturePropagationTests : TestBase
                 },
                 AbortToken
             );
-        await addTime.Should().ThrowAsync<JobValidatorException>();
+        await addTime.Should().ThrowAsync<JobValidationException>();
 
         var addCron = () =>
             cronManager.AddAsync(
                 new CronJobEntity { Function = "culture.wired", Expression = "0 */5 * * * *" },
                 AbortToken
             );
-        await addCron.Should().ThrowAsync<JobValidatorException>();
+        await addCron.Should().ThrowAsync<JobValidationException>();
     }
 
     [Fact]
@@ -891,7 +891,7 @@ public sealed class JobCulturePropagationTests : TestBase
 
         var invalidUnd = _Job(culture: "und");
         var act = () => _InvokeScheduleAsync(invalidUnd, propagate: true);
-        await act.Should().ThrowAsync<JobValidatorException>();
+        await act.Should().ThrowAsync<JobValidationException>();
     }
 
     private sealed class CorruptingCultureScheduleMiddleware : IJobScheduleMiddleware
