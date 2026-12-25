@@ -1132,6 +1132,36 @@ public sealed class SettingManagerTests : TestBase
         await cache.Received(1).GetAsync(userKey, AbortToken);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_no_provider_after_the_one_that_answers_when_the_cache_has_an_in_process_tier(
+        bool batch
+    )
+    {
+        // given the user overrides the setting, so no read ever fills the tenant's or the global entry
+        var (sut, cache) = _CreateStoreChain(out var userKey, out _, out _, isRemote: false);
+        cache
+            .GetAsync(userKey, AbortToken)
+            .Returns(new CacheValue<SettingValueCacheItem>(new SettingValueCacheItem("user-value"), hasValue: true));
+        var definition = new SettingDefinition("TestSetting");
+        _definitionManager.GetAllAsync(AbortToken).Returns([definition]);
+
+        // when
+        var result = batch
+            ? (await sut.GetAllAsync(["TestSetting"], AbortToken))["TestSetting"]
+            : await sut.GetAsync("TestSetting", cancellationToken: AbortToken);
+
+        // then
+        result.Value.Should().Be("user-value");
+        result.Provider!.Name.Should().Be(UserSettingValueProvider.ProviderName);
+        cache
+            .ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name.StartsWith("Get", StringComparison.Ordinal))
+            .Should()
+            .Be(1);
+    }
+
     #endregion
 
     #region Helpers
@@ -1257,11 +1287,13 @@ public sealed class SettingManagerTests : TestBase
     private (SettingManager Sut, ICache<SettingValueCacheItem> Cache) _CreateStoreChain(
         out string userKey,
         out string tenantKey,
-        out string globalKey
+        out string globalKey,
+        bool isRemote = true
     )
     {
         const string settingName = "TestSetting";
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        cache.IsRemote.Returns(isRemote);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,
@@ -1301,6 +1333,7 @@ public sealed class SettingManagerTests : TestBase
         var theme = new SettingDefinition("App.Theme");
         var secret = new SettingDefinition("App.Secret", isEncrypted: true);
         var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        cache.IsRemote.Returns(true);
         var store = new SettingValueStore(
             Substitute.For<ISettingValueRecordRepository>(),
             _definitionManager,

@@ -691,6 +691,9 @@ public sealed class FeatureValueStore(
         return records.ConvertAll(x => x.Name);
     }
 
+    /// <summary>Whether every cache read is a network round trip, with no in-process tier to answer a warm one.</summary>
+    internal bool ReadsRemoteCache => cache is IRemoteCache;
+
     /// <summary>
     /// Reads the cached values of several (name, provider, key) entries in one cache call, without loading misses.
     /// </summary>

@@ -51,4 +51,18 @@ public sealed class CacheTierExtensionsTests : TestBase
                     + "single-tier cache*Set Options.CacheName to the remote (Redis) instance*"
             );
     }
+
+    [Fact]
+    public void should_report_a_typed_cache_as_remote_only_over_the_remote_tier()
+    {
+        // given
+        var remote = Substitute.For<IRemoteCache>();
+        var other = Substitute.For<ICache>();
+
+        // then
+        new Cache<string>(remote).IsRemote.Should().BeTrue();
+        new ScopedCache<string>(remote, () => "scope").IsRemote.Should().BeTrue();
+        new Cache<string>(other).IsRemote.Should().BeFalse();
+        new ScopedCache<string>(other, () => "scope").IsRemote.Should().BeFalse();
+    }
 }
