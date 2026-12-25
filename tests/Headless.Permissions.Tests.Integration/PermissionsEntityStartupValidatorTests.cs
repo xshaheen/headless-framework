@@ -12,7 +12,19 @@ public sealed class PermissionsEntityStartupValidatorTests(PermissionsTestFixtur
     : PermissionsTestBase(fixture)
 {
     [Fact]
-    public async Task should_fail_startup_when_shared_dbcontext_does_not_include_permissions_entities()
+    public Task should_fail_startup_when_shared_dbcontext_does_not_include_permissions_entities()
+    {
+        return _AssertStartupFailsAsync<MissingPermissionsEntityDbContext>(nameof(PermissionGrantRecord));
+    }
+
+    [Fact]
+    public Task should_fail_startup_when_shared_dbcontext_does_not_include_the_scope_entity()
+    {
+        return _AssertStartupFailsAsync<MissingScopeEntityDbContext>(nameof(PermissionGrantScope));
+    }
+
+    private async Task _AssertStartupFailsAsync<TContext>(string missingEntity)
+        where TContext : DbContext
     {
         // given
         var builder = Host.CreateApplicationBuilder();
@@ -20,10 +32,8 @@ public sealed class PermissionsEntityStartupValidatorTests(PermissionsTestFixtur
         // service requires TimeProvider — register it so startup reaches the entity startup validator
         // rather than failing to activate the hosted service first.
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddDbContextFactory<MissingPermissionsEntityDbContext>(options =>
-            options.UseNpgsql(Fixture.SqlConnectionString)
-        );
-        builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<MissingPermissionsEntityDbContext>());
+        builder.Services.AddDbContextFactory<TContext>(options => options.UseNpgsql(Fixture.SqlConnectionString));
+        builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<TContext>());
         using var host = builder.Build();
 
         // when
@@ -33,9 +43,19 @@ public sealed class PermissionsEntityStartupValidatorTests(PermissionsTestFixtur
         await action
             .Should()
             .ThrowAsync<InvalidOperationException>()
-            .WithMessage("*PermissionGrantRecord*modelBuilder.ConfigureHeadlessPermissions*");
+            .WithMessage($"*{missingEntity}*modelBuilder.ConfigureHeadlessPermissions*");
     }
 
     private sealed class MissingPermissionsEntityDbContext(DbContextOptions<MissingPermissionsEntityDbContext> options)
         : DbContext(options);
+
+    private sealed class MissingScopeEntityDbContext(DbContextOptions<MissingScopeEntityDbContext> options)
+        : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessPermissions(this);
+            modelBuilder.Ignore<PermissionGrantScope>();
+        }
+    }
 }

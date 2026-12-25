@@ -26,6 +26,7 @@ internal sealed class PermissionsEntityStartupValidator<TContext>(IServiceProvid
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         _EnsureEntity(context, typeof(PermissionGrantRecord), nameof(PermissionGrantRecord));
+        _EnsureEntity(context, typeof(PermissionGrantScope), nameof(PermissionGrantScope));
         _EnsureEntity(context, typeof(PermissionDefinitionRecord), nameof(PermissionDefinitionRecord));
         _EnsureEntity(context, typeof(PermissionGroupDefinitionRecord), nameof(PermissionGroupDefinitionRecord));
         SqlServerScopeCollation.EnsureConfigured(

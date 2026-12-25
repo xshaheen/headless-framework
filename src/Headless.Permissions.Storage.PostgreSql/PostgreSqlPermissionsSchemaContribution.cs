@@ -15,6 +15,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
     public const string IndexesStepVersion = "2";
     public const string TenantProviderIndexStepVersion = "3";
     public const string AdvisoryMetadataStepVersion = "4";
+    private const string _ScopesStepVersion = "5";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         PostgreSqlDialect.Instance,
@@ -95,12 +96,29 @@ internal static class PostgreSqlPermissionsSchemaContribution
             ALTER TABLE {definitionsTable} ADD COLUMN IF NOT EXISTS "depends_on" text NULL;
             """;
 
+        // One lock row per tenant and target: every write to its grants updates it first. The key columns match the grants
+        // table's, so two keys that select the same grants share one row, and a host grant's null tenant is stored as an
+        // empty string.
+        var scopesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            CREATE TABLE IF NOT EXISTS {tables.Scopes} (
+                "tenant_id" character varying({lengths.PermissionGrantsTenantIdMaxLength}) NOT NULL,
+                "provider_name" character varying({lengths.PermissionGrantsProviderNameMaxLength}) NOT NULL,
+                "provider_key" character varying({lengths.PermissionGrantsProviderKeyMaxLength}) NOT NULL,
+                "revision" bigint NOT NULL,
+                CONSTRAINT "pk_{tables.ScopesName}" PRIMARY KEY ("tenant_id", "provider_name", "provider_key")
+            );
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Permissions",
                 (grantsName, _Defaults.GrantsName),
                 (definitionsName, _Defaults.DefinitionsName),
-                (groupsName, _Defaults.GroupsName)
+                (groupsName, _Defaults.GroupsName),
+                (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
             createConnection: () => PostgreSqlDialect.Instance.CreateConnection(options.ConnectionString),
@@ -127,6 +145,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
                     "Add advisory dependency and security-critical metadata columns to permission definitions.",
                     advisoryMetadataSql
                 ),
+                new SchemaStep(_ScopesStepVersion, "Create the permission grant scope lock table.", scopesSql),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:
@@ -134,6 +153,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
                 SchemaObject.Table(groupsName),
                 SchemaObject.Table(definitionsName),
                 SchemaObject.Table(grantsName),
+                SchemaObject.Table(tables.ScopesName),
             ]
         );
     }

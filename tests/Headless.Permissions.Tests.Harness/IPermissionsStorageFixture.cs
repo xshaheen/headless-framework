@@ -67,6 +67,9 @@ public interface IPermissionsStorageFixture
     /// </summary>
     Type ProviderExceptionType { get; }
 
+    /// <summary>Counts the sessions of the fixture's database that wait for another session's lock.</summary>
+    string BlockedSessionsSql { get; }
+
     /// <summary>Creates an unopened provider connection.</summary>
     DbConnection CreateConnection(string connectionString);
 
@@ -79,6 +82,9 @@ public interface IPermissionsStorageFixture
 
     /// <summary>Enlists a caller-committed <paramref name="transaction"/> as an observed unit of work.</summary>
     IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction);
+
+    /// <summary>Begins a transaction that reads one snapshot, taken at its first read, until it ends.</summary>
+    Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken);
 }
 
 /// <summary>A schema's columns and indexes as <c>table.name</c> strings, compared between raw DDL and the EF model.</summary>
@@ -124,5 +130,11 @@ public static class PermissionsStorageFixtureExtensions
     public static string GrantsTable(this IPermissionsStorageFixture fixture)
     {
         return new PermissionsStorageOptions().ResolvePermissionGrantsTableName(fixture.NamingStyle);
+    }
+
+    /// <summary>The scope lock table name the fixture's database uses by default.</summary>
+    public static string ScopesTable(this IPermissionsStorageFixture fixture)
+    {
+        return new PermissionsStorageOptions().ResolvePermissionGrantScopesTableName(fixture.NamingStyle);
     }
 }

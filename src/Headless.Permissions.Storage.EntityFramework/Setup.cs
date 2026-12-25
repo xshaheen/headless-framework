@@ -96,6 +96,10 @@ public static class SetupPermissionsEntityFramework
                 .IsValidCrossProviderIdentifier()
                 .FitsDerivedPostgreSqlNames(PermissionsStorageNames.GroupsIndexes)
                 .When(x => x.PermissionGroupDefinitionsTableName is not null);
+            RuleFor(x => x.PermissionGrantScopesTableName)
+                .IsValidCrossProviderIdentifier()
+                .FitsDerivedPostgreSqlNames()
+                .When(x => x.PermissionGrantScopesTableName is not null);
             this.AddColumnLengthRules();
         }
     }

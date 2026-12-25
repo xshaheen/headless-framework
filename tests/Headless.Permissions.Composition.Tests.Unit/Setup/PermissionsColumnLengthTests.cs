@@ -65,6 +65,9 @@ public sealed class PermissionsColumnLengthTests : TestBase
         _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.ProviderName)).Should().Be(201);
         _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.TenantId)).Should().Be(202);
         _MaxLength<PermissionGrantRecord>(context, nameof(PermissionGrantRecord.ProviderKey)).Should().Be(203);
+        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.TenantId)).Should().Be(202);
+        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.ProviderName)).Should().Be(201);
+        _MaxLength<PermissionGrantScope>(context, nameof(PermissionGrantScope.ProviderKey)).Should().Be(203);
         _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.Name)).Should().Be(204);
         _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.ParentName)).Should().Be(204);
         _MaxLength<PermissionDefinitionRecord>(context, nameof(PermissionDefinitionRecord.DisplayName))

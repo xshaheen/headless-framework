@@ -522,9 +522,101 @@ internal sealed class PermissionGrantStore(
             .GetListAsync(names, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        // Checked here too, so a stale write fails before it opens a serializable transaction.
-        _EnsureVersion(existing);
+        // Checked here too, so a stale write fails before it opens a transaction.
+        _EnsureVersion(
+            PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, existing),
+            expectedVersion
+        );
 
+        var (inserted, deleted) = _PlanVersionedChanges(grants, existing, providerName, providerKey, tenantId);
+
+        var committedVersion = await _repository
+            .SaveIfVersionAsync(names, providerName, providerKey, expectedVersion, inserted, deleted, cancellationToken)
+            .ConfigureAwait(false);
+
+        await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+
+        return committedVersion;
+    }
+
+    public async Task<string> SetVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, bool?> grants,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(grants);
+        Argument.IsNotNull(expectedVersion);
+
+        var names = _EnsureBatch([.. grants.Keys], providerName, providerKey);
+        var tenantId = _WriteTenantId();
+        string version;
+
+        try
+        {
+            // One attempt: a failed statement aborts the unit's transaction, so only the unit's owner can decide whether
+            // to run the whole unit again.
+            var existing = await _repository
+                .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The repository checks the version again once it holds the group, but it cannot tell which rows the
+            // changes were planned from. Rows that differ here and are restored before the hold would pass that later
+            // check with a plan that no longer writes the requested values.
+            _EnsureVersion(
+                PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, existing),
+                expectedVersion
+            );
+
+            var (inserted, deleted) = _PlanVersionedChanges(grants, existing, providerName, providerKey, tenantId);
+
+            version = await _repository
+                .SaveIfVersionEnlistedAsync(
+                    unitOfWork,
+                    names,
+                    providerName,
+                    providerKey,
+                    expectedVersion,
+                    inserted,
+                    deleted,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!cancellationToken.IsCancellationRequested && RelationalFaults.IsConcurrencyConflict(exception))
+        {
+            // The failed statement may have ended the unit's transaction, so nothing can be read again to tell whether
+            // the version changed. The caller reads the group again either way.
+            throw new DBConcurrencyException("The permission grants changed after the version was read.", exception);
+        }
+
+        _SyncCacheAfterCommit(unitOfWork, names, providerName, providerKey);
+
+        return version;
+    }
+
+    private static void _EnsureVersion(string currentVersion, string expectedVersion)
+    {
+        if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
+        {
+            throw new DBConcurrencyException("The permission grants changed after the version was read.");
+        }
+    }
+
+    /// <summary>The records that bring each name from its stored state to the requested one.</summary>
+    private (List<PermissionGrantRecord> Inserted, List<PermissionGrantRecord> Deleted) _PlanVersionedChanges(
+        IReadOnlyDictionary<string, bool?> grants,
+        List<PermissionGrantRecord> existing,
+        string providerName,
+        string providerKey,
+        string? tenantId
+    )
+    {
         var deleted = new List<PermissionGrantRecord>();
         var inserted = new List<PermissionGrantRecord>();
 
@@ -550,23 +642,7 @@ internal sealed class PermissionGrantStore(
             }
         }
 
-        var committedVersion = await _repository
-            .SaveIfVersionAsync(names, providerName, providerKey, expectedVersion, inserted, deleted, cancellationToken)
-            .ConfigureAwait(false);
-
-        await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
-
-        return committedVersion;
-
-        void _EnsureVersion(List<PermissionGrantRecord> records)
-        {
-            var version = PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, records);
-
-            if (!string.Equals(version, expectedVersion, StringComparison.Ordinal))
-            {
-                throw new DBConcurrencyException("The permission grants changed after the version was read.");
-            }
-        }
+        return (inserted, deleted);
     }
 
     public async Task GrantEnlistedAsync(
@@ -1378,8 +1454,8 @@ internal sealed class PermissionGrantStore(
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// </para>
 /// <para>
-/// New members arrive as default interface members. The enlisted members (<c>*EnlistedAsync</c>) default to throwing
-/// <see cref="NotSupportedException" />.
+/// Every implementation supplies <see cref="SetVersionedEnlistedAsync" />. The other enlisted members
+/// (<c>*EnlistedAsync</c>) default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </summary>
 public interface IPermissionGrantStore
@@ -1596,6 +1672,32 @@ public interface IPermissionGrantStore
     {
         throw _NotVersioned();
     }
+
+    /// <summary>
+    /// Writes the same changes as <see cref="SetVersionedAsync"/> inside <paramref name="unitOfWork" />'s transaction, in
+    /// one attempt, and keeps other writers off the group until the unit ends.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="grants">The states keyed by permission name; the same names the version was read for.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider target.</param>
+    /// <param name="expectedVersion">The version <see cref="GetVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">
+    /// The group changed after <paramref name="expectedVersion"/> was read, or the write lost to a concurrent one. The
+    /// unit can only be rolled back.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, bool?> grants,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Batch grant inside <paramref name="unitOfWork" />'s transaction: the same writes as

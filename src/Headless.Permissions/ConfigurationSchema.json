@@ -110,6 +110,13 @@
                   ],
                   "description": "Table name for static permission definition records. Default: null, which uses the database's conventional name: permission_definitions on PostgreSQL, PermissionDefinitions elsewhere. A configured name is used verbatim."
                 },
+                "PermissionGrantScopesTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Table name for the lock rows, one for each tenant and target a grant was written to. Default: null, which uses the database's conventional name: permission_grant_scopes on PostgreSQL, PermissionGrantScopes elsewhere. A configured name is used verbatim. Its key columns take the lengths of the grants table's TenantId, ProviderName, and ProviderKey columns."
+                },
                 "PermissionGrantsNameMaxLength": {
                   "type": "integer",
                   "description": "Maximum length of the grants table's Name column. Default: PermissionGrantRecordConstants.NameMaxLength (128).",
@@ -117,12 +124,12 @@
                 },
                 "PermissionGrantsProviderKeyMaxLength": {
                   "type": "integer",
-                  "description": "Maximum length of the grants table's ProviderKey column, the subject a grant applies to. Default: PermissionGrantRecordConstants.ProviderKeyMaxLength (64). Raise it when the application's provider keys are longer, such as a key composed of two identifiers.",
+                  "description": "Maximum length of the ProviderKey column in the grants and scopes tables, the subject a grant applies to. Default: PermissionGrantRecordConstants.ProviderKeyMaxLength (64). Raise it when the application's provider keys are longer, such as a key composed of two identifiers.",
                   "default": 64
                 },
                 "PermissionGrantsProviderNameMaxLength": {
                   "type": "integer",
-                  "description": "Maximum length of the grants table's ProviderName column. Default: PermissionGrantRecordConstants.ProviderNameMaxLength (64).",
+                  "description": "Maximum length of the ProviderName column in the grants and scopes tables. Default: PermissionGrantRecordConstants.ProviderNameMaxLength (64).",
                   "default": 64
                 },
                 "PermissionGrantsTableName": {
@@ -134,7 +141,7 @@
                 },
                 "PermissionGrantsTenantIdMaxLength": {
                   "type": "integer",
-                  "description": "Maximum length of the grants table's TenantId column. Default: PermissionGrantRecordConstants.TenantIdMaxLength (41).",
+                  "description": "Maximum length of the TenantId column in the grants and scopes tables. Default: PermissionGrantRecordConstants.TenantIdMaxLength (41).",
                   "default": 41
                 },
                 "PermissionGroupDefinitionsDisplayNameMaxLength": {

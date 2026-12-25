@@ -34,12 +34,14 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
         _unit.GetFeature<IUnitOfWorkPermissions>().Returns(_feature);
         var permissions = _unit.Permissions;
         string[] names = ["Users.Create", "Users.Delete"];
+        var states = new Dictionary<string, bool?>(StringComparer.Ordinal) { ["Users.Create"] = null };
 
         // when
         await permissions.SetAsync("Users.Update", "Role", "admin", true, AbortToken);
         await permissions.SetAsync(names, "Role", "admin", false, AbortToken);
         await permissions.UnsetAsync("Users.Update", "Role", "admin", AbortToken);
         await permissions.UnsetAsync(names, "Role", "admin", AbortToken);
+        await permissions.SetVersionedAsync(states, "Role", "admin", "v1", AbortToken);
         await permissions.DeleteAsync("Role", "admin", AbortToken);
         await permissions.GrantToUserAsync("Users.Create", "u1", AbortToken);
         await permissions.RevokeFromUserAsync("Users.Create", "u1", AbortToken);
@@ -53,6 +55,7 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
         await _feature.Received(1).SetAsync(_unit, names, "Role", "admin", false, AbortToken);
         await _feature.Received(1).UnsetAsync(_unit, "Users.Update", "Role", "admin", AbortToken);
         await _feature.Received(1).UnsetAsync(_unit, names, "Role", "admin", AbortToken);
+        await _feature.Received(1).SetVersionedAsync(_unit, states, "Role", "admin", "v1", AbortToken);
         await _feature.Received(1).DeleteAsync(_unit, "Role", "admin", AbortToken);
         await _feature
             .Received(1)

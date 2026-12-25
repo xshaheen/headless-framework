@@ -20,9 +20,11 @@ internal sealed class RelationalPermissionsTables
         GrantsName = options.PermissionGrantsTableName ?? dialect.Name("PermissionGrants");
         DefinitionsName = options.PermissionDefinitionsTableName ?? dialect.Name("PermissionDefinitions");
         GroupsName = options.PermissionGroupDefinitionsTableName ?? dialect.Name("PermissionGroupDefinitions");
+        ScopesName = options.PermissionGrantScopesTableName ?? dialect.Name("PermissionGrantScopes");
         Grants = dialect.Qualify(Schema, GrantsName);
         Definitions = dialect.Qualify(Schema, DefinitionsName);
         Groups = dialect.Qualify(Schema, GroupsName);
+        Scopes = dialect.Qualify(Schema, ScopesName);
     }
 
     public ISqlDialect Dialect { get; }
@@ -41,6 +43,9 @@ internal sealed class RelationalPermissionsTables
     /// <summary>The unqualified, unquoted group definition table name.</summary>
     public string GroupsName { get; }
 
+    /// <summary>The unqualified, unquoted scope lock table name.</summary>
+    public string ScopesName { get; }
+
     /// <summary>The quoted, schema-qualified grant table.</summary>
     public string Grants { get; }
 
@@ -49,6 +54,9 @@ internal sealed class RelationalPermissionsTables
 
     /// <summary>The quoted, schema-qualified group definition table.</summary>
     public string Groups { get; }
+
+    /// <summary>The quoted, schema-qualified scope lock table.</summary>
+    public string Scopes { get; }
 
     /// <summary>Returns a column, in the dialect's convention and quoted.</summary>
     public string Column(string pascalName) => Dialect.Quote(Dialect.Name(pascalName));

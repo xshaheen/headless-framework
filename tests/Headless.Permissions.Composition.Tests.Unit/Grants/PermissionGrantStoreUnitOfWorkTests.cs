@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless;
 using Headless.Caching;
 using Headless.MultiTenancy;
@@ -29,6 +30,7 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
         var guidGenerator = Substitute.For<IGuidGenerator>();
         guidGenerator.Create().Returns(_ => Guid.NewGuid());
         _unit.OnCompleted(Arg.Do<Func<ValueTask>>(_afterCommit.Add)).Returns(Substitute.For<IDisposable>());
+        _currentTenant.Id.Returns((string?)null);
 
         // After the commit the store reads the written names back and inserts them into an empty cache; a test that
         // cares what the repository holds then overrides the read-back.
@@ -377,6 +379,111 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_plan_a_versioned_save_where_null_clears_and_false_prohibits()
+    {
+        // given a grant to clear, a grant to prohibit, and a denial that already matches
+        var cleared = new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", _ProviderName, _ProviderKey, true);
+        var flipped = new PermissionGrantRecord(Guid.NewGuid(), "Users.Delete", _ProviderName, _ProviderKey, true);
+        var kept = new PermissionGrantRecord(Guid.NewGuid(), "Users.Update", _ProviderName, _ProviderKey, false);
+        string[] names = ["Users.Create", "Users.Delete", "Users.Update"];
+        PermissionGrantRecord[] stored = [cleared, flipped, kept];
+        var version = PermissionGrantVersion.Compute(_ProviderName, _ProviderKey, tenantId: null, names, stored);
+        _repository
+            .GetListEnlistedAsync(
+                _unit,
+                Arg.Any<IReadOnlyCollection<string>>(),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns([.. stored]);
+        _repository
+            .SaveIfVersionEnlistedAsync(
+                _unit,
+                Arg.Any<IReadOnlyCollection<string>>(),
+                _ProviderName,
+                _ProviderKey,
+                version,
+                Arg.Is<IReadOnlyCollection<PermissionGrantRecord>>(x =>
+                    x.Single().Name == "Users.Delete" && !x.Single().IsGranted
+                ),
+                Arg.Is<IReadOnlyCollection<PermissionGrantRecord>>(x =>
+                    x.Count == 2 && x.Contains(cleared) && x.Contains(flipped)
+                ),
+                AbortToken
+            )
+            .Returns("saved");
+
+        // when
+        var saved = await _sut.SetVersionedEnlistedAsync(
+            _unit,
+            new Dictionary<string, bool?>(StringComparer.Ordinal)
+            {
+                ["Users.Create"] = null,
+                ["Users.Delete"] = false,
+                ["Users.Update"] = false,
+            },
+            _ProviderName,
+            _ProviderKey,
+            version,
+            AbortToken
+        );
+
+        // then the cache changes only once the unit commits
+        saved.Should().Be("saved");
+        _cache.ReceivedCalls().Should().BeEmpty();
+        await _CommitAsync();
+        _InsertedStatuses().Should().ContainKeys(names.Select(_CacheKey));
+    }
+
+    [Fact]
+    public async Task should_refuse_a_versioned_save_planned_from_rows_that_changed_and_changed_back()
+    {
+        // given a version read while the permission was granted, and another writer whose denial is all the save's own
+        // read sees
+        var id = Guid.NewGuid();
+        string[] names = ["Users.Create"];
+        var version = PermissionGrantVersion.Compute(
+            _ProviderName,
+            _ProviderKey,
+            tenantId: null,
+            names,
+            [new PermissionGrantRecord(id, "Users.Create", _ProviderName, _ProviderKey, isGranted: true)]
+        );
+        _repository
+            .GetListEnlistedAsync(
+                _unit,
+                Arg.Any<IReadOnlyCollection<string>>(),
+                _ProviderName,
+                _ProviderKey,
+                AbortToken
+            )
+            .Returns([new PermissionGrantRecord(id, "Users.Create", _ProviderName, _ProviderKey, isGranted: false)]);
+
+        // the writer restores the grant before the repository holds the group, so the check it makes there passes
+        _repository
+            .SaveIfVersionEnlistedAsync(
+                _unit,
+                Arg.Any<IReadOnlyCollection<string>>(),
+                _ProviderName,
+                _ProviderKey,
+                version,
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                AbortToken
+            )
+            .Returns(version);
+        var grants = new Dictionary<string, bool?>(StringComparer.Ordinal) { ["Users.Create"] = false };
+
+        // when
+        var act = () => _sut.SetVersionedEnlistedAsync(_unit, grants, _ProviderName, _ProviderKey, version, AbortToken);
+
+        // then the save fails instead of reporting a denial it never wrote
+        await act.Should().ThrowExactlyAsync<DBConcurrencyException>();
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_refuse_a_padded_key_before_enlisting()
     {
         // when
@@ -469,6 +576,17 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
         public abstract Task DeleteManyAsync(
             IReadOnlyCollection<PermissionGrantRecord> permissionGrants,
             CancellationToken cancellationToken = default
+        );
+
+        public abstract Task<string> SaveIfVersionEnlistedAsync(
+            IUnitOfWork unitOfWork,
+            IReadOnlyCollection<string> names,
+            string providerName,
+            string providerKey,
+            string expectedVersion,
+            IReadOnlyCollection<PermissionGrantRecord> inserted,
+            IReadOnlyCollection<PermissionGrantRecord> deleted,
+            CancellationToken cancellationToken
         );
 
         public abstract Task SaveAsync(

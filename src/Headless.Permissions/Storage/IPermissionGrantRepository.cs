@@ -11,9 +11,9 @@ namespace Headless.Permissions;
 /// <remarks>
 /// <see cref="SaveIfVersionAsync"/> defaults to throwing <see cref="NotSupportedException" />, so a versioned write
 /// through a repository that cannot check the version is refused, never silently unversioned.
-/// The enlisted members (<c>*EnlistedAsync</c>) run inside a caller's <see cref="IUnitOfWork" /> and default to throwing
-/// <see cref="NotSupportedException" />; an implementation that cannot join a unit leaves them, and
-/// <c>unit.Permissions</c> then refuses before any write.
+/// The enlisted members (<c>*EnlistedAsync</c>) run inside a caller's <see cref="IUnitOfWork" />. Every implementation
+/// supplies <see cref="SaveIfVersionEnlistedAsync"/>; the others default to throwing <see cref="NotSupportedException" />,
+/// and <c>unit.Permissions</c> then refuses before any write.
 /// </remarks>
 public interface IPermissionGrantRepository
 {
@@ -151,10 +151,10 @@ public interface IPermissionGrantRepository
     /// <remarks>
     /// Read the group's records of the current tenant inside the transaction, compute
     /// <see cref="PermissionGrantVersion.Compute"/> over them, and throw <see cref="System.Data.DBConcurrencyException"/>
-    /// before writing anything when it differs. The transaction must also keep a concurrent writer from inserting one
-    /// of the absent names between that read and the commit (the built-in stores run it at
-    /// <see cref="System.Data.IsolationLevel.Serializable"/>). Delete before insert: a replacement reuses the deleted
-    /// record's unique key.
+    /// before writing anything when it differs. The transaction must also keep a concurrent writer from changing a
+    /// stored or an absent name of the group between that read and the commit (the built-in stores lock the target's row
+    /// in the scope table before they read, as every other write to the target does). Delete before insert: a
+    /// replacement reuses the deleted record's unique key.
     /// </remarks>
     /// <param name="names">The permission names of the group the version covers.</param>
     /// <param name="providerName">The grant provider type name.</param>
@@ -292,6 +292,41 @@ public interface IPermissionGrantRepository
     {
         throw _NotEnlistable();
     }
+
+    /// <summary>
+    /// Deletes and inserts the given records inside <paramref name="unitOfWork" />'s transaction, but only while the
+    /// group of <paramref name="names"/> for the target in the current tenant still has
+    /// <paramref name="expectedVersion"/>.
+    /// </summary>
+    /// <remarks>
+    /// The caller chose the transaction's isolation level, so do not rely on it. Before the version check, keep every
+    /// other transaction from changing a stored or an absent name of the group until the unit ends (the built-in stores
+    /// lock the target's row in the scope table, as every other write to the target does). Read the group's records of
+    /// the current tenant inside the transaction, compute <see cref="PermissionGrantVersion.Compute"/> over them, and
+    /// throw <see cref="System.Data.DBConcurrencyException"/> before changing a grant when it differs. Delete before
+    /// insert. Never commit, roll back, or retry: the unit's owner decides its outcome.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="names">The permission names of the group the version covers.</param>
+    /// <param name="providerName">The grant provider type name.</param>
+    /// <param name="providerKey">The provider-specific subject key.</param>
+    /// <param name="expectedVersion">The version the caller read.</param>
+    /// <param name="inserted">The new records to insert.</param>
+    /// <param name="deleted">The existing records to delete.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write, computed inside the transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">The group's version is no longer <paramref name="expectedVersion"/>.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        IReadOnlyCollection<PermissionGrantRecord> deleted,
+        CancellationToken cancellationToken
+    );
 
     private static NotSupportedException _NotEnlistable()
     {

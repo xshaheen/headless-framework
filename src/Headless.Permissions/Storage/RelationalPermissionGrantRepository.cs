@@ -65,6 +65,13 @@ internal sealed class RelationalPermissionGrantRepository(
     private readonly string _byScope =
         $"{tables.Column("ProviderName")} = @ProviderName AND {tables.Column("ProviderKey")} = @ProviderKey";
 
+    private readonly (string Column, int MaxLength)[] _scopeKey =
+    [
+        (tables.Column("TenantId"), tables.Options.PermissionGrantsTenantIdMaxLength),
+        (tables.Column("ProviderName"), tables.Options.PermissionGrantsProviderNameMaxLength),
+        (tables.Column("ProviderKey"), tables.Options.PermissionGrantsProviderKeyMaxLength),
+    ];
+
     private readonly string _id = tables.Column("Id");
     private readonly string _name = tables.Column("Name");
     private readonly ConcurrentDictionary<int, string> _insertSql = new();
@@ -281,23 +288,12 @@ internal sealed class RelationalPermissionGrantRepository(
         return InsertManyAsync([permissionGrant], cancellationToken);
     }
 
-    public async Task InsertManyAsync(
+    public Task InsertManyAsync(
         IEnumerable<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken = default
     )
     {
-        var records = _Materialize(permissionGrants, cancellationToken);
-
-        if (records.Count == 0)
-        {
-            return;
-        }
-
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return _SaveAsync(_Materialize(permissionGrants, cancellationToken), [], cancellationToken);
     }
 
     public async Task InsertManyEnlistedAsync(
@@ -309,11 +305,7 @@ internal sealed class RelationalPermissionGrantRepository(
         var records = _Materialize(permissionGrants, cancellationToken);
         var (connection, transaction) = _EnlistWrite(unitOfWork);
 
-        if (records.Count == 0)
-        {
-            return;
-        }
-
+        await _HoldAsync(connection, transaction, _Scopes(records), cancellationToken).ConfigureAwait(false);
         await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
     }
 
@@ -348,21 +340,14 @@ internal sealed class RelationalPermissionGrantRepository(
         return DeleteManyAsync([permissionGrant], cancellationToken);
     }
 
-    public async Task DeleteManyAsync(
+    public Task DeleteManyAsync(
         IReadOnlyCollection<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken = default
     )
     {
-        if (permissionGrants.Count == 0)
-        {
-            return;
-        }
-
-        var tenantId = _GetTenantId();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await _DeleteAsync(connection, transaction: null, permissionGrants, tenantId, cancellationToken)
-            .ConfigureAwait(false);
+        return permissionGrants.Count == 0
+            ? Task.CompletedTask
+            : _SaveAsync([], _OwnedBy(_GetTenantId(), permissionGrants), cancellationToken);
     }
 
     public async Task DeleteManyEnlistedAsync(
@@ -371,49 +356,23 @@ internal sealed class RelationalPermissionGrantRepository(
         CancellationToken cancellationToken
     )
     {
-        var tenantId = permissionGrants.Count == 0 ? null : _GetTenantId();
+        var owned = permissionGrants.Count == 0 ? [] : _OwnedBy(_GetTenantId(), permissionGrants);
         var (connection, transaction) = _EnlistWrite(unitOfWork);
 
-        if (permissionGrants.Count == 0)
-        {
-            return;
-        }
-
-        await _DeleteAsync(connection, transaction, permissionGrants, tenantId, cancellationToken)
-            .ConfigureAwait(false);
+        await _HoldAsync(connection, transaction, _Scopes(owned), cancellationToken).ConfigureAwait(false);
+        await _DeleteAsync(connection, transaction, owned, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task SaveAsync(
+    public Task SaveAsync(
         IReadOnlyCollection<PermissionGrantRecord> inserted,
         IReadOnlyCollection<PermissionGrantRecord> deleted,
         CancellationToken cancellationToken = default
     )
     {
         var records = _Materialize(inserted, cancellationToken);
+        var owned = deleted.Count == 0 ? [] : _OwnedBy(_GetTenantId(), deleted);
 
-        if (records.Count == 0 && deleted.Count == 0)
-        {
-            return;
-        }
-
-        var tenantId = deleted.Count == 0 ? null : _GetTenantId();
-        await using var connection = _dialect.CreateConnection(options.ConnectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
-        // The delete runs first because a replacement reuses the deleted row's unique key.
-        if (deleted.Count > 0)
-        {
-            await _DeleteAsync(connection, transaction, deleted, tenantId, cancellationToken).ConfigureAwait(false);
-        }
-
-        if (records.Count > 0)
-        {
-            await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
-        }
-
-        // Disposing an uncommitted transaction rolls it back, so a failing insert restores the deleted rows.
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return _SaveAsync(records, owned, cancellationToken);
     }
 
     public async Task<string> SaveIfVersionAsync(
@@ -430,6 +389,7 @@ internal sealed class RelationalPermissionGrantRepository(
         Argument.IsNotNull(expectedVersion);
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
+        var owned = _OwnedBy(tenantId, deleted);
         var (sql, bind) = _ByNames(names, providerName, providerKey, tenantId);
 
         return await RelationalVersionedWrite
@@ -439,45 +399,27 @@ internal sealed class RelationalPermissionGrantRepository(
                     await using var connection = _dialect.CreateConnection(options.ConnectionString);
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-                    // Serializable, so the group read below holds until the commit: a concurrent insert of a name that was absent
-                    // here fails one of the two transactions instead of letting both commit against the same version.
+                    // Not a snapshot level: the scope row makes a competing save wait, and at read committed the waiting
+                    // save then reads what the other one committed instead of failing.
                     await using var transaction = await connection
-                        .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
                         .ConfigureAwait(false);
 
-                    var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    if (
-                        !string.Equals(
-                            PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, current),
+                    // An unchanged save writes nothing, so it does not hold the scope either.
+                    var resultVersion = await _SaveGroupAsync(
+                            connection,
+                            transaction,
+                            names,
+                            providerName,
+                            providerKey,
+                            tenantId,
                             expectedVersion,
-                            StringComparison.Ordinal
+                            records,
+                            owned,
+                            holdScope: records.Count != 0 || owned.Count != 0,
+                            cancellationToken
                         )
-                    )
-                    {
-                        throw new DBConcurrencyException(_VersionConflictMessage);
-                    }
-
-                    // The delete runs first because a replacement reuses the deleted row's unique key.
-                    if (deleted.Count > 0)
-                    {
-                        await _DeleteAsync(connection, transaction, deleted, tenantId, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-
-                    if (records.Count > 0)
-                    {
-                        await _InsertAsync(connection, transaction, records, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    var resultVersion = PermissionGrantVersion.Compute(
-                        providerName,
-                        providerKey,
-                        tenantId,
-                        names,
-                        await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
-                    );
+                        .ConfigureAwait(false);
                     attempt.BeginCommit(resultVersion);
                     await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                     return resultVersion;
@@ -497,20 +439,194 @@ internal sealed class RelationalPermissionGrantRepository(
             .ConfigureAwait(false);
     }
 
-    private async Task _DeleteAsync(
-        DbConnection connection,
-        DbTransaction? transaction,
-        IReadOnlyCollection<PermissionGrantRecord> permissionGrants,
-        string? tenantId,
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        IReadOnlyCollection<PermissionGrantRecord> deleted,
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+        var tenantId = _ValidateReadScope(providerName, providerKey);
+        var records = _Materialize(inserted, cancellationToken);
+        var owned = _OwnedBy(tenantId, deleted);
+
+        // Even an unchanged save prevents a replay: one that does not run the caller's code again would skip the
+        // version check.
+        var (connection, transaction) = _EnlistWrite(unitOfWork);
+
+        // Held even when nothing changes, because the unit's other writes rely on the version until it commits.
+        return await _SaveGroupAsync(
+                connection,
+                transaction,
+                names,
+                providerName,
+                providerKey,
+                tenantId,
+                expectedVersion,
+                records,
+                owned,
+                holdScope: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
+    /// transaction, whatever its isolation level.
+    /// </summary>
+    private async Task<string> _SaveGroupAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        string? tenantId,
+        string expectedVersion,
+        List<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> deleted,
+        bool holdScope,
+        CancellationToken cancellationToken
+    )
+    {
+        var (sql, bind) = _ByNames(names, providerName, providerKey, tenantId);
+
+        if (holdScope)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await _HoldAsync(
+                    connection,
+                    transaction,
+                    [
+                        [tenantId, providerName, providerKey],
+                    ],
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var current = await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        if (inserted.Count == 0 && deleted.Count == 0)
+        {
+            // The check proved the version. A second read could see another save's commit and return a version whose values
+            // the caller never saw.
+            return expectedVersion;
+        }
+
+        // The delete runs first because a replacement reuses the deleted row's unique key.
+        await _DeleteAsync(connection, transaction, deleted, cancellationToken).ConfigureAwait(false);
+        await _InsertAsync(connection, transaction, inserted, cancellationToken).ConfigureAwait(false);
+
+        return PermissionGrantVersion.Compute(
+            providerName,
+            providerKey,
+            tenantId,
+            names,
+            await _ReadAsync(connection, transaction, sql, bind, cancellationToken).ConfigureAwait(false)
+        );
+    }
+
+    private async Task _SaveAsync(
+        List<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        if (inserted.Count == 0 && deleted.Count == 0)
+        {
+            return;
+        }
+
+        await using var connection = _dialect.CreateConnection(options.ConnectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await _HoldAsync(connection, transaction, _Scopes(inserted.Concat(deleted)), cancellationToken)
+            .ConfigureAwait(false);
+
+        // The delete runs first because a replacement reuses the deleted row's unique key.
+        await _DeleteAsync(connection, transaction, deleted, cancellationToken).ConfigureAwait(false);
+        await _InsertAsync(connection, transaction, inserted, cancellationToken).ConfigureAwait(false);
+
+        // Disposing an uncommitted transaction rolls it back, so a failing insert restores the deleted rows.
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Makes every other write to the scopes wait until the transaction ends. It must be the first statement of each
+    /// write, because a write that skips it can change a group a versioned save has already checked.
+    /// </summary>
+    private Task _HoldAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IEnumerable<string?[]> scopes,
+        CancellationToken cancellationToken
+    )
+    {
+        return SqlScopeHold.TakeAsync(
+            _dialect,
+            connection,
+            transaction,
+            tables.Scopes,
+            _scopeKey,
+            tables.Column("Revision"),
+            scopes,
+            options.CommandTimeoutSeconds,
+            cancellationToken
+        );
+    }
+
+    private static IEnumerable<string?[]> _Scopes(IEnumerable<PermissionGrantRecord> records)
+    {
+        return records.Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
+    }
+
+    /// <summary>
+    /// The records of one tenant only. The delete matches the tenant as well; this keeps it from holding another tenant's
+    /// scope, whose writers would then wait for a delete that changes nothing of theirs.
+    /// </summary>
+    private static List<PermissionGrantRecord> _OwnedBy(string? tenantId, IEnumerable<PermissionGrantRecord> records)
+    {
+        return [.. records.Where(x => string.Equals(x.TenantId, tenantId, StringComparison.Ordinal))];
+    }
+
+    /// <summary>Deletes the records, which all belong to one tenant.</summary>
+    private async Task _DeleteAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        List<PermissionGrantRecord> records,
+        CancellationToken cancellationToken
+    )
+    {
+        if (records.Count == 0)
+        {
+            return;
+        }
+
         var sql =
             $"DELETE FROM {tables.Grants} WHERE {_dialect.InList(_id, "Ids", SqlColumnType.Guid)} AND {_byTenant};";
 
         await using var command = _CreateCommand(connection, transaction, sql);
-        _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, permissionGrants.Select(x => x.Id).ToList());
-        _AddTenant(command, tenantId);
+        _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, records.ConvertAll(x => x.Id));
+        _AddTenant(command, records[0].TenantId);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 

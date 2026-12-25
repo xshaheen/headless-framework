@@ -467,6 +467,17 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
             return Task.CompletedTask;
         }
 
+        public Task<string> SaveIfVersionEnlistedAsync(
+            IUnitOfWork unitOfWork,
+            IReadOnlyCollection<string> names,
+            string providerName,
+            string providerKey,
+            string expectedVersion,
+            IReadOnlyCollection<PermissionGrantRecord> inserted,
+            IReadOnlyCollection<PermissionGrantRecord> deleted,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("This double keeps no versions.");
+
         public Task DeleteManyEnlistedAsync(
             IUnitOfWork unitOfWork,
             IReadOnlyCollection<PermissionGrantRecord> permissionGrants,

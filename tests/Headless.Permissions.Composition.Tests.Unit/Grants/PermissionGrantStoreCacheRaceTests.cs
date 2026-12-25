@@ -409,6 +409,20 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
             );
         }
 
+        public Task<string> SaveIfVersionEnlistedAsync(
+            IUnitOfWork unitOfWork,
+            IReadOnlyCollection<string> names,
+            string providerName,
+            string providerKey,
+            string expectedVersion,
+            IReadOnlyCollection<PermissionGrantRecord> inserted,
+            IReadOnlyCollection<PermissionGrantRecord> deleted,
+            CancellationToken cancellationToken
+        )
+        {
+            throw new NotSupportedException("This double keeps no versions.");
+        }
+
         public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
         {
             return InsertManyAsync([permissionGrant], cancellationToken);

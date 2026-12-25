@@ -184,4 +184,30 @@ public abstract class StorePermissionGrantProvider(IPermissionGrantStore grantSt
 
         return Store.SetVersionedAsync(grantsByName, Name, providerKey, expectedVersion, cancellationToken);
     }
+
+    /// <inheritdoc/>
+    public Task<string> SetVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<PermissionDefinition, bool?>> grants,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        var grantsByName = new Dictionary<string, bool?>(grants.Count, StringComparer.Ordinal);
+
+        foreach (var (permission, isGranted) in grants)
+        {
+            grantsByName[permission.Name] = isGranted;
+        }
+
+        return Store.SetVersionedEnlistedAsync(
+            unitOfWork,
+            grantsByName,
+            Name,
+            providerKey,
+            expectedVersion,
+            cancellationToken
+        );
+    }
 }
