@@ -2255,17 +2255,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     )
     {
         var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
-        var entity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
-        var tableName = entity.GetTableName()!;
-        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
-        var sqlHelper = dbContext.GetService<ISqlGenerationHelper>();
-        var idTypeMapping = entity.FindProperty(nameof(TimeJobEntity.Id))!.GetRelationalTypeMapping()!;
-        var executedAt = sqlHelper.DelimitIdentifier(
-            entity.FindProperty(nameof(TimeJobEntity.ExecutedAt))!.GetColumnName(store)!
-        );
-        var skippedReason = sqlHelper.DelimitIdentifier(
-            entity.FindProperty(nameof(TimeJobEntity.SkippedReason))!.GetColumnName(store)!
-        );
+        var table = JobsEntityTable.For<TTimeJob>(dbContext);
+        var idTypeMapping = table.Property(nameof(TimeJobEntity.Id)).Mapping;
+        var executedAt = table.Column(nameof(TimeJobEntity.ExecutedAt));
+        var skippedReason = table.Column(nameof(TimeJobEntity.SkippedReason));
 
         var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
         var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);

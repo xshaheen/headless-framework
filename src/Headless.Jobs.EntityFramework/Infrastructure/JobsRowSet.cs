@@ -4,8 +4,6 @@ using System.Globalization;
 using Headless.Fencing;
 using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.Jobs.Infrastructure;
@@ -23,23 +21,16 @@ internal sealed class JobsRowSet
     // Not "Lease…": FencedRows reserves that prefix, and "now"/"applied", for its own parameters.
     private const string _ParameterPrefix = "JobsSet";
 
-    private readonly IEntityType _entity;
-    private readonly StoreObjectIdentifier _store;
-    private readonly ISqlGenerationHelper _sql;
+    private readonly JobsEntityTable _table;
     private readonly ISqlDialect _dialect;
     private readonly string? _provider;
     private readonly List<string> _assignments = [];
     private readonly List<(RelationalTypeMapping Mapping, string Name, object? Value)> _parameters = [];
     private readonly List<(string Name, IReadOnlyCollection<Guid> Values)> _lists = [];
 
-    private JobsRowSet(DbContext context, Type entityType)
+    private JobsRowSet(DbContext context, JobsEntityTable table)
     {
-        _entity = context.Model.FindEntityType(entityType)
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped by the Jobs DbContext.");
-        var tableName = _entity.GetTableName()
-            ?? throw new InvalidOperationException($"{entityType.Name} is not mapped to a relational table.");
-        _store = StoreObjectIdentifier.Table(tableName, _entity.GetSchema());
-        _sql = context.GetService<ISqlGenerationHelper>();
+        _table = table;
         _dialect = JobsSqlDialects.Resolve(context);
         _provider = context.Database.ProviderName;
     }
@@ -48,26 +39,26 @@ internal sealed class JobsRowSet
     public static JobsRowSet For<TEntity>(DbContext context)
         where TEntity : class
     {
-        return new JobsRowSet(context, typeof(TEntity));
+        return new JobsRowSet(context, JobsEntityTable.For<TEntity>(context));
     }
 
     /// <summary>Whether no assignment was added.</summary>
     public bool IsEmpty => _assignments.Count == 0;
 
     /// <summary>The delimited column of <paramref name="propertyName"/>.</summary>
-    public string Column(string propertyName) => _sql.DelimitIdentifier(_Property(propertyName).Column);
+    public string Column(string propertyName) => _table.Column(propertyName);
 
     /// <summary>The delimited primary-key index, or <see langword="null"/> when the key has no name in the store.</summary>
-    public string? KeyIndex => JobsIndexNames.PrimaryKey(_entity, _store, _sql);
+    public string? KeyIndex => _table.KeyIndex;
 
     /// <summary>The delimited single-column index on <paramref name="propertyName"/>, or <see langword="null"/>.</summary>
-    public string? Index(string propertyName) => JobsIndexNames.SingleColumn(_entity, propertyName, _store, _sql);
+    public string? Index(string propertyName) => _table.Index(propertyName);
 
     /// <summary>Binds <paramref name="value"/> as a parameter typed like <paramref name="propertyName"/>, and returns its placeholder.</summary>
     public string Parameter(string propertyName, object? value)
     {
         var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
-        _parameters.Add((_Property(propertyName).Mapping, name, value));
+        _parameters.Add((_table.Property(propertyName).Mapping, name, value));
 
         return "@" + name;
     }
@@ -79,9 +70,8 @@ internal sealed class JobsRowSet
     public string Parameter<TOtherEntity>(DbContext context, string propertyName, object? value)
         where TOtherEntity : class
     {
-        var other = new JobsRowSet(context, typeof(TOtherEntity));
         var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
-        _parameters.Add((other._Property(propertyName).Mapping, name, value));
+        _parameters.Add((JobsEntityTable.For<TOtherEntity>(context).Property(propertyName).Mapping, name, value));
 
         return "@" + name;
     }
@@ -106,7 +96,7 @@ internal sealed class JobsRowSet
     public string LeaseParameter(string propertyName, object? value)
     {
         var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
-        _parameters.Add((_LeaseProperty(propertyName), name, value));
+        _parameters.Add((_table.LeaseProperty(propertyName).Mapping, name, value));
 
         return "@" + name;
     }
@@ -137,7 +127,7 @@ internal sealed class JobsRowSet
     /// <summary>The database clock's current instant, plus <paramref name="offset"/>, in the store type of <paramref name="propertyName"/>.</summary>
     public string DatabaseNowSql(string propertyName, TimeSpan offset = default)
     {
-        var (_, mapping, columnType) = _Property(propertyName);
+        var (_, mapping, columnType) = _table.Property(propertyName);
         var clrType = Nullable.GetUnderlyingType(mapping.ClrType) ?? mapping.ClrType;
         var isDateTimeOffset = clrType == typeof(DateTimeOffset);
         // Whole milliseconds, rendered invariant: the offset is a computed number, never caller text.
@@ -240,7 +230,7 @@ internal sealed class JobsRowSet
     /// </summary>
     private string? _ChangeMarkerAssignment()
     {
-        if (_entity.FindProperty(nameof(BaseJobEntity.ChangedAt)) is null)
+        if (!_table.Has(nameof(BaseJobEntity.ChangedAt)))
         {
             return null;
         }
@@ -270,26 +260,5 @@ internal sealed class JobsRowSet
         // datetime2 counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.
         return $"{column} = CASE WHEN DATEADD(nanosecond, 100, {column}) > CAST({now} AS datetime2(7)) "
             + $"THEN DATEADD(nanosecond, 100, {column}) ELSE CAST({now} AS datetime2(7)) END";
-    }
-
-    private RelationalTypeMapping _LeaseProperty(string propertyName)
-    {
-        var property = _entity.FindComplexProperty(nameof(TimeJobEntity.Lease))?.ComplexType.FindProperty(propertyName)
-            ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.Lease.{propertyName} is not mapped.");
-
-        return property.GetRelationalTypeMapping()
-            ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.Lease.{propertyName} has no type mapping.");
-    }
-
-    private (string Column, RelationalTypeMapping Mapping, string ColumnType) _Property(string propertyName)
-    {
-        var property = _entity.FindProperty(propertyName)
-            ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} is not mapped.");
-        var column = property.GetColumnName(_store)
-            ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no column mapping.");
-        var mapping = property.GetRelationalTypeMapping()
-            ?? throw new InvalidOperationException($"{_entity.ClrType.Name}.{propertyName} has no type mapping.");
-
-        return (column, mapping, property.GetColumnType(_store) ?? mapping.StoreType);
     }
 }

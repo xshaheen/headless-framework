@@ -31,24 +31,7 @@ internal static class MappingExtensions
     public static Expression<Func<TCronJob, CronJobEntity>> ForCronJobExpressions<TCronJob>()
         where TCronJob : CronJobEntity, new()
     {
-        return e => new CronJobEntity
-        {
-            Id = e.Id,
-            Expression = e.Expression,
-            Function = e.Function,
-            ContractVersion = e.ContractVersion,
-            CorrelationId = e.CorrelationId,
-            CausationId = e.CausationId,
-            Culture = e.Culture,
-            UICulture = e.UICulture,
-            TimeZoneId = e.TimeZoneId,
-            IsPaused = e.IsPaused,
-            ScheduleRevision = e.ScheduleRevision,
-            CreatedAt = e.CreatedAt,
-            UpdatedAt = e.UpdatedAt,
-            RetryIntervals = e.RetryIntervals,
-            Retries = e.Retries,
-        };
+        return CronJobProjections<TCronJob>.Expressions;
     }
 
     // A single node projected flat (no nested children). A recursive .Select projection is not EF-translatable,
@@ -58,55 +41,7 @@ internal static class MappingExtensions
     internal static Expression<Func<TTimeJob, TimeJobEntity>> ForFlatTimeJob<TTimeJob>()
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
-        return e => new TimeJobEntity
-        {
-            Id = e.Id,
-            Function = e.Function,
-            ContractVersion = e.ContractVersion,
-            CorrelationId = e.CorrelationId,
-            CausationId = e.CausationId,
-            TraceParent = e.TraceParent,
-            Retries = e.Retries,
-            RetryCount = e.RetryCount,
-            TenantId = e.TenantId,
-            Culture = e.Culture,
-            UICulture = e.UICulture,
-            RetryIntervals = e.RetryIntervals,
-            CreatedAt = e.CreatedAt,
-            UpdatedAt = e.UpdatedAt,
-            ParentId = e.ParentId,
-            WorkflowId = e.WorkflowId,
-            ExecutionTime = e.ExecutionTime,
-            RunCondition = e.RunCondition,
-            JoinId = e.JoinId,
-            JoinPolicy = e.JoinPolicy,
-            StepName = e.StepName,
-            ResultName = e.ResultName,
-            ResultVersion = e.ResultVersion,
-            DecisionPath = e.DecisionPath,
-            DeclaredDecisionPaths = e.DeclaredDecisionPaths,
-            SelectedDecisionPath = e.SelectedDecisionPath,
-            SignalName = e.SignalName,
-            SignalVersion = e.SignalVersion,
-            SignalOccurrence = e.SignalOccurrence,
-            WaitTimeoutTicks = e.WaitTimeoutTicks,
-            WaitArmedAt = e.WaitArmedAt,
-            AuthoredExecutionTime = e.AuthoredExecutionTime,
-            HasDirectWaitChild = e.HasDirectWaitChild,
-            HasStaticCompensation = e.HasStaticCompensation,
-            CompensationForStepId = e.CompensationForStepId,
-            CompensationOrdinal = e.CompensationOrdinal,
-            CompensationRound = e.CompensationRound,
-            CompensationAttemptTimeoutTicks = e.CompensationAttemptTimeoutTicks,
-            CancelRequestedAt = e.CancelRequestedAt,
-            EligibleAt = e.EligibleAt,
-            IncompatibleBackoffUntil = e.IncompatibleBackoffUntil,
-            AttemptStartedAt = e.AttemptStartedAt,
-            OnNodeDeath = e.OnNodeDeath,
-            // The run fences its settling writes on the generation its claim granted each node, so the lease must
-            // survive the reload, children included.
-            Lease = e.Lease,
-        };
+        return TimeJobProjections<TTimeJob>.Flat;
     }
 
     /// <summary>
@@ -202,44 +137,7 @@ internal static class MappingExtensions
         where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
         where TCronJob : CronJobEntity, new()
     {
-        return e => new CronJobOccurrenceEntity<TCronJob>
-        {
-            Id = e.Id,
-            CreatedAt = e.CreatedAt,
-            UpdatedAt = e.UpdatedAt,
-            CronJobId = e.CronJobId,
-            Function = e.Function,
-            ContractVersion = e.ContractVersion,
-            CorrelationId = e.CorrelationId,
-            CausationId = e.CausationId,
-            TraceParent = e.TraceParent,
-            TenantId = e.TenantId,
-            Culture = e.Culture,
-            UICulture = e.UICulture,
-            Request = e.Request,
-            RetryCount = e.RetryCount,
-            // The recovery stamp rides every pickup/claim projection, so a coalesced run reclaimed after a
-            // restart still reports the instant it stands for. Dropping it here silently demotes it to an ordinary
-            // run — the RetryCount defect shape this repo has already paid for once.
-            RecoveredFromUtc = e.RecoveredFromUtc,
-            ExecutionTime = e.ExecutionTime,
-            OnNodeDeath = e.OnNodeDeath,
-            // The native claims return this projection, and the run fences its settling writes on the lease the
-            // claim granted, so the generation and holder must survive it.
-            Lease = e.Lease,
-            CronJob = new TCronJob
-            {
-                Id = e.CronJob.Id,
-                Function = e.CronJob.Function,
-                Culture = e.CronJob.Culture,
-                UICulture = e.CronJob.UICulture,
-                CreatedAt = e.CronJob.CreatedAt,
-                UpdatedAt = e.CronJob.UpdatedAt,
-                RetryIntervals = e.CronJob.RetryIntervals,
-                Retries = e.CronJob.Retries,
-                OnNodeDeath = e.CronJob.OnNodeDeath,
-            },
-        };
+        return CronOccurrenceProjections<TCronJobOccurrence, TCronJob>.Queue;
     }
 
     internal static Expression<
@@ -248,45 +146,7 @@ internal static class MappingExtensions
         where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
         where TCronJob : CronJobEntity, new()
     {
-        return e => new CronJobOccurrenceEntity<TCronJob>
-        {
-            Id = e.Id,
-            CreatedAt = e.CreatedAt,
-            UpdatedAt = e.UpdatedAt,
-            CronJobId = e.CronJobId,
-            Function = e.Function,
-            ContractVersion = e.ContractVersion,
-            CorrelationId = e.CorrelationId,
-            CausationId = e.CausationId,
-            TraceParent = e.TraceParent,
-            TenantId = e.TenantId,
-            Culture = e.Culture,
-            UICulture = e.UICulture,
-            // No payload: the scheduler builds a dispatch context from this row, and the run reads its request itself.
-            ExecutionTime = e.ExecutionTime,
-            // Carry the stored death policy through the executor-pick projection (mirrors ForQueueCronJobOccurrence,
-            // which stamps BOTH the occurrence-level and the nested CronJob.OnNodeDeath). The sole consumer,
-            // InternalJobsManager._EarliestCronJobGroup, reads the NESTED `earliestStored.CronJob.OnNodeDeath`, so the
-            // nested stamp below is the load-bearing one — without it a MarkFailed/Skip occurrence degrades to the
-            // Retry enum default when re-queued.
-            OnNodeDeath = e.OnNodeDeath,
-            RetryCount = e.RetryCount,
-            // See the sibling projection — the recovery stamp must survive this read too.
-            RecoveredFromUtc = e.RecoveredFromUtc,
-            CronJob = new TCronJob
-            {
-                Id = e.CronJob.Id,
-                Function = e.CronJob.Function,
-                Culture = e.CronJob.Culture,
-                UICulture = e.CronJob.UICulture,
-                CreatedAt = e.CronJob.CreatedAt,
-                UpdatedAt = e.CronJob.UpdatedAt,
-                Expression = e.CronJob.Expression,
-                RetryIntervals = e.CronJob.RetryIntervals,
-                Retries = e.CronJob.Retries,
-                OnNodeDeath = e.CronJob.OnNodeDeath,
-            },
-        };
+        return CronOccurrenceProjections<TCronJobOccurrence, TCronJob>.LatestQueued;
     }
 
     /// <summary>
@@ -590,5 +450,171 @@ internal static class MappingExtensions
                 .Value(nameof(TimeJobEntity.ProgressMessage), progress.Message)
                 .DatabaseNow(nameof(TimeJobEntity.ProgressUpdatedAt));
         }
+    }
+
+    // A C# expression lambda builds a new tree each time it runs, and each member it names allocates the declaring
+    // type's whole property array, so a wide projection costs about 50 KB per call. These capture nothing, so one tree
+    // per entity type serves every query.
+    private static class TimeJobProjections<TTimeJob>
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    {
+        public static readonly Expression<Func<TTimeJob, TimeJobEntity>> Flat = e => new TimeJobEntity
+        {
+            Id = e.Id,
+            Function = e.Function,
+            ContractVersion = e.ContractVersion,
+            CorrelationId = e.CorrelationId,
+            CausationId = e.CausationId,
+            TraceParent = e.TraceParent,
+            Retries = e.Retries,
+            RetryCount = e.RetryCount,
+            TenantId = e.TenantId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
+            RetryIntervals = e.RetryIntervals,
+            CreatedAt = e.CreatedAt,
+            UpdatedAt = e.UpdatedAt,
+            ParentId = e.ParentId,
+            WorkflowId = e.WorkflowId,
+            ExecutionTime = e.ExecutionTime,
+            RunCondition = e.RunCondition,
+            JoinId = e.JoinId,
+            JoinPolicy = e.JoinPolicy,
+            StepName = e.StepName,
+            ResultName = e.ResultName,
+            ResultVersion = e.ResultVersion,
+            DecisionPath = e.DecisionPath,
+            DeclaredDecisionPaths = e.DeclaredDecisionPaths,
+            SelectedDecisionPath = e.SelectedDecisionPath,
+            SignalName = e.SignalName,
+            SignalVersion = e.SignalVersion,
+            SignalOccurrence = e.SignalOccurrence,
+            WaitTimeoutTicks = e.WaitTimeoutTicks,
+            WaitArmedAt = e.WaitArmedAt,
+            AuthoredExecutionTime = e.AuthoredExecutionTime,
+            HasDirectWaitChild = e.HasDirectWaitChild,
+            HasStaticCompensation = e.HasStaticCompensation,
+            CompensationForStepId = e.CompensationForStepId,
+            CompensationOrdinal = e.CompensationOrdinal,
+            CompensationRound = e.CompensationRound,
+            CompensationAttemptTimeoutTicks = e.CompensationAttemptTimeoutTicks,
+            CancelRequestedAt = e.CancelRequestedAt,
+            EligibleAt = e.EligibleAt,
+            IncompatibleBackoffUntil = e.IncompatibleBackoffUntil,
+            AttemptStartedAt = e.AttemptStartedAt,
+            OnNodeDeath = e.OnNodeDeath,
+            // The run fences its settling writes on the generation its claim granted each node, so the lease must
+            // survive the reload, children included.
+            Lease = e.Lease,
+        };
+    }
+
+    private static class CronJobProjections<TCronJob>
+        where TCronJob : CronJobEntity, new()
+    {
+        public static readonly Expression<Func<TCronJob, CronJobEntity>> Expressions = e => new CronJobEntity
+        {
+            Id = e.Id,
+            Expression = e.Expression,
+            Function = e.Function,
+            ContractVersion = e.ContractVersion,
+            CorrelationId = e.CorrelationId,
+            CausationId = e.CausationId,
+            Culture = e.Culture,
+            UICulture = e.UICulture,
+            TimeZoneId = e.TimeZoneId,
+            IsPaused = e.IsPaused,
+            ScheduleRevision = e.ScheduleRevision,
+            CreatedAt = e.CreatedAt,
+            UpdatedAt = e.UpdatedAt,
+            RetryIntervals = e.RetryIntervals,
+            Retries = e.Retries,
+        };
+    }
+
+    private static class CronOccurrenceProjections<TCronJobOccurrence, TCronJob>
+        where TCronJobOccurrence : CronJobOccurrenceEntity<TCronJob>, new()
+        where TCronJob : CronJobEntity, new()
+    {
+        public static readonly Expression<Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>> Queue =
+            e => new CronJobOccurrenceEntity<TCronJob>
+            {
+                Id = e.Id,
+                CreatedAt = e.CreatedAt,
+                UpdatedAt = e.UpdatedAt,
+                CronJobId = e.CronJobId,
+                Function = e.Function,
+                ContractVersion = e.ContractVersion,
+                CorrelationId = e.CorrelationId,
+                CausationId = e.CausationId,
+                TraceParent = e.TraceParent,
+                TenantId = e.TenantId,
+                Culture = e.Culture,
+                UICulture = e.UICulture,
+                Request = e.Request,
+                RetryCount = e.RetryCount,
+                // The recovery stamp rides every pickup/claim projection, so a coalesced run reclaimed after a
+                // restart still reports the instant it stands for. Dropping it here silently demotes it to an ordinary
+                // run — the RetryCount defect shape this repo has already paid for once.
+                RecoveredFromUtc = e.RecoveredFromUtc,
+                ExecutionTime = e.ExecutionTime,
+                OnNodeDeath = e.OnNodeDeath,
+                // The native claims return this projection, and the run fences its settling writes on the lease the
+                // claim granted, so the generation and holder must survive it.
+                Lease = e.Lease,
+                CronJob = new TCronJob
+                {
+                    Id = e.CronJob.Id,
+                    Function = e.CronJob.Function,
+                    Culture = e.CronJob.Culture,
+                    UICulture = e.CronJob.UICulture,
+                    CreatedAt = e.CronJob.CreatedAt,
+                    UpdatedAt = e.CronJob.UpdatedAt,
+                    RetryIntervals = e.CronJob.RetryIntervals,
+                    Retries = e.CronJob.Retries,
+                    OnNodeDeath = e.CronJob.OnNodeDeath,
+                },
+            };
+
+        public static readonly Expression<Func<TCronJobOccurrence, CronJobOccurrenceEntity<TCronJob>>> LatestQueued =
+            e => new CronJobOccurrenceEntity<TCronJob>
+            {
+                Id = e.Id,
+                CreatedAt = e.CreatedAt,
+                UpdatedAt = e.UpdatedAt,
+                CronJobId = e.CronJobId,
+                Function = e.Function,
+                ContractVersion = e.ContractVersion,
+                CorrelationId = e.CorrelationId,
+                CausationId = e.CausationId,
+                TraceParent = e.TraceParent,
+                TenantId = e.TenantId,
+                Culture = e.Culture,
+                UICulture = e.UICulture,
+                // No payload: the scheduler builds a dispatch context from this row, and the run reads its request itself.
+                ExecutionTime = e.ExecutionTime,
+                // Carry the stored death policy through the executor-pick projection (mirrors ForQueueCronJobOccurrence,
+                // which stamps BOTH the occurrence-level and the nested CronJob.OnNodeDeath). The sole consumer,
+                // InternalJobsManager._EarliestCronJobGroup, reads the NESTED `earliestStored.CronJob.OnNodeDeath`, so the
+                // nested stamp below is the load-bearing one — without it a MarkFailed/Skip occurrence degrades to the
+                // Retry enum default when re-queued.
+                OnNodeDeath = e.OnNodeDeath,
+                RetryCount = e.RetryCount,
+                // See the sibling projection — the recovery stamp must survive this read too.
+                RecoveredFromUtc = e.RecoveredFromUtc,
+                CronJob = new TCronJob
+                {
+                    Id = e.CronJob.Id,
+                    Function = e.CronJob.Function,
+                    Culture = e.CronJob.Culture,
+                    UICulture = e.CronJob.UICulture,
+                    CreatedAt = e.CronJob.CreatedAt,
+                    UpdatedAt = e.CronJob.UpdatedAt,
+                    Expression = e.CronJob.Expression,
+                    RetryIntervals = e.CronJob.RetryIntervals,
+                    Retries = e.CronJob.Retries,
+                    OnNodeDeath = e.CronJob.OnNodeDeath,
+                },
+            };
     }
 }
