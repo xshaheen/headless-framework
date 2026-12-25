@@ -47,7 +47,7 @@ internal static class WorkloadRun
         await using var _ = database.ConfigureAwait(false);
         await ServerStatements.PrepareAsync(database).ConfigureAwait(false);
 
-        using var host = _BuildHost(database);
+        using var host = _BuildHost(database, options.Concurrency);
         var scope = host.Services.CreateAsyncScope();
 
         await using (scope.ConfigureAwait(false))
@@ -190,7 +190,7 @@ internal static class WorkloadRun
         return await completion.WaitAsync(_OperationTimeout, cancellationToken).ConfigureAwait(false);
     }
 
-    private static IHost _BuildHost(BenchmarkDatabase database)
+    private static IHost _BuildHost(BenchmarkDatabase database, int concurrency)
     {
         var isPostgreSql = database.Provider == BenchmarkEngine.PostgreSql;
         var builder = Host.CreateApplicationBuilder(
@@ -214,6 +214,10 @@ internal static class WorkloadRun
         {
             setup.AddModule<MessagingModule>();
             setup.UseInMemory();
+            // One consumer behind many callers would measure the queue in front of it instead of the framework.
+            setup.Tune("workload.order-placed", consumer =>
+                consumer.Concurrency((byte)Math.Min(concurrency, byte.MaxValue))
+            );
 
             if (isPostgreSql)
             {

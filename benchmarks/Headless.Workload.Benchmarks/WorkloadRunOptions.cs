@@ -34,6 +34,7 @@ internal sealed class WorkloadRunOptions
     /// <summary>The finished rows each table holds before the measured pass.</summary>
     public int HistoryRows { get; }
 
+    /// <summary>The operations started at once, and the messages the consumer handles at once.</summary>
     public int Concurrency { get; }
 
     /// <summary>

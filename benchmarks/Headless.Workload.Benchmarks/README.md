@@ -35,8 +35,8 @@ rates.
 ## Price a change before writing it
 
 Run the project directly to reach its own options: `--operations`, `--history` (finished rows per table),
-`--concurrency`, and `--setup-sql`. The last one runs SQL after the history load, so it prices a dropped or added index
-in one run:
+`--concurrency` (callers at once, and messages the consumer handles at once, up to 255), and `--setup-sql`. The last
+one runs SQL after the history load, so it prices a dropped or added index in one run:
 
 ```bash
 dotnet run -c Release --project benchmarks/Headless.Workload.Benchmarks -- \
