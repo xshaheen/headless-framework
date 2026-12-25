@@ -69,6 +69,7 @@ public sealed record RowObservation(
 /// <param name="EndedAt">When it ended.</param>
 /// <param name="Observation">What a token-ignoring body read from its row before returning.</param>
 /// <param name="KilledAt">When its incarnation was killed, for a body that was still running then.</param>
+/// <param name="Generation">The lease generation it ran under, or null when it could not read its row.</param>
 public sealed record Attempt(
     Guid JobId,
     string Node,
@@ -79,7 +80,8 @@ public sealed record Attempt(
     AttemptEnd? End,
     TimeSpan? EndedAt,
     RowObservation? Observation,
-    TimeSpan? KilledAt
+    TimeSpan? KilledAt,
+    long? Generation = null
 )
 {
     /// <summary>The incarnation's name, such as <c>node-1#2</c>.</summary>
@@ -164,7 +166,8 @@ public sealed class JobLedger
                         state.End,
                         state.EndedAt,
                         state.Observation,
-                        state.End is null && _killedAt.TryGetValue(state.Runner, out var killedAt) ? killedAt : null
+                        state.End is null && _killedAt.TryGetValue(state.Runner, out var killedAt) ? killedAt : null,
+                        state.Generation
                     )),
                 ]
             );
@@ -182,6 +185,14 @@ public sealed class JobLedger
 
             state.End = end;
             state.EndedAt = Now;
+        }
+    }
+
+    private void _RunUnder(AttemptState state, long? generation)
+    {
+        lock (_lock)
+        {
+            state.Generation = generation;
         }
     }
 
@@ -209,6 +220,9 @@ public sealed class JobLedger
         }
 
         public void End(AttemptEnd end) => _ledger._End(_state, end);
+
+        /// <summary>Records the lease generation the body runs under; null when it is unknown.</summary>
+        public void RunUnder(long? generation) => _ledger._RunUnder(_state, generation);
 
         public void Observe(RowObservation observation) => _ledger._Observe(_state, observation);
     }
@@ -241,6 +255,8 @@ public sealed class JobLedger
         public TimeSpan? EndedAt { get; set; }
 
         public RowObservation? Observation { get; set; }
+
+        public long? Generation { get; set; }
     }
 }
 

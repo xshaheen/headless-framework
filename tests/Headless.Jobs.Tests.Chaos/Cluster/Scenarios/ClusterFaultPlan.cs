@@ -4,7 +4,7 @@ using System.Globalization;
 
 namespace Tests.Cluster;
 
-/// <summary>A fault the cluster loop can inject on one node.</summary>
+/// <summary>A fault the cluster loop can inject, on one node or on the database every node shares.</summary>
 public enum ClusterFaultKind
 {
     /// <summary>Cuts both of the node's routes and abandons its host; a replacement starts after the fault's length.</summary>
@@ -21,16 +21,34 @@ public enum ClusterFaultKind
 
     /// <summary>Stops the node gracefully and starts a replacement.</summary>
     GracefulRestart,
+
+    /// <summary>
+    /// Kills the database server and starts it again, which aborts its transactions and sessions under every node; a
+    /// node that fenced itself meanwhile is replaced.
+    /// </summary>
+    DatabaseCrash,
 }
 
 /// <summary>One fault: when it starts, what it does, how long it lasts, and which node it hits.</summary>
 public sealed record ClusterFault(TimeSpan At, ClusterFaultKind Kind, TimeSpan Length, int Node)
 {
     public override string ToString() =>
-        string.Create(
-            CultureInfo.InvariantCulture,
-            $"{At.TotalSeconds:F1}s {Kind} node-{Node}{(Kind == ClusterFaultKind.GracefulRestart ? string.Empty : $" {Length.TotalSeconds:F1}s")}"
-        );
+        Kind switch
+        {
+            // The server hits every node and is back once it answers, so neither the node nor the length applies.
+            ClusterFaultKind.DatabaseCrash => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{At.TotalSeconds:F1}s {Kind}"
+            ),
+            ClusterFaultKind.GracefulRestart => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{At.TotalSeconds:F1}s {Kind} node-{Node}"
+            ),
+            _ => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{At.TotalSeconds:F1}s {Kind} node-{Node} {Length.TotalSeconds:F1}s"
+            ),
+        };
 }
 
 /// <summary>
