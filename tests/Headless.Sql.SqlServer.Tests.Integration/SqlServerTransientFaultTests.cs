@@ -22,7 +22,8 @@ public sealed class SqlServerTransientFaultTests(SqlServerTestFixture fixture) :
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "WAITFOR DELAY '00:00:05'";
+        // The server can end one WAITFOR early, so the loop leaves the client's timeout as the only way out.
+        command.CommandText = "WHILE 1 = 1 WAITFOR DELAY '00:00:05'";
         command.CommandTimeout = 1;
 
         // when
