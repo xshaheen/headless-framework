@@ -137,7 +137,10 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
         var recordReads = 0;
         _client.Gate.FailWhen(request =>
         {
-            if (S3Operation.Of(request) == S3Operation.GetObject && _IsRequestOf(request, recordKey))
+            if (
+                string.Equals(S3Operation.Of(request), S3Operation.GetObject, StringComparison.Ordinal)
+                && _IsRequestOf(request, recordKey)
+            )
             {
                 Interlocked.Increment(ref recordReads);
             }
@@ -233,7 +236,9 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     {
         // given
         var host = await _StartHostAsync();
-        _StopAfter(static request => S3Operation.Of(request) == S3Operation.PutObject);
+        _StopAfter(static request =>
+            string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
+        );
 
         // when - the creating write is the last one
         using (await host.CreateAsync(uploadLength: 300, AbortToken)) { }
@@ -405,7 +410,7 @@ public abstract class UploadLifetimeRecoveryTestsBase(IS3TestBackend backend) : 
     // Every other object the store writes lies in one of its dot folders.
     private static bool _IsWriteOfAFinishedObject(HttpRequestMessage request)
     {
-        return S3Operation.Of(request) == S3Operation.PutObject
+        return string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal)
             && !_KeyOf(request).Contains("/.", StringComparison.Ordinal);
     }
 

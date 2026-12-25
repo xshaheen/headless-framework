@@ -324,13 +324,15 @@ public sealed class TusStampedStoreTests : TestBase
                 ],
                 []
             );
-        inner.AppendDataAsync(null, (Stream?)null, default).ReturnsForAnyArgs(_ => _Note(3L));
-        inner.AppendDataAsync(null, (PipeReader?)null, default).ReturnsForAnyArgs(_ => _Note(3L));
-        ((ITusCreationStore)inner).CreateFileAsync(0, null, default).ReturnsForAnyArgs(_ => _Note("id"));
+        inner.AppendDataAsync(null, (Stream?)null, AbortToken).ReturnsForAnyArgs(_ => _Note(3L));
+        inner.AppendDataAsync(null, (PipeReader?)null, AbortToken).ReturnsForAnyArgs(_ => _Note(3L));
+        ((ITusCreationStore)inner).CreateFileAsync(0, null, AbortToken).ReturnsForAnyArgs(_ => _Note("id"));
         ((ITusCreationDeferLengthStore)inner)
-            .SetUploadLengthAsync(null, 0, default)
+            .SetUploadLengthAsync(null, 0, AbortToken)
             .ReturnsForAnyArgs(async _ => await _Note(0));
-        ((ITusChecksumStore)inner).VerifyChecksumAsync(null, null, null, default).ReturnsForAnyArgs(_ => _Note(true));
+        ((ITusChecksumStore)inner)
+            .VerifyChecksumAsync(null, null, null, AbortToken)
+            .ReturnsForAnyArgs(_ => _Note(true));
         var sut = _Stamped(inner, _Caller);
 
         // when
