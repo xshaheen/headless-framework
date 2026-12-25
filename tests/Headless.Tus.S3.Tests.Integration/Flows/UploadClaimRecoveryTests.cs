@@ -158,6 +158,42 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
         (await _store.TryRenewClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("consumer")]
+    [InlineData("pass")]
+    public virtual async Task should_leave_nothing_after_the_next_pass_when_storage_refuses_to_delete_the_object_once(
+        string removedBy
+    )
+    {
+        // given - an upload whose removal deletes everything except the finished object, which storage refuses
+        var fileId = await _CreateFinishedAsync(_Start.AddMinutes(1));
+        var objectKey = _raw.Keys.FinishedObject(fileId);
+        _client.Gate.RefuseDeleteOnce(objectKey, (key, cancellationToken) =>
+            _client.S3.DeleteObjectAsync(_options.Bucket, key, cancellationToken)
+        );
+
+        if (removedBy is "consumer")
+        {
+            var token = await _ClaimAsync(fileId);
+            var refused = () => _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+            await refused.Should().ThrowAsync<AmazonS3Exception>();
+        }
+        else
+        {
+            _clock.Advance(TimeSpan.FromMinutes(2));
+            (await _RunPassAsync()).Removed.Should().Be(0);
+        }
+
+        (await _ListKeysAsync()).Should().Contain(objectKey);
+
+        // when - the next pass runs
+        _clock.Advance(TimeSpan.FromMinutes(6));
+        await _RunPassAsync();
+
+        // then - neither the object nor the record is left
+        (await _ListKeysAsync()).Should().BeEmpty();
+    }
+
     [Fact]
     public virtual async Task should_leave_the_marker_of_a_removal_that_is_not_committed_yet()
     {
@@ -319,13 +355,13 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
         // when
         var removed = await _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
 
-        // then - one read, the nearer marker and the record, and the deletes of the objects and both markers
+        // then - one read, the nearer marker and the record, and the deletes of the object, the record, and both markers
         removed.Should().BeTrue();
         _client.Gate.Count(S3Operation.GetObject).Should().Be(1);
         _client.Gate.Count(S3Operation.PutObject).Should().Be(2);
         _client.Gate.Count(S3Operation.DeleteObjects).Should().Be(1);
-        _client.Gate.Count(S3Operation.DeleteObject).Should().Be(2);
-        _client.Gate.TotalRequests.Should().Be(6);
+        _client.Gate.Count(S3Operation.DeleteObject).Should().Be(3);
+        _client.Gate.TotalRequests.Should().Be(7);
         (await _ListKeysAsync()).Should().BeEmpty();
     }
 

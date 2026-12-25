@@ -122,9 +122,14 @@ public sealed partial class TusS3Store
     }
 
     /// <summary>
-    /// Deletes the upload's finished object and completed record together with its listed working set, then its
+    /// Deletes the upload's finished object, then its completed record together with its listed working set, then its
     /// state object last.
     /// </summary>
+    /// <remarks>
+    /// The finished object goes in a request of its own. Storage can refuse one key of a batch and delete the rest, and
+    /// an object that outlives its record is never found again: the record and the state are what a repeated removal
+    /// and the cleanup look for.
+    /// </remarks>
     private async Task _DeleteUploadObjectsAsync(
         TusS3Keys keys,
         string fileId,
@@ -132,10 +137,15 @@ public sealed partial class TusS3Store
         CancellationToken cancellationToken
     )
     {
+        await _s3.DeleteObjectAsync(
+                new DeleteObjectRequest { BucketName = _options.Bucket, Key = keys.FinishedObject(fileId) },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
         var infoKey = keys.Info(fileId);
         List<string> objectKeys =
         [
-            keys.FinishedObject(fileId),
             keys.CompletedRecord(fileId),
             .. workingSet.Where(key => !string.Equals(key, infoKey, StringComparison.Ordinal)),
         ];
