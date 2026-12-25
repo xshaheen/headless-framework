@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using FluentValidation;
 using Headless.Checks;
 using Microsoft.Extensions.Configuration;
@@ -34,7 +35,13 @@ public static class OptionsBuilderFluentValidationExtensions
 
             return optionsBuilder;
         }
+    }
 
+    extension<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions>(
+        OptionsBuilder<TOptions> optionsBuilder
+    )
+        where TOptions : class
+    {
         /// <summary>
         /// Records the configuration section bound to this options instance so FluentValidation errors report
         /// the configuration key (for example <c>Sms:Twilio:From</c>) and source instead of only the CLR type name.

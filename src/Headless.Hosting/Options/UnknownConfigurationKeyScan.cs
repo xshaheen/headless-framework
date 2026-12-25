@@ -1,0 +1,294 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using Headless.ConfigurationSchema;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+
+namespace Headless.Hosting;
+
+/// <summary>One pass over the sections a host binds and over the <c>Headless</c> root.</summary>
+internal sealed class UnknownConfigurationKeyScan
+{
+    // src/Directory.Build.props gives every Headless package this product.
+    private const string _HeadlessProduct = "Headless Framework";
+
+    private readonly IConfiguration _configuration;
+    private readonly List<BoundConfigurationSection> _boundSections;
+    private readonly HashSet<string> _sectionPaths;
+    private readonly HashSet<string> _parentPaths = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly SortedDictionary<string, string> _problems = [with(StringComparer.OrdinalIgnoreCase)];
+
+    public UnknownConfigurationKeyScan(IConfiguration configuration, List<BoundConfigurationSection> boundSections)
+    {
+        _configuration = configuration;
+        _boundSections = boundSections;
+        _sectionPaths = new(
+            KnownConfigurationSections.Paths.Concat(boundSections.Select(bound => bound.Path)),
+            StringComparer.OrdinalIgnoreCase
+        );
+
+        foreach (var path in _sectionPaths)
+        {
+            for (
+                var parent = ConfigurationPath.GetParentPath(path);
+                parent is not null;
+                parent = ConfigurationPath.GetParentPath(parent)
+            )
+            {
+                _parentPaths.Add(parent);
+            }
+        }
+    }
+
+    /// <summary>Returns one message per unknown key or section, ordered by path.</summary>
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicProperties, typeof(HeadlessHealthCheckOptions))]
+    public IReadOnlyCollection<string> Run()
+    {
+        foreach (var group in _boundSections.GroupBy(bound => bound.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            // An application may bind its own options through the same helpers, and its keys are its own business. When
+            // it binds them beside a Headless type, the types share the section and the keys of each are valid.
+            var types = group.Select(bound => bound.OptionsType).Distinct().ToList();
+
+            if (!types.Exists(_IsHeadless))
+            {
+                continue;
+            }
+
+            var allowsNamedSections = types.Exists(_AllowsNamedSections);
+
+            foreach (var bound in group)
+            {
+                _CheckChildren(bound.Section ?? _configuration.GetSection(bound.Path), types, allowsNamedSections);
+            }
+        }
+
+        // This package reads the section by hand: one HeadlessHealthCheckOptions under the name of each check.
+        _CheckChildren(
+            _configuration.GetSection(HeadlessHealthCheckOptions.SectionPath),
+            [typeof(Dictionary<string, HeadlessHealthCheckOptions>)]
+        );
+
+        // A host that binds the whole root to one type has declared the root's keys itself.
+        if (!_sectionPaths.Contains(KnownConfigurationSections.Root))
+        {
+            _CheckChildren(_configuration.GetSection(KnownConfigurationSections.Root), types: []);
+        }
+
+        return _problems.Values;
+    }
+
+    private void _CheckChildren(IConfigurationSection section, List<Type> types, bool allowsNamedSections = false)
+    {
+        foreach (var child in section.GetChildren())
+        {
+            // A section of its own is checked against the types bound to it. When the host binds none, it does not
+            // register that package, which is no mistake: hosts share configuration files.
+            if (_sectionPaths.Contains(child.Path))
+            {
+                continue;
+            }
+
+            var declared = _FindDeclaredTypes(types, child.Key);
+
+            if (declared.Exists(_IsOpaque))
+            {
+                continue;
+            }
+
+            if (declared.Count > 0 || _parentPaths.Contains(child.Path))
+            {
+                _CheckChildren(child, declared);
+            }
+            // A named instance has the keys of the section around it. JSON gives an empty one no children and no value.
+            else if (allowsNamedSections && (child.Value is null || child.GetChildren().Any()))
+            {
+                _CheckChildren(child, types);
+            }
+            else
+            {
+                _Report(section, child, types);
+            }
+        }
+    }
+
+    private void _Report(IConfigurationSection section, IConfigurationSection child, List<Type> types)
+    {
+        var candidates = types
+            .SelectMany(_GetProperties)
+            .Select(_GetKey)
+            .Concat(_sectionPaths.Select(path => _GetSegmentBelow(section.Path, path)).OfType<string>());
+
+        // A key with children has no value of its own, so the first value below it names the source.
+        var leaf = child;
+
+        while (leaf.Value is null && leaf.GetChildren().FirstOrDefault() is { } first)
+        {
+            leaf = first;
+        }
+
+        var source = OptionsConfigurationKeyFormatter.DescribeSource(
+            leaf.Path,
+            leaf,
+            _configuration as IConfigurationRoot
+        );
+
+        var kind = types.Count > 0 ? "option" : "section";
+        var origin = source is null ? string.Empty : $" ({source})";
+        var hint = _FindNearest(child.Key, candidates) is { } nearest ? $" Did you mean \"{nearest}\"?" : string.Empty;
+
+        _problems[child.Path] = $"{section.Path} has no {kind} \"{child.Key}\"{origin}.{hint}";
+    }
+
+    /// <summary>
+    /// The type of the value each of <paramref name="types"/> reads from <paramref name="key"/>; empty when none does.
+    /// </summary>
+    private static List<Type> _FindDeclaredTypes(List<Type> types, string key)
+    {
+        var declared = new List<Type>();
+
+        foreach (var type in types)
+        {
+            // The key of a dictionary entry and the index of a list item are free.
+            if (_GetElementType(type) is { } elementType)
+            {
+                declared.Add(elementType);
+
+                continue;
+            }
+
+            declared.AddRange(
+                _GetProperties(type)
+                    .Where(property => string.Equals(_GetKey(property), key, StringComparison.OrdinalIgnoreCase))
+                    .Select(property => property.PropertyType)
+            );
+        }
+
+        return declared;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="type"/> does not say which keys may stand below it: it binds from one value, or the object
+    /// that receives the keys has a type known only at run time.
+    /// </summary>
+    private static bool _IsOpaque(Type type)
+    {
+        return _GetElementType(type) is null
+            && (
+                type.IsEnum
+                || type.IsAbstract
+                || string.Equals(type.Namespace, nameof(System), StringComparison.Ordinal)
+                || typeof(IConfiguration).IsAssignableFrom(type)
+            );
+    }
+
+    /// <summary>The type of a dictionary's values or a collection's items, chosen as the configuration binder does.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = _TrimmingJustification)]
+    private static Type? _GetElementType(Type type)
+    {
+        if (type.IsArray)
+        {
+            return type.GetElementType();
+        }
+
+        var interfaces = type.IsInterface ? type.GetInterfaces().Prepend(type) : type.GetInterfaces();
+        Type? itemType = null;
+
+        foreach (var contract in interfaces.Where(contract => contract.IsGenericType))
+        {
+            var definition = contract.GetGenericTypeDefinition();
+
+            if (definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>))
+            {
+                return contract.GetGenericArguments()[1];
+            }
+
+            // The binder adds to a class only through ICollection<T>, but fills any property declared as a sequence.
+            if (definition == typeof(ICollection<>) || (type.IsInterface && definition == typeof(IEnumerable<>)))
+            {
+                itemType = contract.GetGenericArguments()[0];
+            }
+        }
+
+        return itemType;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = _TrimmingJustification)]
+    private static IEnumerable<PropertyInfo> _GetProperties(Type type)
+    {
+        return type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => property.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0);
+    }
+
+    private const string _TrimmingJustification =
+        "A bound options type keeps its properties through the annotation on its tracked section. The configuration "
+        + "binder reads nested types through the same reflection, so a property trimming removes is not bound either.";
+
+    private static string _GetKey(PropertyInfo property)
+    {
+        return property.GetCustomAttribute<ConfigurationKeyNameAttribute>()?.Name ?? property.Name;
+    }
+
+    private static bool _IsHeadless(Type type)
+    {
+        var product = type.Assembly.GetCustomAttribute<AssemblyProductAttribute>()?.Product;
+
+        return string.Equals(product, _HeadlessProduct, StringComparison.Ordinal);
+    }
+
+    private static bool _AllowsNamedSections(Type type)
+    {
+        return type.GetCustomAttributes<ConfigurationSchemaAttribute>().Any(schema => schema.AllowNamedSections);
+    }
+
+    /// <summary>The next segment of <paramref name="path"/> after <paramref name="parent"/>, when it is below it.</summary>
+    private static string? _GetSegmentBelow(string parent, string path)
+    {
+        if (
+            path.Length <= parent.Length
+            || path[parent.Length] != ConfigurationPath.KeyDelimiter[0]
+            || !path.StartsWith(parent, StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            return null;
+        }
+
+        return path[(parent.Length + 1)..].Split(ConfigurationPath.KeyDelimiter)[0];
+    }
+
+    /// <summary>The candidate with the fewest edits from <paramref name="key"/>, when at most a third of it changes.</summary>
+    private static string? _FindNearest(string key, IEnumerable<string> candidates)
+    {
+        return candidates
+            .Select(candidate => (Name: candidate, Distance: _CountEdits(key, candidate)))
+            .Where(candidate => candidate.Distance <= Math.Max(1, key.Length / 3))
+            .OrderBy(candidate => candidate.Distance)
+            .ThenBy(candidate => candidate.Name, StringComparer.Ordinal)
+            .Select(candidate => candidate.Name)
+            .FirstOrDefault();
+    }
+
+    /// <summary>The Levenshtein distance between two names, ignoring case.</summary>
+    private static int _CountEdits(string left, string right)
+    {
+        var distances = Enumerable.Range(0, right.Length + 1).ToArray();
+
+        for (var i = 1; i <= left.Length; i++)
+        {
+            var diagonal = distances[0];
+            distances[0] = i;
+
+            for (var j = 1; j <= right.Length; j++)
+            {
+                var substitution =
+                    diagonal + (char.ToUpperInvariant(left[i - 1]) == char.ToUpperInvariant(right[j - 1]) ? 0 : 1);
+                diagonal = distances[j];
+                distances[j] = Math.Min(substitution, Math.Min(distances[j], distances[j - 1]) + 1);
+            }
+        }
+
+        return distances[right.Length];
+    }
+}

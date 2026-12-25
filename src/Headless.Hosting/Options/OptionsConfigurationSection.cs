@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 
@@ -11,6 +12,21 @@ namespace Microsoft.Extensions.Options;
 /// </summary>
 internal sealed record OptionsConfigurationSection<TOptions>(string Name, string Path, IConfigurationSection? Section)
     where TOptions : class;
+
+/// <summary>
+/// Records a bound section beside its <see cref="OptionsConfigurationSection{TOptions}"/> whatever its options type, so
+/// one check can enumerate every section the host binds.
+/// </summary>
+/// <param name="Path">The section's full path.</param>
+/// <param name="Section">The bound section, or <see langword="null"/> when it is read from the host's configuration.</param>
+/// <param name="OptionsType">The options type that declares the section's keys.</param>
+internal sealed record BoundConfigurationSection(
+    string Path,
+    IConfigurationSection? Section,
+    [property: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)]
+    [param: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)]
+        Type OptionsType
+);
 
 /// <summary>
 /// Formats FluentValidation options failures using the bound configuration section key and source provenance
@@ -97,28 +113,9 @@ internal static class OptionsConfigurationKeyFormatter
         var keySection = boundSection?.GetSection(relativeKey);
         var hasSectionValue = keySection?.Value is not null;
 
-        if (configurationRoot is not null)
+        if (DescribeSource(fullKey, keySection, configurationRoot) is { } source)
         {
-            var providers = configurationRoot.Providers.ToList();
-
-            for (var i = providers.Count - 1; i >= 0; i--)
-            {
-                var provider = providers[i];
-
-                if (!provider.TryGet(fullKey, out var providerValue))
-                {
-                    continue;
-                }
-
-                // When the options were bound to a standalone section not backed by DI's root,
-                // avoid attributing a different value to DI's provider.
-                if (keySection is not null && !string.Equals(providerValue, keySection.Value, StringComparison.Ordinal))
-                {
-                    break;
-                }
-
-                return _DescribeProvider(provider, fullKey);
-            }
+            return source;
         }
 
         if (keySection is null)
@@ -132,6 +129,42 @@ internal static class OptionsConfigurationKeyFormatter
         }
 
         return $"not set; env: {_ToEnvironmentVariableKey(fullKey)}";
+    }
+
+    /// <summary>
+    /// Names the source that supplies <paramref name="fullKey"/>, never its value, or returns <see langword="null"/>
+    /// when no provider of the host's configuration supplies it.
+    /// </summary>
+    internal static string? DescribeSource(
+        string fullKey,
+        IConfigurationSection? keySection,
+        IConfigurationRoot? configurationRoot
+    )
+    {
+        if (configurationRoot is null)
+        {
+            return null;
+        }
+
+        var providers = configurationRoot.Providers.ToList();
+
+        for (var i = providers.Count - 1; i >= 0; i--)
+        {
+            var provider = providers[i];
+
+            if (!provider.TryGet(fullKey, out var providerValue))
+            {
+                continue;
+            }
+
+            // When the options were bound to a standalone section not backed by DI's root,
+            // avoid attributing a different value to DI's provider.
+            return keySection is null || string.Equals(providerValue, keySection.Value, StringComparison.Ordinal)
+                ? _DescribeProvider(provider, fullKey)
+                : null;
+        }
+
+        return null;
     }
 
     private static string _DescribeProvider(IConfigurationProvider provider, string fullKey)

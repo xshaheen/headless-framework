@@ -84,6 +84,9 @@ public static class SetupDistributedLocksSqlServer
             }
 
             services.Add(_StandaloneBinding);
+            services.TrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
+                SqlServerDistributedLockOptions.SectionPath
+            );
 
             // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
             // requires a ConnectionString that standalone transaction locks do not use.

@@ -35,7 +35,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     public HeadlessNotificationsSetupBuilder Configure(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
-        _registrations.Add(s => s.Configure<NotificationsOptions>(configuration));
+        _registrations.Add(s => s.BindOptions<NotificationsOptions>(configuration));
 
         return this;
     }

@@ -71,7 +71,7 @@ public static class SetupConsulDiscovery
         {
             Argument.IsNotNull(configuration);
 
-            dashboard.Services.Configure<ConsulDiscoveryOptions>(configuration);
+            dashboard.Services.BindOptions<ConsulDiscoveryOptions>(configuration);
 
             return _AddConsulDiscovery(dashboard);
         }

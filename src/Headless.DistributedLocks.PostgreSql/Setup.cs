@@ -85,6 +85,9 @@ public static class SetupDistributedLocksPostgreSql
             }
 
             services.Add(_StandaloneBinding);
+            services.TrackOptionsConfigurationSection<PostgreSqlDistributedLockOptions>(
+                PostgreSqlDistributedLockOptions.SectionPath
+            );
 
             // Validate the transaction-lock subset without adding PostgreSqlDistributedLockOptionsValidator, which
             // requires a ConnectionString or DataSource that standalone transaction locks do not use.

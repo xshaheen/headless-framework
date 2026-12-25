@@ -420,6 +420,7 @@ public static class HeadlessHealthCheckExtensions
         {
             names = new RegisteredHealthCheckNames();
             services.AddSingleton(names);
+            services.AddUnknownConfigurationKeyCheck();
 
             // First in the collection, so every ConfigureHeadlessHealthCheck call runs after it and wins.
             var defaults = _GetDefaults(services);

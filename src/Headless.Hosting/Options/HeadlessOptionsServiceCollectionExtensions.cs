@@ -117,7 +117,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
         /// <summary>
         /// Records the configuration section that binds <typeparamref name="TOptions"/> so FluentValidation
         /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) and source instead of only
-        /// the CLR type name. Prefer <see cref="BindOptions{TOptions}(IServiceCollection, IConfiguration, string?, Action{BinderOptions}?)"/>
+        /// the CLR type name, and so a key that no option reads stops the host's start. Prefer <see cref="BindOptions{TOptions}(IServiceCollection, IConfiguration, string?, Action{BinderOptions}?)"/>
         /// unless source-generated or custom binding is required.
         /// </summary>
         /// <typeparam name="TOptions">The options type being bound.</typeparam>
@@ -129,17 +129,16 @@ public static class HeadlessOptionsServiceCollectionExtensions
         /// <returns>The same service collection.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
         [EditorBrowsable(EditorBrowsableState.Never)]
-        public IServiceCollection TrackOptionsConfigurationSection<TOptions>(
-            IConfiguration? configuration,
-            string? name = null
-        )
+        public IServiceCollection TrackOptionsConfigurationSection<
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+        >(IConfiguration? configuration, string? name = null)
             where TOptions : class
         {
             Argument.IsNotNull(services);
 
             if (configuration is IConfigurationSection { Path.Length: > 0 } section)
             {
-                services.AddSingleton(
+                services._AddOptionsConfigurationSection(
                     new OptionsConfigurationSection<TOptions>(
                         name ?? Options.Options.DefaultName,
                         section.Path,
@@ -153,7 +152,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
         /// <summary>
         /// Records the configuration section path that binds <typeparamref name="TOptions"/> so FluentValidation
-        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) and source.
+        /// errors report the configuration key (for example <c>Sms:Twilio:From</c>) and source, and so a key that no
+        /// option reads stops the host's start.
         /// </summary>
         /// <typeparam name="TOptions">The options type being bound.</typeparam>
         /// <param name="sectionPath">
@@ -164,14 +164,16 @@ public static class HeadlessOptionsServiceCollectionExtensions
         /// <returns>The same service collection.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is <see langword="null"/>.</exception>
         [EditorBrowsable(EditorBrowsableState.Never)]
-        public IServiceCollection TrackOptionsConfigurationSection<TOptions>(string? sectionPath, string? name = null)
+        public IServiceCollection TrackOptionsConfigurationSection<
+            [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+        >(string? sectionPath, string? name = null)
             where TOptions : class
         {
             Argument.IsNotNull(services);
 
             if (!string.IsNullOrWhiteSpace(sectionPath))
             {
-                services.AddSingleton(
+                services._AddOptionsConfigurationSection(
                     new OptionsConfigurationSection<TOptions>(
                         name ?? Options.Options.DefaultName,
                         sectionPath,
@@ -209,6 +211,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
             optionName ??= Options.Options.DefaultName;
 
             return services
+                .AddUnknownConfigurationKeyCheck()
                 .AddOptionValidator<TOptions, TOptionValidator>()
                 .AddOptions<TOptions>(optionName)
                 ._ValidateFunc(validation)
@@ -445,7 +448,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             services
                 .AddOptions<TOption>()
-                .Bind(config, configureBinder)
+                .BindSection(config, configureBinder)
                 ._ValidateFunc(validation)
                 .ValidateDataAnnotations()
                 .ValidateOnStart();
@@ -772,6 +775,16 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         #endregion
+    }
+
+    private static void _AddOptionsConfigurationSection<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TOptions
+    >(this IServiceCollection services, OptionsConfigurationSection<TOptions> section)
+        where TOptions : class
+    {
+        services.AddSingleton(section);
+        services.AddSingleton(new BoundConfigurationSection(section.Path, section.Section, typeof(TOptions)));
+        services.AddUnknownConfigurationKeyCheck();
     }
 
     private sealed class NoOpOptionsChangeTokenSource<TOptions>(string? name) : IOptionsChangeTokenSource<TOptions>

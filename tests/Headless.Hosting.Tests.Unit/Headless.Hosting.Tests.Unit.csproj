@@ -3,6 +3,12 @@
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
+  <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
+    <RepositoryScans>
+      src/*/ConfigurationSchema.json;
+      docs/llms/**/*.md
+    </RepositoryScans>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
@@ -10,11 +16,16 @@
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Authentication\Headless.Authentication.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Blobs.S3\Headless.Blobs.S3.csproj" />
     <ProjectReference Include="..\..\src\Headless.Hosting\Headless.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Headless.Logging\Headless.Logging.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Messaging.Nats\Headless.Messaging.Nats.csproj" />
+    <ProjectReference Include="..\..\src\Headless.RateLimiting\Headless.RateLimiting.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
     <None Include="..\..\src\Headless.Hosting\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
 </Project>

@@ -209,6 +209,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder Contributions()
     {
+        Services.TrackOptionsConfigurationSection<ContributionOverrides>(ContributionOverrides.SectionPath);
         _contributionConfigurators.Add(
             static (overrides, serviceProvider) =>
                 serviceProvider
@@ -244,6 +245,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
+        Services.TrackOptionsConfigurationSection<ContributionOverrides>(configuration);
         _contributionConfigurators.Add((overrides, _) => configuration.Bind(overrides));
 
         return this;
@@ -256,7 +258,10 @@ public sealed partial class HeadlessDashboardSetupBuilder
     /// <returns>The same builder for chaining.</returns>
     public HeadlessDashboardSetupBuilder ConfigureForwarding()
     {
+        // The parent names the key in a validation error, because the validator checks the forwarding settings as part
+        // of the dashboard's options. The section itself lets the host reject a key that no forwarding setting has.
         Services.TrackOptionsConfigurationSection<HeadlessDashboardOptions>("Headless:Dashboard");
+        Services.TrackOptionsConfigurationSection<DashboardForwardingOptions>(DashboardForwardingOptions.SectionPath);
         _forwardingConfigurators.Add(
             static (forwarding, serviceProvider) =>
                 serviceProvider
@@ -293,6 +298,7 @@ public sealed partial class HeadlessDashboardSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
+        Services.TrackOptionsConfigurationSection<DashboardForwardingOptions>(configuration);
         _forwardingConfigurators.Add((forwarding, _) => configuration.Bind(forwarding));
 
         return this;

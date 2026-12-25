@@ -469,6 +469,7 @@ The host's deploy verbs, health checks, startup validation, seeders, resource pr
 | How long the host takes to start and become ready | `AddHostingInstrumentation()`, `HostingDiagnostics.MeterName` | [Startup metrics](#startup-metrics) |
 | Fail at start when a provider package is missing | `RequireRegisteredService<T>` | [Required services](#required-services) |
 | Validated options | `Configure<TOptions, TValidator>` | [Options with validation](#options-with-validation) |
+| Leftover or misspelled configuration keys | runs with the options validation | [Unknown configuration keys](#unknown-configuration-keys) |
 | Conditional, replacing, and decorating registrations | `AddIf`, `AddOrReplace*`, `TryDecorateWith` | [Service registration helpers](#service-registration-helpers) |
 | Sequential GUIDs | `AddHeadlessGuidGenerator()` | Registers keyed `IGuidGenerator` strategies for `SequentialGuidType.Version7` and `SequentialGuidType.SqlServer`, plus an unkeyed default. The contracts are in [extensions.md](extensions.md). |
 | Structured logging scopes | `LogState`, `HeadlessLoggerExtensions` | A scope builder with fluent property and tag methods, and level-gated `Log*` overloads that build the scope inline |
@@ -1199,6 +1200,26 @@ Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfi
 An empty string in configuration is a value: a source added later that sets a key to `""` overrides an earlier source, also through `AddConfiguration`, so the bound property becomes `""` and a `NotEmpty` rule fails the start. Remove the key to keep the earlier value.
 
 In a trimmed or native AOT application, use the `Action<TOptions>` overloads. The overloads that bind an `IConfiguration` (`Configure*`, `GetOptions`, `GetRequired`) or validate with data annotations carry `[RequiresUnreferencedCode]`, and the binding ones also `[RequiresDynamicCode]`, so the compiler warns at the call site.
+
+### Unknown configuration keys
+
+A key that no option reads stops the start, with the options validation. The check covers every section a Headless package binds, and the whole `Headless` root, in all configuration sources:
+
+```text
+Headless:Messaging:Nats has no option "Server" (from appsettings.json). Did you mean "Servers"?
+Headless has no section "Messging" (from environment variable Headless__Messging__Nats__Servers). Did you mean "Messaging"?
+```
+
+- **To fix the failure,** rename the key to the suggested name, or remove it from the source the message names. No switch turns the check off.
+- **When you upgrade Headless,** search every source for `Headless:` keys and `Headless__` environment variables that the new version renamed or removed: `appsettings*.json`, deployment manifests, secret stores, and user secrets. A leftover key stops the new version.
+- **Host commands stop too.** `resources provision`, `seed`, `deploy`, `check`, and `describe` validate options first, so a leftover key in a deploy job's environment fails the deploy step.
+- **One failure lists every problem,** beside the errors for missing or invalid values. It never prints a key's value.
+- **The section of a package this host does not register passes,** so hosts can share a configuration file. The keys inside that section are not checked.
+- **Free names pass:** dictionary keys, list indexes, and the names of instances in a section that supports them, such as `Headless:Blobs:S3:invoices`. The keys below them are checked.
+- **Your own sections are not checked.** Keep them outside the `Headless` root, because an unlisted section there stops the start. A Headless options type is checked wherever you bind it, such as `MyApp:Nats`.
+- **To add your own options type to a Headless section,** bind it with `services.BindOptions<TOptions>(section)` or `Configure<TOptions, TValidator>(...)`. The check then accepts its keys. It cannot see a plain `services.Configure<TOptions>(section)`, so it reports keys that only such a type reads.
+
+**Verify:** set the environment variable `Headless__HealthChecks__database__Enbaled=false` and run `dotnet MyApp.dll check`. It exits non-zero and names `Headless:HealthChecks:database`.
 
 ### Configuration schemas and IDE completion
 
