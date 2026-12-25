@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.Metrics;
+using System.Runtime.ExceptionServices;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Infrastructure;
@@ -377,8 +378,12 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
     {
         var (service, logger) = _CreateService(new FakeTimeProvider());
         var log = new SharedPassLog();
-        IReadOnlySet<Guid> started = new HashSet<Guid> { Guid.NewGuid() };
-        log.OnPass = (_, _) => Task.FromResult(started);
+        var startedJob = Guid.NewGuid();
+        log.OnPass = (_, started, _) =>
+        {
+            started(startedJob);
+            return Task.CompletedTask;
+        };
 
         // "other" cannot share a pass, so nothing behind it may join the pass in front of it, and nothing overtakes it.
         service.TrySignal(log.Signal("a"));
@@ -393,7 +398,9 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
 
         log.Passes.Select(pass => string.Join(',', pass)).Should().Equal("a,b", "c,d");
         log.Runs.Select(run => run.Scope).Should().Equal("a", "b", "other", "c", "d", "last");
-        log.Runs.Where(run => run.IsShared).Should().OnlyContain(run => ReferenceEquals(run.StartedTogether, started));
+        log.Runs.Where(run => run.IsShared)
+            .Should()
+            .OnlyContain(run => run.StartedTogether != null && run.StartedTogether.Single() == startedJob);
         logger.Entries.Should().BeEmpty();
     }
 
@@ -440,14 +447,12 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         var (service, logger) = _CreateService(new FakeTimeProvider(), sharedPassDeadline: _ShortDeadline);
         var log = new SharedPassLog();
         var boom = new InvalidOperationException("pass boom");
-        var neverCompletes = new TaskCompletionSource<IReadOnlySet<Guid>>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var neverCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var passToken = CancellationToken.None;
-        log.OnPass = (_, cancellationToken) =>
+        log.OnPass = (_, _, cancellationToken) =>
         {
             passToken = cancellationToken;
-            return hangs ? neverCompletes.Task : Task.FromException<IReadOnlySet<Guid>>(boom);
+            return hangs ? neverCompletes.Task : Task.FromException(boom);
         };
         service.TrySignal(log.Signal("a"));
         service.TrySignal(log.Signal("b"));
@@ -465,7 +470,90 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
             entry.Exception.Should().BeSameAs(boom);
         }
 
-        neverCompletes.TrySetResult(new HashSet<Guid>());
+        neverCompletes.TrySetResult();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_the_jobs_a_shared_pass_started_before_it_was_cut_short(bool hangs)
+    {
+        // Without them a signal claims its running job again, or claims it twice while it still waits in the pool.
+        var (service, logger) = _CreateService(new FakeTimeProvider(), sharedPassDeadline: _ShortDeadline);
+        var log = new SharedPassLog();
+        var startedJob = Guid.NewGuid();
+        var lateJob = Guid.NewGuid();
+        var neverCompletes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<Guid>? report = null;
+        log.OnPass = (_, started, _) =>
+        {
+            report = started;
+            started(startedJob);
+            return hangs ? neverCompletes.Task : Task.FromException(new InvalidOperationException("pass boom"));
+        };
+        service.TrySignal(log.Signal("a"));
+        service.TrySignal(log.Signal("b"));
+
+        await service.StartAsync(AbortToken);
+        await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+        report!(lateJob);
+
+        log.Runs.Select(run => run.Scope).Should().Equal("a", "b");
+        log.Runs.Should().OnlyContain(run => run.StartedTogether != null && run.StartedTogether.Single() == startedJob);
+        logger.Entries.Should().ContainSingle().Which.Level.Should().Be(LogLevel.Warning);
+        neverCompletes.TrySetResult();
+    }
+
+    [Fact]
+    public async Task should_log_a_shared_pass_that_faults_between_the_end_of_the_wait_and_its_handling()
+    {
+        var (service, logger) = _CreateService(new FakeTimeProvider(), sharedPassDeadline: _ShortDeadline);
+        var log = new SharedPassLog();
+        var boom = new InvalidOperationException("late pass boom");
+        var pass = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var workerThread = 0;
+        log.OnPass = (_, _, cancellationToken) =>
+        {
+            // Returns once the bound has passed, so the worker's wait for the unfinished pass throws on this thread.
+            cancellationToken.WaitHandle.WaitOne(_WaitTimeout).Should().BeTrue();
+            Volatile.Write(ref workerThread, Environment.CurrentManagedThreadId);
+            return pass.Task;
+        };
+        service.TrySignal(log.Signal("a"));
+        service.TrySignal(log.Signal("b"));
+
+        // Runs on the throwing thread before any handler does, which is exactly the gap under test.
+        AppDomain.CurrentDomain.FirstChanceException += faultPass;
+
+        try
+        {
+            await service.StartAsync(AbortToken);
+            await service.StopAsync(AbortToken).WaitAsync(_WaitTimeout, AbortToken);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.FirstChanceException -= faultPass;
+        }
+
+        pass.Task.IsFaulted.Should().BeTrue("the pass must have faulted inside the gap");
+        logger
+            .Entries.Should()
+            .ContainSingle(entry => entry.Exception is AggregateException)
+            .Which.Exception.As<AggregateException>()
+            .InnerExceptions.Should()
+            .Equal(boom);
+        log.Runs.Select(run => run.Scope).Should().Equal("a", "b");
+
+        void faultPass(object? sender, FirstChanceExceptionEventArgs args)
+        {
+            if (
+                args.Exception is OperationCanceledException
+                && Environment.CurrentManagedThreadId == Volatile.Read(ref workerThread)
+            )
+            {
+                pass.TrySetException(boom);
+            }
+        }
     }
 
     [Fact]
@@ -475,11 +563,10 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
         using var drops = new DroppedSignalCounter();
         var log = new SharedPassLog();
         var passStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        log.OnPass = async (_, cancellationToken) =>
+        log.OnPass = async (_, _, cancellationToken) =>
         {
             passStarted.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-            return new HashSet<Guid>();
         };
         service.TrySignal(log.Signal("a"));
         service.TrySignal(log.Signal("b"));
@@ -519,8 +606,8 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
     // What the worker's single loop did, in order. Read it only after the worker stopped.
     private sealed class SharedPassLog
     {
-        public Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlySet<Guid>>> OnPass { get; set; } =
-            (_, _) => Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
+        public Func<IReadOnlyList<string>, Action<Guid>, CancellationToken, Task> OnPass { get; set; } =
+            (_, _, _) => Task.CompletedTask;
 
         public List<IReadOnlyList<string>> Passes { get; } = [];
 
@@ -531,10 +618,10 @@ public sealed class JobsPostCommitSignalServiceTests : TestBase
             return new(
                 scope,
                 rows,
-                (scopes, cancellationToken) =>
+                (scopes, started, cancellationToken) =>
                 {
                     Passes.Add(scopes);
-                    return OnPass(scopes, cancellationToken);
+                    return OnPass(scopes, started, cancellationToken);
                 },
                 (signal, _) =>
                 {

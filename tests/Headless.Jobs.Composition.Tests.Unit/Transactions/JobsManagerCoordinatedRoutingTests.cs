@@ -5,6 +5,9 @@ using System.Data.Common;
 using Headless;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
+using Headless.Jobs.Dispatcher;
+using Headless.Jobs.Instrumentation;
+using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
 using Headless.Testing.Tests;
@@ -12,6 +15,7 @@ using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Transactions;
@@ -120,6 +124,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         JobExecutionState[]? dispatched = null;
         sut.Dispatcher.DispatchAsync(
                 Arg.Do<JobExecutionState[]>(states => dispatched = states),
+                Arg.Any<Action<JobExecutionState>?>(),
                 Arg.Any<CancellationToken>()
             )
             .Returns(Task.CompletedTask);
@@ -502,6 +507,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             .Dispatcher.Received(1)
             .DispatchAsync(
                 Arg.Is<JobExecutionState[]>(states => states.Single().JobId == job.Id),
+                Arg.Any<Action<JobExecutionState>?>(),
                 Arg.Any<CancellationToken>()
             );
         sut.Scheduler.DidNotReceiveWithAnyArgs().RestartIfNeeded(default);
@@ -599,8 +605,73 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         dispatched.Contains(failing.Id).Should().Be(step is "restamp" or "notify");
         // The failing job reports once for itself; a failed pass adds one entry for the pass.
         sut.SignalsLogger.Entries.Should()
-            .HaveCount(step is "restamp" or "claim" ? 2 : 1)
+            .HaveCount(step is "notify" ? 1 : 2)
             .And.OnlyContain(e => e.Level == LogLevel.Warning && ReferenceEquals(e.Exception, boom));
+    }
+
+    [Fact]
+    public async Task shutdown_during_a_shared_pass_hands_back_every_claimed_job_the_full_pool_did_not_take()
+    {
+        // A long-running job takes no place in the pool's queue, so it could not wait behind a full one.
+        _registry = _BuildRegistry(priority: JobPriority.Normal);
+        var sut = _CreateSut(CoordinatorMode.LiveRelational, withWriter: true, dispatcherEnabled: true);
+        var jobs = new[] { _ImmediateTimeJob(), _ImmediateTimeJob(), _ImmediateTimeJob() };
+        _AcquireImmediately(sut, _ => true);
+        var handedBack = new TaskCompletionSource<Guid[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var claims = Substitute.For<IInternalJobManager>();
+        claims
+            .ReleaseAcquiredResources(default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                call.Arg<CancellationToken>().CanBeCanceled.Should().BeFalse("the token that ended the pass has fired");
+                handedBack.TrySetResult([.. call.Arg<JobExecutionState[]>().Select(state => state.JobId)]);
+                return Task.CompletedTask;
+            });
+        claims.SetTickersInProgress(default!, AbortToken).ReturnsForAnyArgs([]);
+        // The dispatcher asks the gate about a job right before it offers it to the pool, so the second question means
+        // the first job took the last place.
+        var secondJobOffered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offered = 0;
+        var gate = Substitute.For<IJobFunctionConcurrencyGate>();
+        gate.GetSemaphoreOrNull(default!, default)
+            .ReturnsForAnyArgs(_ =>
+            {
+                if (Interlocked.Increment(ref offered) == 2)
+                {
+                    secondJobOffered.TrySetResult();
+                }
+
+                return null;
+            });
+        await using var pool = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        var releasePool = await _FillPoolLeavingOnePlaceAsync(pool);
+        await using var handlerServices = new ServiceCollection().BuildServiceProvider();
+        var dispatcher = _RealDispatcher(handlerServices, pool, gate, claims);
+        sut.Dispatcher.DispatchAsync(default!, default, AbortToken)
+            .ReturnsForAnyArgs(call =>
+                dispatcher.DispatchAsync(
+                    call.Arg<JobExecutionState[]>(),
+                    call.Arg<Action<JobExecutionState>?>(),
+                    call.Arg<CancellationToken>()
+                )
+            );
+
+        foreach (var job in jobs)
+        {
+            await sut.Time.AddAsync(job, AbortToken);
+        }
+
+        await sut.Coordinator!.CommitAsync();
+        await _StartWorkerAsync(sut);
+        await secondJobOffered.Task.WaitAsync(_WaitTimeout, AbortToken);
+        using var shutdownBudget = new CancellationTokenSource();
+        var stop = sut.Signals.StopAsync(shutdownBudget.Token);
+        await shutdownBudget.CancelAsync();
+        await stop.WaitAsync(_WaitTimeout, AbortToken);
+
+        (await handedBack.Task.WaitAsync(_WaitTimeout, AbortToken)).Should().Equal(jobs[1].Id, jobs[2].Id);
+        releasePool.TrySetResult();
+        (await pool.WaitForRunningTasksAsync(_WaitTimeout)).Should().BeTrue();
     }
 
     [Fact]
@@ -1024,7 +1095,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
         await notified.Task.WaitAsync(_WaitTimeout, AbortToken);
 
         await sut.Admission.DidNotReceiveWithAnyArgs().QueueImmediateTimeJobsAsync(default!, AbortToken);
-        await sut.Dispatcher.DidNotReceiveWithAnyArgs().DispatchAsync(default!, AbortToken);
+        await sut.Dispatcher.DidNotReceiveWithAnyArgs().DispatchAsync(default!, default, AbortToken);
         sut.SignalsLogger.Entries.Should().BeEmpty();
     }
 
@@ -1453,21 +1524,73 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     private static List<Guid> _DispatchedJobs(Sut sut, Func<Guid, Exception?>? failure = null)
     {
         var dispatched = new List<Guid>();
-        sut.Dispatcher.DispatchAsync(default!, AbortToken)
+        sut.Dispatcher.DispatchAsync(default!, default, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
-                var ids = call.Arg<JobExecutionState[]>().Select(state => state.JobId).ToArray();
-
-                if (ids.Select(id => failure?.Invoke(id)).OfType<Exception>().FirstOrDefault() is { } exception)
+                // As the real dispatcher does: in order, reporting each one it took, and stopping at a fault.
+                foreach (var state in call.Arg<JobExecutionState[]>())
                 {
-                    return Task.FromException(exception);
+                    if (failure?.Invoke(state.JobId) is { } exception)
+                    {
+                        return Task.FromException(exception);
+                    }
+
+                    dispatched.Add(state.JobId);
+                    call.Arg<Action<JobExecutionState>?>()?.Invoke(state);
                 }
 
-                dispatched.AddRange(ids);
                 return Task.CompletedTask;
             });
 
         return dispatched;
+    }
+
+    // Occupies the pool's only worker and every queue place but one, until the returned source completes.
+    private static async Task<TaskCompletionSource> _FillPoolLeavingOnePlaceAsync(JobsTaskScheduler pool)
+    {
+        const int queuePlaces = 1024;
+        var workerBusy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await pool.QueueAsync(
+            _ =>
+            {
+                workerBusy.TrySetResult();
+                return release.Task;
+            },
+            JobPriority.Normal,
+            AbortToken
+        );
+        await workerBusy.Task.WaitAsync(_WaitTimeout, AbortToken);
+
+        for (var i = 1; i < queuePlaces; i++)
+        {
+            await pool.QueueAsync(static _ => Task.CompletedTask, JobPriority.Normal, AbortToken);
+        }
+
+        return release;
+    }
+
+    private static JobsDispatcher _RealDispatcher(
+        IServiceProvider services,
+        JobsTaskScheduler pool,
+        IJobFunctionConcurrencyGate gate,
+        IInternalJobManager claims
+    )
+    {
+        var registry = JobFunctionRegistryBuilder.Build([], [], []);
+        var handler = new JobsExecutionTaskHandler(
+            services,
+            TimeProvider.System,
+            Substitute.For<IJobsInstrumentation>(),
+            claims,
+            registry,
+            new JobsExecutionCancellationRegistry(),
+            new SchedulerOptionsBuilder(),
+            NullLogger<JobsExecutionTaskHandler>.Instance,
+            new JobsFunctionTagBound(registry)
+        );
+
+        return new(pool, handler, gate, claims, NullLogger<JobsDispatcher>.Instance);
     }
 
     private static async Task _AssertNoTimeJobWritesAsync(Sut sut, bool checkWriter = false)
@@ -1726,7 +1849,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
     }
 
     private static JobFunctionRegistry _BuildRegistry(
-        Func<JobScheduleContext, JobScheduleNext, CancellationToken, Task>? dispatch = null
+        Func<JobScheduleContext, JobScheduleNext, CancellationToken, Task>? dispatch = null,
+        JobPriority priority = JobPriority.LongRunning
     )
     {
         var registry = JobFunctionRegistryBuilder.Build(
@@ -1736,7 +1860,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                     new JobFunctionRegistration
                     {
                         CronExpression = "0 0 * * *",
-                        Priority = JobPriority.LongRunning,
+                        Priority = priority,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 1,
                         JobType = typeof(RoutingJob),

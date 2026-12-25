@@ -470,7 +470,11 @@ public sealed class JobsTraceLinkTests : TestBase
             var dispatcher = Substitute.For<IJobsDispatcher>();
             dispatcher.IsEnabled.Returns(true);
             dispatcher
-                .DispatchAsync(Arg.Any<JobExecutionState[]>(), Arg.Any<CancellationToken>())
+                .DispatchAsync(
+                    Arg.Any<JobExecutionState[]>(),
+                    Arg.Any<Action<JobExecutionState>?>(),
+                    Arg.Any<CancellationToken>()
+                )
                 .Returns(Task.CompletedTask)
                 .AndDoes(call => dispatched.AddRange(call.Arg<JobExecutionState[]>()));
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Headless.Checks;
 using Headless.Jobs.Internal;
@@ -307,29 +308,57 @@ internal sealed partial class JobsPostCommitSignalService(
         // Unlike a lone signal's work, a pass that outlives its bound is cancelled: its signals are about to repeat it.
         using var pass = CancellationTokenSource.CreateLinkedTokenSource(drainToken);
         pass.CancelAfter(SharedPassDeadline);
-        Task<IReadOnlySet<Guid>>? work = null;
+        // Concurrent, because a pass this method stopped waiting for can still report a job.
+        var started = new ConcurrentQueue<Guid>();
+        Task? work = null;
 
         try
         {
-            work = signals[0].RunSharedPassAsync(signals, _timeProvider.GetUtcNow(), pass.Token);
-            var started = await work.WaitAsync(pass.Token).ConfigureAwait(false);
-
-            foreach (var signal in signals)
-            {
-                signal.StartedTogether = started;
-            }
+            work = signals[0].RunSharedPassAsync(signals, _timeProvider.GetUtcNow(), started.Enqueue, pass.Token);
+            await work.WaitAsync(pass.Token).ConfigureAwait(false);
+            _KeepStarted(signals, started);
         }
-        catch (Exception e)
+        catch (OperationCanceledException e) when (pass.IsCancellationRequested)
         {
-            if (work is { IsCompleted: false })
+            // Only the wait ended. The pass can have faulted since, so it is observed even when it has completed: the
+            // continuation then logs at once, and does nothing for a pass that succeeded or was cancelled.
+            if (work is not null)
             {
                 LateFaultObserver.ObserveLateFault(work, _logger, signals[0].JobScope, Log.PostCommitSignalFailed);
             }
+
+            _KeepStartedByUnfinishedPass(signals, started);
 
             if (!drainToken.IsCancellationRequested)
             {
                 Log.SharedPassFailed(_logger, signals.Count, e);
             }
+        }
+        catch (Exception e)
+        {
+            _KeepStartedByUnfinishedPass(signals, started);
+            Log.SharedPassFailed(_logger, signals.Count, e);
+        }
+    }
+
+    // A pass reports its first job only once its other store work is done, so a pass that reported none leaves its
+    // signals everything to do. A job it reports after this snapshot is claimed again by its own signal, and the new
+    // claim generation fences off the pass's attempt.
+    private static void _KeepStartedByUnfinishedPass(List<JobsPostCommitSignal> signals, ConcurrentQueue<Guid> started)
+    {
+        if (!started.IsEmpty)
+        {
+            _KeepStarted(signals, started);
+        }
+    }
+
+    private static void _KeepStarted(List<JobsPostCommitSignal> signals, ConcurrentQueue<Guid> started)
+    {
+        var jobs = started.ToHashSet();
+
+        foreach (var signal in signals)
+        {
+            signal.StartedTogether = jobs;
         }
     }
 

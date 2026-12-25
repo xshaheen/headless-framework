@@ -217,9 +217,10 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         public override int SharedRows =>
             WorkflowInstanceId is null && Inner is TimeJobsCommittedSignal ? Ids.Length : 0;
 
-        public override async Task<IReadOnlySet<Guid>> RunSharedPassAsync(
+        public override async Task RunSharedPassAsync(
             IReadOnlyList<JobsPostCommitSignal> signals,
             DateTimeOffset now,
+            Action<Guid> started,
             CancellationToken cancellationToken
         )
         {
@@ -230,10 +231,11 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
                 .RestampChangesAsync(Kind, [.. writes.SelectMany(write => write.Ids)], cancellationToken)
                 .ConfigureAwait(false);
 
-            return await committed[0]
+            await committed[0]
                 .Manager._StartDueTogetherAsync(
                     committed.SelectMany(write => write.Jobs),
                     now.UtcDateTime,
+                    started,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -241,7 +243,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
 
         public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
-            // A finished pass re-stamped every row it covered.
+            // The pass re-stamps every row it covers before it starts the first job.
             if (StartedTogether is not null)
             {
                 Inner.StartedTogether = StartedTogether;

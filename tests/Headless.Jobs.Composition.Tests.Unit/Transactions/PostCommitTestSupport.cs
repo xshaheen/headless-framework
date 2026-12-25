@@ -24,19 +24,20 @@ internal sealed record TestPostCommitSignal(string Scope, Func<DateTimeOffset, C
 internal sealed record SharedTestPostCommitSignal(
     string Scope,
     int Rows,
-    Func<IReadOnlyList<string>, CancellationToken, Task<IReadOnlySet<Guid>>> Pass,
+    Func<IReadOnlyList<string>, Action<Guid>, CancellationToken, Task> Pass,
     Func<SharedTestPostCommitSignal, CancellationToken, Task> SideEffect
 ) : JobsPostCommitSignal(Scope)
 {
     public override int SharedRows => Rows;
 
-    public override Task<IReadOnlySet<Guid>> RunSharedPassAsync(
+    public override Task RunSharedPassAsync(
         IReadOnlyList<JobsPostCommitSignal> signals,
         DateTimeOffset now,
+        Action<Guid> started,
         CancellationToken cancellationToken
     )
     {
-        return Pass([.. signals.Select(signal => signal.JobScope)], cancellationToken);
+        return Pass([.. signals.Select(signal => signal.JobScope)], started, cancellationToken);
     }
 
     public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)

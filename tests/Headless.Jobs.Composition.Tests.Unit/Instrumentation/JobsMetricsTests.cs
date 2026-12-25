@@ -230,7 +230,7 @@ public sealed class JobsMetricsTests : TestBase
         job.ScheduledAt = _Now.UtcDateTime;
 
         // when
-        await dispatcher.DispatchAsync([job], AbortToken);
+        await dispatcher.DispatchAsync([job], admitted: null, AbortToken);
         (await taskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
 
         // then

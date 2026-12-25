@@ -424,7 +424,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         if (due.Count > 0)
         {
             var acquired = await _QueueImmediateTimeJobsAsync([.. due], cancellationToken).ConfigureAwait(false);
-            await _DispatchAcquiredAsync(acquired, cancellationToken).ConfigureAwait(false);
+            await _DispatchAcquiredAsync(acquired, admitted: null, cancellationToken).ConfigureAwait(false);
 
             // The ordinary scheduler claims due rows the fast path leaves alone: cluster-limited jobs, rows another node
             // took, and every row of a custom store without immediate admission.
@@ -448,53 +448,35 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     }
 
     // Claims the due roots of several writes in one statement batch, starts them in the order they were written, and
-    // returns the ones it started. A root it leaves out goes through its own write's side effects instead.
-    private async Task<IReadOnlySet<Guid>> _StartDueTogetherAsync(
+    // reports each one it started. A root it leaves out goes through its own write's side effects instead. One dispatch
+    // takes the whole batch, because the dispatcher hands back every claimed row it did not start, whatever stops it.
+    private async Task _StartDueTogetherAsync(
         IEnumerable<TimeJobDue> written,
         DateTime nodeUtcNow,
+        Action<Guid> started,
         CancellationToken cancellationToken
     )
     {
-        var started = new HashSet<Guid>();
         Guid[] due = _dispatcher.IsEnabled
             ? [.. written.Where(job => _IsDueNow(job, nodeUtcNow)).Select(job => job.Id)]
             : [];
 
         if (due.Length == 0)
         {
-            return started;
+            return;
         }
 
         var acquired = await _QueueImmediateTimeJobsAsync(due, cancellationToken).ConfigureAwait(false);
-        var acquiredById = acquired.ToDictionary(job => job.Id);
-
-        foreach (var id in due)
-        {
-            if (!acquiredById.TryGetValue(id, out var job))
-            {
-                continue;
-            }
-
-            try
-            {
-                await _DispatchAcquiredAsync([job], cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                // Its own write claims it again and reports the failure if it repeats; the claimed rows behind it must
-                // not wait for their leases to lapse.
-                continue;
-            }
-
-            // The dispatcher answers a cancellation by handing the row back, not by throwing.
-            cancellationToken.ThrowIfCancellationRequested();
-            started.Add(id);
-        }
-
-        return started;
+        // The store returns claimed rows in its own order.
+        TimeJobEntity[] ordered = [.. due.Join(acquired, id => id, job => job.Id, (_, job) => job)];
+        await _DispatchAcquiredAsync(ordered, state => started(state.JobId), cancellationToken).ConfigureAwait(false);
     }
 
-    private Task _DispatchAcquiredAsync(TimeJobEntity[] acquired, CancellationToken cancellationToken)
+    private Task _DispatchAcquiredAsync(
+        TimeJobEntity[] acquired,
+        Action<JobExecutionState>? admitted,
+        CancellationToken cancellationToken
+    )
     {
         if (acquired.Length == 0)
         {
@@ -504,7 +486,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
         _CacheFunctionReferences(contexts.AsSpan());
 
-        return _dispatcher.DispatchAsync(contexts, cancellationToken);
+        return _dispatcher.DispatchAsync(contexts, admitted, cancellationToken);
     }
 
     private static DateTime? _Earlier(DateTime? left, DateTime? right) => left is null || right < left ? right : left;
