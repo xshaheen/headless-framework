@@ -49,7 +49,7 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
             await TestMessagingSchema.ApplyAsync(connectionOptions.ConnectionString, cancellationToken: AbortToken);
             var serializer = new JsonUtf8Serializer(messagingOptions);
             var storage = new RelationalDataStorage(
-                new SqlServerOptions { ConnectionString = connectionOptions.ConnectionString }.ToStorage(),
+                new SqlServerMessagingOptions { ConnectionString = connectionOptions.ConnectionString }.ToStorage(),
                 messagingOptions,
                 TestStorageOptions.For(),
                 tableNames,

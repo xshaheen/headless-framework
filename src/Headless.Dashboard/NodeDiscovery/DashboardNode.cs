@@ -7,7 +7,7 @@ namespace Headless.Dashboard;
 /// Each node serves its own Messaging module, which the dashboard reaches through forwarding when the node is picked.
 /// </summary>
 [PublicAPI]
-public class Node
+public class DashboardNode
 {
     /// <summary>Unique identifier assigned by the discovery backend (service ID in Consul, UID in Kubernetes).</summary>
     public required string Id { get; set; }

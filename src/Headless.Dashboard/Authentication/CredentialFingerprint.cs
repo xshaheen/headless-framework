@@ -29,7 +29,11 @@ internal static class CredentialFingerprint
     /// Creates the fingerprint of the credential <paramref name="auth"/> configures, or <see langword="null"/> when its
     /// mode signs in with no credential of the dashboard's own.
     /// </summary>
-    internal static string? Create(IDataProtectionProvider provider, string authenticationName, AuthConfig auth)
+    internal static string? Create(
+        IDataProtectionProvider provider,
+        string authenticationName,
+        DashboardAuthenticationOptions auth
+    )
     {
         var hash = _Hash(auth);
         if (hash is null)
@@ -49,7 +53,7 @@ internal static class CredentialFingerprint
     internal static bool IsCurrent(
         IDataProtectionProvider provider,
         string authenticationName,
-        AuthConfig auth,
+        DashboardAuthenticationOptions auth,
         ClaimsPrincipal principal
     )
     {
@@ -58,7 +62,8 @@ internal static class CredentialFingerprint
 
         if (expected is null)
         {
-            return auth.Mode is AuthMode.Anonymous or AuthMode.Host && fingerprint is null;
+            return auth.Mode is DashboardAuthenticationMode.Anonymous or DashboardAuthenticationMode.Host
+                && fingerprint is null;
         }
 
         if (string.IsNullOrEmpty(fingerprint))
@@ -78,12 +83,12 @@ internal static class CredentialFingerprint
         }
     }
 
-    private static byte[]? _Hash(AuthConfig auth)
+    private static byte[]? _Hash(DashboardAuthenticationOptions auth)
     {
         var credential = auth.Mode switch
         {
-            AuthMode.Basic => auth.BasicCredentials,
-            AuthMode.ApiKey => auth.ApiKey,
+            DashboardAuthenticationMode.Basic => auth.BasicCredentials,
+            DashboardAuthenticationMode.ApiKey => auth.ApiKey,
             _ => null,
         };
 

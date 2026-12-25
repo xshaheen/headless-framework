@@ -4673,7 +4673,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     && retry + 1 < _MaxSignalDeadlockAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
-                    && _IsDeadlock(dialect, ex)
+                    && _IsRetryableDeadlock(dialect, ex)
                 )
             {
                 // Real wall-clock delay so a frozen FakeTimeProvider cannot hang deadlock recovery.

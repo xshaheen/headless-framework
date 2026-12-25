@@ -69,7 +69,7 @@ public static class SetupMessagingSqlServerEntityFramework
             var setup = SetupMessagingSqlServer.AddSqlServerOutboxCore(outbox, options =>
                 options.Configure<IServiceScopeFactory>(
                     (storageOptions, scopeFactory) =>
-                        new ConfigureSqlServerOptions<TContext>(scopeFactory).Configure(storageOptions)
+                        new ConfigureSqlServerMessagingOptions<TContext>(scopeFactory).Configure(storageOptions)
                 )
             );
 
@@ -89,8 +89,8 @@ public static class SetupMessagingSqlServerEntityFramework
         {
             new SetupMessagingSqlServer.SqlServerMessagesOptionsExtension(
                 storageServices =>
-                    storageServices.Configure<SqlServerOptions, SqlServerOptionsValidator>(storageOptions =>
-                        storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength
+                    storageServices.Configure<SqlServerMessagingOptions, SqlServerMessagingOptionsValidator>(
+                        storageOptions => storageOptions.LeaseHolderMaxLength = options.LeaseHolderMaxLength
                     ),
                 // Known at registration, so composing the capability never resolves the storage options, which
                 // would build the application's DbContext.
@@ -108,7 +108,10 @@ public static class SetupMessagingSqlServerEntityFramework
                     : null
             ).AddServices(services);
 
-            services.AddSingleton<IConfigureOptions<SqlServerOptions>, ConfigureSqlServerOptions<TContext>>();
+            services.AddSingleton<
+                IConfigureOptions<SqlServerMessagingOptions>,
+                ConfigureSqlServerMessagingOptions<TContext>
+            >();
 
             if (options.EnableTransactionalInbox)
             {
@@ -198,11 +201,11 @@ public static class SetupMessagingSqlServerEntityFramework
         }
     }
 
-    private sealed class ConfigureSqlServerOptions<TContext>(IServiceScopeFactory serviceScopeFactory)
-        : IConfigureOptions<SqlServerOptions>
+    private sealed class ConfigureSqlServerMessagingOptions<TContext>(IServiceScopeFactory serviceScopeFactory)
+        : IConfigureOptions<SqlServerMessagingOptions>
         where TContext : DbContext
     {
-        public void Configure(SqlServerOptions options)
+        public void Configure(SqlServerMessagingOptions options)
         {
             if (
                 RuntimeTypeInspection.DeclaresFieldOfType<IBus>(typeof(TContext))

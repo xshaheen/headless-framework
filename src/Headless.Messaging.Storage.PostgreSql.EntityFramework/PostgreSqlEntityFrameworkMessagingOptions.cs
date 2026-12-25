@@ -9,7 +9,8 @@ public class PostgreSqlEntityFrameworkMessagingOptions
 {
     /// <summary>
     /// Gets or sets the width of the lease holder column, in characters. Default is
-    /// <see cref="DataStorageConstants.LeaseHolderMaxLength"/>; see <c>PostgreSqlOptions.LeaseHolderMaxLength</c>.
+    /// <see cref="DataStorageConstants.LeaseHolderMaxLength"/>; see
+    /// <c>PostgreSqlMessagingOptions.LeaseHolderMaxLength</c>.
     /// </summary>
     public int LeaseHolderMaxLength { get; set; } = DataStorageConstants.LeaseHolderMaxLength;
 

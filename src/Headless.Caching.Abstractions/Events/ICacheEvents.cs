@@ -12,11 +12,12 @@ namespace Headless.Caching;
 /// <remarks>
 /// <para>
 /// Handlers may be asynchronous, with or without a cancellation token (<c>AddHandler(async (args, ct) =&gt; …)</c>,
-/// <c>AddHandler(async args =&gt; …)</c>), or synchronous (<c>AddHandler(args =&gt; …)</c>). An asynchronous handler is
-/// awaited before the next handler or signal runs. Handlers run guarded: an exception from any handler is caught and
-/// logged and never propagates to the cache caller, nor stops the other handlers. Signals accepted by the bounded
-/// background dispatcher preserve FIFO order for the cache instance; producers never wait, and a signal is dropped when
-/// the buffer is full.
+/// <c>AddHandler(async args =&gt; …)</c>), or synchronous (<c>AddHandler(args =&gt; Count(args))</c>). A one-parameter
+/// lambda that returns a call's <see cref="Task"/>, <see cref="ValueTask"/>, or <see cref="ValueTask{TResult}"/>
+/// (<c>AddHandler(args =&gt; RunAsync(args))</c>) is asynchronous too. An asynchronous handler is awaited before the next
+/// handler or signal runs. Handlers run guarded: an exception from any handler is caught and logged and never propagates
+/// to the cache caller, nor stops the other handlers. Signals accepted by the bounded background dispatcher preserve FIFO
+/// order for the cache instance; producers never wait, and a signal is dropped when the buffer is full.
 /// </para>
 /// <para>
 /// There is no allocation when an event has no handler. The high-level events fire once per logical operation and carry

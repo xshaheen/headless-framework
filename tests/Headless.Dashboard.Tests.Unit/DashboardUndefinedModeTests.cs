@@ -29,11 +29,12 @@ public sealed class DashboardUndefinedModeTests : TestBase
 {
     private const string _Name = "Reports";
 
-    public static TheoryData<AuthMode?> UndefinedModes => [(AuthMode?)null, (AuthMode)99];
+    public static TheoryData<DashboardAuthenticationMode?> UndefinedModes =>
+        [(DashboardAuthenticationMode?)null, (DashboardAuthenticationMode)99];
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_refuse_to_build_a_protected_endpoint(AuthMode? mode)
+    public async Task should_refuse_to_build_a_protected_endpoint(DashboardAuthenticationMode? mode)
     {
         var act = () => _StartHostWrittenAsync(mode, static endpoint => endpoint.RequireDashboardAuthentication(_Name));
 
@@ -42,7 +43,7 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_refuse_to_build_an_operator_endpoint(AuthMode? mode)
+    public async Task should_refuse_to_build_an_operator_endpoint(DashboardAuthenticationMode? mode)
     {
         var act = () => _StartHostWrittenAsync(mode, static endpoint => endpoint.RequireDashboardOperation(_Name));
 
@@ -51,7 +52,7 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_refuse_to_build_the_shell_endpoints(AuthMode? mode)
+    public async Task should_refuse_to_build_the_shell_endpoints(DashboardAuthenticationMode? mode)
     {
         var act = () => _StartShellAsync(new SwitchableAuth { Mode = mode });
 
@@ -60,14 +61,14 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_deny_a_signed_in_user_every_permission(AuthMode? mode)
+    public async Task should_deny_a_signed_in_user_every_permission(DashboardAuthenticationMode? mode)
     {
         // Accepts every request, as a host's own service may, so only the mode check can refuse.
         var acceptAll = Substitute.For<IAuthService>();
         acceptAll
             .AuthenticateAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>())
             .Returns(AuthResult.Success("ops"));
-        var auth = new SwitchableAuth { Mode = AuthMode.Basic };
+        var auth = new SwitchableAuth { Mode = DashboardAuthenticationMode.Basic };
         await using var app = await _StartShellAsync(auth, services =>
             services.AddKeyedSingleton(SetupDashboard.AuthenticationName, acceptAll)
         );
@@ -84,9 +85,11 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_report_and_open_nothing_when_an_open_dashboard_loses_its_mode(AuthMode? mode)
+    public async Task should_report_and_open_nothing_when_an_open_dashboard_loses_its_mode(
+        DashboardAuthenticationMode? mode
+    )
     {
-        var auth = new SwitchableAuth { Mode = AuthMode.Anonymous };
+        var auth = new SwitchableAuth { Mode = DashboardAuthenticationMode.Anonymous };
         await using var app = await _StartShellAsync(auth);
         using var client = ShellTestHost.Client(app);
         (await ShellTestHost.InfoAsync(client, cookie: null, AbortToken))
@@ -112,15 +115,15 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_close_a_live_stream_at_once(AuthMode? mode)
+    public async Task should_close_a_live_stream_at_once(DashboardAuthenticationMode? mode)
     {
-        var auth = new SwitchableAuth { Mode = AuthMode.Anonymous };
+        var auth = new SwitchableAuth { Mode = DashboardAuthenticationMode.Anonymous };
         var time = ShellTestHost.NewTime();
         await using var app = await StreamTestHost.StartAsync(
             time,
             new FakeChangeStore(time),
             dashboard => dashboard.AddModule<DiagStreamModule, DiagStreamModuleOptions>("diag"),
-            services => services.AddSingleton<IOptionsMonitor<AuthConfig>>(auth),
+            services => services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(auth),
             AbortToken
         );
         using var client = app.GetTestClient();
@@ -135,37 +138,49 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public void should_end_every_session(AuthMode? mode)
+    public void should_end_every_session(DashboardAuthenticationMode? mode)
     {
         var provider = new EphemeralDataProtectionProvider();
         var session = new ClaimsPrincipal(new ClaimsIdentity("test"));
 
-        _IsCurrent(AuthMode.Host).Should().BeTrue();
+        _IsCurrent(DashboardAuthenticationMode.Host).Should().BeTrue();
         _IsCurrent(mode).Should().BeFalse();
 
-        bool _IsCurrent(AuthMode? value) =>
-            CredentialFingerprint.IsCurrent(provider, _Name, new AuthConfig { Mode = value }, session);
+        bool _IsCurrent(DashboardAuthenticationMode? value) =>
+            CredentialFingerprint.IsCurrent(
+                provider,
+                _Name,
+                new DashboardAuthenticationOptions { Mode = value },
+                session
+            );
     }
 
     [Theory]
-    [InlineData(AuthMode.Basic)]
-    [InlineData(AuthMode.ApiKey)]
-    public void should_match_no_session_when_a_credential_mode_has_no_credential(AuthMode mode)
+    [InlineData(DashboardAuthenticationMode.Basic)]
+    [InlineData(DashboardAuthenticationMode.ApiKey)]
+    public void should_match_no_session_when_a_credential_mode_has_no_credential(DashboardAuthenticationMode mode)
     {
         var session = new ClaimsPrincipal(new ClaimsIdentity("test"));
 
         CredentialFingerprint
-            .IsCurrent(new EphemeralDataProtectionProvider(), _Name, new AuthConfig { Mode = mode }, session)
+            .IsCurrent(
+                new EphemeralDataProtectionProvider(),
+                _Name,
+                new DashboardAuthenticationOptions { Mode = mode },
+                session
+            )
             .Should()
             .BeFalse();
     }
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_refuse_forwarding(AuthMode? mode)
+    public async Task should_refuse_forwarding(DashboardAuthenticationMode? mode)
     {
         var builder = WebApplication.CreateSlimBuilder();
-        builder.Services.AddSingleton<IOptionsMonitor<AuthConfig>>(new SwitchableAuth { Mode = mode });
+        builder.Services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(
+            new SwitchableAuth { Mode = mode }
+        );
         builder.Services.AddHeadlessDashboard(dashboard =>
             dashboard.WithBasicAuth("ops", "secret").ConfigureForwarding(options => options.Key = new string('k', 32))
         );
@@ -184,7 +199,7 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_not_serve_a_page_that_names_a_mode(AuthMode? mode)
+    public async Task should_not_serve_a_page_that_names_a_mode(DashboardAuthenticationMode? mode)
     {
         await using var app = await ServingHost.StartAsync(
             dashboard => dashboard.Services.PostConfigure<HeadlessDashboardOptions>(options => options.AuthMode = mode),
@@ -228,7 +243,7 @@ public sealed class DashboardUndefinedModeTests : TestBase
                 Time = ShellTestHost.NewTime(),
                 ConfigureServices = services =>
                 {
-                    services.AddSingleton<IOptionsMonitor<AuthConfig>>(auth);
+                    services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(auth);
                     configure?.Invoke(services);
                 },
             },
@@ -236,13 +251,20 @@ public sealed class DashboardUndefinedModeTests : TestBase
         );
     }
 
-    private async Task _StartHostWrittenAsync(AuthMode? mode, Action<IEndpointConventionBuilder> protect)
+    private async Task _StartHostWrittenAsync(
+        DashboardAuthenticationMode? mode,
+        Action<IEndpointConventionBuilder> protect
+    )
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
-        builder.Services.AddSingleton<IOptionsMonitor<AuthConfig>>(new SwitchableAuth { Mode = mode });
-        builder.Services.AddDashboardAuthentication(_Name, static auth => auth.Mode = AuthMode.Basic);
+        builder.Services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(
+            new SwitchableAuth { Mode = mode }
+        );
+        builder.Services.AddDashboardAuthentication(_Name, static auth =>
+            auth.Mode = DashboardAuthenticationMode.Basic
+        );
 
         await using var app = builder.Build();
         protect(app.MapGet("/reports/api/runs", () => "runs"));
@@ -251,14 +273,14 @@ public sealed class DashboardUndefinedModeTests : TestBase
     }
 
     /// <summary>Stands in for the options pipeline, validation included, with a mode a test can change while a host runs.</summary>
-    private sealed class SwitchableAuth : IOptionsMonitor<AuthConfig>
+    private sealed class SwitchableAuth : IOptionsMonitor<DashboardAuthenticationOptions>
     {
-        public required AuthMode? Mode { get; set; }
+        public required DashboardAuthenticationMode? Mode { get; set; }
 
-        public AuthConfig CurrentValue => Get(name: null);
+        public DashboardAuthenticationOptions CurrentValue => Get(name: null);
 
-        public AuthConfig Get(string? name) => new() { Mode = Mode };
+        public DashboardAuthenticationOptions Get(string? name) => new() { Mode = Mode };
 
-        public IDisposable? OnChange(Action<AuthConfig, string?> listener) => null;
+        public IDisposable? OnChange(Action<DashboardAuthenticationOptions, string?> listener) => null;
     }
 }

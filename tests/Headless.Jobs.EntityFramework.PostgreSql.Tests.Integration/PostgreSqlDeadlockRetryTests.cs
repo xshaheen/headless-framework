@@ -72,32 +72,16 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
 
         await using var competitor = (NpgsqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        await using var tx = await competitor.BeginTransactionAsync(ct);
+        var (competitorPid, transaction) = await _BeginSurvivingTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
-        // Delay the competitor's deadlock detector so the renewal backend (default 1s deadlock_timeout) detects the
-        // cycle first and is deterministically aborted with 40P01 while the competitor commits cleanly.
-        await using (var timeoutCmd = competitor.CreateCommand())
-        {
-            timeoutCmd.Transaction = tx;
-            timeoutCmd.CommandText = "SET LOCAL deadlock_timeout = '30s';";
-            await timeoutCmd.ExecuteNonQueryAsync(ct);
-        }
-
-        await using var pidCmd = competitor.CreateCommand();
-        pidCmd.Transaction = tx;
-        pidCmd.CommandText = "SELECT pg_backend_pid();";
-        var competitorPid = (int)(await pidCmd.ExecuteScalarAsync(ct))!;
-
-        await using (var lockSecond = competitor.CreateCommand())
-        {
-            lockSecond.Transaction = tx;
-#pragma warning disable CA2100 // Test SQL built from fixture-qualified table name with parameterized id.
-            lockSecond.CommandText =
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-hold' WHERE \"id\" = @id;";
-#pragma warning restore CA2100
-            lockSecond.Parameters.AddWithValue("id", secondChild);
-            await lockSecond.ExecuteNonQueryAsync(ct);
-        }
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-hold' WHERE \"id\" = @id;",
+            secondChild,
+            ct
+        );
 
         var renewTask = host.Persistence.RenewTimeJobLeaseAsync(
             JobsLeaseTables.TimeJob(parentId, 1),
@@ -106,33 +90,16 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
             ct
         );
 
-        await Eventually.UntilAsync(
-            async token =>
-            {
-                await using var monitor = (NpgsqlConnection)fixture.CreateConnection();
-                await monitor.OpenAsync(token);
-                await using var cmd = monitor.CreateCommand();
-                cmd.CommandText = "SELECT COUNT(*) FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid));";
-                cmd.Parameters.AddWithValue("pid", competitorPid);
-                return Convert.ToInt32(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture) > 0;
-            },
-            _WaitBudget,
-            TimeSpan.FromMilliseconds(20),
-            cancellationToken: ct,
-            conditionExpression: "the child lease slide to block on the competitor transaction"
-        );
+        await _WaitUntilBlockedByAsync(competitorPid, ct);
 
         // Request firstChild without catching 40P01: the renewal must be the victim, so this update and commit must succeed.
-        await using (var lockFirst = competitor.CreateCommand())
-        {
-            lockFirst.Transaction = tx;
-#pragma warning disable CA2100 // Test SQL built from fixture-qualified table name with parameterized id.
-            lockFirst.CommandText =
-                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-deadlock' WHERE \"id\" = @id;";
-#pragma warning restore CA2100
-            lockFirst.Parameters.AddWithValue("id", firstChild);
-            await lockFirst.ExecuteNonQueryAsync(ct);
-        }
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-deadlock' WHERE \"id\" = @id;",
+            firstChild,
+            ct
+        );
 
         await tx.CommitAsync(ct);
 
@@ -155,6 +122,109 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
         parentLease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
         firstLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
         secondLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task cron_occurrence_requeue_retries_real_postgresql_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("pg-deadlock-cron-requeue", ct);
+        var (cronId, occurrenceId) = (Guid.NewGuid(), Guid.NewGuid());
+        await fixture.SeedCronJobAsync(cronId, "pg-deadlock-cron", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)JobStatus.Failed,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            FixedInstants.LongPastUtc,
+            ct
+        );
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (NpgsqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var (competitorPid, tx) = await _BeginSurvivingTransactionAsync(competitor, ct);
+        await using var transaction = tx;
+
+        // The requeue locks the definition first and then waits for the occurrence the competitor holds.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET \"retry_count\" = 1 WHERE \"id\" = @id;",
+            occurrenceId,
+            ct
+        );
+        var requeueTask = host.Persistence.RequeueCronJobOccurrenceAsync(occurrenceId, traceParent: null, ct);
+        await _WaitUntilBlockedByAsync(competitorPid, ct);
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedCronJobsTable} SET \"description\" = 'competitor' WHERE \"id\" = @id;",
+            cronId,
+            ct
+        );
+        await tx.CommitAsync(ct);
+
+        (await requeueTask).Should().Be(JobRequeueOutcome.Requeued);
+        (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Status.Should().Be((int)JobStatus.Idle);
+        (await _ReadDeadlockCountAsync(ct))
+            .Should()
+            .BeGreaterThan(deadlocksBefore, "PostgreSQL must resolve a real 40P01 deadlock");
+    }
+
+    // Delays the competitor's deadlock detector, so the store's backend (default 1s deadlock_timeout) detects the cycle
+    // first and is deterministically aborted with 40P01 while the competitor commits cleanly.
+    private static async Task<(int Pid, NpgsqlTransaction Transaction)> _BeginSurvivingTransactionAsync(
+        NpgsqlConnection competitor,
+        CancellationToken ct
+    )
+    {
+        var tx = await competitor.BeginTransactionAsync(ct);
+        await using var command = competitor.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SET LOCAL deadlock_timeout = '30s';";
+        await command.ExecuteNonQueryAsync(ct);
+        command.CommandText = "SELECT pg_backend_pid();";
+
+        return ((int)(await command.ExecuteScalarAsync(ct))!, tx);
+    }
+
+    private static async Task _ExecuteAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string sql,
+        Guid id,
+        CancellationToken ct
+    )
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+#pragma warning disable CA2100 // Test SQL built from fixture-qualified table names with a parameterized id.
+        command.CommandText = sql;
+#pragma warning restore CA2100
+        command.Parameters.AddWithValue("id", id);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    private async Task _WaitUntilBlockedByAsync(int competitorPid, CancellationToken ct)
+    {
+        await Eventually.UntilAsync(
+            async token =>
+            {
+                await using var monitor = (NpgsqlConnection)fixture.CreateConnection();
+                await monitor.OpenAsync(token);
+                await using var cmd = monitor.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid));";
+                cmd.Parameters.AddWithValue("pid", competitorPid);
+                return Convert.ToInt32(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture) > 0;
+            },
+            _WaitBudget,
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken: ct,
+            conditionExpression: "the store call to block on the competitor transaction"
+        );
     }
 
     private async Task<List<Guid>> _ReadChildrenInScanOrderAsync(Guid parentId, CancellationToken ct)

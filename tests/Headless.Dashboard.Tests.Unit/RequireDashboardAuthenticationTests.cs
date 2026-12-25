@@ -79,7 +79,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
     [Fact]
     public async Task leaves_the_endpoint_open_when_the_mode_is_anonymous()
     {
-        await using var app = await _StartSingleAsync(auth => auth.Mode = AuthMode.Anonymous);
+        await using var app = await _StartSingleAsync(auth => auth.Mode = DashboardAuthenticationMode.Anonymous);
         using var client = app.GetTestClient();
 
         using var response = await _SendAsync(client, _Path, authorization: null);
@@ -355,7 +355,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
         act.Should().Throw<ArgumentException>();
     }
 
-    private Task<WebApplication> _StartSingleAsync(Action<AuthConfig> configure)
+    private Task<WebApplication> _StartSingleAsync(Action<DashboardAuthenticationOptions> configure)
     {
         return _StartAsync(
             services => services.AddDashboardAuthentication(_Name, configure),
@@ -376,7 +376,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
                     .AddPolicy(TokenHandler.Policy, builder => builder.RequireRole("operator"));
                 services.AddDashboardAuthentication(_Name, auth =>
                 {
-                    auth.Mode = AuthMode.Host;
+                    auth.Mode = DashboardAuthenticationMode.Host;
                     auth.Host.ViewPolicy = policy;
                 });
             },
@@ -481,20 +481,20 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
         return context.User.Identity is { IsAuthenticated: true, Name: { } name } ? name : "<anonymous>";
     }
 
-    private static Action<AuthConfig> _Basic(string username, string password)
+    private static Action<DashboardAuthenticationOptions> _Basic(string username, string password)
     {
         return auth =>
         {
-            auth.Mode = AuthMode.Basic;
+            auth.Mode = DashboardAuthenticationMode.Basic;
             auth.BasicCredentials = $"{username}:{password}".ToBase64();
         };
     }
 
-    private static Action<AuthConfig> _ApiKey(string key)
+    private static Action<DashboardAuthenticationOptions> _ApiKey(string key)
     {
         return auth =>
         {
-            auth.Mode = AuthMode.ApiKey;
+            auth.Mode = DashboardAuthenticationMode.ApiKey;
             auth.ApiKey = key;
         };
     }

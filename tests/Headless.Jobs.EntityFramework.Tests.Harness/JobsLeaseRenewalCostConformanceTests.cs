@@ -3,7 +3,6 @@
 using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Testing.Tests;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -196,7 +195,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
         }
     }
 
-    private static void _Report(string kind, JobsStoreCost cost)
+    private static void _Report(string kind, JobsStoreCost<JobLeaseRenewalResult> cost)
     {
         TestContext.Current.TestOutputHelper?.WriteLine(
             $"Renewing a {kind}: {cost.Commands} commands, {cost.RoundTrips?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "n/a"} round trips"
@@ -205,28 +204,4 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
 
     private static IJobPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IHost host) =>
         host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-}
-
-/// <summary>The store work one call cost, as a provider's client counts it.</summary>
-/// <param name="Result">What the measured call returned.</param>
-/// <param name="Commands">Statements (batches) the client sent.</param>
-/// <param name="RoundTrips">Server round trips, where the client counts them; otherwise <see langword="null"/>.</param>
-public sealed record JobsStoreCost(JobLeaseRenewalResult Result, long Commands, long? RoundTrips);
-
-/// <summary>
-/// Counts what a call costs on the connections the Jobs context creates. Jobs' lease transitions run raw commands off
-/// the context's connection, past EF's command interception, so a meter counts at the ADO.NET client instead.
-/// </summary>
-public abstract class JobsRoundTripMeter : DbConnectionInterceptor, IDisposable
-{
-    /// <summary>Runs <paramref name="call"/> and reports what it cost.</summary>
-    public abstract Task<JobsStoreCost> MeasureAsync(Func<Task<JobLeaseRenewalResult>> call);
-
-    public void Dispose()
-    {
-        Dispose(disposing: true);
-        GC.SuppressFinalize(this);
-    }
-
-    protected virtual void Dispose(bool disposing) { }
 }

@@ -181,12 +181,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         );
         await _SeedHistoryAsync(host, ct);
         await using var db = await _CreateDbContextAsync(host, ct);
-        var indexName = _IndexName(
-            db.Model.FindEntityType(typeof(TimeJobEntity))!,
-            nameof(TimeJobEntity.ScheduledAt),
-            nameof(TimeJobEntity.Id),
-            nameof(TimeJobEntity.Status)
-        );
+        var indexName = db
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is null
+                && index
+                    .Properties.Select(static p => p.Name)
+                    .Take(2)
+                    .SequenceEqual([nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)])
+            )
+            .GetDatabaseName()!;
         capture.Clear();
 
         var page = await host.Persistence.GetTimeJobsPaginatedAsync(null, pageNumber: 1, pageSize: 10, ct);
@@ -401,12 +406,6 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         liveRowIndexes.Should().Contain(name => ReadsIndex(plan, name), "of the plan {0}", plan);
         ScansTable(plan).Should().BeFalse("the read must not walk the succeeded history; {0}", plan);
     }
-
-    private static string _IndexName(IEntityType entity, params string[] properties) =>
-        entity
-            .GetIndexes()
-            .Single(index => index.Properties.Select(static p => p.Name).SequenceEqual(properties))
-            .GetDatabaseName()!;
 
     private static string _RetentionIndexName<TEntity>(JobsDbContext db) =>
         db

@@ -161,7 +161,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseResend`, `UseDevelopment`, `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseWebPush`, `UseDevelopment`, `UseNoop` |
-| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
+| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, plus `UseMessagingDelivery` or `UseJobsDelivery` |
 | Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` (standalone `unit.TransactionLocks`: `AddHeadlessPostgreSqlTransactionLocks`, `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`, `UseSqlServer` |
@@ -603,7 +603,7 @@ At-most-once notification dispatch layer over Email, SMS, and Push with a fenced
 | Package | Description |
 |---------|-------------|
 | [Headless.Notifications.Abstractions](src/Headless.Notifications.Abstractions/README.md) | Notification dispatch, policy, rendering, callback, and inspection contracts |
-| [Headless.Notifications](src/Headless.Notifications/README.md) | Core runtime, Messaging consumer, Jobs sweep, built-in channel senders, and relational store |
+| [Headless.Notifications](src/Headless.Notifications/README.md) | Core runtime, Messaging or Jobs delivery, Jobs sweep, built-in channel senders, and relational store |
 | [Headless.Notifications.InMemory](src/Headless.Notifications.InMemory/README.md) | In-memory send-ledger provider for development and tests |
 | [Headless.Notifications.PostgreSql](src/Headless.Notifications.PostgreSql/README.md) | PostgreSQL send-ledger provider |
 | [Headless.Notifications.SqlServer](src/Headless.Notifications.SqlServer/README.md) | SQL Server send-ledger provider |

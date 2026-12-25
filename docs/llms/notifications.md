@@ -5,7 +5,7 @@ packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Not
 
 # Notifications
 
-> At-most-once notification dispatch layer over Email, SMS, and Push: a fenced send ledger (`notification_sends`), atomic outbox fan-out through `unit.Notifications`, channel-choice policy with three-state preference merge, send-time template rendering, recurring abandonment sweep, monotonic delivery-status callbacks, and ledger inspection.
+> At-most-once notification dispatch layer over Email, SMS, and Push: a fenced send ledger (`notification_sends`), atomic fan-out through `unit.Notifications` over Messaging or Jobs, channel-choice policy with three-state preference merge, send-time address lookup and template rendering, recurring abandonment sweep, monotonic delivery-status callbacks, and ledger inspection.
 
 ## Orientation
 
@@ -14,7 +14,7 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 | Need | Package | Call |
 | --- | --- | --- |
 | Contracts, `unit.Notifications`, policy, renderer, callback contracts | `Headless.Notifications.Abstractions` | — |
-| Runtime, Messaging consumer, Jobs sweep, built-in Email/SMS/Push senders | `Headless.Notifications` | `AddHeadlessNotifications(...)` |
+| Runtime, Messaging or Jobs delivery, Jobs sweep, built-in Email/SMS/Push senders | `Headless.Notifications` | `AddHeadlessNotifications(...)` |
 | PostgreSQL send ledger | `Headless.Notifications.PostgreSql` | `setup.UsePostgreSql(...)` |
 | SQL Server send ledger | `Headless.Notifications.SqlServer` | `setup.UseSqlServer(...)` |
 | In-memory send ledger (dev/tests only) | `Headless.Notifications.InMemory` | `setup.UseInMemory()` |
@@ -26,6 +26,8 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(); // uses AddPostgreSqlSql(), or pass a connection string / configuration section
+    setup.UseMessagingDelivery(); // or UseJobsDelivery() when the application has no message broker
+    setup.UseRecipientResolver<AppNotificationRecipientResolver>();
     setup.UseRenderer<AppNotificationRenderer>();
     setup.UsePreferenceProvider<AppNotificationPreferenceProvider>();
     setup.UseRecipientLocaleResolver<AppRecipientLocaleResolver>();
@@ -33,7 +35,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 });
 ```
 
-Dispatch inside your business transaction with `unit.Notifications` so ledger rows (`Pending` and `Denied`) and outbox fan-out messages commit or roll back atomically with your domain writes:
+Dispatch inside your business transaction with `unit.Notifications` so ledger rows (`Pending` and `Denied`) and the queued deliveries commit or roll back atomically with your domain writes:
 
 ```csharp
 await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
@@ -47,16 +49,8 @@ await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
             EventId = $"order-shipped:{order.Id}",
             NotificationType = "orders.shipped",
             TemplateCode = "order_shipped",
-            Recipients =
-            [
-                new NotificationRecipient
-                {
-                    Kind = "user",
-                    Id = order.CustomerId.ToString(),
-                    Email = order.CustomerEmail,
-                },
-            ],
-            Parameters = new { order.Id, order.TrackingNumber },
+            Channels = [NotificationChannels.Email],
+            Recipients = [new NotificationRecipient { Kind = "user", Id = order.CustomerId.ToString() }],
         },
         ct
     );
@@ -65,14 +59,61 @@ await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
 
 For standalone dispatch outside a business transaction, inject `INotificationDispatcher` and call `DispatchAsync`.
 
-**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.dispatch` Messaging consumer and the `headless.notifications.sweep` Jobs recurring job. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
+A request carries identifiers only. At send time your application looks up the address and the template data:
+
+```csharp
+public sealed class AppNotificationRecipientResolver(AppDbContext db) : INotificationRecipientResolver
+{
+    public async ValueTask<NotificationDestination?> ResolveAsync(
+        NotificationRecipientContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        var userId = Guid.Parse(context.RecipientId);
+        var email = await db.Users.Where(x => x.Id == userId).Select(x => x.Email).FirstOrDefaultAsync(cancellationToken);
+
+        return email is null ? null : new NotificationDestination { Email = email };
+    }
+}
+
+public sealed class AppNotificationRenderer(AppDbContext db) : INotificationRenderer
+{
+    public async ValueTask<RenderedNotification> RenderAsync(
+        NotificationRenderContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // EventId was "order-shipped:{order.Id}", so it leads back to the row the template describes.
+        var orderId = Guid.Parse(context.EventId.Split(':')[1]);
+        var order = await db.Orders.SingleAsync(x => x.Id == orderId, cancellationToken);
+
+        return RenderedNotification.ForEmail(
+            new SendSingleEmailRequest
+            {
+                From = "noreply@example.com",
+                Destination = new EmailRequestDestination { ToAddresses = [new(context.Destination!.Email!)] },
+                Subject = "Your order shipped",
+                MessageText = $"Track it with {order.TrackingNumber}.",
+            }
+        );
+    }
+}
+```
+
+**Verify:** on PostgreSQL or SQL Server, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for `<Provider>/headless/Notifications`, and `dotnet MyApp.dll describe` lists the `headless.notifications.sweep` recurring job and the `headless.notifications.dispatch` job, which are registered under either delivery. With `UseMessagingDelivery()`, it also lists the `headless.notifications.dispatch` Messaging consumer. In tests, register `UseInMemory()` and `AddNotificationTestHarness()`, dispatch a request, and assert with `NotificationTestHarness.WasDispatched(...)` and `GetLedgerRecordAsync(...)`.
 
 ## Agent Rules
 
 - **Supply a stable business `EventId` on every `NotificationRequest`.** The ledger deduplicates on `(tenant_id, event_id, channel, recipient_kind, recipient_id)`. A fresh `Guid.NewGuid()` per retry defeats deduplication.
-- **Pick the receiver for atomicity.** Call `unit.Notifications.DispatchAsync(...)` inside a unit of work so ledger rows and Messaging outbox rows commit or roll back with your business writes. Injected `INotificationDispatcher` commits autonomously and never joins a caller's unit.
+- **Pick the receiver for atomicity.** Call `unit.Notifications.DispatchAsync(...)` inside a unit of work so ledger rows and queued deliveries commit or roll back with your business writes. Injected `INotificationDispatcher` commits autonomously and never joins a caller's unit.
 - **Never retry an `Unknown` send automatically.** A timeout, mid-flight cancellation, or worker crash after the provider call started transitions the row to `NotificationSendStatus.Unknown`. Because the request may have reached the provider, neither the consumer nor the sweep ever resends it automatically.
-- **Never put secrets in `NotificationRequest.Parameters`.** Parameters serialize into the Messaging outbox message (`headless.notifications.dispatch`). For OTPs or reset links, pass a reference and generate or resolve the secret inside `INotificationRenderer.RenderAsync` at send time.
+- **Load template data in the renderer, never at dispatch.** The request has no parameters. Put the identifier of the row the template needs in `EventId`, and read that row inside `INotificationRenderer.RenderAsync`. `NotificationRequest.Metadata` and `NotificationRecipient.Metadata` reach only the dispatch-time policy, locale resolver, and observer. They are not stored.
+- **Send a secret by reference.** For an OTP or a reset link, save the encrypted value in your own table in the same unit, with its expiry, and decrypt it in the renderer by `EventId`. Do not generate the secret in the renderer: a retried attempt renders again and would make a second one. Never put a secret in `EventId`, `RecipientId`, or `Metadata`.
+- **Choose exactly one delivery.** Call `UseMessagingDelivery()` or `UseJobsDelivery()`. Calling neither or both throws `InvalidOperationException` at registration.
+- **Read the tenant from `ICurrentTenant` or the context in your policy, resolvers, and renderer.** At dispatch and at send time, both are the notification's tenant, also when `NotificationRequest.TenantId` names another tenant than the caller's.
+- **Keep the channel policy free of side effects.** It runs before the ledger refuses a duplicate, so a repeated dispatch evaluates it again, and `RecheckPolicyBeforeSend` runs it once more before each send attempt.
+- **Name the channels.** `DefaultNotificationChannelPolicy` throws when `NotificationRequest.Channels` is empty. Leave it empty only with a custom `INotificationChannelPolicy` that chooses the channels.
+- **Treat `FailureError` as personal data.** It holds the provider's own message, which can repeat an address. The ledger stores no other address.
 - **Register one storage provider per host.** Call `AddHeadlessNotifications` once with exactly one of `UseInMemory`, `UsePostgreSql`, or `UseSqlServer`. Calling it twice or with zero or several providers throws `InvalidOperationException`.
 - **Keep channel policy, consent rules, and templates in your application.** Implement `INotificationPreferenceProvider` (for the built-in three-state merge + `IsCritical` bypass) or replace `INotificationChannelPolicy` for custom consent/matrix rules, and implement `INotificationRenderer` for send-time rendering.
 - **Verify every webhook signature.** Register an `INotificationWebhookVerifier` per `(provider, channel)` that validates the cryptographic signature over `NotificationCallbackRequest.RawBody`, `Headers`, and `RawQueryString` before returning events. Callbacks without a registered verifier return `UnknownProvider` (HTTP 404).
@@ -82,34 +123,61 @@ For standalone dispatch outside a business transaction, inject `INotificationDis
 
 ### Send ledger and fencing
 
-Each `(tenant_id, event_id, channel, recipient_kind, recipient_id)` maps to at most one row in `notification_sends` (PostgreSQL) or `NotificationSends` (SQL Server), enforced by a unique index. Dispatch inserts `Pending` (for allowed channels) or `Denied` (with `denial_reason`) before any provider call. Duplicates return `NotificationDispatchOutcome.Duplicate` without inserting a second row or enqueuing a second message.
+Each `(tenant_id, event_id, channel, recipient_kind, recipient_id)` maps to at most one row in `notification_sends` (PostgreSQL) or `NotificationSends` (SQL Server), enforced by a unique index. Dispatch inserts `Pending` (for allowed channels) or `Denied` (with `denial_reason`) before any provider call. Duplicates return `NotificationDispatchOutcome.Duplicate` without inserting a second row or enqueuing a second delivery.
 
 Mutual exclusion across workers uses `FencedRows` (`LeaseTakeover.AfterSweep`) in five lease columns on the ledger row rather than holding a database connection or advisory lock across external provider I/O:
 
-1. The consumer claims the row with a generation and lease expiry, commits, and releases the DB connection before calling the provider.
+1. The delivery claims the row with a generation and lease expiry, commits, and releases the DB connection before calling the provider.
 2. Concurrent redeliveries see `Held` (live lease) or `Expired` (worker died mid-call) and never take over or resend.
 3. Outcome writes (`Sent`, `Failed`, `Unknown` via `SettleAsync`; `Retrying` via `ReleaseAsync`) are generation-fenced atomic statements.
+
+### Delivery
+
+A queued delivery holds the send id and the tenant, and nothing else. Everything the send needs is read from the ledger row or resolved by your application when it runs. Both deliveries share one failure policy, one attempt limit (`MaxAttempts`), and the same ledger guarantees.
+
+| | `UseMessagingDelivery()` | `UseJobsDelivery()` |
+| --- | --- | --- |
+| Choose it when | the application already runs Headless Messaging | the application has no message broker |
+| Needs | `AddHeadlessMessaging` | `AddHeadlessJobs` |
+| `unit.Notifications` writes | an outbox message in the unit's transaction | a job in the unit's transaction |
+| The unit must be on | the Messaging storage's database | the Jobs store's database |
+| In-memory unit (`BeginAsync()` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
+
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too.
+
+### Send-time steps
+
+Each attempt runs these steps with `ICurrentTenant` set to the tenant on the ledger row:
+
+1. With `NotificationsOptions.RecheckPolicyBeforeSend`, evaluate the policy again. Turn it on when a reason to send can end between dispatch and send, such as an appointment that was cancelled. The context has `SendId` set, `UnitOfWork` null, no `Metadata`, and the one channel being sent. A denial, or no decision for that channel, ends the send as `Denied`. An allowed answer changes nothing: the sender name recorded at dispatch stays.
+2. Call `INotificationRecipientResolver` when one is registered. `null` ends the send as `Denied` with `recipient_not_found`. When a built-in sender serves the channel, a destination without the address it needs (`Email`, `Phone`) ends it as `Denied` with `missing_destination`. For push, that check runs after step 3 and only when `RenderedNotification.PushClientIdentifier` is blank too, so the renderer can get a destination without a `PushToken`. Your own `INotificationChannelSender` gets the destination unchecked. Without a resolver, `NotificationRenderContext.Destination` is null and the renderer supplies the address in its payload.
+3. Render inside the recipient's culture.
+4. Call the channel sender.
+
+An exception in steps 1 to 3 is retried up to `MaxAttempts`, because nothing was sent yet, and then ends as `Failed` with `FailureKind = "PreparationFailed"`. `FailureError` names the exception type only; the log has the message.
+
+When the database is down, writing the outcome can fail too. The worker tries that write again until `SendLeaseDuration` is over, or for up to 5 seconds once the host stops. If the database is still down then, the sweep records the send as `Unknown` and it is not retried, even when no provider call started. Raise `SendLeaseDuration` to ride out longer outages.
 
 ### Outcome states and failure classification
 
 | `NotificationSendStatus` | Meaning | Retried automatically? |
 | --- | --- | --- |
-| `Pending` | Committed before the provider call; awaiting execution | Claimed by consumer; swept if abandoned |
+| `Pending` | Committed before the provider call; awaiting execution | Claimed by the delivery; swept if abandoned |
 | `Sent` | Provider accepted the message (`ProviderMessageId` recorded when returned) | No |
-| `Retrying` | Explicit pre-send transient or rate-limited failure within `MaxAttempts` | Yes (Messaging failure policy) |
+| `Retrying` | Explicit pre-send transient or rate-limited failure, or an exception before the provider call, within `MaxAttempts` | Yes |
 | `Failed` | Permanent rejection (`InvalidRecipient`, `InvalidToken`/`Unregistered`, `AuthFailure`, `Configuration`, `MessageRejected`, `InvalidPayload`), exhausted retries, expired before send, or unclaimed row swept past `AbandonmentTimeout` | No |
 | `Unknown` | Ambiguous failure after the send started (timeout, mid-flight cancellation, unclassified transport error, or expired active lease swept) | Never |
-| `Denied` | Channel policy denied the channel at dispatch time (`DenialReason` recorded) | No |
+| `Denied` | The policy denied the channel at dispatch or before the send, or the recipient or address no longer exists (`DenialReason` recorded) | No |
 
 `NotificationFailureClassifier` maps `EmailFailureKind`, `SmsFailureKind`, and `PushFailureKind` onto these outcomes. Any unknown or future enum value degrades safely to `Unknown`.
 
 ### Channel policy, preference merge, and recipient locale
 
-Channel policy runs at dispatch time: denied channels write a `Denied` row with their `DenialReason` and enqueue nothing; allowed channels write a `Pending` row and enqueue one `NotificationDispatchMessage`.
+Channel policy runs at dispatch time: denied channels write a `Denied` row with their `DenialReason` and enqueue nothing; allowed channels write a `Pending` row and enqueue one delivery. `NotificationChannelPolicyContext.UnitOfWork` is the unit the dispatch joined, so a custom policy can read rows the caller wrote but has not committed. It is null for `INotificationDispatcher`.
 
-The default policy merges three-state preferences (`NotificationPreferenceState.Unset`, `On`, `Off`) via `NotificationPreferenceMerger.IsChannelEnabled` in precedence order: `UserNotificationType` -> `UserGlobal` -> `SystemDefault` -> `DefaultEnabled`. When `NotificationRequest.IsCritical` is `true`, both user preference layers are skipped. Built-in channels (`email`, `sms`, `push`) also verify that the corresponding recipient destination (`Email`, `Phone`, `PushToken`) is present and otherwise deny with `"missing_destination"`.
+The default policy merges three-state preferences (`NotificationPreferenceState.Unset`, `On`, `Off`) via `NotificationPreferenceMerger.IsChannelEnabled` in precedence order: `UserNotificationType` -> `UserGlobal` -> `SystemDefault` -> `DefaultEnabled`. When `NotificationRequest.IsCritical` is `true`, both user preference layers are skipped.
 
-Recipient locale resolves in the same dispatch-time seam through the shared `IRecipientLocaleResolver` (`Headless.Context.Abstractions`) with precedence: `NotificationRequest.Locale` -> `NotificationRecipient.Locale` -> `IRecipientLocaleResolver.ResolveAsync` -> ambient consumer culture -> `NotificationsOptions.DefaultLocale`. The resolved BCP-47 tag is persisted on `notification_sends.locale` (filterable via `NotificationLedgerQuery.Locale`), carried on `NotificationDispatchMessage`, and applied around `INotificationRenderer.RenderAsync` through `CultureHelper.Use(...)` so recipient language beats the publisher's ambient culture. Use `PreferredLocale.ToCultureInfo()` (`Headless.Context`) when your store persists `PreferredLocale`.
+Recipient locale resolves at dispatch time through the shared `IRecipientLocaleResolver` (`Headless.Context.Abstractions`) with precedence: `NotificationRequest.Locale` -> `NotificationRecipient.Locale` -> `IRecipientLocaleResolver.ResolveAsync` -> the dispatcher's culture, which the delivery carries -> `NotificationsOptions.DefaultLocale`. The resolved BCP-47 tag is persisted on `notification_sends.locale` (filterable via `NotificationLedgerQuery.Locale`) and applied around `INotificationRenderer.RenderAsync` through `CultureHelper.Use(...)` so recipient language beats the publisher's ambient culture. Use `PreferredLocale.ToCultureInfo()` (`Headless.Context`) when your store persists `PreferredLocale`.
 
 ### Abandonment sweep
 
@@ -139,7 +207,7 @@ Inject `INotificationLedgerInspector` for operator views, admin endpoints, and t
 
 ## Headless.Notifications.Abstractions
 
-Contracts for dispatching notifications, channel policies, preference merging, send-time rendering, custom channel senders, webhook verification, and ledger inspection.
+Contracts for dispatching notifications, channel policies, preference merging, send-time address lookup and rendering, custom channel senders, webhook verification, and ledger inspection.
 
 ### Setup
 
@@ -153,7 +221,7 @@ dotnet add package Headless.Notifications.Abstractions
 
 ## Headless.Notifications
 
-Core runtime, `AddHeadlessNotifications`, Messaging consumer (`headless.notifications.dispatch`), Jobs sweep (`headless.notifications.sweep`), built-in Email/SMS/Push channel senders, and shared relational ledger store.
+Core runtime, `AddHeadlessNotifications`, the Messaging consumer and the job that deliver a send (`headless.notifications.dispatch`), Jobs sweep (`headless.notifications.sweep`), built-in Email/SMS/Push channel senders, and shared relational ledger store.
 
 ### Setup
 
@@ -165,6 +233,7 @@ dotnet add package Headless.Notifications
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UseInMemory();
+    setup.UseMessagingDelivery();
     setup.Configure(options =>
     {
         options.SendLeaseDuration = TimeSpan.FromMinutes(2);
@@ -177,7 +246,7 @@ builder.Services.AddHeadlessNotifications(setup =>
 });
 ```
 
-Application hooks registered through `UseRenderer<T>()`, `UseChannelPolicy<T>()`, `UsePreferenceProvider<T>()`, `UseRecipientLocaleResolver<T>()`, `AddChannelSender<T>()`, and `AddWebhookVerifier<T>()` default to `Scoped` lifetime and are resolved per dispatch/send/callback scope, so they can inject a scoped `DbContext` safely under `ValidateScopes = true`.
+Application hooks registered through `UseRecipientResolver<T>()`, `UseRenderer<T>()`, `UseChannelPolicy<T>()`, `UsePreferenceProvider<T>()`, `UseRecipientLocaleResolver<T>()`, `AddChannelSender<T>()`, and `AddWebhookVerifier<T>()` default to `Scoped` lifetime and are resolved per dispatch/send/callback scope, so they can inject a scoped `DbContext` safely under `ValidateScopes = true`.
 
 **Verify:** invalid `NotificationsOptions` (non-positive durations, `MaxAttempts` outside 1..20, invalid `CallbackBaseUrl`, blank `CallbackTokenQueryParameter`) fail host start with `OptionsValidationException`.
 
@@ -192,6 +261,7 @@ Application hooks registered through `UseRenderer<T>()`, `UseChannelPolicy<T>()`
 | `GenerateCallbackTokens` | `true` | Generates 192-bit URL-safe random token per enqueued send |
 | `CallbackBaseUrl` | `null` | Absolute HTTP/HTTPS URI with no userinfo or fragment |
 | `CallbackTokenQueryParameter` | `"token"` | Query parameter that carries the callback token, for the link and for the endpoint. Non-blank, max 64 chars, also without `CallbackBaseUrl` |
+| `RecheckPolicyBeforeSend` | `false` | Runs the channel policy again before each send attempt; see [Send-time steps](#send-time-steps) |
 | `LeaseHolder` | `"{MachineName}/{ProcessId}"` | Optional, non-blank, max 200 chars |
 | `DefaultLocale` | `null` | Optional fallback BCP-47 culture code used when neither request, recipient, resolver, nor ambient culture specifies a locale |
 
@@ -208,10 +278,10 @@ dotnet add package Headless.Notifications.InMemory
 ```
 
 ```csharp
-builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory());
+builder.Services.AddHeadlessNotifications(setup => setup.UseInMemory().UseMessagingDelivery());
 ```
 
-**Verify:** `INotificationLedgerInspector` resolves and returns rows written by `INotificationDispatcher` or resource-less `unit.Notifications`. Enlisting over a relational unit of work throws `InvalidOperationException`.
+**Verify:** `INotificationLedgerInspector` resolves and returns rows written by `INotificationDispatcher` or resource-less `unit.Notifications`. Enlisting over a relational unit of work throws `InvalidOperationException`, and so does a resource-less `unit.Notifications` with `UseJobsDelivery()`.
 
 ---
 
@@ -229,6 +299,7 @@ dotnet add package Headless.Notifications.PostgreSql
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetSection("Notifications:PostgreSql"));
+    setup.UseMessagingDelivery();
     setup.ConfigureStorage(storage => storage.Schema = "headless");
 });
 ```
@@ -253,6 +324,7 @@ dotnet add package Headless.Notifications.SqlServer
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UseSqlServer(builder.Configuration.GetSection("Notifications:SqlServer"));
+    setup.UseMessagingDelivery();
     setup.ConfigureStorage(storage => storage.Schema = "headless");
 });
 ```
@@ -320,6 +392,7 @@ using Headless.Notifications;
 builder.Services.AddHeadlessNotifications(setup =>
 {
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
+    setup.UseMessagingDelivery();
 });
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => host.ViewPolicy = "ops.view")
@@ -351,6 +424,7 @@ dotnet add package Headless.Notifications.Testing
 services.AddHeadlessNotifications(setup =>
 {
     setup.UseInMemory();
+    setup.UseMessagingDelivery();
     setup.UseRenderer<MyTestRenderer>();
 });
 services.AddNotificationTestHarness();

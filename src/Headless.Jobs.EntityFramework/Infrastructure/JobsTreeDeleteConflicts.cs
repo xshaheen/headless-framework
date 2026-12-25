@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.Jobs.Infrastructure;
 
@@ -30,6 +31,13 @@ internal static class JobsTreeDeleteConflicts
     {
         // The transient classifier vetoes a cancellation itself, but the foreign-key check below must honor it too.
         if (commitStarted || cancellationToken.IsCancellationRequested || exception is OperationCanceledException)
+        {
+            return false;
+        }
+
+        // The application's own strategy already spent its attempts on this fault, and the classifier below would find it
+        // again inside the wrapper.
+        if (exception is RetryLimitExceededException)
         {
             return false;
         }

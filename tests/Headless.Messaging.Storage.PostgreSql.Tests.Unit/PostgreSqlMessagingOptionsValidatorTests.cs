@@ -7,15 +7,15 @@ using Npgsql;
 
 namespace Tests;
 
-public sealed class PostgreSqlOptionsValidatorTests : TestBase
+public sealed class PostgreSqlMessagingOptionsValidatorTests : TestBase
 {
-    private readonly PostgreSqlOptionsValidator _sut = new();
+    private readonly PostgreSqlMessagingOptionsValidator _sut = new();
 
     [Fact]
     public void should_succeed_when_connection_string_is_provided()
     {
         // given
-        var options = new PostgreSqlOptions { ConnectionString = "Host=localhost;Database=test" };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = "Host=localhost;Database=test" };
 
         // when
         var result = _sut.Validate(options);
@@ -29,7 +29,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     {
         // given
         var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=test");
-        var options = new PostgreSqlOptions { DataSource = dataSource };
+        var options = new PostgreSqlMessagingOptions { DataSource = dataSource };
 
         // when
         var result = _sut.Validate(options);
@@ -44,7 +44,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     {
         // given
         var dataSource = NpgsqlDataSource.Create("Host=localhost;Database=test");
-        var options = new PostgreSqlOptions
+        var options = new PostgreSqlMessagingOptions
         {
             ConnectionString = "Host=localhost;Database=other",
             DataSource = dataSource,
@@ -62,7 +62,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     public void should_fail_when_neither_connection_string_nor_data_source_is_provided()
     {
         // given
-        var options = new PostgreSqlOptions();
+        var options = new PostgreSqlMessagingOptions();
 
         // when
         var result = _sut.Validate(options);
@@ -82,7 +82,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     )
     {
         // given
-        var options = new PostgreSqlOptions { ConnectionString = connectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = connectionString };
 
         // when
         var result = _sut.Validate(options);
@@ -95,7 +95,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     public void should_pass_named_options()
     {
         // given
-        var options = new PostgreSqlOptions { ConnectionString = "Host=localhost;Database=test" };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = "Host=localhost;Database=test" };
 
         // when
         var result = _sut.Validate(options);
@@ -108,7 +108,7 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
     public void should_fail_when_lease_holder_max_length_is_too_small_for_node_identity_tags()
     {
         // given
-        var options = new PostgreSqlOptions
+        var options = new PostgreSqlMessagingOptions
         {
             ConnectionString = "Host=localhost;Database=test",
             LeaseHolderMaxLength = DataStorageConstants.MinimumLeaseHolderMaxLength - 1,
@@ -119,6 +119,6 @@ public sealed class PostgreSqlOptionsValidatorTests : TestBase
 
         // then
         result.IsValid.Should().BeFalse();
-        result.Errors.Should().Contain(e => e.PropertyName == nameof(PostgreSqlOptions.LeaseHolderMaxLength));
+        result.Errors.Should().Contain(e => e.PropertyName == nameof(PostgreSqlMessagingOptions.LeaseHolderMaxLength));
     }
 }

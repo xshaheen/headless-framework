@@ -9,7 +9,8 @@ public class SqlServerEntityFrameworkMessagingOptions
 {
     /// <summary>
     /// Gets or sets the width of the lease holder column, in characters. Default is
-    /// <see cref="DataStorageConstants.LeaseHolderMaxLength"/>; see <c>SqlServerOptions.LeaseHolderMaxLength</c>.
+    /// <see cref="DataStorageConstants.LeaseHolderMaxLength"/>; see
+    /// <c>SqlServerMessagingOptions.LeaseHolderMaxLength</c>.
     /// </summary>
     public int LeaseHolderMaxLength { get; set; } = DataStorageConstants.LeaseHolderMaxLength;
 

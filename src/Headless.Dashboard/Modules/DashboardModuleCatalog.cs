@@ -10,7 +10,7 @@ namespace Headless.Dashboard;
 internal sealed class DashboardModuleCatalog(
     IServiceProvider services,
     DashboardRegistration registration,
-    IOptionsMonitor<AuthConfig> auth
+    IOptionsMonitor<DashboardAuthenticationOptions> auth
 )
 {
     private readonly Lazy<IReadOnlyList<IDashboardModule>> _modules = new(() => _Resolve(services, registration));

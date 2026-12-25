@@ -34,7 +34,10 @@ public enum NotificationSendStatus
     /// </summary>
     Unknown = 4,
 
-    /// <summary>The channel policy denied delivery for this recipient and channel; see <c>DenialReason</c>.</summary>
+    /// <summary>
+    /// The channel policy denied delivery, or the send was stopped before the provider call because the recipient or
+    /// its destination was gone; see <c>DenialReason</c>.
+    /// </summary>
     Denied = 5,
 }
 

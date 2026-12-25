@@ -20,7 +20,7 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
 {
     private readonly string _schema = $"retention_{Guid.NewGuid():N}";
     private string _table = null!;
-    private IOptions<PostgreSqlOptions> _postgreSqlOptions = null!;
+    private IOptions<PostgreSqlMessagingOptions> _postgreSqlOptions = null!;
     private IStorageTableNames _tableNames = null!;
     private IDataStorage _storage = null!;
 
@@ -28,7 +28,9 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
     {
         await base.InitializeAsync();
         var messagingOptions = Options.Create(new MessagingOptions());
-        _postgreSqlOptions = Options.Create(new PostgreSqlOptions { ConnectionString = fixture.ConnectionString });
+        _postgreSqlOptions = Options.Create(
+            new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString }
+        );
         _tableNames = TestStorageOptions.TableNames(_schema);
         _table = _tableNames.GetReceivedTableName();
         _storage = new RelationalDataStorage(

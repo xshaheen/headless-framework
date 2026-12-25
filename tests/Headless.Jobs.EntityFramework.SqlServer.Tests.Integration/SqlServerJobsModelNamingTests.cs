@@ -46,6 +46,14 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                 "UX_TimeJobs_KeyGeneration_Tenant",
                 "UX_TimeJobs_CurrentKey_System",
             ]);
+        entity
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_TimeJobs_ScheduledAt_Id", StringComparison.Ordinal)
+            )
+            .Properties.Select(static p => p.Name)
+            .Should()
+            .Equal(nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id));
     }
 
     [Fact]

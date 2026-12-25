@@ -784,6 +784,8 @@ function SendDetail({ send, notice }: { send: NotificationSend; notice?: ReactNo
             <Mono>{`${send.recipientKind}:${send.recipientId}`}</Mono>
           </GridField>
           <GridField label="Locale">{send.locale ? <Mono>{send.locale}</Mono> : 'None'}</GridField>
+          <GridField label="Sender name">{send.senderName ? <Mono>{send.senderName}</Mono> : 'Default'}</GridField>
+          <GridField label="Critical">{send.isCritical ? 'Yes' : 'No'}</GridField>
         </FieldGrid>
       </FieldGroup>
       <FieldGroup>

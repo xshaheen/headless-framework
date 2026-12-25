@@ -190,7 +190,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Emails | `AddHeadlessEmails` | `UseAwsSes`، `UseAzure`، `UseMailkit`، `UseResend`، `UseDevelopment`، `UseNoop` |
 | SMS | `AddHeadlessSms` | `UseTwilio`، `UseAwsSns`، `UseInfobip`، `UseCequens`، `UseConnekio`، `UseVictoryLink`، `UseVodafone`، `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`، `UseApns`، `UseWebPush`، `UseDevelopment`، `UseNoop` |
-| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` |
+| Notifications | `AddHeadlessNotifications` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory`، ومعاهم `UseMessagingDelivery` أو `UseJobsDelivery` |
 | Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`، `UseRedis`، `UsePostgreSql`، `UseSqlServer` (أو للـ `unit.TransactionLocks` لوحده: `AddHeadlessPostgreSqlTransactionLocks`، `AddHeadlessSqlServerTransactionLocks`) |
 | Node membership | `AddHeadlessCoordination` | `UseRedis`، `UsePostgreSql`، `UseSqlServer` |
 | Sequences | `AddHeadlessSequences` | `UsePostgreSql`، `UseSqlServer` |
@@ -642,7 +642,7 @@ Firebase Cloud Messaging وApple Push Notification service وWeb Push (VAPID) خ
 | Package | الوصف |
 |---------|-------|
 | [Headless.Notifications.Abstractions](src/Headless.Notifications.Abstractions/README.md) | الـ contracts بتاعة الـ dispatch والسياسات والـ rendering والـ callbacks والـ inspection |
-| [Headless.Notifications](src/Headless.Notifications/README.md) | الـ runtime الأساسي، وMessaging consumer، وJobs sweep، وsenders القنوات، والـ relational store |
+| [Headless.Notifications](src/Headless.Notifications/README.md) | الـ runtime الأساسي، وMessaging أو Jobs delivery، وJobs sweep، وsenders القنوات، والـ relational store |
 | [Headless.Notifications.InMemory](src/Headless.Notifications.InMemory/README.md) | مزوّد in-memory للـ send ledger للتطوير والـ tests |
 | [Headless.Notifications.PostgreSql](src/Headless.Notifications.PostgreSql/README.md) | مزوّد PostgreSQL للـ send ledger |
 | [Headless.Notifications.SqlServer](src/Headless.Notifications.SqlServer/README.md) | مزوّد SQL Server للـ send ledger |

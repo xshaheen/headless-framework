@@ -74,7 +74,7 @@ public sealed class NotificationCallbackProcessorTokenTests : TestBase
         services.AddSingleton<INotificationWebhookVerifier>(verifier);
         services.AddHeadlessNotifications(setup =>
         {
-            setup.UseInMemory();
+            setup.UseInMemory().UseMessagingDelivery();
             setup.Configure(options => options.CallbackTokenQueryParameter = "ref");
         });
 

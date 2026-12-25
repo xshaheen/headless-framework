@@ -45,7 +45,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // then
-        var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
         options.ConnectionString.Should().Contain("Host=localhost");
         options.ConnectionString.Should().Contain("Database=entity");
         provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema.Should().Be("custom_schema");
@@ -147,7 +147,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
 
         // then
         options.DataSource.Should().NotBeNull();
@@ -173,7 +173,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        var options = provider.GetRequiredService<IOptions<PostgreSqlOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>().Value;
 
         // then
         options.DataSource.Should().BeSameAs(dataSource);

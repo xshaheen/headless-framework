@@ -77,6 +77,11 @@ internal static class JobsChangeMarkerModelConfiguration
         }
     }
 
+    /// <summary>
+    /// Whether the model is built for SQL Server, also when the configuration was given no provider name.
+    /// </summary>
+    internal static bool IsSqlServer(IReadOnlyAnnotatable model) => _StoreOf(model) == Store.SqlServer;
+
     private static Store _StoreOf(IReadOnlyAnnotatable model)
     {
         foreach (var annotation in model.GetAnnotations())

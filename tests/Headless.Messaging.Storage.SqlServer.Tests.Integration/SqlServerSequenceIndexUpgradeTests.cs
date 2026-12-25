@@ -25,7 +25,7 @@ public sealed class SqlServerSequenceIndexUpgradeTests(SqlServerTestFixture fixt
         // given: a database at the steps the release shipped
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new SqlServerOptions { ConnectionString = fixture.ConnectionString },
+            new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
         var shipped = _Shipped(current, release);
@@ -90,7 +90,7 @@ public sealed class SqlServerSequenceIndexUpgradeTests(SqlServerTestFixture fixt
         // given: a fully provisioned database
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new SqlServerOptions { ConnectionString = fixture.ConnectionString },
+            new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
 

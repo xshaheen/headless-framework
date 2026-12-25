@@ -77,6 +77,8 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 DeliveryStatus = NotificationDeliveryStatus.None,
                 DenialReason = entry.DenialReason,
                 CallbackToken = entry.CallbackToken,
+                SenderName = entry.SenderName,
+                IsCritical = entry.IsCritical,
                 CreatedAt = now,
                 UpdatedAt = now,
                 ExpiresAt = entry.ExpiresAt,
@@ -224,6 +226,16 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     AttemptCount = entry.AttemptCount,
                     CurrentSendStatus = entry.SendStatus,
                     Key = entry.Key,
+                    Send = new NotificationClaimedSend
+                    {
+                        Key = entry.Key,
+                        NotificationType = entry.NotificationType,
+                        TemplateCode = entry.TemplateCode,
+                        Locale = entry.Locale,
+                        CallbackToken = entry.CallbackToken,
+                        SenderName = entry.SenderName,
+                        IsCritical = entry.IsCritical,
+                    },
                 }
             );
         }
@@ -246,6 +258,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
             NotificationChannelSendOutcome.Retrying when canRetry => NotificationSendStatus.Retrying,
             NotificationChannelSendOutcome.Retrying => NotificationSendStatus.Failed,
             NotificationChannelSendOutcome.Failed => NotificationSendStatus.Failed,
+            NotificationChannelSendOutcome.Denied => NotificationSendStatus.Denied,
             _ => NotificationSendStatus.Unknown,
         };
 
@@ -306,6 +319,10 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                     entry.FailureError = NotificationRequestResolver.Truncate(
                         result.FailureError,
                         NotificationFieldLimits.FailureErrorMaxLength
+                    );
+                    entry.DenialReason = NotificationRequestResolver.Truncate(
+                        result.DenialReason,
+                        NotificationFieldLimits.DenialReasonMaxLength
                     );
                 }
             }
@@ -730,9 +747,11 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
         public string? Locale { get; init; }
         public required NotificationSendStatus SendStatus { get; set; }
         public required NotificationDeliveryStatus DeliveryStatus { get; set; }
-        public string? DenialReason { get; init; }
+        public string? DenialReason { get; set; }
         public string? ProviderMessageId { get; set; }
         public string? CallbackToken { get; init; }
+        public string? SenderName { get; init; }
+        public required bool IsCritical { get; init; }
         public string? FailureKind { get; set; }
         public string? FailureError { get; set; }
         public int AttemptCount { get; set; }
@@ -761,6 +780,8 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
                 DenialReason = DenialReason,
                 ProviderMessageId = ProviderMessageId,
                 CallbackToken = CallbackToken,
+                SenderName = SenderName,
+                IsCritical = IsCritical,
                 FailureKind = FailureKind,
                 FailureError = FailureError,
                 AttemptCount = AttemptCount,

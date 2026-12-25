@@ -89,7 +89,8 @@ public sealed class SqlServerRetentionTests(SqlServerJobsCoordinationFixture fix
             {
                 InterceptedDeletes++;
                 command.CommandTimeout = 1;
-                command.CommandText = "WAITFOR DELAY '00:00:05';";
+                // The server can end one WAITFOR early, so the loop leaves the client's timeout as the only way out.
+                command.CommandText = "WHILE 1 = 1 WAITFOR DELAY '00:00:05';";
             }
 
             return ValueTask.FromResult(result);

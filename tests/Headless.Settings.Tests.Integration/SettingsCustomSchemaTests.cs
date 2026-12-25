@@ -78,10 +78,10 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         const string value = "Enabled";
 
         // when
-        await settingManager.SetForUserAsync(providerKey, _SettingName, value, cancellationToken: AbortToken);
+        await settingManager.SetForUserAsync(_SettingName, value, providerKey, cancellationToken: AbortToken);
         var storedValue = await settingManager.GetForUserAsync(
-            providerKey,
             _SettingName,
+            providerKey,
             cancellationToken: AbortToken
         );
 

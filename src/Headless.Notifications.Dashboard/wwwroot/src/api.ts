@@ -65,6 +65,8 @@ export interface NotificationSend {
   recipientKind: string
   recipientId: string
   locale: string | null
+  senderName: string | null
+  isCritical: boolean
   sendStatus: NotificationSendStatus
   deliveryStatus: NotificationDeliveryStatus
   denialReason: string | null
@@ -137,6 +139,8 @@ export function readSend(value: unknown): NotificationSend {
     recipientKind: text(item.recipientKind, 'recipient kind'),
     recipientId: text(item.recipientId, 'recipient id'),
     locale: optionalText(item.locale, 'locale'),
+    senderName: optionalText(item.senderName, 'sender name'),
+    isCritical: flag(item.isCritical, 'critical flag'),
     sendStatus: oneOf(sendStatuses, item.sendStatus, 'send status'),
     deliveryStatus: oneOf(deliveryStatuses, item.deliveryStatus, 'delivery status'),
     denialReason: optionalText(item.denialReason, 'denial reason'),

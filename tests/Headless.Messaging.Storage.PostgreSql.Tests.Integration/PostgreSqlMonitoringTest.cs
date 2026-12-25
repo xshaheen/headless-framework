@@ -512,7 +512,7 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         var services = new ServiceCollection();
         services.AddOptions();
         services.AddLogging();
-        services.Configure<PostgreSqlOptions>(x => x.ConnectionString = fixture.ConnectionString);
+        services.Configure<PostgreSqlMessagingOptions>(x => x.ConnectionString = fixture.ConnectionString);
         services.Configure<MessagingOptions>(x =>
         {
             x.RetryPolicy.MaxPersistedRetries = 4;
@@ -523,7 +523,7 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         services.AddSingleton(TimeProvider.System);
 
         var provider = services.BuildServiceProvider();
-        var postgreSqlOptions = provider.GetRequiredService<IOptions<PostgreSqlOptions>>();
+        var postgreSqlOptions = provider.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>();
         var messagingOptions = provider.GetRequiredService<IOptions<MessagingOptions>>();
 
         _tableNames = TestStorageOptions.TableNames();

@@ -819,7 +819,7 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken,
         params (string Name, object? Value)[] parameters
     ) =>
-        _WithCommandAsync(
+        _ReadWithCommandAsync(
             fixture,
             fixture.Sql(sql),
             async (command, ct) =>
@@ -844,7 +844,7 @@ public static partial class JobsCoordinationFixtureExtensions
         CancellationToken cancellationToken,
         params (string Name, object? Value)[] parameters
     ) =>
-        _WithCommandAsync(
+        _ReadWithCommandAsync(
             fixture,
             fixture.Sql(sql),
             async (command, ct) =>
@@ -881,7 +881,14 @@ public static partial class JobsCoordinationFixtureExtensions
         string sql,
         CancellationToken cancellationToken,
         params (string Name, object? Value)[] parameters
-    ) => _WithCommandAsync(fixture, sql, static (cmd, ct) => cmd.ExecuteScalarAsync(ct), parameters, cancellationToken);
+    ) =>
+        _ReadWithCommandAsync(
+            fixture,
+            sql,
+            static (cmd, ct) => cmd.ExecuteScalarAsync(ct),
+            parameters,
+            cancellationToken
+        );
 
     private static async Task<T> _WithCommandAsync<T>(
         IJobsCoordinationFixture fixture,
@@ -893,6 +900,38 @@ public static partial class JobsCoordinationFixtureExtensions
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(cancellationToken);
+
+        return await _ExecuteOnAsync(connection, sql, execute, parameters, cancellationToken);
+    }
+
+    // SQL Server without read-committed snapshot can pick a read as the deadlock victim against the scheduler's
+    // writes, so a scenario that polls a live row repeats the read, as the store does for its own. Reads only: a
+    // write that hit a transient fault may already have applied.
+    private static Task<T> _ReadWithCommandAsync<T>(
+        IJobsCoordinationFixture fixture,
+        string sql,
+        Func<DbCommand, CancellationToken, Task<T>> execute,
+        (string Name, object? Value)[] parameters,
+        CancellationToken cancellationToken
+    ) =>
+        SqlAutonomousRead
+            .RunAsync(
+                "jobs_tests.read",
+                fixture.CreateConnection,
+                (connection, ct) => _ExecuteOnAsync(connection, sql, execute, parameters, ct),
+                TimeProvider.System,
+                cancellationToken
+            )
+            .AsTask();
+
+    private static async Task<T> _ExecuteOnAsync<T>(
+        DbConnection connection,
+        string sql,
+        Func<DbCommand, CancellationToken, Task<T>> execute,
+        (string Name, object? Value)[] parameters,
+        CancellationToken cancellationToken
+    )
+    {
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         foreach (var (name, value) in parameters)

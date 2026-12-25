@@ -86,10 +86,10 @@ internal sealed record BootstrapState
             SdkVersion = manifest.ShellSdkVersion.ToString(3),
             AuthMode = options.AuthMode switch
             {
-                Dashboard.AuthMode.Anonymous => "anonymous",
-                Dashboard.AuthMode.Basic => "basic",
-                Dashboard.AuthMode.ApiKey => "apiKey",
-                Dashboard.AuthMode.Host => "host",
+                DashboardAuthenticationMode.Anonymous => "anonymous",
+                DashboardAuthenticationMode.Basic => "basic",
+                DashboardAuthenticationMode.ApiKey => "apiKey",
+                DashboardAuthenticationMode.Host => "host",
                 _ => throw SetupDashboardAuthentication.UndefinedMode(SetupDashboard.AuthenticationName),
             },
             Session = new BootstrapSession { Authenticated = session.Authenticated, Name = session.Name },

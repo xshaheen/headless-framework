@@ -15,7 +15,7 @@ public sealed class DashboardConfigurationSchemaTests
     public async Task should_validate_dashboard_schema_contents_defaults_exclusions_and_payloads()
     {
         DashboardForwardingOptions.SectionPath.Should().Be("Headless:Dashboard:Forwarding");
-        AuthConfig.SectionPath.Should().Be("Headless:Dashboard:Authentication");
+        DashboardAuthenticationOptions.SectionPath.Should().Be("Headless:Dashboard:Authentication");
         ContributionOverrides.SectionPath.Should().Be("Headless:Dashboard:Contributions");
 
         var schemaPath = RepositoryFiles.FullPath("src/Headless.Dashboard/ConfigurationSchema.json");
@@ -138,8 +138,8 @@ public sealed class DashboardConfigurationSchemaTests
         options.Forwarding.ForwardedAccess.Should().Be(DashboardForwardedAccess.Operate);
         options.Contributions.DisabledIds.Should().ContainInOrder("messaging.nav.gateway", "jobs.nav.runs");
 
-        var auth = provider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get("ops");
-        auth.Mode.Should().Be(AuthMode.ApiKey);
+        var auth = provider.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>().Get("ops");
+        auth.Mode.Should().Be(DashboardAuthenticationMode.ApiKey);
         auth.ApiKey.Should().Be("ops-api-key");
 
         // Invalid named auth reports canonical key.
@@ -158,7 +158,8 @@ public sealed class DashboardConfigurationSchemaTests
 
         using (var invalidProvider = invalidServices.BuildServiceProvider())
         {
-            var act = () => invalidProvider.GetRequiredService<IOptionsMonitor<AuthConfig>>().Get("broken");
+            var act = () =>
+                invalidProvider.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>().Get("broken");
             act.Should()
                 .Throw<OptionsValidationException>()
                 .WithMessage("*Headless:Dashboard:Authentication:broken:ApiKey*");

@@ -51,7 +51,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         });
     }
 
-    public async Task<Node?> GetNodeAsync(
+    public async Task<DashboardNode?> GetNodeAsync(
         string nodeName,
         string? ns = null,
         CancellationToken cancellationToken = default
@@ -66,7 +66,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
             if (serviceCatalog.StatusCode == HttpStatusCode.OK)
             {
                 return serviceCatalog
-                    .Response.Select(info => new Node
+                    .Response.Select(info => new DashboardNode
                     {
                         Id = info.ServiceID,
                         Name = info.ServiceName,
@@ -89,7 +89,10 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
         return null;
     }
 
-    public async Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    public async Task<IList<DashboardNode>> GetNodesAsync(
+        string? ns = null,
+        CancellationToken cancellationToken = default
+    )
     {
         try
         {
@@ -112,7 +115,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                 return [];
             }
 
-            var serviceNodes = new List<Node>[matchingServices.Count];
+            var serviceNodes = new List<DashboardNode>[matchingServices.Count];
 
             await Parallel
                 .ForEachAsync(
@@ -130,7 +133,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
 
                         serviceNodes[index] =
                         [
-                            .. serviceInfo.Response.Select(info => new Node
+                            .. serviceInfo.Response.Select(info => new DashboardNode
                             {
                                 Id = info.ServiceID,
                                 Name = info.ServiceName,
@@ -143,7 +146,7 @@ public sealed class ConsulNodeDiscoveryProvider : INodeDiscoveryProvider, IDispo
                 )
                 .ConfigureAwait(false);
 
-            var nodes = new List<Node>();
+            var nodes = new List<DashboardNode>();
             foreach (var batch in serviceNodes)
             {
                 nodes.AddRange(batch);

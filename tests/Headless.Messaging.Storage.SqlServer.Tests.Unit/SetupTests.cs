@@ -115,7 +115,10 @@ public sealed class SetupTests : TestBase
 
         await using var provider = services.BuildServiceProvider();
 
-        provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ConnectionString.Should().Be(connectionString);
+        provider
+            .GetRequiredService<IOptions<SqlServerMessagingOptions>>()
+            .Value.ConnectionString.Should()
+            .Be(connectionString);
     }
 
     [Fact]
@@ -134,7 +137,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         provider
-            .GetRequiredService<IOptions<SqlServerOptions>>()
+            .GetRequiredService<IOptions<SqlServerMessagingOptions>>()
             .Value.ConnectionString.Should()
             .Be(ownConnectionString);
     }
@@ -152,7 +155,7 @@ public sealed class SetupTests : TestBase
 
         await using var provider = services.BuildServiceProvider();
 
-        var act = () => provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var act = () => provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*AddSqlServerSql(connectionString)*");
     }

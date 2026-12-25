@@ -93,7 +93,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
         // when
-        var options = provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
 
         // then
         new SqlConnectionStringBuilder(options.ConnectionString).Password.Should().Be("secret");
@@ -113,7 +113,7 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
         // when
-        var act = () => provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var act = () => provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*access token*");

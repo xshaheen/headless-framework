@@ -117,7 +117,7 @@ public sealed class NotificationsSetupTests : TestBase
             addModule: static dashboard =>
             {
                 dashboard.AddNotifications();
-                dashboard.Services.AddHeadlessNotifications(static setup => setup.UseInMemory());
+                dashboard.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
             }
         );
 

@@ -39,8 +39,8 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         await settings.SetAsync("App.Count", 3, "Global", null, cancellationToken: AbortToken);
         await settings.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
         await settings.SetGlobalAsync("App.Mode", "on", AbortToken);
-        await settings.SetForTenantAsync("t1", "App.Theme", "light", cancellationToken: AbortToken);
-        await settings.SetForUserAsync("u1", "App.Theme", "blue", cancellationToken: AbortToken);
+        await settings.SetForTenantAsync("App.Theme", "light", "t1", cancellationToken: AbortToken);
+        await settings.SetForUserAsync("App.Theme", "blue", "u1", cancellationToken: AbortToken);
         await settings.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await settings.DeleteAsync("User", "u1", AbortToken);
 

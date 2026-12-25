@@ -929,7 +929,7 @@ builder.Services.AddSettingsSnapshot&lt;MailPolicy&gt;(snapshot =&gt;
         .Backstop(TimeSpan.FromMinutes(1))
 );
 
-await settings.SetForTenantAsync(tenantId, "Mail.DailyLimit", "2000", cancellationToken: ct);
+await settings.SetForTenantAsync("Mail.DailyLimit", "2000", tenantId, cancellationToken: ct);
 var policy = await mailPolicy.GetAsync(ct); // ISettingsSnapshot&lt;MailPolicy&gt;, sync after first load</code></pre></div><div class="gets"><ul><li>Values resolve user -&gt; tenant -&gt; global -&gt; configuration -&gt; default</li><li>Encrypted settings are stored encrypted via <code>IStringEncryptionService</code></li><li>Snapshots reload on change announcements across processes, with a backstop re-read</li><li>Revision and <code>OnChange</code> let rate limiters and partitions react only to real changes</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/settings.md#settings-snapshot">Read the guide: docs/llms/settings.md</a></div></article><article class="sample" role="tabpanel" id="tour-integrations-email-sms-push" aria-labelledby="t-tour-integrations-email-sms-push" hidden><div class="window"><div class="win-bar"><span class="win-title">One grammar for every outbound channel</span><span class="win-meta">C# &middot; 23 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">var dev = builder.Environment.IsDevelopment();
 
 builder.Services.AddHeadlessEmails(setup =&gt;

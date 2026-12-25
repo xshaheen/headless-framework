@@ -139,7 +139,7 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
         );
 
         // when
-        var node = (Node?)method!.Invoke(_provider, [service, "shop"]);
+        var node = (DashboardNode?)method!.Invoke(_provider, [service, "shop"]);
 
         // then
         node.Should().NotBeNull();
@@ -663,7 +663,7 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
         return (string)method!.Invoke(null, [tag])!;
     }
 
-    private Node? _InvokeMapService(V1Service service, string ns)
+    private DashboardNode? _InvokeMapService(V1Service service, string ns)
     {
         var method = typeof(K8sNodeDiscoveryProvider).GetMethod(
             "_MapService",
@@ -673,7 +673,7 @@ public sealed class K8sNodeDiscoveryProviderTests : TestBase
             null
         );
 
-        return (Node?)method!.Invoke(_provider, [service, ns]);
+        return (DashboardNode?)method!.Invoke(_provider, [service, ns]);
     }
 
     private string? _InvokeResolveNamespace(string? requestedNamespace)

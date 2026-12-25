@@ -147,7 +147,7 @@ public sealed class NotificationCallbackTokenTests : TestBase
 
         builder.Services.AddHeadlessNotifications(setup =>
         {
-            setup.UseInMemory();
+            setup.UseInMemory().UseMessagingDelivery();
             setup.Configure(options => configure?.Invoke(options));
         });
 
@@ -190,6 +190,7 @@ public sealed class NotificationCallbackTokenTests : TestBase
                     },
                     NotificationType = "auth.otp",
                     TemplateCode = "otp",
+                    IsCritical = false,
                     SendStatus = NotificationSendStatus.Sent,
                     CallbackToken = callbackToken,
                 },

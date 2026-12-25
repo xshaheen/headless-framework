@@ -44,7 +44,7 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
     public async Task should_replace_the_indexes_a_released_build_created(bool outbox)
     {
         // given: a database at the steps the last release shipped
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         var latest = outbox
             ? SqlServerMessagingSchemaContribution.CreateOutbox(
                 options,
@@ -100,7 +100,7 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
     {
         // given: a long succeeded history and a few failures, which SQL Server reads from the filtered index only when
         // the statement itself says it wants no succeeded row
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -153,7 +153,7 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
     private static string[] _Names(string[] tables, string[] suffixes) =>
         [.. tables.SelectMany(table => suffixes.Select(suffix => $"IX_{table}_{suffix}"))];
 
-    private RelationalDataStorage _Storage(SqlServerOptions options)
+    private RelationalDataStorage _Storage(SqlServerMessagingOptions options)
     {
         var messagingOptions = Options.Create(new MessagingOptions());
 

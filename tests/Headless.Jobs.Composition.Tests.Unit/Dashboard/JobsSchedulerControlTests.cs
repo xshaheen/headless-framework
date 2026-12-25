@@ -239,7 +239,7 @@ public sealed class JobsSchedulerControlTests : TestBase
             new FakeHostScheduler(isRunning: true),
             _CreateMembership(idA, [idA, idB]),
             discovery: new StaticDiscoveryProvider([
-                new Node
+                new DashboardNode
                 {
                     Id = "node-b",
                     Name = "node-b",
@@ -379,7 +379,7 @@ public sealed class JobsSchedulerControlTests : TestBase
         );
 
         var peerDiscovery = new StaticDiscoveryProvider([
-            new Node
+            new DashboardNode
             {
                 Id = "node-b",
                 Name = "node-b",
@@ -466,7 +466,7 @@ public sealed class JobsSchedulerControlTests : TestBase
         var idB = new NodeIdentity(new NodeId("node-b"), new NodeIncarnation(2));
         var membershipA = _CreateMembership(idA, [idA, idB]);
         var peerDiscovery = new StaticDiscoveryProvider([
-            new Node
+            new DashboardNode
             {
                 Id = "node-b",
                 Name = "node-b",
@@ -620,12 +620,14 @@ public sealed class JobsSchedulerControlTests : TestBase
         return membership;
     }
 
-    private sealed class StaticDiscoveryProvider(IList<Node> nodes) : INodeDiscoveryProvider
+    private sealed class StaticDiscoveryProvider(IList<DashboardNode> nodes) : INodeDiscoveryProvider
     {
-        public Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(nodes);
+        public Task<IList<DashboardNode>> GetNodesAsync(
+            string? ns = null,
+            CancellationToken cancellationToken = default
+        ) => Task.FromResult(nodes);
 
-        public Task<Node?> GetNodeAsync(
+        public Task<DashboardNode?> GetNodeAsync(
             string nodeName,
             string? ns = null,
             CancellationToken cancellationToken = default

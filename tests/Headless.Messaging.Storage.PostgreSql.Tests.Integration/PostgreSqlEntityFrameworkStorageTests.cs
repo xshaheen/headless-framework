@@ -24,7 +24,7 @@ public sealed class PostgreSqlEntityFrameworkStorageTests(PostgreSqlTestFixture 
     protected override bool RegisteredFromEntityFrameworkContext => true;
 
     /// <inheritdoc />
-    protected override IOptions<PostgreSqlOptions> ResolveStorageOptions()
+    protected override IOptions<PostgreSqlMessagingOptions> ResolveStorageOptions()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -32,7 +32,7 @@ public sealed class PostgreSqlEntityFrameworkStorageTests(PostgreSqlTestFixture 
         services.AddHeadlessMessaging(setup => setup.UsePostgreSqlEntityFramework<StorageConformanceDbContext>());
         _registration = services.BuildServiceProvider();
 
-        return _registration.GetRequiredService<IOptions<PostgreSqlOptions>>();
+        return _registration.GetRequiredService<IOptions<PostgreSqlMessagingOptions>>();
     }
 
     /// <inheritdoc />

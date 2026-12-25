@@ -60,7 +60,7 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         }
     }
 
-    public async Task<Node?> GetNodeAsync(
+    public async Task<DashboardNode?> GetNodeAsync(
         string nodeName,
         string? ns = null,
         CancellationToken cancellationToken = default
@@ -92,7 +92,10 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         return null;
     }
 
-    public async Task<IList<Node>> GetNodesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    public async Task<IList<DashboardNode>> GetNodesAsync(
+        string? ns = null,
+        CancellationToken cancellationToken = default
+    )
     {
         try
         {
@@ -126,12 +129,15 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         return Task.FromResult(namespaces);
     }
 
-    public Task<IList<Node>> ListServicesAsync(string? ns = null, CancellationToken cancellationToken = default)
+    public Task<IList<DashboardNode>> ListServicesAsync(
+        string? ns = null,
+        CancellationToken cancellationToken = default
+    )
     {
         return _ListServices(ns, cancellationToken);
     }
 
-    private async Task<IList<Node>> _ListServices(string? ns, CancellationToken cancellationToken)
+    private async Task<IList<DashboardNode>> _ListServices(string? ns, CancellationToken cancellationToken)
     {
         var resolvedNamespace = _ResolveNamespace(ns);
         if (resolvedNamespace == null)
@@ -143,7 +149,7 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
             .CoreV1.ListNamespacedServiceAsync(resolvedNamespace, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        var result = new List<Node>();
+        var result = new List<DashboardNode>();
         foreach (var service in services.Items)
         {
             var node = _MapService(service, resolvedNamespace);
@@ -177,7 +183,7 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
         return configuredNamespace;
     }
 
-    private Node? _MapService(V1Service service, string ns)
+    private DashboardNode? _MapService(V1Service service, string ns)
     {
         var filterResult = _FilterNodesByTags(service.Labels());
         if (filterResult.HideNode)
@@ -187,7 +193,7 @@ public class K8sNodeDiscoveryProvider(ILoggerFactory logger, K8sDiscoveryOptions
 
         var port = _GetPortByNameOrIndex(service, filterResult.FilteredPortName, filterResult.FilteredPortIndex);
 
-        return new Node
+        return new DashboardNode
         {
             Id = service.Uid(),
             Name = service.Name(),

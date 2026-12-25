@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Security.Cryptography;
-using System.Text.Json;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.MultiTenancy;
-using Headless.Serializer;
 using Headless.Sql;
 using Microsoft.Extensions.Options;
 
@@ -17,14 +15,9 @@ namespace Headless.Notifications;
 /// </summary>
 internal sealed class NotificationRequestResolver(
     ICurrentTenant currentTenant,
-    IOptionsMonitor<NotificationsOptions> optionsMonitor,
-    EnumNaming? enumNaming = null
+    IOptionsMonitor<NotificationsOptions> optionsMonitor
 )
 {
-    /// <summary>Writes and reads the template parameters, which are the application's values.</summary>
-    public JsonSerializerOptions ParameterJsonOptions { get; } =
-        enumNaming?.StorageJsonOptions ?? JsonConstants.DefaultStorageJsonOptions;
-
     public NotificationsOptions CurrentOptions => optionsMonitor.CurrentValue;
 
     public string ResolveTenantId(string? explicitTenantId, string paramName = "tenantId")
@@ -156,30 +149,6 @@ internal sealed class NotificationRequestResolver(
         }
 
         return true;
-    }
-
-    public string? SerializeParameters(object? parameters)
-    {
-        if (parameters is null)
-        {
-            return null;
-        }
-
-        return parameters is JsonElement element
-            ? element.GetRawText()
-            : JsonSerializer.Serialize(parameters, ParameterJsonOptions);
-    }
-
-    public static JsonElement? DeserializeParameters(string? parametersJson)
-    {
-        if (string.IsNullOrEmpty(parametersJson))
-        {
-            return null;
-        }
-
-        using var document = JsonDocument.Parse(parametersJson);
-
-        return document.RootElement.Clone();
     }
 
     public string? CreateCallbackToken()

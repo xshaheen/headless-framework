@@ -41,15 +41,7 @@ public static class SandboxNotifications
                     IsCritical = true,
                     Locale = "en-GB",
                     Channels = [NotificationChannels.Email, NotificationChannels.Push],
-                    Recipients =
-                    [
-                        new NotificationRecipient
-                        {
-                            Kind = "user",
-                            Id = "u-admin",
-                            Email = "admin@example.com",
-                        },
-                    ],
+                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-admin" }],
                 },
                 cancellationToken
             )
@@ -72,17 +64,12 @@ public static class SandboxNotifications
                             {
                                 Kind = "user",
                                 Id = "u-ada",
-                                Email = "ada@example.com",
-                                Phone = new SmsRequestDestination(20, "1000000001"),
-                                PushToken = "device-token-ada-iphone",
                                 Locale = "en-US",
                             },
                             new NotificationRecipient
                             {
                                 Kind = "user",
                                 Id = "u-omar",
-                                Email = "omar@example.com",
-                                Phone = new SmsRequestDestination(20, "1000000002"),
                                 Locale = "ar-EG",
                             },
                         ],
@@ -109,7 +96,6 @@ public static class SandboxNotifications
                             {
                                 Kind = "user",
                                 Id = OptedOutRecipientId,
-                                Email = "opted-out@example.com",
                                 Locale = "en-US",
                             },
                         ],
@@ -129,6 +115,32 @@ public static class SandboxNotifications
         );
 }
 
+/// <summary>The sandbox's address book. Omar has no push token, so that send ends as a missing-destination denial.</summary>
+internal sealed class SandboxNotificationRecipientResolver : INotificationRecipientResolver
+{
+    public ValueTask<NotificationDestination?> ResolveAsync(
+        NotificationRecipientContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        NotificationDestination? destination = context.RecipientId switch
+        {
+            "u-admin" => new() { Email = "admin@example.com" },
+            "u-ada" => new()
+            {
+                Email = "ada@example.com",
+                Phone = new SmsRequestDestination(20, "1000000001"),
+                PushToken = "device-token-ada-iphone",
+            },
+            "u-omar" => new() { Email = "omar@example.com", Phone = new SmsRequestDestination(20, "1000000002") },
+            SandboxNotifications.OptedOutRecipientId => new() { Email = "opted-out@example.com" },
+            _ => null,
+        };
+
+        return ValueTask.FromResult(destination);
+    }
+}
+
 internal sealed class SandboxNotificationRenderer : INotificationRenderer
 {
     public ValueTask<RenderedNotification> RenderAsync(
@@ -144,10 +156,7 @@ internal sealed class SandboxNotificationRenderer : INotificationRenderer
                 new SendSingleEmailRequest
                 {
                     From = new EmailRequestAddress("notifications@example.com", "Headless Sandbox"),
-                    Destination = new EmailRequestDestination
-                    {
-                        ToAddresses = [new(context.Recipient.Email ?? "ada@example.com")],
-                    },
+                    Destination = new EmailRequestDestination { ToAddresses = [new(context.Destination!.Email!)] },
                     Subject = $"[{context.NotificationType}] ({locale})",
                     MessageText = $"Notification {context.TemplateCode} for event {context.EventId}.",
                 }
@@ -155,7 +164,7 @@ internal sealed class SandboxNotificationRenderer : INotificationRenderer
             NotificationChannels.Sms => RenderedNotification.ForSms(
                 new SendSingleSmsRequest
                 {
-                    Destination = context.Recipient.Phone ?? new SmsRequestDestination(20, "1000000001"),
+                    Destination = context.Destination!.Phone!,
                     Text = $"[{context.NotificationType}] Event {context.EventId} ({locale})",
                 }
             ),

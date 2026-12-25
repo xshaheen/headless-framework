@@ -15,7 +15,7 @@ namespace Headless.Messaging.Storage.SqlServer;
 /// </summary>
 [PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true)]
-public sealed class SqlServerOptions
+public sealed class SqlServerMessagingOptions
 {
     /// <summary>
     /// The canonical configuration section path for SQL Server messaging storage options
@@ -65,9 +65,9 @@ public sealed class SqlServerOptions
     }
 }
 
-internal sealed class SqlServerOptionsValidator : AbstractValidator<SqlServerOptions>
+internal sealed class SqlServerMessagingOptionsValidator : AbstractValidator<SqlServerMessagingOptions>
 {
-    public SqlServerOptionsValidator()
+    public SqlServerMessagingOptionsValidator()
     {
         RuleFor(x => x)
             .Must(x => !string.IsNullOrWhiteSpace(x.ConnectionString))

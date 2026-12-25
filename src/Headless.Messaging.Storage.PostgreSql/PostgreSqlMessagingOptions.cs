@@ -15,7 +15,7 @@ namespace Headless.Messaging.Storage.PostgreSql;
 /// </summary>
 [PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(DataSource)])]
-public sealed class PostgreSqlOptions
+public sealed class PostgreSqlMessagingOptions
 {
     /// <summary>
     /// The canonical configuration section path for PostgreSQL messaging storage options
@@ -88,9 +88,9 @@ public sealed class PostgreSqlOptions
     }
 }
 
-internal sealed class PostgreSqlOptionsValidator : AbstractValidator<PostgreSqlOptions>
+internal sealed class PostgreSqlMessagingOptionsValidator : AbstractValidator<PostgreSqlMessagingOptions>
 {
-    public PostgreSqlOptionsValidator()
+    public PostgreSqlMessagingOptionsValidator()
     {
         RuleFor(x => x)
             .Must(x => x.DataSource is not null || !string.IsNullOrWhiteSpace(x.ConnectionString))

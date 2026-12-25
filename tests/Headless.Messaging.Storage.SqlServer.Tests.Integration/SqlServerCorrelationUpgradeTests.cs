@@ -24,7 +24,7 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
     {
         // given: a database at the steps the previous build shipped
         var schema = $"msg_upgrade_{Guid.NewGuid():N}"[..24];
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         var current = TestMessagingSchema.Contribution(options, schema);
         var shipped = new SchemaContribution(
             current.Feature,

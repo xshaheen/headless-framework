@@ -92,7 +92,7 @@ internal static class ForwardingHost
     }
 
     /// <summary>A discovery entry for <paramref name="name"/> at <paramref name="address"/>.</summary>
-    public static Node Entry(string name, string address, string? id = null) =>
+    public static DashboardNode Entry(string name, string address, string? id = null) =>
         new()
         {
             Id = id ?? name,

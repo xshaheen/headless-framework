@@ -60,7 +60,7 @@ public sealed class OrderFulfillmentConsumer : IConsume<OrderPlaced>
 
 ## Raw storage handlers
 
-On `UsePostgreSql(...)` and `UseSqlServer(...)`, each durable attempt opens its own connection (through `PostgreSqlOptions.DataSource` when one is set), begins a `ReadCommitted` transaction, and hands the handler a unit of work over it. A handler's writes commit or roll back with the inbox row only when they run on that connection and transaction. Reach them through the unit:
+On `UsePostgreSql(...)` and `UseSqlServer(...)`, each durable attempt opens its own connection (through `PostgreSqlMessagingOptions.DataSource` when one is set), begins a `ReadCommitted` transaction, and hands the handler a unit of work over it. A handler's writes commit or roll back with the inbox row only when they run on that connection and transaction. Reach them through the unit:
 
 ```csharp
 using System.Data.Common;
@@ -91,7 +91,7 @@ public sealed class OrderProjectionConsumer : IConsume<OrderPlaced>
 - **Dapper** works the same way: pass `transaction.Connection` and `transaction` to the call.
 - **Code handed only the connection** reaches the attempt's unit with `connection.UnitOfWork()`. The attempt's connection is not registered as a service.
 - **A write through any other connection**, such as a repository that opens its own, commits on its own. A retried attempt writes it again.
-- **Turn the transactional inbox off** with `PostgreSqlOptions.EnableTransactionalInbox` or `SqlServerOptions.EnableTransactionalInbox = false` (default `true`, bindable from configuration) when handlers never write through the unit and should not hold a connection while they run. The storage then declares `InboxGuarantee.Durable`, consumers get a `null` `ConsumeContext.UnitOfWork`, and durable consumers need `MinimumInboxGuarantee = InboxGuarantee.Durable` to start. An additional outbox ignores the switch.
+- **Turn the transactional inbox off** with `PostgreSqlMessagingOptions.EnableTransactionalInbox` or `SqlServerMessagingOptions.EnableTransactionalInbox = false` (default `true`, bindable from configuration) when handlers never write through the unit and should not hold a connection while they run. The storage then declares `InboxGuarantee.Durable`, consumers get a `null` `ConsumeContext.UnitOfWork`, and durable consumers need `MinimumInboxGuarantee = InboxGuarantee.Durable` to start. An additional outbox ignores the switch.
 
 ## Storage schema
 
@@ -142,7 +142,7 @@ services.AddHeadlessMessaging(setup =>
 ```
 
 - **Name.** Letters, digits, `-`, and `_`, unique in the host ignoring case. The primary is always `primary` (`MessagingSetupBuilder.PrimaryOutboxName`), so `AddOutbox("primary")`, a duplicate, or another character throws `ArgumentException`. The name appears in logs, health checks, the host manifest, and dashboard ids. Choose it once and keep it.
-- **Registration.** `AddOutbox(name)` returns an `OutboxStorageBuilder` that accepts one storage: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, `UsePostgreSql(...)`, or `UseSqlServer(...)`, with the same overloads as the primary. Parameterless `UsePostgreSql()` and `UseSqlServer()` on the primary bind `Headless:Messaging:Storage:PostgreSql` (`PostgreSqlOptions.SectionPath`) and `Headless:Messaging:Storage:SqlServer` (`SqlServerOptions.SectionPath`) when `IConfiguration` is registered (falling back to the shared `AddPostgreSqlSql` / `AddSqlServerSql` connection when no connection string is configured); on `AddOutbox(name)`, they bind `Headless:Messaging:Storage:PostgreSql:{name}` and `Headless:Messaging:Storage:SqlServer:{name}` in isolation without inheriting default section settings. Both packages ship a generated `ConfigurationSchema.json` for `appsettings.json` completion. `AddOutbox(name)` without a storage, or with two, throws during `AddHeadlessMessaging`.
+- **Registration.** `AddOutbox(name)` returns an `OutboxStorageBuilder` that accepts one storage: `UsePostgreSqlEntityFramework<TContext>()`, `UseSqlServerEntityFramework<TContext>()`, `UsePostgreSql(...)`, or `UseSqlServer(...)`, with the same overloads as the primary. Parameterless `UsePostgreSql()` and `UseSqlServer()` on the primary bind `Headless:Messaging:Storage:PostgreSql` (`PostgreSqlMessagingOptions.SectionPath`) and `Headless:Messaging:Storage:SqlServer` (`SqlServerMessagingOptions.SectionPath`) when `IConfiguration` is registered (falling back to the shared `AddPostgreSqlSql` / `AddSqlServerSql` connection when no connection string is configured); on `AddOutbox(name)`, they bind `Headless:Messaging:Storage:PostgreSql:{name}` and `Headless:Messaging:Storage:SqlServer:{name}` in isolation without inheriting default section settings. Both packages ship a generated `ConfigurationSchema.json` for `appsettings.json` completion. `AddOutbox(name)` without a storage, or with two, throws during `AddHeadlessMessaging`.
 - **Selection.** `unit.Outbox` writes to the primary when the unit's database is the primary's, otherwise to the outbox whose database matches. A unit that matches none is refused with the `Database` mismatch. `IBus` and `IQueue` always write to the primary.
 - **Startup validation.** The primary must be relational, because an in-memory primary joins every unit. Two outboxes, the primary included, on one database fail startup with `MessagingConfigurationException` naming both. Mixing providers is allowed.
 - **Schema.** Each additional outbox has only the published table, in the same schema, recorded as its own `MessagingOutbox` feature in that database's `headless_schema_history`. `resources provision` creates it; a database that is down fails that one resource and the run goes on. `SchemaRunner.ExportScript` emits one script per dialect and schema: run it against the primary and every outbox database of that dialect.
@@ -250,7 +250,7 @@ setup.UsePostgreSql(builder.Configuration.GetConnectionString("Messaging")!);
 setup.UsePostgreSql();
 ```
 
-- `UsePostgreSql(...)` takes a connection string, an `IConfiguration` section, `Action<PostgreSqlOptions>`, or `Action<PostgreSqlOptions, IServiceProvider>`. The parameterless overload reads the connection `AddPostgreSqlSql` registered; see [sql.md § Shared connection and schema](../sql.md#shared-connection-and-schema-for-storage-features).
+- `UsePostgreSql(...)` takes a connection string, an `IConfiguration` section, `Action<PostgreSqlMessagingOptions>`, or `Action<PostgreSqlMessagingOptions, IServiceProvider>`. The parameterless overload reads the connection `AddPostgreSqlSql` registered; see [sql.md § Shared connection and schema](../sql.md#shared-connection-and-schema-for-storage-features).
 - Declares `InboxGuarantee.Transactional` by default; see [Raw storage handlers](#raw-storage-handlers).
 - Registers the `messaging-storage-postgresql-default` readiness check (`messaging-storage-postgresql-outbox-{name}` per additional outbox). It does not register EF Core.
 - Retry pickup and the delayed claim retry a transient fault (deadlock, serialization failure, dropped connection) raised before commit, never one from the commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts. A read that runs past its command timeout is not retried.
@@ -294,7 +294,7 @@ setup.UseSqlServer(builder.Configuration.GetConnectionString("Messaging")!);
 setup.UseSqlServer();
 ```
 
-- `UseSqlServer(...)` takes the same overloads as PostgreSQL, over `SqlServerOptions`. The parameterless overload reads the connection `AddSqlServerSql` registered.
+- `UseSqlServer(...)` takes the same overloads as PostgreSQL, over `SqlServerMessagingOptions`. The parameterless overload reads the connection `AddSqlServerSql` registered.
 - Declares `InboxGuarantee.Transactional` by default; see [Raw storage handlers](#raw-storage-handlers).
 - Registers the `messaging-storage-sqlserver-default` readiness check (`messaging-storage-sqlserver-outbox-{name}` per additional outbox). It does not register EF Core.
 - Every transaction it opens sets READ COMMITTED itself, so a pooled session left at a stricter level and `READ_COMMITTED_SNAPSHOT` on or off behave the same. Retry pickup, the delayed claim, and purges retry a transient fault (deadlock, lock timeout, dropped connection) raised before commit. Dashboard, monitoring, and operator reads retry the same faults, up to three attempts: with `READ_COMMITTED_SNAPSHOT` off, SQL Server can end a message list as a deadlock victim. A read that runs past its command timeout is not retried.

@@ -14,7 +14,7 @@ namespace Headless.Dashboard;
 /// </remarks>
 [PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
-public sealed class AuthConfig
+public sealed class DashboardAuthenticationOptions
 {
     /// <summary>
     /// The canonical configuration section path for dashboard authentication options
@@ -27,10 +27,10 @@ public sealed class AuthConfig
     /// Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start.
     /// </summary>
     /// <remarks>
-    /// <see cref="AuthMode.Anonymous"/> publishes the dashboard, so a host must name it. Setting
+    /// <see cref="DashboardAuthenticationMode.Anonymous"/> publishes the dashboard, so a host must name it. Setting
     /// <see cref="BasicCredentials"/> or <see cref="ApiKey"/> does not choose a mode.
     /// </remarks>
-    public AuthMode? Mode { get; set; }
+    public DashboardAuthenticationMode? Mode { get; set; }
 
     /// <summary>
     /// Gets or sets basic authentication credentials as a Base64-encoded username and password pair.
@@ -43,16 +43,16 @@ public sealed class AuthConfig
     public string? ApiKey { get; set; }
 
     /// <summary>
-    /// Gets or sets the settings that apply under <see cref="AuthMode.Host"/>: the view and operate policies, the
-    /// sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.
+    /// Gets or sets the settings that apply under <see cref="DashboardAuthenticationMode.Host"/>: the view and operate
+    /// policies, the sign-in challenge scheme, and the session's cookie and lifetime. Other modes ignore them.
     /// </summary>
     public DashboardHostAuthenticationOptions Host { get; set; } = new();
 
     /// <summary>
-    /// Gets a value indicating whether authentication is enabled: every mode but <see cref="AuthMode.Anonymous"/>, an
-    /// unset one included.
+    /// Gets a value indicating whether authentication is enabled: every mode but
+    /// <see cref="DashboardAuthenticationMode.Anonymous"/>, an unset one included.
     /// </summary>
-    public bool IsEnabled => Mode != AuthMode.Anonymous;
+    public bool IsEnabled => Mode != DashboardAuthenticationMode.Anonymous;
 
     /// <summary>
     /// Gets a value indicating whether the dashboard can send a signed-out user to the host's sign-in: only host mode
@@ -60,37 +60,39 @@ public sealed class AuthConfig
     /// the scheme to challenge or <see cref="DashboardHostAuthenticationOptions.SignInUrl"/> names the host page.
     /// </summary>
     public bool SignInAvailable =>
-        Mode == AuthMode.Host && (!string.IsNullOrEmpty(Host.ChallengeScheme) || !string.IsNullOrEmpty(Host.SignInUrl));
+        Mode == DashboardAuthenticationMode.Host
+        && (!string.IsNullOrEmpty(Host.ChallengeScheme) || !string.IsNullOrEmpty(Host.SignInUrl));
 }
 
 /// <summary>
-/// Validates <see cref="AuthConfig"/> instances by verifying that a defined <see cref="AuthMode"/> is selected and that
-/// the credentials it requires are present. Registered with startup validation by <see cref="SetupDashboardAuthentication"/>.
+/// Validates <see cref="DashboardAuthenticationOptions"/> instances by verifying that a defined
+/// <see cref="DashboardAuthenticationMode"/> is selected and that the credentials it requires are present. Registered
+/// with startup validation by <see cref="SetupDashboardAuthentication"/>.
 /// </summary>
-internal sealed class AuthConfigValidator : AbstractValidator<AuthConfig>
+internal sealed class DashboardAuthenticationOptionsValidator : AbstractValidator<DashboardAuthenticationOptions>
 {
     /// <summary>The message for a mode that is unset or is no defined value.</summary>
     internal const string ModeRequiredMessage =
         "Mode must be set to Anonymous, Basic, ApiKey, or Host. Anonymous serves the dashboard to everyone who can "
         + "reach it; a host that uses AddHeadlessDashboard calls WithNoAuth() for the same result.";
 
-    public AuthConfigValidator()
+    public DashboardAuthenticationOptionsValidator()
     {
         RuleFor(x => x.Mode).NotNull().WithMessage(ModeRequiredMessage).IsInEnum().WithMessage(ModeRequiredMessage);
 
         RuleFor(x => x.BasicCredentials)
             .NotEmpty()
-            .When(x => x.Mode == AuthMode.Basic)
+            .When(x => x.Mode == DashboardAuthenticationMode.Basic)
             .WithMessage("BasicCredentials is required for Basic authentication mode");
 
         RuleFor(x => x.ApiKey)
             .NotEmpty()
-            .When(x => x.Mode == AuthMode.ApiKey)
+            .When(x => x.Mode == DashboardAuthenticationMode.ApiKey)
             .WithMessage("ApiKey is required for ApiKey authentication mode");
 
         RuleFor(x => x.Host)
             .NotNull()
             .SetValidator(new DashboardHostAuthenticationOptionsValidator())
-            .When(x => x.Mode == AuthMode.Host);
+            .When(x => x.Mode == DashboardAuthenticationMode.Host);
     }
 }

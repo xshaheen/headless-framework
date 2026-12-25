@@ -32,7 +32,7 @@ internal interface INotificationLedgerStore
     );
 
     /// <summary>
-    /// Records a fenced send outcome (<c>Sent</c>, <c>Retrying</c>, <c>Failed</c>, or <c>Unknown</c>) for
+    /// Records a fenced send outcome (<c>Sent</c>, <c>Retrying</c>, <c>Failed</c>, <c>Unknown</c>, or <c>Denied</c>) for
     /// <paramref name="leaseGeneration"/>.
     /// </summary>
     ValueTask<NotificationOutcomeWriteResult> CompleteSendAsync(
@@ -90,6 +90,10 @@ internal sealed record NotificationLedgerInsertRequest
 
     public string? Locale { get; init; }
 
+    public string? SenderName { get; init; }
+
+    public required bool IsCritical { get; init; }
+
     public required NotificationSendStatus SendStatus { get; init; }
 
     public string? DenialReason { get; init; }
@@ -127,6 +131,27 @@ internal sealed record NotificationClaimResult
     public NotificationSendStatus CurrentSendStatus { get; init; }
 
     public NotificationLedgerKey? Key { get; init; }
+
+    /// <summary>The claimed row, set only when <see cref="Status"/> is <see cref="NotificationClaimStatus.Claimed"/>.</summary>
+    public NotificationClaimedSend? Send { get; init; }
+}
+
+/// <summary>What a claimed send needs from its ledger row.</summary>
+internal sealed record NotificationClaimedSend
+{
+    public required NotificationLedgerKey Key { get; init; }
+
+    public required string NotificationType { get; init; }
+
+    public required string TemplateCode { get; init; }
+
+    public string? Locale { get; init; }
+
+    public string? CallbackToken { get; init; }
+
+    public string? SenderName { get; init; }
+
+    public required bool IsCritical { get; init; }
 }
 
 /// <summary>Outcome of writing a fenced send completion back to the ledger.</summary>

@@ -59,7 +59,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     private IStorageTableNames? _tableNames;
     private IDataStorage? _storage;
     private IMessageSerializer? _serializer;
-    private IOptions<SqlServerOptions>? _sqlServerOptions;
+    private IOptions<SqlServerMessagingOptions>? _sqlServerOptions;
     private IOptions<MessagingOptions>? _messagingOptions;
 
     /// <inheritdoc />
@@ -210,7 +210,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
 
     private RelationalDataStorage _CreateStorage(
         TimeProvider timeProvider,
-        SqlServerOptions? storageOptions = null,
+        SqlServerMessagingOptions? storageOptions = null,
         IOptions<MessagingOptions>? messagingOptions = null
     )
     {
@@ -242,15 +242,18 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             CommandTimeout = 5,
         }.ConnectionString;
 
-        return _CreateStorage(TimeProvider.System, new SqlServerOptions { ConnectionString = connectionString });
+        return _CreateStorage(
+            TimeProvider.System,
+            new SqlServerMessagingOptions { ConnectionString = connectionString }
+        );
     }
 
     /// <summary>
     /// Resolves the connection settings the storage under test is built on. The EF Core leaf reads them from a context
     /// registration instead.
     /// </summary>
-    protected virtual IOptions<SqlServerOptions> ResolveStorageOptions() =>
-        Options.Create(new SqlServerOptions { ConnectionString = fixture.ConnectionString });
+    protected virtual IOptions<SqlServerMessagingOptions> ResolveStorageOptions() =>
+        Options.Create(new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString });
 
     /// <summary>Gets the database the suite runs against.</summary>
     protected SqlServerTestFixture Fixture => fixture;
@@ -1109,7 +1112,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             );
             var messagingOptions = new MessagingOptions { RetryBatchSize = 1 };
             var sqlServerOptions = Options.Create(
-                new SqlServerOptions { ConnectionString = databaseBuilder.ConnectionString }
+                new SqlServerMessagingOptions { ConnectionString = databaseBuilder.ConnectionString }
             );
             await TestMessagingSchema.ApplyAsync(sqlServerOptions.Value, cancellationToken: AbortToken);
             var storage = _CreateStorage(messagingOptions, databaseBuilder.ConnectionString);
@@ -1281,7 +1284,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
 
         return _CreateStorage(
             TimeProvider.System,
-            new SqlServerOptions { ConnectionString = connectionString ?? fixture.ConnectionString },
+            new SqlServerMessagingOptions { ConnectionString = connectionString ?? fixture.ConnectionString },
             Options.Create(messagingOptions)
         );
     }
