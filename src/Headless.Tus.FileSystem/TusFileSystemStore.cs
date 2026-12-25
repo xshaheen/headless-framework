@@ -276,18 +276,19 @@ public sealed partial class TusFileSystemStore
     #region Readable, termination, checksum
 
     /// <inheritdoc />
-    /// <remarks>The content ends at the upload offset, before a chunk whose declared checksum was not verified.</remarks>
+    /// <remarks>
+    /// The content ends at the upload offset, before a chunk whose declared checksum was not verified when the content
+    /// is opened.
+    /// </remarks>
     public async Task<ITusFile> GetFileAsync(string fileId, CancellationToken cancellationToken)
     {
         var folder = _CurrentFolder(create: false);
         var file = await _StoreFor(folder).GetFileAsync(fileId, cancellationToken).ConfigureAwait(false);
 
-        // tusdotnet answers null for a missing upload, whose delete may have stopped before it removed the sidecar.
-        return
-            file is not null
-            && await _ReadUnverifiedStartAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } start
-            ? new TusVerifiedFile(file, start)
-            : file!;
+        // tusdotnet answers null for a missing upload.
+        return file is null
+            ? null!
+            : new TusVerifiedFile(file, token => _ReadUnverifiedStartAsync(folder, fileId, token));
     }
 
     /// <inheritdoc />

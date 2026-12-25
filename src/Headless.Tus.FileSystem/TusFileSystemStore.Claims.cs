@@ -125,7 +125,9 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                         return false;
                     }
 
-                    return await TusFileSystemPaths
+                    // The answer says whether the upload is still there, which decides nothing here: a cleanup pass may
+                    // already have found this commitment and finished the removal, which is still this consumer's.
+                    await TusFileSystemPaths
                         .TryWriteSidecarAsync(
                             folder,
                             fileId,
@@ -134,6 +136,8 @@ public sealed partial class TusFileSystemStore : ITusUploadClaimStore
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+
+                    return true;
                 },
                 cancellationToken
             )

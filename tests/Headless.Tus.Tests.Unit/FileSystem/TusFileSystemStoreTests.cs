@@ -644,6 +644,31 @@ public sealed class TusFileSystemStoreTests : TestBase
         Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_not_report_a_held_claim_as_lost_when_the_data_file_goes_during_the_removal()
+    {
+        // given - a consumer that commits its removal while the data file goes, as when a cleanup pass finds the
+        // commitment and finishes the removal before the consumer's call does
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        var token = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, token, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        locks.BeforeFirstLock = () =>
+        {
+            File.Delete(_Path(fileId));
+
+            return Task.CompletedTask;
+        };
+
+        // when
+        var removed = await store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+
+        // then - the claim was held to the end, and nothing of the upload is left
+        removed.Should().BeTrue();
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

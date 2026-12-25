@@ -162,6 +162,42 @@ public sealed class TusFileSystemChecksumTests : TestBase
     }
 
     [Fact]
+    public async Task should_end_the_content_before_an_unverified_chunk_that_arrived_after_the_file_was_asked_for()
+    {
+        // given - a reader that got the file, and a chunk stored before the reader opens the content
+        var store = _Store();
+        var fileId = await store.CreateFileAsync(_First.Length + _Second.Length, string.Empty, AbortToken);
+        await _AppendAsync(store, fileId, _First);
+        var file = await store.GetFileAsync(fileId, AbortToken);
+        _accessor.HttpContext = TusTrailerRequest.Create(_Trailer(_Second));
+        await _AppendAsync(store, fileId, _Second);
+
+        // when
+        var content = await _ReadAsync(file);
+
+        // then
+        content.Should().Equal(_First);
+    }
+
+    [Fact]
+    public async Task should_close_the_data_file_when_opening_the_content_stops_part_way()
+    {
+        // given - a reader that leaves after the data file was opened and before the content's end is known
+        var fileId = await _CreateWithUnverifiedChunkAsync();
+        var file = await _Store().GetFileAsync(fileId, AbortToken);
+        var open = () => file.GetContentAsync(new CancellationToken(canceled: true));
+        await open.Should().ThrowAsync<OperationCanceledException>();
+
+        // when - somebody needs the data file for themselves
+        var openAlone = () =>
+            File.Open(Path.Combine(_root.FullName, fileId), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                .Dispose();
+
+        // then
+        openAlone.Should().NotThrow();
+    }
+
+    [Fact]
     public async Task should_treat_an_upload_whose_last_chunk_is_unverified_as_unfinished_until_it_expires()
     {
         // given - an upload that holds all its bytes, the last of them unverified, on an endpoint with a retention that
@@ -348,6 +384,12 @@ public sealed class TusFileSystemChecksumTests : TestBase
     {
         var file = await store.GetFileAsync(fileId, AbortToken);
         file.Id.Should().Be(fileId);
+
+        return await _ReadAsync(file);
+    }
+
+    private static async Task<byte[]> _ReadAsync(ITusFile file)
+    {
         await using var content = await file.GetContentAsync(AbortToken);
         await using var copy = new MemoryStream();
         await content.CopyToAsync(copy, AbortToken);

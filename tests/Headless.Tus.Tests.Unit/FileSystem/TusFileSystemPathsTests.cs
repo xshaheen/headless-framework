@@ -43,10 +43,11 @@ public sealed class TusFileSystemPathsTests : TestBase
     }
 
     [Fact]
-    public async Task should_leave_no_temporary_file_when_a_write_is_cancelled()
+    public async Task should_leave_no_temporary_file_when_a_write_fails()
     {
-        // given
+        // given - an upload, and a folder where its sidecar goes, which the written temporary file cannot replace
         await File.WriteAllTextAsync(Path.Combine(_root.FullName, "upload"), "abc", AbortToken);
+        _root.CreateSubdirectory("upload.retention");
 
         // when
         var write = () =>
@@ -55,11 +56,11 @@ public sealed class TusFileSystemPathsTests : TestBase
                 "upload",
                 TusFileSystemPaths.RetentionExtension,
                 "text",
-                new CancellationToken(canceled: true)
+                AbortToken
             );
 
         // then
-        await write.Should().ThrowAsync<OperationCanceledException>();
+        await write.Should().ThrowAsync<Exception>();
         _root.EnumerateFiles().Select(static file => file.Name).Should().Equal("upload");
     }
 
