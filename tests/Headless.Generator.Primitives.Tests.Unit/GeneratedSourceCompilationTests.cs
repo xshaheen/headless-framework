@@ -114,7 +114,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
                     public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
                 }
 
-                [StringLength(2, 8)]
+                [PrimitiveLength(2, 8)]
                 public sealed partial class Sku : IPrimitive<Code>
                 {
                     public static PrimitiveValidationResult Validate(Code value) => PrimitiveValidationResult.Ok;
@@ -142,7 +142,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
 
             namespace Billing;
 
-            [StringLength(2, 8)]
+            [PrimitiveLength(2, 8)]
             public sealed partial class Sku : IPrimitive<string>
             {
                 public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;

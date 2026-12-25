@@ -9,7 +9,7 @@ namespace Headless.Primitives;
 [PublicAPI]
 [ComplexType]
 [DebuggerDisplay("{" + nameof(DisplayName) + "}")]
-public class File
+public class StoredFile
 {
     /// <summary>Unique identifier for the file.</summary>
     public required string Id { get; init; }

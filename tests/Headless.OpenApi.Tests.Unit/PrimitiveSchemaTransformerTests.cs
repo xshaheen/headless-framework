@@ -219,7 +219,7 @@ public readonly record struct ComparableLastPrimitive : IPrimitive<int>, ICompar
 #pragma warning restore CA1036
 
 /// <summary>A string primitive whose generated constructor enforces 2 to 10 characters.</summary>
-[StringLength(2, 10)]
+[PrimitiveLength(2, 10)]
 public sealed class BoundedCode : IPrimitive<string>
 {
     public Type GetUnderlyingPrimitiveType() => typeof(string);
@@ -230,7 +230,7 @@ public sealed class BoundedCode : IPrimitive<string>
 }
 
 /// <summary>A string primitive that declares bounds but opts out of enforcing them.</summary>
-[StringLength(2, 10, validate: false)]
+[PrimitiveLength(2, 10, validate: false)]
 public sealed class UnvalidatedCode : IPrimitive<string>
 {
     public Type GetUnderlyingPrimitiveType() => typeof(string);
@@ -259,7 +259,7 @@ public readonly record struct ComparablePrimitive<T> : IPrimitive<T>, IComparabl
 }
 
 /// <summary>A string primitive that allows 2 to 10 characters and can be wrapped by another primitive.</summary>
-[StringLength(2, 10)]
+[PrimitiveLength(2, 10)]
 public sealed class ComparableCode
     : IPrimitive<string>,
         IEquatable<ComparableCode>,
@@ -286,7 +286,7 @@ public sealed class ComparableCode
 #pragma warning restore CA1036
 
 /// <summary>A primitive over <see cref="ComparableCode"/> that allows 4 to 20 characters of its own.</summary>
-[StringLength(4, 20)]
+[PrimitiveLength(4, 20)]
 public sealed class NestedCode : IPrimitive<ComparableCode>
 {
     public Type GetUnderlyingPrimitiveType() => typeof(string);

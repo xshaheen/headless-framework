@@ -8,7 +8,6 @@ using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
-using File = System.IO.File;
 using ValidationException = FluentValidation.ValidationException;
 
 namespace Tests;
