@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.Sql;
 
@@ -77,25 +76,26 @@ internal sealed class RelationalMessagingStorage(
         return Convert.ToInt64(count, CultureInfo.InvariantCulture);
     }
 
-    private async Task<T> _ReadAsync<T>(
+    private Task<T> _ReadAsync<T>(
         string operation,
         Func<DbConnection, CancellationToken, Task<T>> read,
         CancellationToken cancellationToken
     )
     {
-        try
-        {
-            // The wait between attempts is back-off against a live server, so it runs on the system clock: a paused app
-            // clock would never end it.
-            return await SqlAutonomousRead
-                .RunAsync(operation, CreateConnection, readOnceAsync, TimeProvider.System, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        catch (CommandTimedOutException exception)
-        {
-            exception.Fault.Throw();
-            throw;
-        }
+        Exception? timeout = null;
+
+        // The wait between attempts is back-off against a live server, so it runs on the system clock: a paused app
+        // clock would never end it.
+        return SqlAutonomousRead
+            .RunUnlessAsync(
+                operation,
+                CreateConnection,
+                readOnceAsync,
+                TimeProvider.System,
+                fault => ReferenceEquals(fault, timeout),
+                cancellationToken
+            )
+            .AsTask();
 
         async Task<T> readOnceAsync(DbConnection connection, CancellationToken ct)
         {
@@ -104,20 +104,13 @@ internal sealed class RelationalMessagingStorage(
                 return await read(connection, ct).ConfigureAwait(false);
             }
             // Npgsql reports its own command timeout as transient, so the retry would repeat it. SqlClient's is not in
-            // the transient set and needs no help here.
-            catch (DbException exception)
-                when (!ct.IsCancellationRequested && exception.InnerException is TimeoutException)
+            // the transient set and needs no help here. A timeout raised while the connection opens is raised outside
+            // this method and is still retried, because no statement ran.
+            catch (DbException exception) when (exception.InnerException is TimeoutException)
             {
-                throw new CommandTimedOutException(ExceptionDispatchInfo.Capture(exception));
+                timeout = exception;
+                throw;
             }
         }
     }
-
-    // Carries the driver's timeout past the retry's classifier. It is not the InnerException, which the classifier reads.
-#pragma warning disable CA1064 // False positive: it never leaves this class, which catches it and rethrows the driver's own exception.
-    private sealed class CommandTimedOutException(ExceptionDispatchInfo fault) : Exception
-    {
-        public ExceptionDispatchInfo Fault { get; } = fault;
-    }
-#pragma warning restore CA1064
 }

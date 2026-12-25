@@ -92,6 +92,7 @@ internal static class SqlAutonomousTelemetry
     internal static async ValueTask<T> ObserveAsync<T>(
         string operation,
         Func<Observer, ValueTask<T>> call,
+        Func<Exception, bool>? neverRetry,
         TimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -99,7 +100,7 @@ internal static class SqlAutonomousTelemetry
         using var activity = SqlDiagnostics.ActivitySource.StartActivity(ActivityName, ActivityKind.Internal);
         // Set at the start, not the end, so a sampler or processor that reads the span early can attribute it.
         activity?.SetTag(TagOperation, operation);
-        var observer = new Observer(operation, activity, timeProvider);
+        var observer = new Observer(operation, activity, neverRetry, timeProvider);
 
         try
         {
@@ -159,7 +160,12 @@ internal static class SqlAutonomousTelemetry
     }
 
     /// <summary>The observation of one call; the retry loop reports each attempt and each retry to it.</summary>
-    internal sealed class Observer(string operation, Activity? activity, TimeProvider timeProvider)
+    internal sealed class Observer(
+        string operation,
+        Activity? activity,
+        Func<Exception, bool>? neverRetry,
+        TimeProvider timeProvider
+    )
     {
         private readonly long _startedAt = timeProvider.GetTimestamp();
         private SqlAutonomousAttempt? _current;
@@ -220,7 +226,7 @@ internal static class SqlAutonomousTelemetry
                 return OutcomeCanceled;
             }
 
-            return RelationalTransientFaults.IsTransient(fault, cancellationToken)
+            return RelationalTransientFaults.IsTransient(fault, cancellationToken) && neverRetry?.Invoke(fault) != true
                 ? OutcomeRetriesExhausted
                 : OutcomeNonTransient;
         }

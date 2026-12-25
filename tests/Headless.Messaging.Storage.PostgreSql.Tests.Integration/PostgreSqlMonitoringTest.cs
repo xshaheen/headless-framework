@@ -7,7 +7,9 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
 using Headless.Primitives;
+using Headless.Sql;
 using Headless.Sql.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -75,6 +77,8 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
     {
         // given
         const string sql = "SELECT 1 FROM pg_sleep(30);";
+        var operation = count ? "messaging.test_timeout_count" : "messaging.test_timeout_read";
+        using var recorder = new TelemetryRecorder(SqlDiagnostics.SourceName);
         var attempts = 0;
         var storage = new RelationalMessagingStorage(
             PostgreSqlDialect.Instance,
@@ -92,12 +96,12 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         {
             if (count)
             {
-                await storage.CountAsync("messaging.test", sql, timeoutSeconds: 1, bind: null, AbortToken);
+                await storage.CountAsync(operation, sql, timeoutSeconds: 1, bind: null, AbortToken);
             }
             else
             {
                 await storage.ReadAsync(
-                    "messaging.test",
+                    operation,
                     sql,
                     timeoutSeconds: 1,
                     bind: null,
@@ -110,6 +114,12 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         // then: a replay would hold the caller, and load the database, for the whole timeout again
         (await act.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
         attempts.Should().Be(1);
+        var span = recorder
+            .Activities.Should()
+            .ContainSingle(activity => operation.Equals(activity.GetTagItem("headless.sql.operation")))
+            .Which;
+        span.GetTagItem("error.type").Should().Be(typeof(NpgsqlException).FullName);
+        span.GetTagItem("headless.sql.outcome").Should().Be("non_transient");
     }
 
     [Fact]

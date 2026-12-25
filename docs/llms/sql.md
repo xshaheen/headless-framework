@@ -326,7 +326,7 @@ The built-in stores name their calls by feature: `coordination.*` (membership), 
 | --- | --- |
 | `success` | An attempt returned. |
 | `retries_exhausted` | The last attempt failed with a transient fault before its commit. |
-| `non_transient` | An attempt failed before its commit with a fault that is not transient. |
+| `non_transient` | An attempt failed before its commit with a fault that is not transient, or a messaging read ran past its command timeout, which is not repeated. |
 | `commit_fault` | An attempt failed after its commit started. The fault surfaced unchanged and was not retried. Alert on it: the write may or may not have landed. |
 | `canceled` | The caller cancelled before the commit started. |
 
