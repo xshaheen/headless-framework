@@ -63,9 +63,7 @@ internal sealed class HttpIdempotencyLookup(
             return false;
         }
 
-        await IdempotencyRequestScope
-            .ReplayAsync(context, result, options.ReplayHeaderAllowlist, cancellationToken)
-            .ConfigureAwait(false);
+        await IdempotencyRequestScope.ReplayAsync(context, result, options, cancellationToken).ConfigureAwait(false);
 
         return true;
     }
