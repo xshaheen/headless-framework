@@ -252,17 +252,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
     {
         // given: a renewal that ends only when its token does
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var loop = _Start(async token =>
-        {
-            var hung = new TaskCompletionSource<LeaseRenewalOutcome>(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            await using var registration = token.Register(() => hung.TrySetCanceled(token));
-            started.TrySetResult(token);
-
-            // Bounded, because disposing the loop waits for this call: a broken time limit must fail the test, not hang it.
-            return await hung.Task.Bounded();
-        });
+        await using var loop = _Start(token => _HangUntilCancelledAsync(started, token));
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
         var renewalToken = await started.Task.Bounded();
 
@@ -275,6 +265,97 @@ public sealed class LeaseRenewalLoopTests : TestBase
         await _clock.WaitForTimerAsync(AbortToken);
         _failures.Should().ContainSingle().Which.Should().BeAssignableTo<OperationCanceledException>();
         loop.IsLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_work_by_the_end_of_the_confirmed_lease_when_a_late_failure_is_followed_by_a_hung_renewal()
+    {
+        // given: a first renewal, started at 10 seconds, that fails at 19.5, and a second that never answers
+        var storeDown = new TimeoutException("store down");
+        var hung = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var loop = _Start(token =>
+        {
+            if (Volatile.Read(ref _calls) > 1)
+            {
+                return _HangUntilCancelledAsync(hung, token);
+            }
+
+            _AdvanceBoth(TimeSpan.FromSeconds(9.5));
+            throw storeDown;
+        });
+        await _clock.WaitForTimerAsync(AbortToken);
+        _AdvanceBoth(_Interval);
+
+        // and: the second starts at 29.5 seconds, half a second before the 30-second lease ends
+        await _clock.WaitForTimerAsync(AbortToken);
+        _AdvanceBoth(_Interval);
+        await hung.Task.Bounded();
+        loop.IsLost.Should().BeFalse();
+
+        // when: the lease ends
+        _AdvanceBoth(TimeSpan.FromSeconds(0.5));
+        await loop.Completion.Bounded();
+
+        // then
+        loop.IsLost.Should().BeTrue();
+        loop.WorkToken.IsCancellationRequested.Should().BeTrue();
+        _failures.Should().ContainSingle().Which.Should().BeSameAs(storeDown);
+        _losses.Should().ContainSingle().Which.Should().BeAssignableTo<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_leave_the_work_half_of_the_remaining_lease_to_stop_when_a_retried_renewal_hangs()
+    {
+        // given: a renewal that fails at once at 10 seconds, and a second, at 20, that never answers
+        var hung = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var loop = _Start(token =>
+            Volatile.Read(ref _calls) > 1
+                ? _HangUntilCancelledAsync(hung, token)
+                : throw new TimeoutException("store down")
+        );
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        var renewalToken = await hung.Task.Bounded();
+
+        // when
+        _timeoutClock.Advance((_Interval / 2) - TimeSpan.FromMilliseconds(1));
+        var endedEarly = renewalToken.IsCancellationRequested;
+        _AdvanceBoth(TimeSpan.FromMilliseconds(1));
+        await loop.Completion.Bounded();
+
+        // then
+        endedEarly.Should().BeFalse();
+        loop.IsLost.Should().BeTrue();
+        loop.WorkToken.IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_cancel_the_work_without_another_renewal_when_the_lease_ended_during_the_wait(
+        bool afterAFailure
+    )
+    {
+        // given
+        var storeDown = new TimeoutException("store down");
+        await using var loop = _Start(_ => throw storeDown);
+        if (afterAFailure)
+        {
+            await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        }
+
+        await _clock.WaitForTimerAsync(AbortToken);
+        var callsBefore = Volatile.Read(ref _calls);
+
+        // when: the host was paused, so the wait ends only once the lease has
+        _clock.Advance(_Lease);
+        await loop.Completion.Bounded();
+
+        // then
+        Volatile.Read(ref _calls).Should().Be(callsBefore);
+        loop.IsLost.Should().BeTrue();
+        loop.WorkToken.IsCancellationRequested.Should().BeTrue();
+        _losses.Should().ContainSingle().Which.Should().BeSameAs(afterAFailure ? storeDown : null);
     }
 
     [Fact]
@@ -383,6 +464,26 @@ public sealed class LeaseRenewalLoopTests : TestBase
         // then
         act.Should().Throw<ArgumentException>().WithParameterName("takenDuration");
         _clock.TimersCreated.Should().Be(0);
+    }
+
+    private void _AdvanceBoth(TimeSpan delta)
+    {
+        // The timeout clock first: the loop reads what is left of the lease on the other one.
+        _timeoutClock.Advance(delta);
+        _clock.Advance(delta);
+    }
+
+    private static async ValueTask<LeaseRenewalOutcome> _HangUntilCancelledAsync(
+        TaskCompletionSource<CancellationToken> started,
+        CancellationToken token
+    )
+    {
+        var hung = new TaskCompletionSource<LeaseRenewalOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = token.Register(() => hung.TrySetCanceled(token));
+        started.TrySetResult(token);
+
+        // Bounded, because disposing the loop waits for this call: a broken time limit must fail the test, not hang it.
+        return await hung.Task.Bounded();
     }
 
     private LeaseRenewalLoop _StartTaken(
