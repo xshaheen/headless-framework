@@ -5,7 +5,7 @@ using Headless.MultiTenancy;
 
 namespace Headless.Permissions;
 
-public sealed class GrantPermissionsSeedHelper(
+internal sealed class GrantPermissionsSeedHelper(
     IPermissionDefinitionManager permissionDefinitionManager,
     IPermissionGrantRepository permissionGrantRepository,
     IGuidGenerator guidGenerator,

@@ -23,7 +23,7 @@ public interface IMethodInvocationFeatureCheckerService
 public sealed record MethodInvocationFeatureCheckerContext(MethodInfo Method);
 
 /// <summary>Default <see cref="IMethodInvocationFeatureCheckerService"/> implementation.</summary>
-public sealed class MethodInvocationFeatureCheckerService(IFeatureManager featureManager)
+internal sealed class MethodInvocationFeatureCheckerService(IFeatureManager featureManager)
     : IMethodInvocationFeatureCheckerService
 {
     /// <summary>

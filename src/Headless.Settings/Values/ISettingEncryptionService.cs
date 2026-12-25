@@ -47,7 +47,7 @@ public interface ISettingEncryptionService
 /// stored by the tenant provider are encrypted under that tenant's key, so shredding the tenant's keys also destroys
 /// its encrypted settings; every other provider uses the host key.
 /// </summary>
-public sealed class SettingEncryptionService(
+internal sealed class SettingEncryptionService(
     ISettingErrorsDescriptor errorsDescriptor,
     ILogger<SettingEncryptionService> logger,
     IFieldEncryptor? fieldEncryptor = null

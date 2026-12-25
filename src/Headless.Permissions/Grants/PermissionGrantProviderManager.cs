@@ -12,7 +12,7 @@ namespace Headless.Permissions;
 /// <exception cref="InvalidOperationException">
 /// Thrown on first access to <see cref="ValueProviders"/> when duplicate provider names are detected.
 /// </exception>
-public sealed class PermissionGrantProviderManager : IPermissionGrantProviderManager
+internal sealed class PermissionGrantProviderManager : IPermissionGrantProviderManager
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly PermissionManagementProvidersOptions _options;

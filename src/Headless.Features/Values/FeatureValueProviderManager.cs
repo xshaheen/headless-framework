@@ -9,7 +9,7 @@ namespace Headless.Features;
 /// Default implementation of <see cref="IFeatureValueProviderManager"/> that resolves providers from the DI container
 /// on first access and validates that no two providers share the same name.
 /// </summary>
-public sealed class FeatureValueProviderManager : IFeatureValueProviderManager
+internal sealed class FeatureValueProviderManager : IFeatureValueProviderManager
 {
     private readonly FeatureManagementProvidersOptions _providerOptions;
     private readonly IServiceProvider _serviceProvider;

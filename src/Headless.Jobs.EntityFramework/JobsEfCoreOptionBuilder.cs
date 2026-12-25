@@ -16,7 +16,7 @@ namespace Headless.Jobs;
 /// </summary>
 /// <typeparam name="TTimeJob">The concrete time job entity type for this application.</typeparam>
 /// <typeparam name="TCronJob">The concrete cron job entity type for this application.</typeparam>
-public class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
+public sealed class JobsEfCoreOptionBuilder<TTimeJob, TCronJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {

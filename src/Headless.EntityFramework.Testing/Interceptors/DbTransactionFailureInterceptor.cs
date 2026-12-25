@@ -39,7 +39,7 @@ namespace Headless.EntityFramework.Testing;
 /// <paramref name="maxFailures"/> is less than 1, or <paramref name="skipMatches"/> is negative.
 /// </exception>
 [PublicAPI]
-public class DbTransactionFailureInterceptor(
+public sealed class DbTransactionFailureInterceptor(
     Func<Exception> exceptionFactory,
     DbTransactionOperation operations = DbTransactionOperation.Commit,
     DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution,

@@ -20,7 +20,7 @@ namespace Headless.Jobs;
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
 /// <param name="providerName">Optional EF Core provider name for provider-specific value conversions.</param>
-public class TimeJobConfigurations<TTimeJob>(
+public sealed class TimeJobConfigurations<TTimeJob>(
     string schema,
     StorageNamingStyle style,
     string? contractCollation = null,

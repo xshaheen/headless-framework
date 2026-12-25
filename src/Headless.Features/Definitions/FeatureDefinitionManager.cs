@@ -8,7 +8,7 @@ namespace Headless.Features;
 /// <see cref="IFeatureDefinitionManager"/> implementation that merges static and dynamic feature definitions,
 /// giving precedence to static definitions when both stores contain the same feature or group name.
 /// </summary>
-public sealed class FeatureDefinitionManager(
+internal sealed class FeatureDefinitionManager(
     IStaticFeatureDefinitionStore staticStore,
     IDynamicFeatureDefinitionStore dynamicStore
 ) : IFeatureDefinitionManager

@@ -15,7 +15,7 @@ namespace Headless.Features;
 /// repository and caches them in-process. Changes are coordinated across application instances via a distributed
 /// cache stamp and a distributed lock.
 /// </summary>
-public sealed class DynamicFeatureDefinitionStore(
+internal sealed class DynamicFeatureDefinitionStore(
     IFeatureDefinitionRecordRepository repository,
     IStaticFeatureDefinitionStore staticStore,
     IFeatureDefinitionSerializer serializer,

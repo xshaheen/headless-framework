@@ -20,7 +20,7 @@ namespace Headless.Permissions;
 /// any application instance that calls <see cref="SaveAsync"/>).
 /// Implements <see cref="IDisposable"/> to release the internal semaphore.
 /// </summary>
-public sealed class DynamicPermissionDefinitionStore(
+internal sealed class DynamicPermissionDefinitionStore(
     IPermissionDefinitionRecordRepository repository,
     IStaticPermissionDefinitionStore staticStore,
     IPermissionDefinitionSerializer serializer,

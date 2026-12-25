@@ -10,7 +10,7 @@ namespace Headless.Permissions;
 /// <see cref="IDynamicPermissionDefinitionStore"/> (DB-backed). Static definitions always win over dynamic
 /// definitions of the same name so that code-level definitions cannot be silently overridden by DB state.
 /// </summary>
-public sealed class PermissionDefinitionManager(
+internal sealed class PermissionDefinitionManager(
     IStaticPermissionDefinitionStore staticStore,
     IDynamicPermissionDefinitionStore dynamicStore
 ) : IPermissionDefinitionManager

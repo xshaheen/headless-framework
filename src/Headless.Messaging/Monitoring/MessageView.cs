@@ -6,7 +6,7 @@ namespace Headless.Messaging;
 /// A dashboard-facing projection of a single message row from the published or received table.
 /// </summary>
 [PublicAPI]
-public class MessageView
+public sealed class MessageView
 {
     /// <summary>Gets or sets the internal storage row identifier.</summary>
     public required Guid StorageId { get; set; }

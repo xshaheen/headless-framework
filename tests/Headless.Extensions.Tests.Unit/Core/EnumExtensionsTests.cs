@@ -48,6 +48,14 @@ public sealed class EnumExtensionsTests
         ValueWithBothNames = 4,
     }
 
+    private enum DerivedLocaleEnum
+    {
+        [Arabic("نقدا")]
+        Cash = 1,
+    }
+
+    private sealed class ArabicAttribute(string displayName) : LocaleAttribute("ar", displayName);
+
     // DisplayNameAttribute itself does not target fields, so an enum member can carry only a derived one.
     [AttributeUsage(AttributeTargets.Field)]
     private sealed class FieldDisplayNameAttribute(string displayName) : DisplayNameAttribute(displayName);
@@ -246,6 +254,16 @@ public sealed class EnumExtensionsTests
                 && l.Locale.Description == "الدفع نقدا"
                 && l.Locale.Value == PaymentType.Cash
             );
+    }
+
+    [Fact]
+    public void should_read_derived_locale_attribute_when_get_locale()
+    {
+        // when
+        var locale = DerivedLocaleEnum.Cash.GetLocale("ar");
+
+        // then
+        locale.DisplayName.Should().Be("نقدا");
     }
 
     [Fact]

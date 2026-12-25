@@ -6,7 +6,7 @@ using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute.ExceptionExtensions;
 
@@ -62,7 +62,7 @@ public sealed class PermissionGrantStoreUnitOfWorkTests : TestBase
             _cache,
             _currentTenant,
             Options.Create(new PermissionManagementOptions()),
-            Substitute.For<ILogger<PermissionGrantStore>>()
+            NullLogger<PermissionGrantStore>.Instance
         );
     }
 

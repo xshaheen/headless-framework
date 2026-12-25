@@ -13,7 +13,7 @@ namespace Headless.Settings;
 /// column <see cref="SettingsStorageOptions"/> configures for it, so an over-long definition fails here with the
 /// offending value instead of at the database.
 /// </summary>
-public sealed class SettingDefinitionSerializer(
+internal sealed class SettingDefinitionSerializer(
     IGuidGenerator guidGenerator,
     IOptions<SettingsStorageOptions> storageOptions
 ) : ISettingDefinitionSerializer

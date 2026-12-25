@@ -12,7 +12,7 @@ namespace Headless.Permissions;
 /// name, or joined provider list longer than the column <see cref="PermissionsStorageOptions"/> configures for it, so
 /// an over-long definition fails here with the offending value instead of at the database.
 /// </summary>
-public sealed class PermissionDefinitionSerializer(
+internal sealed class PermissionDefinitionSerializer(
     IGuidGenerator guidGenerator,
     IOptions<PermissionsStorageOptions> storageOptions
 ) : IPermissionDefinitionSerializer
