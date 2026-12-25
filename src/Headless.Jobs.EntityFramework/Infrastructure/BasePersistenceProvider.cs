@@ -806,27 +806,31 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    public async Task<EarliestTimeJobs> GetEarliestTimeJobsAsync(CancellationToken cancellationToken)
+    public Task<EarliestTimeJobs> GetEarliestTimeJobsAsync(CancellationToken cancellationToken)
     {
         // A node without an owner identity cannot claim, so it has nothing to wake for.
         if (!OwnerIdentity.TryGetStampOwner(out _))
         {
-            return EarliestTimeJobs.None;
+            return Task.FromResult(EarliestTimeJobs.None);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        // A lost deadlock must not cost the poll. The scheduler repeats a failed poll only after a second, and by then a
+        // row that was due has aged out of the peek's window, so only the fallback sweep still runs it. The two reads
+        // share one attempt, so the rows and the store instant that times them always come from the same one.
+        return ExecuteReadWithDeadlockRetryAsync(_ReadEarliestTimeJobsAsync, cancellationToken);
+    }
 
+    private async Task<EarliestTimeJobs> _ReadEarliestTimeJobsAsync(
+        TDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
         // A due row of a limited function with no free slot cannot be claimed, so peeking it would keep the
         // scheduler's wake at now and spin it until the row ages into the fallback sweep's window. The count takes no
         // lock: it only steers the peek, and the claim still enforces the limit.
         string[] saturated = ClusterConcurrency.HasLimits
-            ? await dbContext
-                .RunStatementAsync(
-                    ct => JobsClusterClaim.SaturatedAsync<TTimeJob, TCronJob>(dbContext, ClusterConcurrency, ct),
-                    cancellationToken
-                )
+            ? await JobsClusterClaim
+                .SaturatedAsync<TTimeJob, TCronJob>(dbContext, ClusterConcurrency, cancellationToken)
                 .ConfigureAwait(false)
             : [];
 
@@ -872,17 +876,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .OrderBy(x => x.ScheduledAt)
             .Select(x => new { x.ScheduledAt, StoreNow = DateTime.UtcNow });
 
-        // Through the context's execution strategy, matching HeadlessSaveChangesPipeline and the unit-of-work
-        // RunAsync block: a SQL Server deadlock victim (1205) on this read is transient, and
-        // without a strategy it propagates straight into the scheduler loop. This deliberately honours whatever the
-        // consumer configured (EnableRetryOnFailure and friends), except that a statement which ran past its timeout is
-        // never repeated, rather than inventing an always-on retry here — under
-        // the default non-retrying strategy it is a pass-through, which is the right trade for a read whose failure
-        // costs one delayed poll. The claim path keeps its own deadlock pipeline because a deadlock there is
-        // correctness-relevant, not just a missed poll.
-        var earliest = await dbContext
-            .RunStatementAsync(ct => candidateQuery.FirstOrDefaultAsync(ct), cancellationToken)
-            .ConfigureAwait(false);
+        var earliest = await candidateQuery.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
 
         var minScheduledAt = earliest?.ScheduledAt;
 
@@ -909,19 +903,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // Load the flat roots, then rebuild the non-timed in-tree subtree to MaxChainDepth in memory (a
         // recursive .Select projection is not EF-translatable) instead of a fixed-depth nested projection.
-        // Same execution strategy as the minimum-instant read above: this is the second of the two frames a SQL Server
-        // deadlock victim was observed on, so wrapping only the first would close the symptom rather than the gap.
-        // Safe to retry because it is a pure read - a projection load plus an AsNoTracking descendant attach, with no
-        // SaveChanges, no ExecuteUpdate/Delete, and no transaction of its own.
         var windowedQuery = baseQuery
             .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
             .OrderBy(x => x.ScheduledAt)
             .ThenBy(x => x.Id)
             .Take(JobsClaimStrategyDefaults.MaxCandidatePageSize);
 
-        var jobs = await dbContext
-            .RunStatementAsync(ct => _LoadWithDescendantsAsync(windowedQuery, dbContext, ct), cancellationToken)
-            .ConfigureAwait(false);
+        var jobs = await _LoadWithDescendantsAsync(windowedQuery, dbContext, cancellationToken).ConfigureAwait(false);
 
         return new EarliestTimeJobs { StoreNow = earliest!.StoreNow, Jobs = jobs };
     }

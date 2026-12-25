@@ -1204,11 +1204,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken = default
     )
     {
-        // Null and empty both mean "release every row this owner claimed but has not started": the scheduler's
-        // fault path cannot know which rows a failed tick had already claimed, so it must be able to release
-        // without a list. Previously [] short-circuited to a no-op here (the fault path released nothing and the
-        // rows sat leased for a full LeaseDuration) while the providers treated [] as an UNSCOPED release — both
-        // sides now agree on the owner-scoped release-everything form.
+        // Null and empty both mean "release every row this owner claimed but has not started", as they do in the
+        // providers. That also takes back claims other paths hold for work they are about to start, so only a caller
+        // that is the node's sole claimer may use it; the scheduler loop never does.
         if (resources is null || resources.Length == 0)
         {
             // Without a list there is no claim owner to read, so release what the node's live identity claimed. A
