@@ -29,7 +29,11 @@ internal static class PostgreSqlMessagingStorageHealthCheck
     /// <param name="outboxName">The name passed to <c>AddOutbox(name)</c>.</param>
     public static string OutboxCheckName(string outboxName) => _NamePrefix + "outbox-" + outboxName;
 
-    public static void Add(IServiceCollection services, string name, Func<IServiceProvider, PostgreSqlOptions> options)
+    public static void Add(
+        IServiceCollection services,
+        string name,
+        Func<IServiceProvider, PostgreSqlMessagingOptions> options
+    )
     {
         services.AddHeadlessHealthCheck(
             name,

@@ -30,7 +30,11 @@ internal static class SqlServerMessagingStorageHealthCheck
     /// <param name="outboxName">The name passed to <c>AddOutbox(name)</c>.</param>
     public static string OutboxCheckName(string outboxName) => _NamePrefix + "outbox-" + outboxName;
 
-    public static void Add(IServiceCollection services, string name, Func<IServiceProvider, SqlServerOptions> options)
+    public static void Add(
+        IServiceCollection services,
+        string name,
+        Func<IServiceProvider, SqlServerMessagingOptions> options
+    )
     {
         services.AddHeadlessHealthCheck(
             name,

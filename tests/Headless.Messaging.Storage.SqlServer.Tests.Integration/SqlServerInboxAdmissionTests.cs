@@ -23,7 +23,7 @@ public sealed class SqlServerInboxAdmissionTests(SqlServerTestFixture fixture, I
     {
         var schema = $"admission_{Guid.NewGuid():N}";
         var messagingOptions = Options.Create(new MessagingOptions());
-        var sqlOptions = Options.Create(new SqlServerOptions { ConnectionString = fixture.ConnectionString });
+        var sqlOptions = Options.Create(new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString });
         var tableNames = TestStorageOptions.TableNames(schema);
         await TestMessagingSchema.ApplyAsync(sqlOptions.Value, schema, AbortToken);
         await using var connection = new SqlConnection(fixture.ConnectionString);

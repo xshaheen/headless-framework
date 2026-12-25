@@ -29,7 +29,7 @@ public sealed class PostgreSqlClockAfterLockTests(PostgreSqlTestFixture fixture)
     {
         await base.InitializeAsync();
         var messagingOptions = Options.Create(new MessagingOptions());
-        var options = new PostgreSqlOptions { ConnectionString = fixture.ConnectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString };
         _tableNames = TestStorageOptions.TableNames(_schema);
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
         _storage = new RelationalDataStorage(

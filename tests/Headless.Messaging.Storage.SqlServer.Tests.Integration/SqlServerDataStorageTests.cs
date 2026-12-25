@@ -28,7 +28,7 @@ public sealed class SqlServerDataStorageTests(SqlServerTestFixture fixture) : Te
         var services = new ServiceCollection();
         services.AddOptions();
         services.AddLogging();
-        services.Configure<SqlServerOptions>(x =>
+        services.Configure<SqlServerMessagingOptions>(x =>
         {
             x.ConnectionString = fixture.ConnectionString;
         });
@@ -39,7 +39,7 @@ public sealed class SqlServerDataStorageTests(SqlServerTestFixture fixture) : Te
         var tableNames = provider.GetRequiredService<IStorageTableNames>();
         await provider.ApplyMessagingSchemaAsync();
         _storage = new RelationalDataStorage(
-            provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
+            provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.ToStorage(),
             provider.GetRequiredService<IOptions<MessagingOptions>>(),
             TestStorageOptions.For(),
             tableNames,

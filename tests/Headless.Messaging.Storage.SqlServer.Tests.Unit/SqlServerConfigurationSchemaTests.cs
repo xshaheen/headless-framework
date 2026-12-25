@@ -17,7 +17,7 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
     [Fact]
     public async Task should_validate_sql_server_schema_contents_defaults_and_payloads()
     {
-        SqlServerOptions.SectionPath.Should().Be("Headless:Messaging:Storage:SqlServer");
+        SqlServerMessagingOptions.SectionPath.Should().Be("Headless:Messaging:Storage:SqlServer");
 
         var schemaPath = RepositoryFiles.FullPath("src/Headless.Messaging.Storage.SqlServer/ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
@@ -144,7 +144,7 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         });
 
         await using var provider = services.BuildServiceProvider();
-        var monitor = provider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>();
+        var monitor = provider.GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>();
 
         monitor.CurrentValue.ConnectionString.Should().Be(ordersConnection);
         monitor.CurrentValue.EnableTransactionalInbox.Should().BeFalse();
@@ -173,7 +173,7 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         sharedServices.AddHeadlessMessaging(setup => setup.UseSqlServer());
 
         await using var sharedProvider = sharedServices.BuildServiceProvider();
-        var sharedOptions = sharedProvider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var sharedOptions = sharedProvider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
         sharedOptions.ConnectionString.Should().Be(sharedConnection);
         sharedOptions.EnableTransactionalInbox.Should().BeFalse();
 
@@ -201,14 +201,16 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
 
         await using var invalidProvider = invalidServices.BuildServiceProvider();
 
-        var defaultAct = () => invalidProvider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var defaultAct = () => invalidProvider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
         defaultAct
             .Should()
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:Storage:SqlServer:LeaseHolderMaxLength*");
 
         var namedAct = () =>
-            invalidProvider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get("Headless.Messaging.Outbox.1");
+            invalidProvider
+                .GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>()
+                .Get("Headless.Messaging.Outbox.1");
         namedAct
             .Should()
             .Throw<OptionsValidationException>()
@@ -234,7 +236,7 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         services.AddHeadlessMessaging(setup => setup.UseSqlServer());
 
         await using var provider = services.BuildServiceProvider();
-        var act = () => provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var act = () => provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:SqlServer*");
     }
@@ -250,10 +252,10 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         {
             setup.UseSqlServer();
         });
-        services.Configure<SqlServerOptions>(options => options.ConnectionString = configuredConnection);
+        services.Configure<SqlServerMessagingOptions>(options => options.ConnectionString = configuredConnection);
 
         await using var provider = services.BuildServiceProvider();
-        var options = provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
+        var options = provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value;
 
         options.ConnectionString.Should().Be(configuredConnection);
     }
@@ -283,7 +285,9 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
 
         await using var provider = services.BuildServiceProvider();
         var act = () =>
-            provider.GetRequiredService<IOptionsMonitor<SqlServerOptions>>().Get("Headless.Messaging.Outbox.1");
+            provider
+                .GetRequiredService<IOptionsMonitor<SqlServerMessagingOptions>>()
+                .Get("Headless.Messaging.Outbox.1");
 
         act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Storage:SqlServer:billing*");
     }

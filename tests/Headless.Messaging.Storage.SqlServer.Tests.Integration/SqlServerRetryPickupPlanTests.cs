@@ -41,7 +41,7 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
     public async Task should_seek_the_retry_index_for_every_lane_and_pickup_shape()
     {
         // given: a long finished history and one due row per lane, retry kind, and table
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -113,7 +113,7 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
     public async Task should_not_look_up_the_other_kinds_backlog(bool orphanBacklog)
     {
         // given: one due row of each kind per lane, then 2,000 more per lane of the kind the measured pickup leaves
-        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        var options = new SqlServerMessagingOptions { ConnectionString = fixture.ConnectionString };
         await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
@@ -180,7 +180,7 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
             """;
     }
 
-    private RelationalDataStorage _Storage(SqlServerOptions options)
+    private RelationalDataStorage _Storage(SqlServerMessagingOptions options)
     {
         var messagingOptions = Options.Create(new MessagingOptions());
 

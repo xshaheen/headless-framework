@@ -126,11 +126,13 @@ public sealed partial class ShellSessionTests : TestBase
     }
 
     [Theory]
-    [InlineData(AuthMode.Host)]
-    [InlineData(AuthMode.Basic)]
-    [InlineData(AuthMode.ApiKey)]
-    [InlineData(AuthMode.Anonymous)]
-    public async Task should_answer_400_when_a_session_post_lacks_the_requested_with_header(AuthMode mode)
+    [InlineData(DashboardAuthenticationMode.Host)]
+    [InlineData(DashboardAuthenticationMode.Basic)]
+    [InlineData(DashboardAuthenticationMode.ApiKey)]
+    [InlineData(DashboardAuthenticationMode.Anonymous)]
+    public async Task should_answer_400_when_a_session_post_lacks_the_requested_with_header(
+        DashboardAuthenticationMode mode
+    )
     {
         await using var app = await ShellTestHost.StartAsync(
             dashboard => _ChooseMode(dashboard, mode).AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
@@ -157,7 +159,7 @@ public sealed partial class ShellSessionTests : TestBase
     {
         await using var app = await _StartHostModeAsync(
             configureServices: services =>
-                services.AddDashboardAuthentication(_LegacyName, auth => auth.Mode = AuthMode.Host),
+                services.AddDashboardAuthentication(_LegacyName, auth => auth.Mode = DashboardAuthenticationMode.Host),
             mapHost: host =>
             {
                 var legacy = host.MapGroup("/jobs");
@@ -244,13 +246,16 @@ public sealed partial class ShellSessionTests : TestBase
         );
     }
 
-    private static HeadlessDashboardSetupBuilder _ChooseMode(HeadlessDashboardSetupBuilder dashboard, AuthMode mode)
+    private static HeadlessDashboardSetupBuilder _ChooseMode(
+        HeadlessDashboardSetupBuilder dashboard,
+        DashboardAuthenticationMode mode
+    )
     {
         return mode switch
         {
-            AuthMode.Host => dashboard.WithHostAuthentication(),
-            AuthMode.Basic => dashboard.WithBasicAuth("ops", "secret"),
-            AuthMode.ApiKey => dashboard.WithApiKey("k1"),
+            DashboardAuthenticationMode.Host => dashboard.WithHostAuthentication(),
+            DashboardAuthenticationMode.Basic => dashboard.WithBasicAuth("ops", "secret"),
+            DashboardAuthenticationMode.ApiKey => dashboard.WithApiKey("k1"),
             _ => dashboard.WithNoAuth(),
         };
     }

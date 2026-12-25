@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
-    "Headless.Messaging.Storage.SqlServer.SqlServerOptions": {
+    "Headless.Messaging.Storage.SqlServer.SqlServerMessagingOptions": {
       "type": "object",
       "description": "SQL Server-specific configuration for the raw ADO.NET messaging storage backend. The schema that holds the messaging tables is not here: it belongs to the feature, on MessagingStorageOptions.",
       "properties": {
@@ -60,7 +60,7 @@
                     }
                   },
                   "additionalProperties": {
-                    "$ref": "#/definitions/Headless.Messaging.Storage.SqlServer.SqlServerOptions"
+                    "$ref": "#/definitions/Headless.Messaging.Storage.SqlServer.SqlServerMessagingOptions"
                   }
                 }
               }

@@ -19,8 +19,8 @@ namespace Headless.Dashboard;
 public static class SetupDashboard
 {
     /// <summary>
-    /// The shell's authentication name: the name of its <see cref="AuthConfig"/> options instance, its keyed
-    /// <see cref="IAuthService"/>, and its authentication scheme and policies.
+    /// The shell's authentication name: the name of its <see cref="DashboardAuthenticationOptions"/> options instance,
+    /// its keyed <see cref="IAuthService"/>, and its authentication scheme and policies.
     /// </summary>
     internal const string AuthenticationName = "Headless.Dashboard";
 
@@ -69,8 +69,8 @@ public static class SetupDashboard
             registration.EndpointMappers.Add(DashboardServing.MapServingEndpoints);
             services.AddSingleton(registration);
 
-            // The builder has materialized the shell's AuthConfig; copy it into the shell's named options so the shared
-            // name-keyed sign-in code serves the shell like any other dashboard.
+            // The builder has materialized the shell's DashboardAuthenticationOptions; copy it into the shell's named
+            // options so the shared name-keyed sign-in code serves the shell like any other dashboard.
             services.AddDashboardAuthentication(AuthenticationName, auth =>
             {
                 auth.Mode = setup.Auth.Mode;
@@ -87,7 +87,7 @@ public static class SetupDashboard
                     (cookie, provider) =>
                     {
                         var host = provider
-                            .GetRequiredService<IOptionsMonitor<AuthConfig>>()
+                            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
                             .Get(AuthenticationName)
                             .Host;
 

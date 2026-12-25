@@ -23,7 +23,7 @@ public sealed class SqlServerEntityFrameworkStorageTests(SqlServerTestFixture fi
     protected override bool RegisteredFromEntityFrameworkContext => true;
 
     /// <inheritdoc />
-    protected override IOptions<SqlServerOptions> ResolveStorageOptions()
+    protected override IOptions<SqlServerMessagingOptions> ResolveStorageOptions()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -31,7 +31,7 @@ public sealed class SqlServerEntityFrameworkStorageTests(SqlServerTestFixture fi
         services.AddHeadlessMessaging(setup => setup.UseSqlServerEntityFramework<StorageConformanceDbContext>());
         _registration = services.BuildServiceProvider();
 
-        return _registration.GetRequiredService<IOptions<SqlServerOptions>>();
+        return _registration.GetRequiredService<IOptions<SqlServerMessagingOptions>>();
     }
 
     /// <inheritdoc />

@@ -15,7 +15,10 @@ public partial class PostgreSqlStorageTests
     {
         var fake = new FakeTimeProvider();
         var clock = await PostgreSqlTestClock.CreateAsync(Fixture, fake, AbortToken);
-        var storage = _CreateStorage(fake, new PostgreSqlOptions { ConnectionString = clock.ConnectionString });
+        var storage = _CreateStorage(
+            fake,
+            new PostgreSqlMessagingOptions { ConnectionString = clock.ConnectionString }
+        );
         var grace = _messagingOptions!.Value.RetryPolicy.InitialDispatchGrace;
         var start = fake.GetUtcNow();
         var published = await storage.StoreMessageAsync("outbox", CreateMessage(), cancellationToken: AbortToken);

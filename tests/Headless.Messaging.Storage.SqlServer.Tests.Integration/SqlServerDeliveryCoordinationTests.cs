@@ -62,7 +62,7 @@ public sealed class SqlServerDeliveryCoordinationTests(SqlServerTestFixture fixt
         services.AddLogging();
         services.AddEntityFrameworkUnitOfWork();
         services.AddDbContext<CoordinationDbContext>(options => options.UseSqlServer(fixture.ConnectionString));
-        services.Configure<SqlServerOptions>(x => x.ConnectionString = configuredConnectionString);
+        services.Configure<SqlServerMessagingOptions>(x => x.ConnectionString = configuredConnectionString);
         services.AddTestMessagingSchema();
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
 
@@ -71,7 +71,7 @@ public sealed class SqlServerDeliveryCoordinationTests(SqlServerTestFixture fixt
         var db = scope.ServiceProvider.GetRequiredService<CoordinationDbContext>();
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
         IDeliveryCoordinationResolver storage = new RelationalDataStorage(
-            provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
+            provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.ToStorage(),
             provider.GetRequiredService<IOptions<MessagingOptions>>(),
             TestStorageOptions.For(),
             provider.GetRequiredService<IStorageTableNames>(),

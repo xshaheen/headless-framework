@@ -25,7 +25,7 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
         // given: a database at the steps the release shipped
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new PostgreSqlOptions { ConnectionString = fixture.ConnectionString },
+            new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
         var shipped = _Shipped(current, release);
@@ -96,7 +96,7 @@ public sealed class PostgreSqlSequenceIndexUpgradeTests(PostgreSqlTestFixture fi
         // given: a fully provisioned database
         var schema = $"msg_seq_{Guid.NewGuid():N}"[..24];
         var current = TestMessagingSchema.Contribution(
-            new PostgreSqlOptions { ConnectionString = fixture.ConnectionString },
+            new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString },
             schema
         );
 

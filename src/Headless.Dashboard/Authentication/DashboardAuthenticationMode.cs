@@ -6,7 +6,7 @@ namespace Headless.Dashboard;
 /// Specifies authentication modes supported by dashboards.
 /// </summary>
 [PublicAPI]
-public enum AuthMode
+public enum DashboardAuthenticationMode
 {
     /// <summary>
     /// Serves the dashboard to everyone who can reach it, with no sign-in.

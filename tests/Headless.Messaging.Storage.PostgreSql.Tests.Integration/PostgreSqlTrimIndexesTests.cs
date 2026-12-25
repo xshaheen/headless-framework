@@ -89,7 +89,7 @@ public sealed class PostgreSqlTrimIndexesTests(PostgreSqlTestFixture fixture) : 
 
     private SchemaContribution _Contribution(string schema, bool outbox)
     {
-        var options = new PostgreSqlOptions { ConnectionString = fixture.ConnectionString };
+        var options = new PostgreSqlMessagingOptions { ConnectionString = fixture.ConnectionString };
 
         return outbox
             ? PostgreSqlMessagingSchemaContribution.CreateOutbox(

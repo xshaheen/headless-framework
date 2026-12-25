@@ -55,13 +55,13 @@ internal static class CommandAuthorization
         var services = context.RequestServices;
         var permissions = services.GetRequiredService<DashboardPermissions>();
         var mode = services
-            .GetRequiredService<IOptionsMonitor<AuthConfig>>()
+            .GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
             .Get(SetupDashboard.AuthenticationName)
             .Mode;
         var user = context.User;
         var operate = command.Permission == DashboardCommandPermission.Operate;
 
-        if (mode != AuthMode.Host)
+        if (mode != DashboardAuthenticationMode.Host)
         {
             var allowed = await permissions
                 .CanAccessAsync(context, user, session: null, moduleId, operate)

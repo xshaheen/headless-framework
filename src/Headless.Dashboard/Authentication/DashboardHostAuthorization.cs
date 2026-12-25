@@ -219,7 +219,7 @@ internal static class DashboardHostAuthorization
     /// <see cref="IAuthorizationService"/> comes from the request's services, not the constructor: the service depends
     /// on every registered handler, so a handler that takes it in its constructor forms a dependency cycle.
     /// </remarks>
-    private sealed class HostPolicyHandler(IOptionsMonitor<AuthConfig> configs)
+    private sealed class HostPolicyHandler(IOptionsMonitor<DashboardAuthenticationOptions> configs)
         : AuthorizationHandler<HostPolicyRequirement>
     {
         protected override async Task HandleRequirementAsync(

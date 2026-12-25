@@ -740,10 +740,10 @@ public sealed class DashboardHostSessionTests : TestBase
             );
         builder.Services.AddDashboardAuthentication(_Name, auth =>
         {
-            auth.Mode = AuthMode.Host;
+            auth.Mode = DashboardAuthenticationMode.Host;
             configureHost?.Invoke(auth.Host);
         });
-        builder.Services.AddDashboardAuthentication(_OtherName, auth => auth.Mode = AuthMode.Host);
+        builder.Services.AddDashboardAuthentication(_OtherName, auth => auth.Mode = DashboardAuthenticationMode.Host);
 
         var app = builder.Build();
         app.UseAuthentication();

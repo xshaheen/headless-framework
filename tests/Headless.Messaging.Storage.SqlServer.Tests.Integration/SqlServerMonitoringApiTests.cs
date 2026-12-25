@@ -32,7 +32,7 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         var services = new ServiceCollection();
         services.AddOptions();
         services.AddLogging();
-        services.Configure<SqlServerOptions>(x =>
+        services.Configure<SqlServerMessagingOptions>(x =>
         {
             x.ConnectionString = fixture.ConnectionString;
         });
@@ -52,7 +52,7 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         await _TruncateTablesAsync();
 
         _storage = new RelationalDataStorage(
-            provider.GetRequiredService<IOptions<SqlServerOptions>>().Value.ToStorage(),
+            provider.GetRequiredService<IOptions<SqlServerMessagingOptions>>().Value.ToStorage(),
             provider.GetRequiredService<IOptions<MessagingOptions>>(),
             TestStorageOptions.For(),
             tableNames,

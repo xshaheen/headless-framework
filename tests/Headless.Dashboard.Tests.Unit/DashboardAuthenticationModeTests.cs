@@ -59,7 +59,7 @@ public sealed class DashboardAuthenticationModeTests : TestBase
             _StartAsync(
                 overload,
                 new Dictionary<string, string?>(StringComparer.Ordinal) { [$"{_Section}:Mode"] = "99" },
-                static auth => auth.Mode = (AuthMode)99
+                static auth => auth.Mode = (DashboardAuthenticationMode)99
             );
 
         await _ShouldNameTheModesAsync(act);
@@ -133,7 +133,7 @@ public sealed class DashboardAuthenticationModeTests : TestBase
     private async Task _StartAsync(
         string overload,
         IReadOnlyDictionary<string, string?> settings,
-        Action<AuthConfig> configure
+        Action<DashboardAuthenticationOptions> configure
     )
     {
         var builder = WebApplication.CreateSlimBuilder();
