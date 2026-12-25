@@ -26,7 +26,7 @@ Under the `Transactional` guarantee, each consume attempt runs in one database t
 - **One scope per attempt.** The inbox runner, consume middleware, and handler share one DI scope. A later attempt, an immediate retry included, gets a fresh scope.
 - **EF storages** keep the scoped `TContext` alive through commit or rollback. The runner saves tracked changes after the handler returns, and explicit handler saves roll back if the inbox completion rejects the attempt.
 - **Raw storages** open one connection per attempt; the handler writes through the unit. See [Raw storage handlers](#raw-storage-handlers).
-- **Size the connection pool** for the consumer's parallelism: each attempt holds one pooled connection and an open transaction while its handler runs.
+- **Size the connection pool** for the consumer's parallelism: each attempt holds one pooled connection and an open transaction while its handler runs. Add 8 for a host that publishes: it marks up to that many sent messages at once, each on its own connection. With `EnablePublishParallelSend`, add `PublishBatchSize` instead.
 - **It does not make everything exactly once.** Handler entry, `Direct` publishes, and writes outside the unit can still repeat.
 
 ### Publish from a consumer
