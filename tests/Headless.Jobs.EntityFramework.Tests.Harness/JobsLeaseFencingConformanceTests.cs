@@ -63,7 +63,9 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         (await startAsync(second)).Should().Equal(id);
         (await startAsync(first)).Should().BeEmpty("the row already runs under the second claim");
 
-        (await persistence.GetTimeJobAttemptsAsync(id, ct)).Should().ContainSingle();
+        var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        status.Should().Be((int)JobStatus.InProgress);
+        lease.Generation.Should().Be(second.Lease.Generation);
 
         Task<Guid[]> startAsync(TimeJobEntity claim)
         {
