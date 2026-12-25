@@ -145,6 +145,35 @@ public sealed class CronExpressionCacheTests : TestBase
     }
 
     [Fact]
+    public async Task get_all_cron_job_expressions_cache_failure_after_caller_cancellation_is_not_reported_to_the_caller()
+    {
+        await using var fixture = await CronCacheFixture.CreateAsync();
+        var cache = new CacheHarness(CacheBehavior.ThrowBeforeFactory);
+        var sut = fixture.CreateProvider(cache.Cache);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = () => sut.GetAllCronJobExpressionsAsync(cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task get_all_cron_job_expressions_cache_write_failure_after_caller_cancellation_returns_loaded_rows()
+    {
+        await using var fixture = await CronCacheFixture.CreateAsync();
+        await fixture.SeedCronJobsAsync(_Cron("db", "0 */2 * * *"));
+        using var cts = new CancellationTokenSource();
+        var cache = new CacheHarness(CacheBehavior.ThrowAfterFactory) { BeforeWriteFailure = cts.Cancel };
+        var sut = fixture.CreateProvider(cache.Cache);
+
+        var result = await sut.GetAllCronJobExpressionsAsync(cts.Token);
+
+        cts.IsCancellationRequested.Should().BeTrue();
+        result.Should().ContainSingle().Which.Function.Should().Be("db");
+    }
+
+    [Fact]
     public async Task cron_job_writes_invalidate_registered_cache()
     {
         await using var fixture = await CronCacheFixture.CreateAsync();
@@ -342,6 +371,9 @@ public sealed class CronExpressionCacheTests : TestBase
 
         public Exception WriteException { get; init; } = new InvalidOperationException("cache write failed");
 
+        /// <summary>Runs just before the cache write fails, for example to cancel the caller.</summary>
+        public Action? BeforeWriteFailure { get; init; }
+
         public Exception? RemoveException { get; init; }
 
         public int GetOrAddCalls { get; private set; }
@@ -404,6 +436,7 @@ public sealed class CronExpressionCacheTests : TestBase
                     var value = await factory(cancellationToken).ConfigureAwait(false);
                     if (_behavior == CacheBehavior.ThrowAfterFactory)
                     {
+                        BeforeWriteFailure?.Invoke();
                         throw WriteException;
                     }
 

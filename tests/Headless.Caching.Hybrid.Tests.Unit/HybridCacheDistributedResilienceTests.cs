@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -161,6 +162,49 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         recoveredRead.Value.Should().Be(42);
         l2.ReadAttempts.Should().Be(2, "value + expiration are now fused into a single GetWithExpirationAsync call");
         (await l1.GetAsync<int>(key, AbortToken)).Value.Should().Be(42);
+    }
+
+    [Fact]
+    public async Task should_open_the_circuit_when_an_l2_read_fails_after_the_cache_gave_up_on_it()
+    {
+        // given - like the Redis client, this L2 takes no token, so a read outlives its timeout and fails by itself
+        var readTimeout = TimeSpan.FromSeconds(1);
+        var answer = new TaskCompletionSource<CacheValueWithExpiration<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<CacheValueWithExpiration<int>>(answer.Task));
+        using var logs = new RecordingLoggerProvider();
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions
+            {
+                DistributedCacheHardTimeout = readTimeout,
+                DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30),
+            },
+            logger: logs.CreateLogger<HybridCache>()
+        );
+
+        // when
+        var timerArmed = FakeTime.WatchForTimer(readTimeout);
+        var pending = cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken).AsTask();
+        await timerArmed.Bounded();
+        FakeTime.Advance(readTimeout);
+        (await pending.Bounded()).HasValue.Should().BeFalse("the read has timed out");
+
+        answer.SetException(new TimeoutException("l2 timed out"));
+        await logs.WaitForEntryAsync(
+            entry => entry.EventId.Name is "FailedToReadFromL2Cache",
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        // then
+        l2.ClearReceivedCalls();
+        await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
+        l2.ReceivedCalls().Should().BeEmpty("the late failure opened the circuit");
     }
 
     [Fact]

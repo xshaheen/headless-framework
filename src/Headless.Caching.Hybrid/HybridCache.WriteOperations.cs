@@ -434,6 +434,23 @@ public sealed partial class HybridCache
         {
             insertedCount = await l2Cache.TryInsertAllAsync(value, expiration, cancellationToken).ConfigureAwait(false);
         }
+        catch (Exception exception) when (cancellationToken.IsCancellationRequested)
+        {
+            if (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+            {
+                _OpenDistributedCacheCircuit(exception, value.Keys.First());
+                _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
+            }
+
+            // L2 inserts in more than one step, so it may have stored some of the keys before it stopped.
+            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
+            await _PublishUnfinishedBulkAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] }
+                )
+                .ConfigureAwait(false);
+
+            throw;
+        }
         catch (Exception exception)
             when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)
                 && (RecoveryQueue is not null || cacheOptions.DistributedCacheCircuitBreakerDuration > TimeSpan.Zero)
@@ -442,17 +459,6 @@ public sealed partial class HybridCache
             _OpenDistributedCacheCircuit(exception, value.Keys.First());
             _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
             return 0;
-        }
-        catch (Exception exception) when (FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
-        {
-            // L2 inserts in more than one step, so it may have stored some of the keys before the caller cancelled.
-            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
-            await _PublishUnfinishedBulkAsync(
-                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] }
-                )
-                .ConfigureAwait(false);
-
-            throw;
         }
 
         if (insertedCount == value.Count)

@@ -154,9 +154,10 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 
 - `DistributedCacheSoftTimeout` bounds an L2 read that has a fallback. Inside `GetOrAddAsync`, a timed-out L2 read with an L1 stale reserve serves that reserve and skips the factory. A plain read degrades to a miss.
 - `DistributedCacheHardTimeout` bounds an L2 read with no local reserve.
-- `DistributedCacheCircuitBreakerDuration` skips L2 for a while after a failure other than cancellation. Reads degrade to L1 or a miss, and additive writes update L1 without waiting on L2.
+- `DistributedCacheCircuitBreakerDuration` skips L2 for a while after a failure other than cancellation. Reads degrade to L1 or a miss, and additive writes update L1 without waiting on L2. A read that fails only after its timeout counts too.
+- **A failure after the caller cancelled** counts like any other. It opens the circuit, `EnableAutoRecovery` queues the failed write or remove, and the write ends as it does for a caller that stayed, except for the `TryInsertAllAsync` described below. A read ends with the caller's cancellation instead of a degraded result, so `GetOrAddAsync` does not run the factory for a caller that left.
 - With the circuit breaker or `EnableAutoRecovery` on, a compare-and-swap (`TryReplaceIfEqualAsync`, `RemoveIfEqualAsync`), an atomic numeric operation, or a set mutation that fails against L2 removes the key from L1 and rethrows, so this node stops serving a value whose L2 state is unknown. `TryReplaceAsync` removes it too, but returns `false`. With only the breaker on, `RemoveAsync` removes the L1 entry and `ExpireAsync` logically expires it, and both rethrow. `EnableAutoRecovery` queues these two instead, and they report success. With neither on, all of these calls throw and L1 keeps the entry.
-- A `RemoveAllAsync` or `RemoveByPrefixAsync` that fails or is cancelled in L2 always removes the L1 entries and tells the peers to drop the keys, because L2 may have removed some of them, and then rethrows. A `TryInsertAllAsync` cancelled in L2 does the same, because L2 may have stored some of them.
+- A `RemoveAllAsync` or `RemoveByPrefixAsync` that fails or is cancelled in L2 always removes the L1 entries and tells the peers to drop the keys, because L2 may have removed some of them, and then rethrows. A `TryInsertAllAsync` whose caller has cancelled does the same, whether L2 reports the cancellation or a failure, because L2 may have stored some of them.
 
 ### Auto-recovery
 
