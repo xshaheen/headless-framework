@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using Headless.Testing.Tests;
 using Headless.Tus;
@@ -29,7 +30,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
     private readonly BlobRequestCounter _counter = new();
     private readonly BlobWriteGate _deletes = new(RequestMethod.Delete, comp: null);
     private readonly BlobWriteGate _metadataWrites = new(RequestMethod.Put, "metadata");
-    private readonly BlobLostAnswer _lostAnswer = new();
+    private readonly BreakableConnection _connection = new();
 
     private readonly TusAzureStoreOptions _options = new()
     {
@@ -47,7 +48,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         clientOptions.AddPolicy(_counter, HttpPipelinePosition.PerCall);
         clientOptions.AddPolicy(_deletes, HttpPipelinePosition.PerCall);
         clientOptions.AddPolicy(_metadataWrites, HttpPipelinePosition.PerCall);
-        clientOptions.AddPolicy(_lostAnswer, HttpPipelinePosition.PerRetry);
+        clientOptions.Transport = new HttpClientTransport(_connection);
         _client = new BlobServiceClient(fixture.Container.GetConnectionString(), clientOptions);
         await new TusAzureContainerProvisioner(_client, _options).ProvisionAsync(AbortToken);
         _store = new TusAzureStore(
@@ -64,6 +65,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         _accessor.HttpContext = null;
         _deletes.Dispose();
         _metadataWrites.Dispose();
+        _connection.Dispose();
 
         return base.DisposeAsyncCore();
     }
@@ -201,7 +203,8 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
         var token = Guid.NewGuid();
         (await _store.TryClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
-        _lostAnswer.LoseNext(isRemoval ? RequestMethod.Delete : RequestMethod.Put);
+        var method = isRemoval ? HttpMethod.Delete : HttpMethod.Put;
+        _connection.LoseNextAnswer(request => request.Method == method);
 
         // when
         var ended = isRemoval
@@ -209,7 +212,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
             : await _store.TryReleaseClaimAsync(fileId, token, AbortToken);
 
         // then - the caller is not told it lost the upload
-        _lostAnswer.WasLost.Should().BeTrue();
+        _connection.HasBroken.Should().BeTrue();
         ended.Should().BeTrue();
         (await _store.FileExistAsync(fileId, AbortToken)).Should().Be(!isRemoval);
     }

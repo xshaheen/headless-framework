@@ -104,8 +104,12 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
                 _ => repeating.CreateFileAsync(700, metadata: null, AbortToken),
             };
 
-        // then - the creation fails, and the client of the first upload goes on as if it never happened
-        await act.Should().ThrowAsync<Exception>();
+        // then - the creation fails with an error tusdotnet answers with 500, which clients retry, and the client of
+        // the first upload goes on as if it never happened
+        var refusal = await act.Should().ThrowAsync<Exception>();
+        refusal
+            .Which.Should()
+            .NotBeAssignableTo<tusdotnet.Models.TusStoreException>("tusdotnet answers that one with a fatal 400");
         (await Store.GetUploadLengthAsync(fileId, AbortToken)).Should().Be(content.Length);
         (await Store.GetUploadMetadataAsync(fileId, AbortToken)).Should().Be(metadata);
 
@@ -116,6 +120,8 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         }
 
         (await ReadContentAsync(fileId)).Should().Equal(content);
+        await Store.DeleteFileAsync(fileId, AbortToken);
+        (await Store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
     }
 
     /* Creation Defer Length Store */
