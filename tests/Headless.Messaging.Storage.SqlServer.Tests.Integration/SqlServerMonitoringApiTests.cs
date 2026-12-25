@@ -38,7 +38,6 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
         });
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.UseStorageLock = true;
         });
         services.AddTestMessagingSchema();
@@ -669,7 +668,6 @@ public sealed class SqlServerMonitoringApiTests(SqlServerTestFixture fixture) : 
                 NextRetryAt = added,
                 MessageId = $"diagnostic-{id:N}",
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     $"diagnostic-{id:N}",
                     rawLane,
                     "diagnostic-consumer"

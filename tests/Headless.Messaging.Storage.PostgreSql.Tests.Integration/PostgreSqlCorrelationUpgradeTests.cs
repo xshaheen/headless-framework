@@ -47,7 +47,6 @@ public sealed class PostgreSqlCorrelationUpgradeTests(PostgreSqlTestFixture fixt
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.ConfigureStorage(storage => storage.Schema = schema);
             setup.UsePostgreSql(fixture.ConnectionString);
         });

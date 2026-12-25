@@ -308,7 +308,6 @@ public sealed class MessagingModuleHostTests : TestBase
         {
             StorageId = Guid.NewGuid(),
             MessageId = "order-1",
-            Version = "v1",
             Name = MessagingRows.Name,
             ConsumerIdentity = MessagingRows.Consumer,
             StatusName = StatusName.Failed,

@@ -198,11 +198,7 @@ public sealed class RabbitMqReplyTransportTests(RabbitMqFixture fixture) : TestB
             ExchangeName = $"reply-{Guid.NewGuid():N}",
             PublishConfirms = publishConfirms,
         };
-        var pool = new ConnectionChannelPool(
-            NullLogger<ConnectionChannelPool>.Instance,
-            Options.Create(new MessagingOptions { Version = "v1" }),
-            Options.Create(options)
-        );
+        var pool = new ConnectionChannelPool(NullLogger<ConnectionChannelPool>.Instance, Options.Create(options));
         _pools.Add(pool);
         await new RabbitMqTopologyProvisioner(pool, Options.Create(options)).ProvisionAsync(
             MessagingTopology.Empty,

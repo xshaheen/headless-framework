@@ -459,7 +459,6 @@ internal sealed partial class InMemoryDataStorage
             Lane = parent.Lane,
             Name = parent.Name,
             ConsumerIdentity = parent.ConsumerIdentity,
-            Version = parent.Version,
             Added = now,
             NextRetryAt = now.Add(messagingOptions.Value.RetryPolicy.InitialDispatchGrace),
             StatusName = StatusName.Scheduled,

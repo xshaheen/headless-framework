@@ -1,8 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using System.Security.Cryptography;
-using System.Text;
 using Headless.Checks;
 using Headless.Messaging.Persistence;
 using Headless.UnitOfWork;
@@ -191,6 +189,9 @@ internal interface IRelationalOutboxStorage
     /// provider type, data source, and database name.
     /// </summary>
     DbConnection CreateIdentityConnection();
+
+    /// <summary>The database schema that holds this storage's tables.</summary>
+    string Schema { get; }
 }
 
 /// <summary>
@@ -310,30 +311,6 @@ internal sealed class MessagingOutbox
             {
                 // The shared attempt was canceled by the caller that started it, not by this one: start another.
             }
-        }
-    }
-
-    /// <summary>
-    /// A short stable key for this outbox's database, used to give its relay its own lock resources. Replicas of
-    /// one application derive the same key from the same configuration; two replicas that spell the host
-    /// differently take separate locks, which costs duplicate polling but not correctness, because the per-row
-    /// lease is what fences a published row.
-    /// </summary>
-    public string LockKey
-    {
-        get
-        {
-            if (field is not null)
-            {
-                return field;
-            }
-
-            using var connection = Relational.CreateIdentityConnection();
-            var identity =
-                $"{connection.GetType().FullName}|{connection.DataSource?.Trim().ToLowerInvariant()}|{connection.Database}";
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(identity));
-
-            return field = Convert.ToHexStringLower(hash.AsSpan(0, 8));
         }
     }
 }

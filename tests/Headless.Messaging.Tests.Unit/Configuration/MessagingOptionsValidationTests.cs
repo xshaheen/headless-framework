@@ -707,16 +707,6 @@ public sealed class MessagingOptionsValidationTests : TestBase
     }
 
     [Fact]
-    public void should_set_default_version()
-    {
-        // given
-        var options = new MessagingOptions();
-
-        // then
-        options.Version.Should().Be("v1");
-    }
-
-    [Fact]
     public void should_require_transactional_inbox_capability_by_default()
     {
         new MessagingOptions().MinimumInboxGuarantee.Should().Be(InboxGuarantee.Transactional);

@@ -22,8 +22,8 @@ internal interface IConnectionChannelPool
     string HostAddress { get; }
 
     /// <summary>
-    /// Gets the effective exchange name, which includes the messaging version suffix when the
-    /// configured version is not <c>"v1"</c>, and the host isolation prefix in front when one is set.
+    /// Gets the effective exchange name: <see cref="RabbitMqMessagingOptions.ExchangeName"/>, with the host isolation
+    /// prefix in front when one is set.
     /// </summary>
     string Exchange { get; }
 
@@ -153,20 +153,12 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
     public ConnectionChannelPool(
         ILogger<ConnectionChannelPool> logger,
-        IOptions<MessagingOptions> messagingAccessorOptionsAccessor,
         IOptions<RabbitMqMessagingOptions> optionsAccessor
     )
-        : this(
-            logger,
-            messagingAccessorOptionsAccessor,
-            optionsAccessor,
-            connectionActivator: null,
-            recoveryClock: TimeProvider.System
-        ) { }
+        : this(logger, optionsAccessor, connectionActivator: null, recoveryClock: TimeProvider.System) { }
 
     internal ConnectionChannelPool(
         ILogger<ConnectionChannelPool> logger,
-        IOptions<MessagingOptions> messagingAccessorOptionsAccessor,
         IOptions<RabbitMqMessagingOptions> optionsAccessor,
         Func<CancellationToken, Task<IConnection>>? connectionActivator,
         TimeProvider? recoveryClock = null
@@ -175,7 +167,6 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
         _logger = logger;
         // Real time unless a test steps it: the window bounds a broker outage, not an app schedule.
         _recoveryClock = recoveryClock ?? TimeProvider.System;
-        var messagingOptions = messagingAccessorOptionsAccessor.Value;
         var options = optionsAccessor.Value;
 
         _maxSize = options.ChannelPoolSize;
@@ -208,12 +199,7 @@ internal sealed class ConnectionChannelPool : IConnectionChannelPool, IDisposabl
 
         HostAddress = string.Create(CultureInfo.InvariantCulture, $"{options.HostName}:{options.Port}");
         HostPrefix = options.HostPrefix;
-        Exchange = RabbitMqPhysicalAddress.BaseExchange(
-            options.HostPrefix,
-            string.Equals("v1", messagingOptions.Version, StringComparison.Ordinal)
-                ? options.ExchangeName
-                : $"{options.ExchangeName}.{messagingOptions.Version}"
-        );
+        Exchange = RabbitMqPhysicalAddress.BaseExchange(options.HostPrefix, options.ExchangeName);
 
         _logger.Configuration(
             options.HostName,

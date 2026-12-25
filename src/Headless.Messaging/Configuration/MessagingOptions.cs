@@ -64,31 +64,6 @@ public sealed class MessagingOptions
     public string? MessageNamePrefix { get; set; }
 
     /// <summary>
-    /// Gets or sets the version identifier for messages, used to isolate data between different instances or deployments.
-    /// This allows multiple instances to coexist without message conflicts. Maximum length is 20 characters.
-    /// Default is "v1".
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <see cref="Version"/> also acts as the cross-process isolation key for the messaging
-    /// distributed-lock resources. The two retry-pickup loops acquire locks named
-    /// <c>messaging.publish-retry-{Version}</c> and <c>messaging.receive-retry-{Version}</c>
-    /// (see <see cref="Headless.Messaging.Internal.MessagingKeys.PublishRetryResource(string, MessageLane)"/> and
-    /// <see cref="Headless.Messaging.Internal.MessagingKeys.ReceiveRetryResource"/>).
-    /// </para>
-    /// <para>
-    /// If two distinct messaging services share a single lock store (for example, two apps pointed
-    /// at the same Redis), they MUST set distinct <see cref="Version"/> values — otherwise their
-    /// retry processors will fight over the same lock resource and starve each other. The default
-    /// <c>"v1"</c> is only safe for a single-service deployment.
-    /// </para>
-    /// <para>
-    /// See also <c>docs/llms/messaging.md</c> for the deployment guidance.
-    /// </para>
-    /// </remarks>
-    public string Version { get; set; } = "v1";
-
-    /// <summary>
     /// Gets or sets how long the storage keeps a successfully processed message before it is automatically deleted.
     /// This helps manage storage by removing old successfully delivered messages.
     /// Default is one day.
@@ -459,7 +434,6 @@ public sealed class MessagingOptions
     internal void CopyTo(MessagingOptions target)
     {
         target.MessageNamePrefix = MessageNamePrefix;
-        target.Version = Version;
         target.Conventions = Conventions;
         target.SucceededMessageRetention = SucceededMessageRetention;
         target.FailedMessageRetention = FailedMessageRetention;
@@ -701,13 +675,6 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
             .WithMessage(
                 "MessageNamePrefix '{PropertyValue}' breaks the message-name rules: at most 255 letters, digits, dots, hyphens, and underscores, with no dot at the start, at the end, or beside another. The framework adds the dot between the prefix and the name."
             );
-        // #2 — Version is persisted as a literal into a VARCHAR(20)/nvarchar(20) column by the SQL
-        // storage providers; reject >20 chars at startup instead of failing every outbox insert at runtime.
-        RuleFor(x => x.Version)
-            .NotEmpty()
-            .WithMessage("Version must not be empty.")
-            .MaximumLength(20)
-            .WithMessage("Version must not exceed 20 characters (it is stored in a VARCHAR(20) column).");
         RuleFor(x => x.ConsumerThreadCount)
             .InclusiveBetween(1, 1024)
             .WithMessage("ConsumerThreadCount must be between 1 and 1024.");

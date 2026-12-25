@@ -71,8 +71,7 @@ public sealed class RabbitMqMessagingOptions
 
     /// <summary>
     /// The base exchange name used for lane-qualified exchanges. Defaults to <see cref="DefaultExchangeName"/>.
-    /// When the messaging version is not <c>"v1"</c>, the version suffix is appended before the lane
-    /// suffix (for example <c>"messaging.default.router.v2.bus"</c>).
+    /// The lane suffix is appended to it (for example <c>"messaging.default.router.bus"</c>).
     /// </summary>
     public string ExchangeName { get; set; } = DefaultExchangeName;
 

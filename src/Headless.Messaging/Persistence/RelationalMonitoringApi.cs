@@ -236,7 +236,7 @@ internal sealed class RelationalMonitoringApi(
         // Only received rows belong to a consumer; the published table has no identity column.
         var consumerIdentity = publish ? $"NULL AS {_t.ConsumerIdentity}" : _t.ConsumerIdentity;
         var selectColumns =
-            $"{_t.Id},{_t.MessageId},{_t.Version},{_t.Name},{consumerIdentity},{_t.Content},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil}";
+            $"{_t.Id},{_t.MessageId},{_t.Name},{consumerIdentity},{_t.Content},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil}";
         var where = $"{_t.IntentType} IN (0, 1)";
 
         if (query.StatusName is { } statusName)
@@ -325,17 +325,16 @@ internal sealed class RelationalMonitoringApi(
                         {
                             StorageId = reader.GetGuid(0),
                             MessageId = reader.GetString(1),
-                            Version = reader.GetString(2),
-                            Name = reader.GetString(3),
-                            ConsumerIdentity = await _StringAsync(reader, 4, token).ConfigureAwait(false),
-                            Content = await _StringAsync(reader, 5, token).ConfigureAwait(false),
-                            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(6)),
-                            Retries = reader.GetInt32(7),
-                            Added = await reader.GetFieldValueAsync<DateTimeOffset>(8, token).ConfigureAwait(false),
-                            ExpiresAt = await _InstantAsync(reader, 9, token).ConfigureAwait(false),
-                            StatusName = Enum.Parse<StatusName>(reader.GetString(10)),
-                            NextRetryAt = await _InstantAsync(reader, 11, token).ConfigureAwait(false),
-                            LockedUntil = await _InstantAsync(reader, 12, token).ConfigureAwait(false),
+                            Name = reader.GetString(2),
+                            ConsumerIdentity = await _StringAsync(reader, 3, token).ConfigureAwait(false),
+                            Content = await _StringAsync(reader, 4, token).ConfigureAwait(false),
+                            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(5)),
+                            Retries = reader.GetInt32(6),
+                            Added = await reader.GetFieldValueAsync<DateTimeOffset>(7, token).ConfigureAwait(false),
+                            ExpiresAt = await _InstantAsync(reader, 8, token).ConfigureAwait(false),
+                            StatusName = Enum.Parse<StatusName>(reader.GetString(9)),
+                            NextRetryAt = await _InstantAsync(reader, 10, token).ConfigureAwait(false),
+                            LockedUntil = await _InstantAsync(reader, 11, token).ConfigureAwait(false),
                         };
                         var delivery = DeliveryMetadata.ReadStoredEnvelope(serializer, message.Content);
                         message.RequestedDeliveryMode = delivery.RequestedDeliveryMode;
@@ -513,7 +512,6 @@ internal sealed class RelationalMonitoringApi(
         }
 
         var table = received ? _receivedTable : _publishedTable;
-        var exceptionOrdinal = received ? 18 : 14;
         var sql = $"""
             SELECT {_MessageViewColumns(received)},
                 CASE WHEN {_t.StatusName} = '{nameof(StatusName.Failed)}' THEN {_t.ExceptionInfo} END
@@ -533,7 +531,9 @@ internal sealed class RelationalMonitoringApi(
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         var view = await _ReadMessageViewAsync(reader, received, token).ConfigureAwait(false);
-                        var exceptionInfo = await _StringAsync(reader, exceptionOrdinal, token).ConfigureAwait(false);
+                        // The exception column follows the shared view columns, whose count depends on the direction.
+                        var exceptionInfo = await _StringAsync(reader, reader.FieldCount - 1, token)
+                            .ConfigureAwait(false);
                         views.Add(new StoredMessageView(view, exceptionInfo));
                     }
 
@@ -546,11 +546,11 @@ internal sealed class RelationalMonitoringApi(
 
     private string _MessageViewColumns(bool received)
     {
-        // A published row names its transport instead; both kinds read from ordinal 13.
+        // A published row names its transport instead; both kinds read from ordinal 12.
         var directionColumns = received
             ? $",{_t.ConsumerIdentity},{_t.TenantPresent},{_t.TenantId},{_t.IsHeld},{_t.GenerationIncarnationId}"
             : $",{_t.Transport}";
-        return $"{_t.Id},{_t.MessageId},{_t.Version},{_t.Name},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil},{_t.ChangedAt},{_t.FailureFingerprint}{directionColumns}";
+        return $"{_t.Id},{_t.MessageId},{_t.Name},{_t.IntentType},{_t.Retries},{_t.Added},{_t.ExpiresAt},{_t.StatusName},{_t.NextRetryAt},{_lockedUntil},{_t.ChangedAt},{_t.FailureFingerprint}{directionColumns}";
     }
 
     private static async ValueTask<MessageView> _ReadMessageViewAsync(
@@ -563,33 +563,32 @@ internal sealed class RelationalMonitoringApi(
         {
             StorageId = reader.GetGuid(0),
             MessageId = reader.GetString(1),
-            Version = reader.GetString(2),
-            Name = reader.GetString(3),
-            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(4)),
-            Retries = reader.GetInt32(5),
-            Added = await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
-            ExpiresAt = await _InstantAsync(reader, 7, cancellationToken).ConfigureAwait(false),
-            StatusName = Enum.Parse<StatusName>(reader.GetString(8)),
-            NextRetryAt = await _InstantAsync(reader, 9, cancellationToken).ConfigureAwait(false),
-            LockedUntil = await _InstantAsync(reader, 10, cancellationToken).ConfigureAwait(false),
+            Name = reader.GetString(2),
+            Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(3)),
+            Retries = reader.GetInt32(4),
+            Added = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false),
+            ExpiresAt = await _InstantAsync(reader, 6, cancellationToken).ConfigureAwait(false),
+            StatusName = Enum.Parse<StatusName>(reader.GetString(7)),
+            NextRetryAt = await _InstantAsync(reader, 8, cancellationToken).ConfigureAwait(false),
+            LockedUntil = await _InstantAsync(reader, 9, cancellationToken).ConfigureAwait(false),
             ChangedAt = (
-                await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken).ConfigureAwait(false)
+                await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken).ConfigureAwait(false)
             ).ToUniversalTime(),
-            FailureFingerprint = await _StringAsync(reader, 12, cancellationToken).ConfigureAwait(false),
+            FailureFingerprint = await _StringAsync(reader, 11, cancellationToken).ConfigureAwait(false),
         };
 
         if (received)
         {
-            view.ConsumerIdentity = reader.GetString(13);
-            view.TenantId = reader.GetBoolean(14) ? reader.GetString(15) : null;
-            view.IsHeld = reader.GetBoolean(16);
-            view.IncarnationId = await reader.IsDBNullAsync(17, cancellationToken).ConfigureAwait(false)
+            view.ConsumerIdentity = reader.GetString(12);
+            view.TenantId = reader.GetBoolean(13) ? reader.GetString(14) : null;
+            view.IsHeld = reader.GetBoolean(15);
+            view.IncarnationId = await reader.IsDBNullAsync(16, cancellationToken).ConfigureAwait(false)
                 ? null
-                : reader.GetGuid(17);
+                : reader.GetGuid(16);
         }
         else
         {
-            view.TransportName = await _StringAsync(reader, 13, cancellationToken).ConfigureAwait(false);
+            view.TransportName = await _StringAsync(reader, 12, cancellationToken).ConfigureAwait(false);
         }
 
         return view;

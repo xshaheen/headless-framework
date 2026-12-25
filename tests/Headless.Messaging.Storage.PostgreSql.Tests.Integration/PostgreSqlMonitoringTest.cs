@@ -515,7 +515,6 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         services.Configure<PostgreSqlOptions>(x => x.ConnectionString = fixture.ConnectionString);
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
             x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;

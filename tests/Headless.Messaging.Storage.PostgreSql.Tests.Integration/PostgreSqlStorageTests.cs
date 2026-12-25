@@ -183,7 +183,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 MessageId = $"unsupported-lane-{id:N}",
                 CorrelationId = correlationId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     $"unsupported-lane-{id:N}",
                     rawLane,
                     "unsupported-lane-consumer"
@@ -269,7 +268,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     protected override IDataStorage CreateStorageWithRetryBatchSize(int retryBatchSize)
     {
         _EnsureInitialized();
-        var messagingOptions = new MessagingOptions { Version = "v1", RetryBatchSize = retryBatchSize };
+        var messagingOptions = new MessagingOptions { RetryBatchSize = retryBatchSize };
         messagingOptions.RetryPolicy.MaxPersistedRetries = 4;
         messagingOptions.FailedMessageRetention = TimeSpan.FromHours(1);
 
@@ -330,7 +329,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         services.AddLogging();
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.MaxPersistedRetries = 4;
             x.FailedMessageRetention = TimeSpan.FromHours(1);
             x.UseStorageLock = true;
@@ -430,12 +428,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
             new { Id = admitted.Message.StorageId }
         );
         persisted.Should().Be((0, 1, 1));
-    }
-
-    [Fact]
-    public override Task should_store_and_find_rows_under_a_version_containing_sql_metacharacters()
-    {
-        return base.should_store_and_find_rows_under_a_version_containing_sql_metacharacters();
     }
 
     [Fact]
@@ -1495,7 +1487,6 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 StatusName = statusName,
                 MessageId = messageId,
                 ConsumerIdentityHash = RelationalDataStorage.CreateConsumerIdentityHash(
-                    "v1",
                     messageId,
                     rawLane,
                     "lane-contract-group"

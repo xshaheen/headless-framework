@@ -475,9 +475,9 @@ internal sealed partial class RelationalDataStorage
             return 0;
         }
 
-        // Intentionally version-agnostic: reclaim only revokes leases held by dead node incarnations, then the normal
-        // version-filtered pickup decides what this service version may dispatch. Each revoked generation is fenced,
-        // so a dead holder that comes back cannot write, renew, or end the row.
+        // Intentionally blind to the version column: reclaim only revokes leases held by dead node incarnations, then
+        // the normal pickup, which filters by it, decides which rows may be dispatched. Each revoked generation is
+        // fenced, so a dead holder that comes back cannot write, renew, or end the row.
         var holders = deadOwners.Distinct(StringComparer.Ordinal).ToArray();
         var leaseTable = _LeaseTable(table);
         var write = _Write(condition: $"{_t.IntentType} IN (0, 1) AND {_terminalGuard}");

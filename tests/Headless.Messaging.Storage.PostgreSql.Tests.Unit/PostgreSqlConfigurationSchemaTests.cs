@@ -258,7 +258,6 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v3";
             setup.UseInMemory();
             setup.UsePostgreSql();
         });
@@ -269,7 +268,6 @@ public sealed class PostgreSqlConfigurationSchemaTests : TestBase
 
         options.DataSource.Should().BeSameAs(dataSource);
         options.ConnectionString.Should().BeNull();
-        options.Version.Should().Be("v3");
     }
 
     [Fact]

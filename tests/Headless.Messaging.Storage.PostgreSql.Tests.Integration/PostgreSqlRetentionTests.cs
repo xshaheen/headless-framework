@@ -27,7 +27,7 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
         _postgreSqlOptions = Options.Create(new PostgreSqlOptions { ConnectionString = fixture.ConnectionString });
         _tableNames = TestStorageOptions.TableNames(_schema);
         _table = _tableNames.GetReceivedTableName();

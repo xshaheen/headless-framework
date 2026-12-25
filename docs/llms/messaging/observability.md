@@ -168,5 +168,5 @@ A row is pending when it is not terminal and not scheduled for later:
 
 - PostgreSQL and SQL Server measure the age on the database clock, so application clock skew does not move it. The in-memory storage uses the registered `TimeProvider`.
 - Every replica samples the same storage-wide numbers. Aggregate the gauges across instances with `max`, never `sum`.
-- Rows of other `MessagingOptions.Version` values that share the tables count too.
+- Every row in the tables counts, rows of another service that uses the same database and schema included. [Give each service its own schema](../messaging.md#host-options).
 - To alert on a broker outage, watch `backlog.oldest_age` for `persistence.type = publish`. `headless.messaging.outbox.terminal` counts published messages the framework gave up on, and `headless.messaging.consume.terminal` the consumed ones.

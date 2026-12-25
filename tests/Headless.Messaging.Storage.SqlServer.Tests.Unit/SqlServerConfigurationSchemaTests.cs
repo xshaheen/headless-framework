@@ -248,7 +248,6 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v3";
             setup.UseSqlServer();
         });
         services.Configure<SqlServerOptions>(options => options.ConnectionString = configuredConnection);
@@ -257,7 +256,6 @@ public sealed class SqlServerConfigurationSchemaTests : TestBase
         var options = provider.GetRequiredService<IOptions<SqlServerOptions>>().Value;
 
         options.ConnectionString.Should().Be(configuredConnection);
-        options.Version.Should().Be("v3");
     }
 
     [Fact]

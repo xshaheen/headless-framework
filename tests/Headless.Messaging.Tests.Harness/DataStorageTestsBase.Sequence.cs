@@ -172,19 +172,17 @@ public abstract partial class DataStorageTestsBase
         Func<CancellationToken, Task> waitForSequenceLockWaiterAsync
     )
     {
-        var (storage, options) = CreateSchedulingTestStorage(TimeProvider);
+        var (storage, _) = CreateSchedulingTestStorage(TimeProvider);
         var relational = storage.Should().BeOfType<RelationalDataStorage>().Subject;
         var consumer = _SequenceConsumer();
 
-        // First commit baseline rows for the target key, an unrelated key, and another messaging version so we can
+        // First commit baseline rows for the target key, an unrelated key, and another stored version so we can
         // verify both lock contention on the same (version, consumer, key) and non-blocking reads on other keys/versions
         // without hitting SQL Server's serializable range lock on an empty inbox-root-key index during concurrent INSERTs.
-        options.Version = "v1";
         var baseline = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
         var otherKeyRow = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyB);
-        options.Version = "v2";
         var otherVersionRow = await _AdmitSequencedAsync(storage, consumer, _SequenceKeyA);
-        options.Version = "v1";
+        await SetStoredVersionAsync(otherVersionRow.StorageId, "v2", AbortToken);
 
         var firstInserted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirstCommit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

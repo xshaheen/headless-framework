@@ -361,7 +361,6 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | Option | Default | Effect |
 | --- | --- | --- |
 | `MessageNamePrefix` | `null` | Prefixes every message name, framework `headless.*` names included. The framework adds the dot: `"prod"` turns `orders.placed` into `prod.orders.placed`, and `"prod."` fails startup. Consumer identities are never prefixed. |
-| `Version` | `v1` | Isolates services that share tables or a lock store. At most 20 characters; a longer value fails startup. |
 | `DefaultDeliveryMode` | `Durable` | Delivery mode of an `IBus` or `IQueue` publish that sets none and whose contract pins none. See [Delivery Modes](messaging/publishing.md#delivery-modes). |
 | `MinimumInboxGuarantee` | `Transactional` | Guarantee the storage must declare for durable consumers (`ProcessLocal` < `Durable` < `Transactional`). A weaker value is an explicit opt-down. |
 | `SucceededMessageRetention` | 1 day | Retention of succeeded rows. Must be positive and at most `int.MaxValue` seconds, about 68 years. |
@@ -385,9 +384,15 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | `JsonSerializerOptions` | storage JSON options | Serializer settings of the default `IMessageSerializer`. See [How a raw delivery is completed](messaging/foreign-producers.md#how-a-raw-delivery-is-completed). |
 | `BackoffClockServiceKey` (constant) | `TimeProvider.System` registered under it | Clock of the failure waits and the shutdown bound. Production hosts leave it alone; see [Test harness](messaging/test-harness.md#headlessmessagingtesting). |
 
-**Set a distinct `Version` per service that shares a lock store.** The retry-pickup locks are named from `Version`, so two services that point at one lock store (one Redis, for example) with the same `Version` contend for the same lock resources and starve each other's retry pickup. The default `v1` is safe only for one service per lock store. See [Lock names and isolation](messaging/retries.md#lock-names-and-isolation).
+**Give each service that shares a database its own schema.** Hosts with the same database and schema poll the same tables and pick up each other's rows. Replicas of one service must share a schema, and two services must not:
 
-**Give each environment its own `Headless:Prefix` to share one broker.** Worktrees or preview stacks that point at one NATS, Redis, RabbitMQ, Kafka, AWS, or Azure Service Bus set different [isolation prefixes](utilities.md#isolation-prefix), and each transport puts the prefix in front of the broker names it derives, so the environments do not receive each other's messages. Message names, storage, and dashboards keep the unprefixed names. The prefix also isolates retry locks on a Redis or in-memory lock store, so environments need no distinct `Version` there; services inside one environment still do. See [Host prefix](messaging/transports.md#host-prefix).
+```csharp
+setup.ConfigureStorage(storage => storage.Schema = "billing"); // default: "headless"
+```
+
+**Two services that share only a lock store set nothing for their retry locks.** On PostgreSQL and SQL Server storage each retry lock is named after the database and schema it guards, and on any other storage each host names its own. See [Lock names and isolation](messaging/retries.md#lock-names-and-isolation). The lock of a [sequential subscription](messaging/ordering.md#order-across-feeds-and-hosts) is named after the lane and the subscription alone. When two services or environments use one such name for different subscriptions, separate their locks as that section describes.
+
+**Give each environment its own `Headless:Prefix` to share one broker.** Worktrees or preview stacks that point at one NATS, Redis, RabbitMQ, Kafka, AWS, or Azure Service Bus set different [isolation prefixes](utilities.md#isolation-prefix), and each transport puts the prefix in front of the broker names it derives, so the environments do not receive each other's messages. Message names, storage, and dashboards keep the unprefixed names. The prefix does not separate messaging storage: give each environment its own database or schema. See [Host prefix](messaging/transports.md#host-prefix).
 
 Tenant propagation and strict publishing are configured through `AddHeadlessTenancy(tenancy => tenancy.Messaging(...))`; `MessagingOptions.TenantContextRequired` reports the setting and has no public setter.
 

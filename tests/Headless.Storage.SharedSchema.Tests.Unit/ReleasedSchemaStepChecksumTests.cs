@@ -130,7 +130,6 @@ public sealed class ReleasedSchemaStepChecksumTests : TestBase
         services.AddHeadlessSettings(setup => setup.UsePostgreSql());
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.UsePostgreSql();
             setup.AddOutbox("pins").UsePostgreSql("Host=localhost;Database=pins_outbox");
         });
@@ -151,7 +150,6 @@ public sealed class ReleasedSchemaStepChecksumTests : TestBase
         services.AddHeadlessSettings(setup => setup.UseSqlServer());
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.UseSqlServer();
             setup.AddOutbox("pins").UseSqlServer("Server=localhost;Database=pins_outbox");
         });
