@@ -36,20 +36,20 @@ public sealed class JobDecisionPathBuilder
     {
         Argument.IsNotNull(payload);
 
-        return _AddStep(jobType: null, payload, typeof(TRequest), options, executionTime: null);
+        return _AddStep(jobType: null, payload, typeof(TRequest), options, scheduledAt: null);
     }
 
-    /// <summary>Authors this path step at an explicit execution instant. The first call creates the path root.</summary>
+    /// <summary>Authors this path step at an explicit scheduled instant. The first call creates the path root.</summary>
     public JobWorkflowNodeBuilder Then<TRequest>(
         TRequest payload,
-        DateTimeOffset executionTime,
+        DateTimeOffset scheduledAt,
         JobOptions? options = null
     )
         where TRequest : notnull
     {
         Argument.IsNotNull(payload);
 
-        return _AddStep(jobType: null, payload, typeof(TRequest), options, executionTime);
+        return _AddStep(jobType: null, payload, typeof(TRequest), options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -58,7 +58,7 @@ public sealed class JobDecisionPathBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TRequest>(TRequest payload, DateTime scheduledAt, JobOptions? options = null)
         where TRequest : notnull =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -68,14 +68,14 @@ public sealed class JobDecisionPathBuilder
     public JobWorkflowNodeBuilder Then<TJob>(JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddStep(typeof(TJob), payload: null, payloadType: null, options, executionTime: null);
+        return _AddStep(typeof(TJob), payload: null, payloadType: null, options, scheduledAt: null);
     }
 
-    /// <summary>Authors this no-argument path step at an explicit execution instant. The first call creates the path root.</summary>
-    public JobWorkflowNodeBuilder Then<TJob>(DateTimeOffset executionTime, JobOptions? options = null)
+    /// <summary>Authors this no-argument path step at an explicit scheduled instant. The first call creates the path root.</summary>
+    public JobWorkflowNodeBuilder Then<TJob>(DateTimeOffset scheduledAt, JobOptions? options = null)
         where TJob : IJob
     {
-        return _AddStep(typeof(TJob), payload: null, payloadType: null, options, executionTime);
+        return _AddStep(typeof(TJob), payload: null, payloadType: null, options, scheduledAt);
     }
 
     /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
@@ -84,7 +84,7 @@ public sealed class JobDecisionPathBuilder
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public JobWorkflowNodeBuilder Then<TJob>(DateTime executionTime, JobOptions? options = null)
+    public JobWorkflowNodeBuilder Then<TJob>(DateTime scheduledAt, JobOptions? options = null)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -121,7 +121,7 @@ public sealed class JobDecisionPathBuilder
                 payload: null,
                 payloadType: null,
                 options: null,
-                executionTime: null,
+                scheduledAt: null,
                 decisionPath: _decisionPath,
                 signalName: key.Name,
                 signalVersion: key.Version,
@@ -148,7 +148,7 @@ public sealed class JobDecisionPathBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? scheduledAt
     )
     {
         if (_closed)
@@ -166,7 +166,7 @@ public sealed class JobDecisionPathBuilder
                 payload,
                 payloadType,
                 options,
-                executionTime,
+                scheduledAt,
                 decisionPath: _decisionPath
             );
             Root = root;
@@ -179,7 +179,7 @@ public sealed class JobDecisionPathBuilder
             _tail = advanced;
         }
 
-        var next = _tail.AddSuccessStep(jobType, payload, payloadType, options, executionTime);
+        var next = _tail.AddSuccessStep(jobType, payload, payloadType, options, scheduledAt);
         _tail = next;
         return next;
     }

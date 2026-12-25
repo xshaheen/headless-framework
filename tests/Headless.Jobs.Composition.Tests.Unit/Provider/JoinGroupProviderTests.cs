@@ -44,7 +44,7 @@ public sealed class JoinGroupProviderTests : TestBase
             Id = Guid.NewGuid(),
             Function = "fan-out",
             Status = JobStatus.Succeeded,
-            ExecutionTime = _Now.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
         };
         var join = _Child(fanOut.Id, "join", JobStatus.Idle);
         join.JoinPolicy = JoinPolicy.AllSucceeded;
@@ -64,7 +64,7 @@ public sealed class JoinGroupProviderTests : TestBase
             Status = status,
             ParentId = parentId,
             RunCondition = RunCondition.OnSuccess,
-            ExecutionTime = _Now,
+            ScheduledAt = _Now,
         };
 
     [Fact]
@@ -104,14 +104,14 @@ public sealed class JoinGroupProviderTests : TestBase
     {
         var provider = _Create();
         var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.InProgress);
-        join.ExecutionTime = _Now.AddMinutes(-2);
+        join.ScheduledAt = _Now.AddMinutes(-2);
         await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
 
         await provider.ApplyParentTerminalRunConditionsAsync(fanOut.Id, AbortToken);
         await provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken);
 
         var stored = await provider.GetTimeJobByIdAsync(join.Id, AbortToken);
-        stored!.ExecutionTime.Should().Be(_Now.AddMinutes(-2), "a pending group leaves its join untouched");
+        stored!.ScheduledAt.Should().Be(_Now.AddMinutes(-2), "a pending group leaves its join untouched");
         stored.Status.Should().Be(JobStatus.Idle);
     }
 
@@ -149,7 +149,7 @@ public sealed class JoinGroupProviderTests : TestBase
         var provider = _Create();
         var (fanOut, first, second, join) = _Group(JobStatus.Idle, JobStatus.InProgress);
         var afterJoin = _Child(join.Id, "after-join", JobStatus.Idle);
-        afterJoin.ExecutionTime = null;
+        afterJoin.ScheduledAt = null;
         await provider.AddTimeJobsAsync([fanOut, first, second, join, afterJoin], AbortToken);
 
         var result = await provider.RequestJoinGroupCancellationAsync(fanOut.Id, AbortToken);
@@ -195,7 +195,7 @@ public sealed class JoinGroupProviderTests : TestBase
     {
         var provider = _Create();
         var (fanOut, first, second, join) = _Group(JobStatus.Succeeded, JobStatus.Failed);
-        join.ExecutionTime = _Now.AddMinutes(-2);
+        join.ScheduledAt = _Now.AddMinutes(-2);
         await provider.AddTimeJobsAsync([fanOut, first, second, join], AbortToken);
 
         // No release ran after the last branch, as after a crash right after its terminal write.

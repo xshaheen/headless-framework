@@ -37,8 +37,8 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await using var host = await Fixture.StartHostAsync("claim-index-descendants", ct);
 
         // Seed 101 three-level trees (303 rows, 202 idle descendants) so the optimizer sees the same multi-tree
-        // cardinality where an unpinned direct claim scans IX_TimeJobs_ExecutionTime_Id_Claimable from
-        // ExecutionTime IS NULL under UPDLOCK and an unpinned fallback claim can scan PK_TimeJobs.
+        // cardinality where an unpinned direct claim scans IX_TimeJobs_ScheduledAt_Id_Claimable from
+        // ScheduledAt IS NULL under UPDLOCK and an unpinned fallback claim can scan PK_TimeJobs.
         var roots = Enumerable
             .Range(0, 101)
             .Select(_ =>
@@ -60,7 +60,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 {
                     Id = Guid.NewGuid(),
                     Function = "desc-plan-root",
-                    ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    ScheduledAt = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                     Children = [child],
                 };
             })
@@ -71,7 +71,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         candidates.Should().HaveCount(roots.Length);
 
         await Fixture.ExecuteSqlAsync(
-            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE [ExecutionTime] IS NOT NULL;",
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET [ScheduledAt] = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE [ScheduledAt] IS NOT NULL;",
             ct
         );
 
@@ -117,7 +117,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 index.GetFilter() is not null
                 && index
                     .Properties.Select(p => p.Name)
-                    .SequenceEqual([nameof(TimeJobEntity.ExecutionTime), nameof(TimeJobEntity.Id)])
+                    .SequenceEqual([nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)])
             )
             .GetDatabaseName()!;
 
@@ -170,7 +170,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             );
 
         // Direct root claims must seek PK_TimeJobs for @requested rather than walking the filtered claimable index
-        // from ExecutionTime IS NULL (which holds transaction-duration UPDLOCKs on non-matching descendants).
+        // from ScheduledAt IS NULL (which holds transaction-duration UPDLOCKs on non-matching descendants).
         var directRootClaimPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             "%OPENJSON(@requested)%UPDATE candidate%",
             ct
@@ -221,7 +221,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 directRootClaimPlan
             );
 
-        // Small-table fallback sweeps must seek the filtered claimable index past ExecutionTime IS NULL descendants
+        // Small-table fallback sweeps must seek the filtered claimable index past ScheduledAt IS NULL descendants
         // rather than scanning PK_TimeJobs under UPDLOCK.
         var fallbackClaimed = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
         fallbackClaimed.Should().NotBeEmpty();
@@ -244,7 +244,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 x =>
                     x.Op == "Index Seek"
                     && string.Equals(x.Index, $"[{claimableIndexName}]", StringComparison.OrdinalIgnoreCase),
-                "small-table fallback claims must seek {0} past ExecutionTime IS NULL descendants; ops: [{1}]; plan:\n{2}",
+                "small-table fallback claims must seek {0} past ScheduledAt IS NULL descendants; ops: [{1}]; plan:\n{2}",
                 claimableIndexName,
                 string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
                 fallbackPlan
@@ -298,23 +298,23 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             {
                 x.Id,
                 x.Status,
-                x.ExecutionTime,
+                x.ScheduledAt,
             });
         var finished = await occurrences
             .Where(x => x.Status == JobStatus.Succeeded)
-            .OrderBy(x => x.ExecutionTime)
+            .OrderBy(x => x.ScheduledAt)
             .FirstAsync(ct);
-        var due = await occurrences.OrderByDescending(x => x.ExecutionTime).FirstAsync(ct);
+        var due = await occurrences.OrderByDescending(x => x.ScheduledAt).FirstAsync(ct);
         await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
             host,
             finished.Id,
-            Enumerable.Range(1, _FinishedHistory).Select(i => finished.ExecutionTime.AddSeconds(-i)),
+            Enumerable.Range(1, _FinishedHistory).Select(i => finished.ScheduledAt.AddSeconds(-i)),
             ct
         );
         await Fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
             host,
             due.Id,
-            Enumerable.Range(1, _DueBacklog).Select(i => due.ExecutionTime.AddMinutes(i)),
+            Enumerable.Range(1, _DueBacklog).Select(i => due.ScheduledAt.AddMinutes(i)),
             ct
         );
         await using (var connection = Fixture.CreateConnection())
@@ -335,7 +335,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 && index
                     .Properties.Select(p => p.Name)
                     .SequenceEqual([
-                        nameof(CronJobOccurrenceEntity<>.ExecutionTime),
+                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
                         nameof(CronJobOccurrenceEntity<>.Id),
                     ])
             )
@@ -503,7 +503,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
 
         var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
-        peek.NextWakeUtc.Should().Be(deadline.UtcDateTime);
+        peek.NextWakeAt.Should().Be(deadline.UtcDateTime);
 
         var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             "%SELECT TOP (1) @readyDue = %@backedOffDue%",

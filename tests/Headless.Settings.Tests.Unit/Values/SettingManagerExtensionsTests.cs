@@ -237,20 +237,17 @@ public sealed class SettingManagerExtensionsTests : TestBase
         // given
         const string settingName = "TestSetting";
         const string providerName = "TestProvider";
+        const string providerKey = "key-123";
         var testObj = new TestSettings { Name = "Test", Count = 42 };
         var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
 
         // when
-        await _settingManager.SetAsync(
-            settingName,
-            testObj,
-            providerName,
-            providerKey: null,
-            cancellationToken: AbortToken
-        );
+        await _settingManager.SetAsync(settingName, testObj, providerName, providerKey, cancellationToken: AbortToken);
 
         // then
-        await _settingManager.Received(1).SetAsync(settingName, expectedJson, providerName, null, false, AbortToken);
+        await _settingManager
+            .Received(1)
+            .SetAsync(settingName, expectedJson, providerName, providerKey, cancellationToken: AbortToken);
     }
 
     [Fact]
@@ -270,29 +267,9 @@ public sealed class SettingManagerExtensionsTests : TestBase
         );
 
         // then
-        await _settingManager.Received(1).SetAsync(settingName, "null", providerName, null, false, AbortToken);
-    }
-
-    [Fact]
-    public async Task should_pass_force_to_set_flag()
-    {
-        // given
-        const string settingName = "TestSetting";
-        const string providerName = "TestProvider";
-        const string providerKey = "key-123";
-
-        // when
-        await _settingManager.SetAsync(
-            settingName,
-            42,
-            providerName,
-            providerKey,
-            forceToSet: true,
-            cancellationToken: AbortToken
-        );
-
-        // then
-        await _settingManager.Received(1).SetAsync(settingName, "42", providerName, providerKey, true, AbortToken);
+        await _settingManager
+            .Received(1)
+            .SetAsync(settingName, "null", providerName, null, cancellationToken: AbortToken);
     }
 
     #endregion

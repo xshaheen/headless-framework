@@ -21,7 +21,7 @@ public sealed class DocumentedRecoveryApiTests : TestBase
         {
             if (context.IsRecoveryRun)
             {
-                _ = context.RecoveredFromUtc!.Value;
+                _ = context.RecoveredFrom!.Value;
                 _ = context.Lateness;
 
                 return ValueTask.CompletedTask;

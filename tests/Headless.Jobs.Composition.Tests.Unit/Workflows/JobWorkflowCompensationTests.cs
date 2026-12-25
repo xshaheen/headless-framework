@@ -818,7 +818,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                         CompensationRound = 1,
                         CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(1).Ticks,
                         AttemptStartedAt = old,
-                        ExecutionTime = old.UtcDateTime,
+                        ScheduledAt = old.UtcDateTime,
                         EligibleAt = old,
                         Lease = new()
                         {
@@ -842,7 +842,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var pass1 = await store.ReclaimStalledTimeJobsAsync(AbortToken);
         pass1.Released.Should().Be(200);
 
-        // The 201st timed-out undo must NOT have been swept to Idle with its old ExecutionTime by the generic Retry arm.
+        // The 201st timed-out undo must NOT have been swept to Idle with its old ScheduledAt by the generic Retry arm.
         await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
         {
             var idleRows = await db.Set<TimeJobEntity>()
@@ -855,7 +855,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 .AllSatisfy(r =>
                 {
                     r.RetryCount.Should().Be(1);
-                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
                 });
 
             var stillInProgress = await db.Set<TimeJobEntity>()
@@ -879,7 +879,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 {
                     r.Status.Should().Be(JobStatus.Idle);
                     r.RetryCount.Should().Be(1);
-                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
                 });
         }
     }

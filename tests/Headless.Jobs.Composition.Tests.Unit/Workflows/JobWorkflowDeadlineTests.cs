@@ -331,7 +331,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
 
-        // 1. Future deadline: peek returns future NextWakeUtc and HasDueExpired = false.
+        // 1. Future deadline: peek returns future NextWakeAt and HasDueExpired = false.
         var corrFuture = Guid.NewGuid().ToString("N");
         var futureWf = JobWorkflow
             .Named("sqlite-dl-future")
@@ -345,7 +345,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
 
         var peekFuture = await store.GetNextWorkflowDeadlineAsync(AbortToken);
         peekFuture.HasDueExpired.Should().BeFalse();
-        peekFuture.NextWakeUtc.Should().NotBeNull();
+        peekFuture.NextWakeAt.Should().NotBeNull();
 
         // 2. Expired absolute deadline (in the past): peek, claim, renewal, settle, cancel, and claim gates all translate.
         var corrExp = Guid.NewGuid().ToString("N");
@@ -513,7 +513,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var now = new DateTimeOffset(
                 DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreUtcNow!.Value,
+                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value,
                     DateTimeKind.Utc
                 )
             );
@@ -561,7 +561,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
             var currentNow = new DateTimeOffset(
                 DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreUtcNow!.Value,
+                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value,
                     DateTimeKind.Utc
                 )
             );

@@ -309,7 +309,6 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                         Added = x.Added,
                         StorageId = x.StorageId,
                         MessageId = x.Origin.Id,
-                        Version = "N/A",
                         Content = x.Content,
                         Lane = x.Lane,
                         RequestedDeliveryMode = delivery.RequestedDeliveryMode,
@@ -376,7 +375,6 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
                         ConsumerIdentity = x.ConsumerIdentity,
                         StorageId = x.StorageId,
                         MessageId = x.Origin.Id,
-                        Version = "N/A",
                         Content = x.Content,
                         Lane = x.Lane,
                         RequestedDeliveryMode = delivery.RequestedDeliveryMode,
@@ -456,7 +454,6 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         {
             StorageId = message.StorageId,
             MessageId = message.Origin.Id,
-            Version = message.Version,
             Name = message.Name,
             ConsumerIdentity = received ? message.ConsumerIdentity : null,
             Lane = message.Lane,

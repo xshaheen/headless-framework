@@ -43,7 +43,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
 
         var staleCopy = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         staleCopy.Description = "edited";
-        staleCopy.ExecutionTime = _Now.UtcDateTime.AddHours(1);
+        staleCopy.ScheduledAt = _Now.UtcDateTime.AddHours(1);
         staleCopy.Status = JobStatus.Idle;
         staleCopy.RetryCount = 0;
 
@@ -89,13 +89,13 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         var newTime = _Now.UtcDateTime.AddHours(2);
 
         var copy = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
-        copy.ExecutionTime = newTime;
+        copy.ScheduledAt = newTime;
         (await provider.UpdateTimeJobsAsync([copy], AbortToken)).Should().Be(1);
 
         var stored = (await provider.GetTimeJobByIdAsync(job.Id, AbortToken))!;
         stored.Status.Should().Be(JobStatus.Idle);
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
-        stored.ExecutionTime.Should().Be(newTime);
+        stored.ScheduledAt.Should().Be(newTime);
 
         var start = new JobExecutionState { FunctionName = string.Empty, ClaimOwner = _NodeA }.SetProperty(
             x => x.Status,
@@ -242,10 +242,10 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
         RowLeaseSnapshot Lease,
         int RetryCount,
         string? Description,
-        DateTime? ExecutionTime,
+        DateTime? ScheduledAt,
         DateTimeOffset UpdatedAt
     ) _Snapshot(FakeTimeJob job) =>
-        (job.Status, job.Lease, job.RetryCount, job.Description, job.ExecutionTime, job.UpdatedAt);
+        (job.Status, job.Lease, job.RetryCount, job.Description, job.ScheduledAt, job.UpdatedAt);
 
     private static (JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider, FakeTimeProvider Time) _Create()
     {
@@ -267,7 +267,7 @@ public sealed class GuardedTimeJobUpdateProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(10),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(10),
             UpdatedAt = _Now,
         };
     }

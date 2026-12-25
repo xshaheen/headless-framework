@@ -53,11 +53,4 @@ internal sealed class MemoryMessage : MediumMessage
     /// compares within one store needs.
     /// </summary>
     public long SequenceNo { get; } = Interlocked.Increment(ref _lastSequenceNo);
-
-    /// <summary>
-    /// Version identifier copied from <c>MessagingOptions.Version</c> at write time.
-    /// Pickup and scheduler queries filter on this to isolate messages across version boundaries,
-    /// matching the SQL providers' <c>WHERE Version = @Version</c> behavior.
-    /// </summary>
-    public required string Version { get; init; }
 }

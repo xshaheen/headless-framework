@@ -60,7 +60,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
         var seeded = await fixture.ReadCronSchedulePositionAsync(cronJobId, cancellationToken);
         var persistence = _host!.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
-        return new World(fixture, persistence, cronJobId, seeded.ReconciledThroughUtc, seeded.NextDueUtc);
+        return new World(fixture, persistence, cronJobId, seeded.ReconciledThrough, seeded.NextDueAt);
     }
 
     public ValueTask DisposeAsync()
@@ -75,21 +75,21 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
         IJobsCoordinationFixture fixture,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
         Guid cronJobId,
-        DateTime observedReconciledThroughUtc,
-        DateTime firstInstantUtc
+        DateTime observedReconciledThrough,
+        DateTime firstInstant
     ) : ICronRecoveryScenarioWorld
     {
         public Guid CronJobId => cronJobId;
 
-        public DateTime ObservedReconciledThroughUtc => observedReconciledThroughUtc;
+        public DateTime ObservedReconciledThrough => observedReconciledThrough;
 
         public long ScheduleRevision => 0L;
 
-        public DateTime FirstInstantUtc => firstInstantUtc;
+        public DateTime FirstInstant => firstInstant;
 
         public async Task<Guid> SeedOccurrenceAsync(
             CronRecoverySeedRow row,
-            DateTime executionTimeUtc,
+            DateTime scheduledAt,
             CancellationToken cancellationToken
         )
         {
@@ -106,7 +106,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
                 row.OwnerId,
                 NodeDeathPolicy.Retry,
                 row.OwnerId is null ? null : FixedInstants.FarFutureUtc,
-                executionTimeUtc,
+                scheduledAt,
                 cancellationToken,
                 row.SkippedReason,
                 row.Disposition,
@@ -132,8 +132,8 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
             var run = result.CoalescedRun is { } coalesced
                 ? new CronRecoveryRunSnapshot(
                     coalesced.Id,
-                    coalesced.ExecutionTime,
-                    coalesced.RecoveredFromUtc,
+                    coalesced.ScheduledAt,
+                    coalesced.RecoveredFrom,
                     JobsCoordinationFixtureExtensions.ActiveHolder(coalesced.Lease)
                 )
                 : null;
@@ -141,8 +141,8 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
             return new CronRecoveryOutcomeSnapshot(
                 run,
                 result.SkippedOccurrenceCount,
-                result.ReconciledThroughUtc,
-                result.NextDueUtc
+                result.ReconciledThrough,
+                result.NextDueAt
             );
         }
 
@@ -156,7 +156,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
             await connection.OpenAsync(cancellationToken);
             await using var command = connection.CreateCommand();
             command.CommandText = fixture.Sql(
-                "SELECT \"Id\", \"ExecutionTime\", \"Status\", \"Disposition\", \"RecoveredFromUtc\", "
+                "SELECT \"Id\", \"ScheduledAt\", \"Status\", \"Disposition\", \"RecoveredFrom\", "
                     + $"{JobsCoordinationFixtureExtensions.LeaseColumnList} "
                     + $"FROM {fixture.QualifiedCronJobOccurrencesTable} WHERE \"CronJobId\" = @cronJobId;"
             );

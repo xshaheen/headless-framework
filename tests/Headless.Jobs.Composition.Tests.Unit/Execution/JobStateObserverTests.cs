@@ -237,7 +237,7 @@ public sealed class JobStateObserverTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = functionName,
-            ExecutionTime = time.GetUtcNow().UtcDateTime,
+            ScheduledAt = time.GetUtcNow().UtcDateTime,
             Retries = 1,
             RetryDelays = [TimeSpan.Zero],
         };
@@ -251,7 +251,7 @@ public sealed class JobStateObserverTests : TestBase
             FunctionName = claimed.Function,
             ContractVersion = claimed.ContractVersion,
             Type = JobType.TimeJob,
-            ExecutionTime = claimed.ExecutionTime!.Value,
+            ScheduledAt = claimed.ScheduledAt!.Value,
             Status = claimed.Status,
             RetryCount = claimed.RetryCount,
             Retries = claimed.Retries,

@@ -184,17 +184,14 @@ public sealed class DstSoakTests : TestBase
         for (var poll = 0; poll < _SettlePolls; poll++)
         {
             var behind = (await store.GetCronJobsAsync(x => ids.Contains(x.Id), ct))
-                .Where(x => x.NextDueUtc <= target)
+                .Where(x => x.NextDueAt <= target)
                 .Select(x => x.Expression)
                 .ToList();
             var unfinished = (
-                await store.GetAllCronJobOccurrencesAsync(
-                    x => ids.Contains(x.CronJobId) && x.ExecutionTime <= target,
-                    ct
-                )
+                await store.GetAllCronJobOccurrencesAsync(x => ids.Contains(x.CronJobId) && x.ScheduledAt <= target, ct)
             )
                 .Where(x => x.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress)
-                .Select(x => $"{x.Function}@{x.ExecutionTime:O}={x.Status}")
+                .Select(x => $"{x.Function}@{x.ScheduledAt:O}={x.Status}")
                 .ToList();
 
             if (behind.Count == 0 && unfinished.Count == 0)

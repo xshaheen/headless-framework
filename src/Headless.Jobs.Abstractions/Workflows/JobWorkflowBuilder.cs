@@ -21,7 +21,7 @@ public sealed class JobWorkflowBuilder
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime,
+        DateTimeOffset? scheduledAt,
         string? name = null,
         TimeSpan? deadlineDuration = null,
         DateTimeOffset? deadlineAt = null
@@ -31,7 +31,7 @@ public sealed class JobWorkflowBuilder
         _deadlineDuration = deadlineDuration;
         _deadlineAt = deadlineAt;
         _hasDeadline = deadlineDuration is not null || deadlineAt is not null;
-        Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
+        Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, scheduledAt);
     }
 
     /// <summary>The handle to the root step; attach continuations to it with <c>Then</c> / <c>Catch</c>.</summary>
@@ -378,7 +378,7 @@ public sealed class JobWorkflowBuilder
             node.Payload,
             node.PayloadType,
             node.Options,
-            node.ExecutionTime,
+            node.ScheduledAt,
             onSuccess,
             onFailure,
             branches,

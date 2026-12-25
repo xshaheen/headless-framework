@@ -87,19 +87,24 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         // Each additional outbox relays through its own publish quadrants: its own lock, pickup-failure count, and
         // backoff, run as its own task, so an unreachable database backs off alone while the others keep relaying.
         var secondaries = outboxes?.Secondaries ?? [];
+        var storageKey = MessagingKeys.StorageKey(outboxes?.Primary);
         _quadrantStates =
         [
-            _CreateState(MessageType.Publish, MessageLane.Bus),
-            _CreateState(MessageType.Publish, MessageLane.Queue),
-            _CreateState(MessageType.Subscribe, MessageLane.Bus),
-            _CreateState(MessageType.Subscribe, MessageLane.Queue),
+            _CreateState(MessageType.Publish, MessageLane.Bus, storageKey),
+            _CreateState(MessageType.Publish, MessageLane.Queue, storageKey),
+            _CreateState(MessageType.Subscribe, MessageLane.Bus, storageKey),
+            _CreateState(MessageType.Subscribe, MessageLane.Queue, storageKey),
             .. secondaries.SelectMany(
                 (outbox, index) =>
-                    new[]
+                {
+                    var outboxKey = MessagingKeys.StorageKey(outbox.Storage);
+
+                    return new[]
                     {
-                        _CreateOutboxState(outbox, index + 1, MessageLane.Bus),
-                        _CreateOutboxState(outbox, index + 1, MessageLane.Queue),
-                    }
+                        _CreateOutboxState(outbox, index + 1, MessageLane.Bus, outboxKey),
+                        _CreateOutboxState(outbox, index + 1, MessageLane.Queue, outboxKey),
+                    };
+                }
             ),
         ];
         _quadrants = _quadrantStates.ToDictionary(state => state.Key);
@@ -1186,21 +1191,26 @@ internal sealed partial class MessageNeedToRetryProcessor : IProcessor, IRetryPr
         _logger.AdaptivePollingIntervalDecreased(decreasedInterval);
     }
 
-    private RetryQuadrantState _CreateState(MessageType direction, MessageLane lane)
+    private RetryQuadrantState _CreateState(MessageType direction, MessageLane lane, string storageKey)
     {
         var resource = direction switch
         {
-            MessageType.Publish => MessagingKeys.PublishRetryResource(_options.Value.Version, lane),
-            MessageType.Subscribe => MessagingKeys.ReceiveRetryResource(_options.Value.Version, lane),
+            MessageType.Publish => MessagingKeys.PublishRetryResource(lane, storageKey),
+            MessageType.Subscribe => MessagingKeys.ReceiveRetryResource(lane, storageKey),
             _ => throw new InvalidOperationException($"Unsupported retry direction '{direction}'."),
         };
 
         return new RetryQuadrantState(new RetryQuadrantKey(direction, lane), resource, _baseInterval);
     }
 
-    private RetryQuadrantState _CreateOutboxState(MessagingOutbox outbox, int ordinal, MessageLane lane)
+    private RetryQuadrantState _CreateOutboxState(
+        MessagingOutbox outbox,
+        int ordinal,
+        MessageLane lane,
+        string storageKey
+    )
     {
-        var resource = MessagingKeys.PublishRetryResource(_options.Value.Version, lane, outbox.LockKey);
+        var resource = MessagingKeys.OutboxPublishRetryResource(lane, storageKey);
 
         return new RetryQuadrantState(
             new RetryQuadrantKey(MessageType.Publish, lane, ordinal),

@@ -107,8 +107,8 @@ public sealed class InMemorySeedReconcileTests : TestBase
         restored.IsPaused.Should().BeFalse();
         restored.Expression.Should().Be(declared.Expression);
         restored.ScheduleRevision.Should().Be(revisionBefore + 1);
-        restored.ReconciledThroughUtc.Should().Be(default);
-        restored.NextDueUtc.Should().Be(default);
+        restored.ReconciledThrough.Should().Be(default);
+        restored.NextDueAt.Should().Be(default);
     }
 
     [Fact]
@@ -974,7 +974,7 @@ public sealed class InMemorySeedReconcileTests : TestBase
         {
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(minuteOffset),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(minuteOffset),
             Status = status,
             Lease =
                 status == JobStatus.InProgress ? TestLeases.Held("node-a@incarnation", _Now.AddMinutes(5)) : default,

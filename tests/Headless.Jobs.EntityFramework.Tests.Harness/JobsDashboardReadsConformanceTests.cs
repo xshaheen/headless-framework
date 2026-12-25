@@ -20,7 +20,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     private const string _CronFunction = "report.build";
 
     [Fact]
-    public virtual Task the_run_list_pages_both_kinds_in_execution_time_order_with_no_repeat_or_gap() =>
+    public virtual Task the_run_list_pages_both_kinds_in_scheduled_time_order_with_no_repeat_or_gap() =>
         _RunAsync("reads-paging", async (store, _, ct) =>
         {
             var at = _Minute(-60);
@@ -237,7 +237,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         {
             var at = _Minute(-60);
             var plain = await _AddTimeJobAsync(store, JobStatus.Failed, at, ct);
-            var child = _TimeJob(JobStatus.Failed, executionTime: null);
+            var child = _TimeJob(JobStatus.Failed, scheduledAt: null);
             var parent = _TimeJob(JobStatus.Failed, at);
             parent.Children = [child];
             await store.AddTimeJobsAsync([parent], ct);
@@ -555,7 +555,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             run.Kind.Should().Be(JobRunKind.CronJobOccurrence);
             run.Function.Should().Be(_CronFunction);
             run.Status.Should().Be(JobStatus.Idle);
-            run.ExecutionTime.Should().Be(due);
+            run.ScheduledAt.Should().Be(due);
             run.ExecutedAt.Should().BeNull();
         });
 
@@ -653,14 +653,14 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
-    public virtual Task should_return_the_occurrence_latest_by_execution_time_when_a_cron_job_ran_several_times() =>
+    public virtual Task should_return_the_occurrence_latest_by_scheduled_time_when_a_cron_job_ran_several_times() =>
         _RunAsync("reads-last-run-latest", async (store, _, ct) =>
         {
             var at = _Minute(-60);
             var endedLast = new DateTimeOffset(_Minute(-1));
             var endedFirst = new DateTimeOffset(_Minute(-50));
             var cron = await _SeedCronAsync(ct);
-            // The earliest occurrence ended last, as a requeued one does: the execution time decides, not the end.
+            // The earliest occurrence ended last, as a requeued one does: the scheduled time decides, not the end.
             await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at, ct, executedAt: endedLast);
             await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, at.AddMinutes(10), ct);
             var latest = await _AddOccurrenceAsync(
@@ -738,7 +738,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
-    public virtual Task should_return_the_run_lists_newest_occurrence_when_two_share_an_execution_time() =>
+    public virtual Task should_return_the_run_lists_newest_occurrence_when_two_share_a_scheduled_time() =>
         _RunAsync("reads-last-run-tie", async (store, _, ct) =>
         {
             var at = _Minute(-60);
@@ -789,7 +789,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
-    public virtual Task bucketed_counts_place_each_run_by_execution_time_and_count_an_empty_bucket_as_zero() =>
+    public virtual Task bucketed_counts_place_each_run_by_scheduled_time_and_count_an_empty_bucket_as_zero() =>
         _RunAsync("reads-buckets", async (store, _, ct) =>
         {
             // Thirty daily buckets, twenty in the past and ten ahead, so the store's CASE has far more arms than
@@ -806,7 +806,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             await _AddTimeJobAsync(store, JobStatus.Idle, start.AddDays(29).AddHours(23), ct);
             await _AddTimeJobAsync(store, JobStatus.Succeeded, start.AddDays(-1), ct);
             await _AddTimeJobAsync(store, JobStatus.Idle, start.AddDays(30), ct);
-            await _AddTimeJobAsync(store, JobStatus.Idle, executionTime: null, ct);
+            await _AddTimeJobAsync(store, JobStatus.Idle, scheduledAt: null, ct);
 
             var buckets = await store.CountJobRunsByBucketAsync(new JobRunQuery(), edges, ct);
             var occurrences = await store.CountJobRunsByBucketAsync(new JobRunQuery { CronJobId = cron }, edges, ct);
@@ -953,7 +953,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
     private static async Task<Guid> _AddTimeJobAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobStatus status,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         CancellationToken cancellationToken,
         string function = _Function,
         string? fingerprint = null,
@@ -962,7 +962,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         string? causationId = null
     )
     {
-        var job = _TimeJob(status, executionTime, function, fingerprint, executedAt);
+        var job = _TimeJob(status, scheduledAt, function, fingerprint, executedAt);
         job.CorrelationId = correlationId;
         job.CausationId = causationId;
         (await store.AddTimeJobsAsync([job], cancellationToken)).Should().Be(1);
@@ -972,7 +972,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
 
     private static TimeJobEntity _TimeJob(
         JobStatus status,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         string function = _Function,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
@@ -985,7 +985,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Id = Guid.NewGuid(),
             Function = function,
             Status = status,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             ExecutedAt = finished ? executedAt ?? FixedInstants.LongPast.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,
@@ -1023,7 +1023,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid cronJobId,
         JobStatus status,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken,
         string? fingerprint = null,
         DateTimeOffset? executedAt = null
@@ -1035,7 +1035,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Id = Guid.NewGuid(),
             CronJobId = cronJobId,
             Status = status,
-            ExecutionTime = executionTime,
+            ScheduledAt = scheduledAt,
             ExecutedAt = finished ? executedAt ?? FixedInstants.LongPast.AddMinutes(-30) : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             FailureFingerprint = status == JobStatus.Failed ? fingerprint ?? "v1:default" : null,
@@ -1053,7 +1053,7 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
             Id = Guid.NewGuid(),
             Function = "reads-keyed",
             ContractVersion = "1",
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
             Request = [1, 2, 3],
         };
 

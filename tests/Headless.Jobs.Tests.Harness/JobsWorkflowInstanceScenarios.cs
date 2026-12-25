@@ -274,7 +274,7 @@ public static class JobsWorkflowInstanceScenarios
         var store = _Store(services);
         var farFuture = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-        var builder = JobWorkflow.Start(new WorkflowStepArgs("frozen", "root"), executionTime: farFuture);
+        var builder = JobWorkflow.Start(new WorkflowStepArgs("frozen", "root"), scheduledAt: farFuture);
         builder.Root.Then(new WorkflowStepArgs("frozen", "child"));
         var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
 
@@ -291,7 +291,7 @@ public static class JobsWorkflowInstanceScenarios
             Id = Guid.NewGuid(),
             Function = WorkflowInstanceTestModule.StepFunction,
             RunCondition = RunCondition.OnSuccess,
-            ExecutionTime = farFuture.UtcDateTime,
+            ScheduledAt = farFuture.UtcDateTime,
         };
         typeof(TimeJobEntity).GetProperty(nameof(TimeJobEntity.ParentId))!.SetValue(attach, root.Id);
         var attachAct = () => store.AddTimeJobsAsync([attach], ct);
@@ -303,7 +303,7 @@ public static class JobsWorkflowInstanceScenarios
             {
                 Function = WorkflowInstanceTestModule.StepFunction,
                 RunCondition = RunCondition.OnSuccess,
-                ExecutionTime = farFuture.UtcDateTime,
+                ScheduledAt = farFuture.UtcDateTime,
             }
         );
         (await manager.UpdateAsync(rootWithNewChild, ct)).IsSucceeded.Should().BeFalse();
@@ -323,7 +323,7 @@ public static class JobsWorkflowInstanceScenarios
         var callerWorkflowId = new TimeJobEntity
         {
             Function = WorkflowInstanceTestModule.StepFunction,
-            ExecutionTime = farFuture.UtcDateTime,
+            ScheduledAt = farFuture.UtcDateTime,
         };
         typeof(TimeJobEntity).GetProperty(nameof(TimeJobEntity.WorkflowId))!.SetValue(callerWorkflowId, Guid.NewGuid());
         var callerWfAct = () => manager.AddAsync(callerWorkflowId, ct);
@@ -333,7 +333,7 @@ public static class JobsWorkflowInstanceScenarios
         var callerCompletion = new TimeJobEntity
         {
             Function = JobContract.WorkflowCompletionFunction,
-            ExecutionTime = farFuture.UtcDateTime,
+            ScheduledAt = farFuture.UtcDateTime,
         };
         var callerCompAct = () => manager.AddAsync(callerCompletion, ct);
         await callerCompAct.Should().ThrowAsync<Exception>();
@@ -346,7 +346,7 @@ public static class JobsWorkflowInstanceScenarios
         (await store.RemoveTimeJobIfUnchangedAsync(root.Id, root.ChangedAt, ct)).Should().BeFalse();
 
         // 7. Single-step workflow root requeue refused even once terminal; force delete refused
-        var singleBuilder = JobWorkflow.Start(new WorkflowStepArgs("single-frozen", "only"), executionTime: farFuture);
+        var singleBuilder = JobWorkflow.Start(new WorkflowStepArgs("single-frozen", "only"), scheduledAt: farFuture);
         var singleId = await scheduler.EnqueueAsync(singleBuilder.Build(), ct);
         (await scheduler.CancelWorkflowAsync(singleId, ct)).Should().BeTrue();
         var singleFinished = await WaitForWorkflowTerminalAsync(scheduler, singleId, _WaitBudget, ct);
@@ -376,7 +376,7 @@ public static class JobsWorkflowInstanceScenarios
         var store = _Store(services);
         var farFuture = new DateTimeOffset(2099, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
-        var builder = JobWorkflow.Start(new WorkflowStepArgs("future-cancel", "root"), executionTime: farFuture);
+        var builder = JobWorkflow.Start(new WorkflowStepArgs("future-cancel", "root"), scheduledAt: farFuture);
         builder.Root.Then(new WorkflowStepArgs("future-cancel", "child"));
         var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
 

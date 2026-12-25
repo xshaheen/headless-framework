@@ -20,8 +20,8 @@ public sealed record JobIdempotencyEnqueueResult(Guid JobId, bool Created)
     public bool IsProvisional { get; init; }
 
     /// <summary>
-    /// The store instant the created job's due time was resolved against, or <see langword="null"/> on a dedup hit or
+    /// The store's UTC instant the created job's due time was resolved against, or <see langword="null"/> on a dedup hit or
     /// when the call passed no seeder.
     /// </summary>
-    public DateTime? StoreUtcNow { get; init; }
+    public DateTime? StoreNow { get; init; }
 }

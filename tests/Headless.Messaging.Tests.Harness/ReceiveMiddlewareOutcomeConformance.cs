@@ -107,7 +107,6 @@ public static class ReceiveMiddlewareOutcomeConformance
             configureTransport(setup);
             configureStorage(setup);
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Options.Version = "v1";
         });
         services.ConfigureMessaging(messaging =>
         {
@@ -172,7 +171,6 @@ public static class ReceiveMiddlewareOutcomeConformance
             configureTransport(setup);
             configureStorage(setup);
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Options.Version = "v1";
         });
         services.ConfigureMessaging(messaging =>
         {
@@ -236,7 +234,6 @@ public static class ReceiveMiddlewareOutcomeConformance
             configureTransport(setup);
             configureStorage(setup);
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Options.Version = "v1";
             setup.Options.RetryPolicy.OnTerminal = (_, _) =>
             {
                 onTerminalTcs.TrySetResult(true);
@@ -300,7 +297,6 @@ public static class ReceiveMiddlewareOutcomeConformance
             configureTransport(setup);
             configureStorage(setup);
             setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-            setup.Options.Version = "v1";
         });
         services.ConfigureMessaging(messaging =>
         {

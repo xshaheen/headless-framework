@@ -26,16 +26,14 @@ public sealed class PostgreSqlContentSearchRemovalTests(PostgreSqlTestFixture fi
     {
         // given: a database at the steps the last release shipped, with its content indexes
         var schema = $"msg_trgm_{Guid.NewGuid():N}"[..24];
-        var current = _Contribution(schema, outbox);
-        var shipped = new SchemaContribution(
-            current.Feature,
-            current.Dialect,
-            current.CreateConnection,
-            current.Schema,
-            [.. current.Steps.SkipLast(1)],
-            objects: current.Objects
-        );
-        var removal = current.Steps[^1].Version;
+        var latest = _Contribution(schema, outbox);
+        var removal = outbox
+            ? PostgreSqlMessagingSchemaContribution.OutboxContentSearchRemovalStepVersion
+            : PostgreSqlMessagingSchemaContribution.ContentSearchRemovalStepVersion;
+        var step = latest.Steps.Single(x => string.Equals(x.Version, removal, StringComparison.Ordinal));
+        SchemaStep[] shippedSteps = [.. latest.Steps.TakeWhile(x => x != step)];
+        var shipped = _WithSteps(latest, shippedSteps);
+        var current = _WithSteps(latest, [.. shippedSteps, step]);
 
         try
         {
@@ -69,6 +67,16 @@ public sealed class PostgreSqlContentSearchRemovalTests(PostgreSqlTestFixture fi
             await _ExecuteAsync($"""DROP SCHEMA IF EXISTS "{schema}" CASCADE;""");
         }
     }
+
+    private static SchemaContribution _WithSteps(SchemaContribution contribution, SchemaStep[] steps) =>
+        new(
+            contribution.Feature,
+            contribution.Dialect,
+            contribution.CreateConnection,
+            contribution.Schema,
+            steps,
+            objects: contribution.Objects
+        );
 
     private SchemaContribution _Contribution(string schema, bool outbox)
     {

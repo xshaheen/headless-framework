@@ -54,7 +54,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             foreach (var entry in context.ChangeTracker.Entries<CronJobOccurrenceEntity<CronJobEntity>>())
             {
                 entry.Entity.Request![0] = 99;
-                entry.Entity.ExecutionTime = entry.Entity.ExecutionTime.AddHours(1);
+                entry.Entity.ScheduledAt = entry.Entity.ScheduledAt.AddHours(1);
             }
         });
         await using var host = await _CreateRetryHostAsync(fault);
@@ -83,7 +83,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         {
             var stored = await context.Set<CronJobOccurrenceEntity<CronJobEntity>>().SingleAsync(AbortToken);
             stored.Request.Should().Equal(6, 7);
-            stored.ExecutionTime.Should().Be(occurrence.ExecutionTime);
+            stored.ScheduledAt.Should().Be(occurrence.ScheduledAt);
             occurrence.Request.Should().Equal(6, 7);
         }
         else
@@ -188,6 +188,6 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             CronJob = definition,
-            ExecutionTime = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         };
 }

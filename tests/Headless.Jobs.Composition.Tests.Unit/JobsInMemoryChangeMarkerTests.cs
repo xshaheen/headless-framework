@@ -98,7 +98,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = definition.Id,
                 Status = JobStatus.Idle,
-                ExecutionTime = anchor.AddMinutes(5),
+                ScheduledAt = anchor.AddMinutes(5),
             },
             _Now,
             AbortToken
@@ -111,7 +111,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             Status = JobStatus.Idle,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
         };
         (await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken)).Should().Be(1);
         var inserted = (await _MarkersAsync(store, JobChangeKind.CronJobOccurrence))[occurrence.Id];
@@ -251,7 +251,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
     {
         var job = _UntimedJob();
         // Due now, so the immediate claim the tests take is allowed: the store only claims a job that is due.
-        job.ExecutionTime = _Now.UtcDateTime;
+        job.ScheduledAt = _Now.UtcDateTime;
 
         return job;
     }

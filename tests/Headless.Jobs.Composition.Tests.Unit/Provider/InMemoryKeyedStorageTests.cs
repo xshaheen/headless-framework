@@ -126,7 +126,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
         var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services);
         var job = JobsKeyedSchedulingScenarios.Candidate();
         // Due on the store's clock, so the claim below takes the row.
-        job.ExecutionTime = services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
+        job.ScheduledAt = services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
         if (keyed)
         {
             await store.ScheduleKeyedTimeJobAsync(new JobKey("lease"), job, cancellationToken: AbortToken);
@@ -272,7 +272,7 @@ public sealed class InMemoryKeyedStorageTests : TestBase
             Id = candidate.Id,
             Function = candidate.Function,
             ContractVersion = candidate.ContractVersion,
-            ExecutionTime = candidate.ExecutionTime,
+            ScheduledAt = candidate.ScheduledAt,
             Request = candidate.Request,
         };
     }

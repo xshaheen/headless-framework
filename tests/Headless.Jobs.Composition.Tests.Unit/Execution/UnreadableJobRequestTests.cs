@@ -217,7 +217,7 @@ public sealed class UnreadableJobRequestTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = _Function,
             Type = type,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             Retries = _Retries,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,

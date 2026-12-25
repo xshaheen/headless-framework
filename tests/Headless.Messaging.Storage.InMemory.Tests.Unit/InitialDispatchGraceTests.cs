@@ -94,7 +94,6 @@ public sealed class InitialDispatchGraceTests : TestBase
         services.AddOptions();
         services.Configure<MessagingOptions>(x =>
         {
-            x.Version = "v1";
             x.RetryPolicy.InitialDispatchGrace = _InitialDispatchGrace;
             x.RetryPolicy.MaxPersistedRetries = 4;
         });

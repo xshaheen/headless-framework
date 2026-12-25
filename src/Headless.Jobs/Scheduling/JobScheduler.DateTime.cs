@@ -14,7 +14,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     ) =>
         throw new NotSupportedException(
@@ -29,7 +29,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task<Guid> ScheduleAsync<TArgs>(
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     ) =>
@@ -43,7 +43,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
         error: true
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public Task<Guid> ScheduleAsync<TJob>(DateTime executionTime, CancellationToken cancellationToken = default)
+    public Task<Guid> ScheduleAsync<TJob>(DateTime scheduledAt, CancellationToken cancellationToken = default)
         where TJob : IJob =>
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
@@ -56,7 +56,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     )]
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task<Guid> ScheduleAsync<TJob>(
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -74,7 +74,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     ) =>
         throw new NotSupportedException(
@@ -90,7 +90,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ScheduleKeyedAsync<TArgs>(
         JobKey key,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     ) =>
@@ -106,7 +106,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob =>
@@ -122,7 +122,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public Task<JobScheduleResult> ScheduleKeyedAsync<TJob>(
         JobKey key,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )
@@ -141,7 +141,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     ) =>
         throw new NotSupportedException(
@@ -158,7 +158,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
         JobKey key,
         long expectedGeneration,
         TArgs request,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     ) =>
@@ -175,7 +175,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTime executionTime,
+        DateTime scheduledAt,
         CancellationToken cancellationToken = default
     )
         where TJob : IJob =>
@@ -192,7 +192,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob>
     public Task<JobScheduleResult> ReplaceKeyedAsync<TJob>(
         JobKey key,
         long expectedGeneration,
-        DateTime executionTime,
+        DateTime scheduledAt,
         JobOptions? options,
         CancellationToken cancellationToken = default
     )

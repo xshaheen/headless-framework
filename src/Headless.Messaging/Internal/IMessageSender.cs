@@ -370,6 +370,7 @@ internal sealed class MessageSender : IMessageSender
         if (result.Succeeded)
         {
             connectivity.ReportBrokerSuccess();
+            message.BrokerAccepted?.TrySetResult();
 
             try
             {

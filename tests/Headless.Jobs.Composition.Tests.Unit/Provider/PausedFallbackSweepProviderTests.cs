@@ -82,7 +82,7 @@ public sealed class PausedFallbackSweepProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ExecutionTime = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
             CronJobId = definition.Id,
             CronJob = definition,
         };

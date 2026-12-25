@@ -71,7 +71,7 @@ public sealed class JobFailureFingerprintsTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "fingerprinted",
             Type = JobType.TimeJob,
-            ExecutionTime = _ScheduledAt,
+            ScheduledAt = _ScheduledAt,
             Retries = 1,
             RetryDelays = [TimeSpan.Zero],
             Status = JobStatus.Queued,

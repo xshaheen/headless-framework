@@ -33,7 +33,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
 
         var timed = JobWorkflow.Named("timed-fulfilment").Start(new OrderStep("a"), at).Build();
         timed.Name.Should().Be("timed-fulfilment");
-        timed.Root.ExecutionTime.Should().Be(at);
+        timed.Root.ScheduledAt.Should().Be(at);
 
         var noArg = JobWorkflow.Named("no-arg-flow").Start<NoArgStepJob>().Build();
         noArg.Name.Should().Be("no-arg-flow");
@@ -42,7 +42,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         var noArgTimed = JobWorkflow.Named("no-arg-timed").Start<NoArgStepJob>(at).Build();
         noArgTimed.Name.Should().Be("no-arg-timed");
         noArgTimed.Root.JobType.Should().Be<NoArgStepJob>();
-        noArgTimed.Root.ExecutionTime.Should().Be(at);
+        noArgTimed.Root.ScheduledAt.Should().Be(at);
 
         // String payloads never collide with workflow naming.
         var stringPayload = JobWorkflow.Named("str-flow").Start("raw-payload").Build();

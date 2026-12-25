@@ -37,7 +37,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         // The failed run's ended lease cannot write, and the requeue never hands it a live one.
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
-        requeued.ElapsedTime.Should().Be(0);
+        requeued.ElapsedMilliseconds.Should().Be(0);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued
             .RetryDelays.Should()
@@ -88,7 +88,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             var after = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
             after.Status.Should().Be(status);
             after.UpdatedAt.Should().Be(before.UpdatedAt);
-            after.ExecutionTime.Should().Be(before.ExecutionTime);
+            after.ScheduledAt.Should().Be(before.ScheduledAt);
         }
 
         (await persistence.RequeueTimeJobAsync(Guid.NewGuid(), traceParent: null, ct))
@@ -104,7 +104,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         await using var host = await _PrepareAsync("requeue-chain", ct);
         var persistence = host.Persistence;
         var child = _FailedJob();
-        child.ExecutionTime = null;
+        child.ScheduledAt = null;
         var parent = _FailedJob();
         parent.Children = [child];
         await persistence.AddTimeJobsAsync([parent], ct);
@@ -185,7 +185,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         // The failed run's ended lease cannot write, and the requeue never hands it a live one.
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
-        requeued.ExecutionTime.Should().BeCloseTo(instant, TimeSpan.FromMilliseconds(1), "the instant is kept");
+        requeued.ScheduledAt.Should().BeCloseTo(instant, TimeSpan.FromMilliseconds(1), "the instant is kept");
 
         var claimed = await persistence.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct);
         claimed.Select(x => x.Id).Should().Equal(failedId);
@@ -364,7 +364,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
 
         var requeued = (await persistence.GetTimeJobByIdAsync(jobId, cancellationToken))!;
         requeued
-            .ExecutionTime.Should()
+            .ScheduledAt.Should()
             .BeOnOrAfter(before - _ClockTolerance, "the scheduler's peek leaves out a job due over a second ago")
             .And.BeOnOrBefore(after + _ClockTolerance, "a requeued job is due at once, whatever the node's clock says");
 
@@ -398,9 +398,9 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
                 "node-b@1",
                 0
             ),
-            ExecutionTime = FixedInstants.LongPastUtc.AddHours(-1),
+            ScheduledAt = FixedInstants.LongPastUtc.AddHours(-1),
             ExecutedAt = FixedInstants.LongPast.AddMinutes(-59),
-            ElapsedTime = 3000,
+            ElapsedMilliseconds = 3000,
             ExceptionMessage = "boom",
             Retries = 3,
             RetryCount = 3,
@@ -413,7 +413,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
             Id = Guid.NewGuid(),
             Function = "requeue-keyed",
             ContractVersion = "1",
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
             Request = [1, 2, 3],
         };
 
@@ -474,7 +474,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         {
             await fixture.ExecuteSqlAsync(
                 $"UPDATE {fixture.QualifiedCronJobOccurrencesTable} SET \"ExceptionMessage\" = 'boom', "
-                    + "\"RetryCount\" = 2, \"ElapsedTime\" = 3000 WHERE \"Id\" = @id;",
+                    + "\"RetryCount\" = 2, \"ElapsedMilliseconds\" = 3000 WHERE \"Id\" = @id;",
                 cancellationToken,
                 ("@id", id)
             );

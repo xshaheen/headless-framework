@@ -40,8 +40,8 @@ public sealed record JobSignalSendResult
     /// <summary>Classified outcome of the signal send.</summary>
     public required JobSignalOutcome Outcome { get; init; }
 
-    /// <summary>Earliest due time of any successor or completion row released by this signal, for scheduler wake-up.</summary>
-    public DateTime? EarliestWakeUtc { get; init; }
+    /// <summary>Earliest UTC due time of any successor or completion row released by this signal, for scheduler wake-up.</summary>
+    public DateTime? EarliestWakeAt { get; init; }
 
     /// <summary>Time-job row identifiers modified by this signal, for post-commit change-marker restamping.</summary>
     public IReadOnlyList<Guid> ChangedJobIds { get; init; } = [];
@@ -86,11 +86,11 @@ public sealed record WorkflowWaitTimeoutResult
     /// <summary>What the timeout attempt did.</summary>
     public required WorkflowWaitTimeoutOutcome Outcome { get; init; }
 
-    /// <summary>Earliest due time of any released <c>Catch</c> step or completion row, for scheduler wake-up.</summary>
-    public DateTime? EarliestWakeUtc { get; init; }
+    /// <summary>Earliest UTC due time of any released <c>Catch</c> step or completion row, for scheduler wake-up.</summary>
+    public DateTime? EarliestWakeAt { get; init; }
 
-    /// <summary>The wait's due time when <see cref="Outcome"/> is <see cref="WorkflowWaitTimeoutOutcome.Waiting"/>.</summary>
-    public DateTime? NextDueUtc { get; init; }
+    /// <summary>The wait's UTC due time when <see cref="Outcome"/> is <see cref="WorkflowWaitTimeoutOutcome.Waiting"/>.</summary>
+    public DateTime? NextDueAt { get; init; }
 
     public static WorkflowWaitTimeoutResult Lost { get; } = new() { Outcome = WorkflowWaitTimeoutOutcome.Lost };
 

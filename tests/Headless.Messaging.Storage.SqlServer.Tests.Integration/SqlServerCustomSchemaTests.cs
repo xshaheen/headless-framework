@@ -26,7 +26,6 @@ public sealed class SqlServerCustomSchemaTests(SqlServerTestFixture fixture) : T
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.ConfigureStorage(storage => storage.Schema = _Schema);
             setup.UseSqlServer(fixture.ConnectionString);
         });

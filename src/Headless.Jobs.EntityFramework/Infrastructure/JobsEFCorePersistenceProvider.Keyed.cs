@@ -34,7 +34,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         // Preserve the successful input-entity updates without exposing a failed attempt to the caller.
-        job.ExecutionTime = persisted.ExecutionTime;
+        job.ScheduledAt = persisted.ScheduledAt;
         job.Request = persisted.Request;
         job.RetryDelays = persisted.RetryDelays;
         job.Id = persisted.Id;

@@ -14,9 +14,6 @@ public class MessageView
     /// <summary>Gets or sets the application-assigned message id (from the <c>MessageId</c> header).</summary>
     public required string MessageId { get; set; }
 
-    /// <summary>Gets or sets the messaging framework version that stored this row.</summary>
-    public required string Version { get; set; }
-
     /// <summary>Gets or sets the identity of the consumer a received row belongs to, or <see langword="null"/> for published rows.</summary>
     public string? ConsumerIdentity { get; set; }
 

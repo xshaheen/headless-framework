@@ -45,21 +45,19 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
     {
         // given: a database at the steps the last release shipped
         var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
-        var current = outbox
+        var latest = outbox
             ? SqlServerMessagingSchemaContribution.CreateOutbox(
                 options,
                 new MessagingStorageOptions { Schema = _schema }
             )
             : TestMessagingSchema.Contribution(options, _schema);
-        var step = current.Steps[^1];
-        var shipped = new SchemaContribution(
-            current.Feature,
-            current.Dialect,
-            current.CreateConnection,
-            current.Schema,
-            [.. current.Steps.SkipLast(1)],
-            objects: current.Objects
-        );
+        var version = outbox
+            ? SqlServerMessagingSchemaContribution.OutboxTrimIndexesStepVersion
+            : SqlServerMessagingSchemaContribution.TrimIndexesStepVersion;
+        var step = latest.Steps.Single(x => string.Equals(x.Version, version, StringComparison.Ordinal));
+        SchemaStep[] shippedSteps = [.. latest.Steps.TakeWhile(x => x != step)];
+        var shipped = _WithSteps(latest, shippedSteps);
+        var current = _WithSteps(latest, [.. shippedSteps, step]);
         string[] tables = outbox ? ["MessagingPublished"] : ["MessagingPublished", "MessagingReceived"];
         var replaced = _Names(tables, _Replaced);
         var replacements = _Names(tables, _Replacements);
@@ -86,6 +84,16 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
         // then
         (await _IndexesAsync()).Should().Equal(after);
     }
+
+    private static SchemaContribution _WithSteps(SchemaContribution contribution, SchemaStep[] steps) =>
+        new(
+            contribution.Feature,
+            contribution.Dialect,
+            contribution.CreateConnection,
+            contribution.Schema,
+            steps,
+            objects: contribution.Objects
+        );
 
     [Fact]
     public async Task should_read_the_unsucceeded_rows_without_the_succeeded_history()
@@ -147,7 +155,7 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
 
     private RelationalDataStorage _Storage(SqlServerOptions options)
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
 
         return new RelationalDataStorage(
             options.ToStorage(),

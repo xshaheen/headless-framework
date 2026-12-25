@@ -221,7 +221,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = "shutdown.write",
                 Type = JobType.TimeJob,
-                ExecutionTime = _ScheduledAt,
+                ScheduledAt = _ScheduledAt,
                 RetryDelays = [TimeSpan.Zero],
                 Retries = 3,
                 RetryCount = 0,

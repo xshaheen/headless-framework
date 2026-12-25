@@ -43,7 +43,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         status.Should().Be((int)JobStatus.Idle);
         lease.State.Should().NotBe(RowLeaseState.Active);
         (await Fixture.ReadTimeJobRetryCountAsync(id, ct)).Should().Be(0);
-        (await persistence.GetTimeJobByIdAsync(id, ct))!.ExecutionTime.Should().Be(before!.ExecutionTime);
+        (await persistence.GetTimeJobByIdAsync(id, ct))!.ScheduledAt.Should().Be(before!.ScheduledAt);
     }
 
     [Theory]
@@ -99,7 +99,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             case NodeDeathPolicy.Retry:
                 status.Should().Be((int)JobStatus.Idle);
                 stored
-                    .ExecutionTime.Should()
+                    .ScheduledAt.Should()
                     .BeOnOrAfter(storeBefore + remaining - TimeSpan.FromSeconds(1))
                     .And.BeOnOrBefore(storeAfter + remaining + TimeSpan.FromSeconds(1));
                 break;
@@ -107,13 +107,13 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
                 status.Should().Be((int)JobStatus.Failed);
                 lease.Holder.Should().Be(_StopOwner);
                 exceptionMessage.Should().Be(_StopReason);
-                stored.ExecutionTime.Should().Be(before!.ExecutionTime);
+                stored.ScheduledAt.Should().Be(before!.ScheduledAt);
                 break;
             default:
                 status.Should().Be((int)JobStatus.Skipped);
                 lease.Holder.Should().Be(_StopOwner);
                 skippedReason.Should().Be(_StopReason);
-                stored.ExecutionTime.Should().Be(before!.ExecutionTime);
+                stored.ScheduledAt.Should().Be(before!.ScheduledAt);
                 break;
         }
     }
@@ -196,7 +196,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         lease.State.Should().NotBe(RowLeaseState.Active);
         (await Fixture.ReadTimeJobRetryCountAsync(id, ct)).Should().Be(2);
         (await persistence.GetTimeJobByIdAsync(id, ct))!
-            .ExecutionTime.Should()
+            .ScheduledAt.Should()
             .BeOnOrAfter(storeBefore + delay - TimeSpan.FromSeconds(1))
             .And.BeOnOrBefore(storeAfter + delay + TimeSpan.FromSeconds(1));
 
@@ -223,7 +223,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
         var peerOccurrenceId = Guid.NewGuid();
-        var executionTime = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPastUtc;
         var lockedUntil = FixedInstants.FarFutureUtc;
         await Fixture.SeedCronJobAsync(cronId, "GracefulCron", "* * * * *", nodeDeathPolicy, ct);
         await Fixture.SeedCronOccurrenceAsync(
@@ -233,7 +233,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopOwner,
             nodeDeathPolicy,
             lockedUntil,
-            executionTime,
+            scheduledAt,
             ct,
             disposition: CronOccurrenceDisposition.ReplacementOwed
         );
@@ -244,7 +244,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopPeer,
             nodeDeathPolicy,
             lockedUntil,
-            executionTime.AddMinutes(-1),
+            scheduledAt.AddMinutes(-1),
             ct
         );
         // The peer took the occurrence over at the next generation; this node's attempt held the earlier one.
@@ -347,7 +347,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
                     {
                         Id = id,
                         Function = GracefulStopJobsModule.FunctionName,
-                        ExecutionTime = FixedInstants.LongPastUtc,
+                        ScheduledAt = FixedInstants.LongPastUtc,
                         Retries = 0,
                         OnNodeDeath = NodeDeathPolicy.Retry,
                     },

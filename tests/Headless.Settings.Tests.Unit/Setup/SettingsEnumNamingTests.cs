@@ -48,7 +48,7 @@ public sealed class SettingsEnumNamingTests : TestBase
         var read = await manager.GetAsync<DisplayMode>("mode", cancellationToken: AbortToken);
 
         // then
-        await manager.Received(1).SetAsync("mode", "\"dark_mode\"", "Global", null, false, AbortToken);
+        await manager.Received(1).SetAsync("mode", "\"dark_mode\"", "Global", null, cancellationToken: AbortToken);
         read.Should().Be(DisplayMode.DarkMode);
     }
 

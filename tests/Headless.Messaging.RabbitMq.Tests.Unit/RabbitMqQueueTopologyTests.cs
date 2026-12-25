@@ -267,7 +267,6 @@ public sealed class RabbitMqQueueTopologyTests : TestBase
 
         var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
-            Options.Create(new MessagingOptions { Version = "v1" }),
             Options.Create(options),
 #pragma warning disable CA2025 // The pool awaits the completed factory task before it owns and disposes the connection.
             _ => Task.FromResult(connection)

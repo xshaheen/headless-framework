@@ -95,7 +95,7 @@ public sealed class JobsModuleCronDeleteChangeTests : TestBase
                 Id = Guid.NewGuid(),
                 CronJobId = cronJobId,
                 Status = status,
-                ExecutionTime = now.UtcDateTime.AddHours(-index - 1),
+                ScheduledAt = now.UtcDateTime.AddHours(-index - 1),
                 ExecutedAt = status is JobStatus.Succeeded or JobStatus.Failed ? now.AddHours(-index - 1) : null,
                 CreatedAt = now.AddDays(-1),
                 UpdatedAt = now.AddDays(-1),

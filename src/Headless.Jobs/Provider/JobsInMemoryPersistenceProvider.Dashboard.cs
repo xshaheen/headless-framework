@@ -400,7 +400,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         foreach (var run in runs)
         {
             if (
-                run.ExecutionTime is { } due
+                run.ScheduledAt is { } due
                 && _FirstAttemptStart(kind, run.Id) is { } started
                 && started >= from
                 && started < to
@@ -452,7 +452,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        // One pass: each cron job keeps the occurrence the run list's descending order puts first, execution time
+        // One pass: each cron job keeps the occurrence the run list's descending order puts first, scheduled time
         // and then identifier, among those that left Idle and Queued.
         var latest = new Dictionary<Guid, CronJobOccurrenceEntity<TCronJob>>();
 
@@ -465,7 +465,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (latest.TryGetValue(occurrence.CronJobId, out var held))
             {
-                var order = occurrence.ExecutionTime.CompareTo(held.ExecutionTime);
+                var order = occurrence.ScheduledAt.CompareTo(held.ScheduledAt);
 
                 if (order < 0 || (order == 0 && occurrence.Id.CompareTo(held.Id) < 0))
                 {
@@ -560,7 +560,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             && _MatchesCommon(
                 job.Function,
                 job.Status,
-                job.ExecutionTime,
+                job.ScheduledAt,
                 job.CorrelationId,
                 job.FailureFingerprint,
                 query
@@ -584,7 +584,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             && _MatchesCommon(
                 occurrence.Function,
                 occurrence.Status,
-                occurrence.ExecutionTime,
+                occurrence.ScheduledAt,
                 occurrence.CorrelationId,
                 occurrence.FailureFingerprint,
                 query
@@ -596,7 +596,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     occurrence.Status,
                     _cronOccurrences.Values.Any(later =>
                         later.CronJobId == occurrence.CronJobId
-                        && later.ExecutionTime > occurrence.ExecutionTime
+                        && later.ScheduledAt > occurrence.ScheduledAt
                         && JobRequeueRules.IsSuccess(later.Status)
                     )
                 )
@@ -606,7 +606,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private static bool _MatchesCommon(
         string function,
         JobStatus status,
-        DateTime? executionTime,
+        DateTime? scheduledAt,
         string? correlationId,
         string? failureFingerprint,
         JobRunQuery query
@@ -614,8 +614,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         return (query.Functions is not { Count: > 0 } functions || functions.Contains(function, StringComparer.Ordinal))
             && (query.Statuses is not { Count: > 0 } statuses || statuses.Contains(status))
-            && (query.ExecutionFrom is not { } from || executionTime >= from)
-            && (query.ExecutionBefore is not { } before || executionTime < before)
+            && (query.ScheduledFrom is not { } from || scheduledAt >= from)
+            && (query.ScheduledBefore is not { } before || scheduledAt < before)
             && (
                 query.CorrelationId is not { } correlation
                 || string.Equals(correlationId, correlation, StringComparison.Ordinal)
@@ -679,11 +679,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Function = job.Function,
             ContractVersion = job.ContractVersion,
             Status = job.Status,
-            ExecutionTime = job.ExecutionTime,
+            ScheduledAt = job.ScheduledAt,
             CreatedAt = job.CreatedAt,
             ChangedAt = job.ChangedAt,
             ExecutedAt = job.ExecutedAt,
-            ElapsedTime = job.ElapsedTime,
+            ElapsedMilliseconds = job.ElapsedMilliseconds,
             RetryCount = job.RetryCount,
             OwnerId = job.Lease.Holder,
             IsLeased = job.Lease.State == RowLeaseState.Active,
@@ -731,11 +731,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Function = occurrence.Function,
             ContractVersion = occurrence.ContractVersion,
             Status = occurrence.Status,
-            ExecutionTime = occurrence.ExecutionTime,
+            ScheduledAt = occurrence.ScheduledAt,
             CreatedAt = occurrence.CreatedAt,
             ChangedAt = occurrence.ChangedAt,
             ExecutedAt = occurrence.ExecutedAt,
-            ElapsedTime = occurrence.ElapsedTime,
+            ElapsedMilliseconds = occurrence.ElapsedMilliseconds,
             RetryCount = occurrence.RetryCount,
             OwnerId = occurrence.Lease.Holder,
             IsLeased = occurrence.Lease.State == RowLeaseState.Active,
@@ -779,13 +779,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var run in _RunsOf(kind, query))
         {
-            if (run.ExecutionTime is not { } at || at < edges[0] || at >= edges[^1])
+            if (run.ScheduledAt is not { } at || at < edges[0] || at >= edges[^1])
             {
                 continue;
             }
 
             // BinarySearch returns the edge's index on a hit, else the complement of the next edge's index; either
-            // way the bucket is the last edge at or before the execution time.
+            // way the bucket is the last edge at or before the scheduled time.
             var found = Array.BinarySearch(edges, DateTime.SpecifyKind(at, DateTimeKind.Utc));
             var bucket = found >= 0 ? found : ~found - 1;
             counts[bucket][run.Status] = counts[bucket].GetValueOrDefault(run.Status) + 1;

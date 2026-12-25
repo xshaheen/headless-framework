@@ -204,7 +204,7 @@ public sealed class GateParityMatrixTests : TestBase
             Function = "child",
             Status = JobStatus.Idle,
             ParentId = parentId,
-            ExecutionTime = new DateTime(2026, 07, 24, 12, 00, 00, DateTimeKind.Utc),
+            ScheduledAt = new DateTime(2026, 07, 24, 12, 00, 00, DateTimeKind.Utc),
             RunCondition = condition,
             DecisionPath = childDecisionPath,
         };

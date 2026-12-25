@@ -186,7 +186,7 @@ describe('jobs runs list', () => {
 
   it('counts no attempt for a run that was skipped or cancelled before a node picked it up', async () => {
     const skipped = run('Skipped', { function: 'a.skipped', executedAt: '2026-11-05T09:52:00Z' })
-    // The store stamps the cancel time as the execution time, so only the missing node says it never started.
+    // The store stamps the cancel time as the scheduled time, so only the missing node says it never started.
     const unstarted = run('Cancelled', { function: 'a.unstarted', executedAt: '2026-11-05T09:52:00Z', node: undefined })
     const stopped = run('Cancelled', { function: 'a.stopped', executedAt: '2026-11-05T09:52:00Z', node: 'node-a' })
     list({ runs: [skipped, unstarted, stopped] })
@@ -258,7 +258,7 @@ describe('jobs runs list', () => {
   it('reads a running run and a chain step without contradicting their status', async () => {
     const actor = user()
     const running = run('InProgress', { function: 'a.running', executedAt: undefined })
-    const step = run('Succeeded', { function: 'a.step', executionTime: undefined, parentId: running.id })
+    const step = run('Succeeded', { function: 'a.step', scheduledAt: undefined, parentId: running.id })
     list({ runs: [running, step] })
 
     await actor.click(await screen.findByRole('row', { name: /a\.running/ }))
@@ -1483,14 +1483,14 @@ describe('jobs runs list reads', () => {
 })
 
 describe('jobs run actions', () => {
-  it('duplicates a finished run at the execution time chosen and opens the new run', async () => {
+  it('duplicates a finished run at the scheduled time chosen and opens the new run', async () => {
     localStorage.setItem('headless-dashboard:time-zone', 'UTC')
     const actor = user()
     const failed = run('Failed', { function: 'a.failed' })
     const copy = run('Idle', {
       id: 'd0000000-0000-0000-0000-0000000000d1',
       function: 'a.failed',
-      executionTime: '2026-11-06T10:00:00Z',
+      scheduledAt: '2026-11-06T10:00:00Z',
     })
     const rows = [failed]
     const view = list({
@@ -1522,7 +1522,7 @@ describe('jobs run actions', () => {
     expect(new URLSearchParams(view.location().search).get('open')).toBe(copy.id)
     expect(view.requests.find((request) => request.path === 'jobs/commands/jobs.duplicate')?.body).toMatchObject({
       ids: [failed.id],
-      arguments: { executionTime: '2026-11-06T10:00:00.000Z' },
+      arguments: { scheduledAt: '2026-11-06T10:00:00.000Z' },
       reason: 'retry with the fixed gateway',
     })
   })
@@ -1728,8 +1728,8 @@ describe('jobs create form', () => {
       signalOccurrence: 'pay  001',
       waitArmedAt: '2026-11-05T10:00:00Z',
       waitDueAt: '2026-11-05T10:30:00Z',
-      // Retry backoff moved executionTime past the immutable wait deadline; Wait due must still show waitDueAt.
-      executionTime: '2026-11-05T12:00:00Z',
+      // Retry backoff moved scheduledAt past the immutable wait deadline; Wait due must still show waitDueAt.
+      scheduledAt: '2026-11-05T12:00:00Z',
       waitOutcome: 'Armed',
     })
     const actor = user()
@@ -1848,7 +1848,7 @@ describe('jobs create form', () => {
       signalOccurrence: 'pay-skipped',
       waitOutcome: 'Skipped',
       waitDueAt: undefined,
-      executionTime: undefined,
+      scheduledAt: undefined,
     })
     const actor = user()
     list({ runs: [skippedWait] })

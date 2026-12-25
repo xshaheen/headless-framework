@@ -15,6 +15,15 @@ public interface ITabularImportInspector
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Lists the rows a confirmed import skipped or refused, in row-number order. Rows that were written are not listed.
+    /// </summary>
+    ValueTask<TabularImportRowResultPage> ListRowResultsAsync(
+        string importId,
+        TabularImportRowResultQuery? query = null,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Returns counts per <see cref="TabularImportStatus" /> in the current tenant scope.</summary>
     ValueTask<TabularImportStatusCounts> GetCountsAsync(
         string? importType = null,
@@ -70,4 +79,29 @@ public sealed record TabularImportStatusCounts
     public int Cancelled { get; init; }
 
     public int Total => Staged + Previewed + Confirming + Completed + Failed + Expired + Cancelled;
+}
+
+/// <summary>Filter and pagination parameters for <see cref="ITabularImportInspector.ListRowResultsAsync" />.</summary>
+[PublicAPI]
+public sealed record TabularImportRowResultQuery
+{
+    /// <summary>Optional outcome filter: <see cref="TabularRowOutcome.Skip" /> or <see cref="TabularRowOutcome.Invalid" />.</summary>
+    public TabularRowOutcome? Outcome { get; init; }
+
+    /// <summary>
+    /// Returns only rows after this row number. Pass the last returned row number to read the next page. Default: 0.
+    /// </summary>
+    public int AfterRowNumber { get; init; }
+
+    /// <summary>Page size, clamped to 1-1,000. Default: 100.</summary>
+    public int PageSize { get; init; } = 100;
+}
+
+/// <summary>One page of <see cref="ITabularImportInspector.ListRowResultsAsync" />.</summary>
+[PublicAPI]
+public sealed record TabularImportRowResultPage
+{
+    public required IReadOnlyList<TabularImportRowResult> Items { get; init; }
+
+    public required bool HasMore { get; init; }
 }

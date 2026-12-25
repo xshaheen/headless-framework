@@ -67,7 +67,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult(
-                new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreUtcNow = seeder is null ? null : utcNow }
+                new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : utcNow }
             );
         }
     }

@@ -736,21 +736,49 @@ public sealed class SettingManagerTests : TestBase
         (await provider.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("encrypted-value");
     }
 
-    [Fact]
-    public async Task should_clear_if_same_as_fallback()
+    [Theory]
+    [InlineData(SettingValueProviderNames.Tenant, "tenant-1")]
+    [InlineData(SettingValueProviderNames.User, "user-1")]
+    [InlineData(SettingValueProviderNames.Global, null)]
+    public async Task should_keep_a_value_equal_to_the_default_after_the_default_changes(string scope, string? key)
     {
-        var definition = new SettingDefinition("TestSetting", isInherited: true);
-        var provider1 = _Provider("Provider1", ("TestSetting", "old-value"));
-        var provider2 = _Provider("Provider2", ("TestSetting", "fallback-value"));
-        _SetupSingle(definition, provider1, provider2);
+        // given a scope whose language equals the default
+        var definition = new SettingDefinition("Language", defaultValue: "en");
+        _SetupSingle(definition, _Provider(scope), new DefaultValueSettingValueProvider());
+        await _sut.SetAsync("Language", "en", scope, key, cancellationToken: AbortToken);
 
-        await _sut.SetAsync("TestSetting", "fallback-value", "Provider1", null, cancellationToken: AbortToken);
+        // when the default changes
+        definition.DefaultValue = "ar";
 
-        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().BeNull();
+        // then the scope still reads what it set
+        var value = await _sut.GetAsync("Language", scope, key, cancellationToken: AbortToken);
+        value.Value.Should().Be("en");
+        value.Provider.Should().Be(new SettingValueProvider(scope, key));
+    }
+
+    [Theory]
+    [InlineData(SettingValueProviderNames.Tenant, "tenant-1")]
+    [InlineData(SettingValueProviderNames.User, "user-1")]
+    public async Task should_inherit_again_after_a_null_write(string scope, string key)
+    {
+        // given a scope that stored the default's value
+        var definition = new SettingDefinition("Language", defaultValue: "en");
+        var provider = _Provider(scope);
+        provider.SetValue("Language", "en", key);
+        _SetupSingle(definition, provider, new DefaultValueSettingValueProvider());
+
+        // when
+        await _sut.SetAsync("Language", null, scope, key, cancellationToken: AbortToken);
+        definition.DefaultValue = "ar";
+
+        // then the stored value is gone, and the scope follows the default
+        (await provider.GetOrDefaultAsync(definition, key, AbortToken)).Should().BeNull();
+        var value = await _sut.GetAsync("Language", scope, key, cancellationToken: AbortToken);
+        value.Value.Should().Be("ar");
     }
 
     [Fact]
-    public async Task should_clear_an_encrypted_value_that_matches_the_decrypted_fallback()
+    public async Task should_store_an_encrypted_value_that_equals_the_inherited_plaintext()
     {
         var definition = new SettingDefinition("SecretSetting", isInherited: true, isEncrypted: true);
         var provider1 = _Provider("Provider1", ("SecretSetting", "old-cipher"));
@@ -759,14 +787,16 @@ public sealed class SettingManagerTests : TestBase
         _encryptionService
             .DecryptAsync(definition, "fallback-cipher", "Provider2", null, Arg.Any<CancellationToken>())
             .Returns("fallback-value");
+        _encryptionService
+            .EncryptAsync(definition, "fallback-value", "Provider1", null, Arg.Any<CancellationToken>())
+            .Returns("new-cipher");
 
-        // Each encryption draws a fresh nonce, so only the plaintext can match the fallback.
         await _sut.SetAsync("SecretSetting", "fallback-value", "Provider1", null, cancellationToken: AbortToken);
 
-        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().BeNull();
+        (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("new-cipher");
         _ = _encryptionService
             .DidNotReceiveWithAnyArgs()
-            .EncryptAsync(default!, default, default!, default, AbortToken);
+            .DecryptAsync(default!, default, default!, default, AbortToken);
     }
 
     [Fact]
@@ -896,14 +926,11 @@ public sealed class SettingManagerTests : TestBase
     }
 
     [Fact]
-    public async Task should_resolve_fallback_values_in_one_batch_read_when_setting_multiple_settings()
+    public async Task should_store_a_batch_as_given_without_reading_a_lower_provider()
     {
-        var s1 = new SettingDefinition("Setting1", isInherited: true);
-        var s2 = new SettingDefinition("Setting2", isInherited: true);
-        var s3 = new SettingDefinition("Setting3", isInherited: true);
-        _definitionManager.FindAsync("Setting1", AbortToken).Returns(s1);
-        _definitionManager.FindAsync("Setting2", AbortToken).Returns(s2);
-        _definitionManager.FindAsync("Setting3", AbortToken).Returns(s3);
+        _definitionManager.FindAsync("Setting1", AbortToken).Returns(new SettingDefinition("Setting1"));
+        _definitionManager.FindAsync("Setting2", AbortToken).Returns(new SettingDefinition("Setting2"));
+        _definitionManager.FindAsync("Setting3", AbortToken).Returns(new SettingDefinition("Setting3"));
 
         var writer = Substitute.For<ISettingValueProvider>();
         writer.Name.Returns("Tenant");
@@ -912,32 +939,29 @@ public sealed class SettingManagerTests : TestBase
         _valueProviderManager.Providers.Returns([writer, fallback]);
         fallback
             .GetAllAsync(Arg.Any<SettingDefinition[]>(), null, AbortToken)
-            .Returns([
-                new SettingValue("Setting1", "same"),
-                new SettingValue("Setting2", "different"),
-                new SettingValue("Setting3", null),
-            ]);
+            .Returns([new SettingValue("Setting1", "same"), new SettingValue("Setting2", "different")]);
 
         var values = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["Setting1"] = "same",
             ["Setting2"] = "override",
-            ["Setting3"] = "fresh",
+            ["Setting3"] = null,
         };
 
-        await _sut.SetAsync(values, "Tenant", "t1", forceToSet: false, AbortToken);
+        await _sut.SetAsync(values, "Tenant", "t1", cancellationToken: AbortToken);
 
-        await fallback.Received(1).GetAllAsync(Arg.Is<SettingDefinition[]>(a => a.Length == 3), null, AbortToken);
-        await fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
+        // The value equal to the global one is stored like the other, and null still clears.
         await writer
             .Received(1)
             .SetAllAsync(
                 Arg.Is<IReadOnlyList<KeyValuePair<SettingDefinition, string?>>>(w =>
-                    w.Count == 3 && w[0].Value == null && w[1].Value == "override" && w[2].Value == "fresh"
+                    w.Count == 3 && w[0].Value == "same" && w[1].Value == "override" && w[2].Value == null
                 ),
                 "t1",
                 AbortToken
             );
+        await fallback.DidNotReceiveWithAnyArgs().GetAllAsync(default!, default, AbortToken);
+        await fallback.DidNotReceiveWithAnyArgs().GetOrDefaultAsync(default!, default, AbortToken);
     }
 
     #endregion

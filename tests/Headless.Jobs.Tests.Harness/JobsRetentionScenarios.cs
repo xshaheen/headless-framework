@@ -533,7 +533,7 @@ public static class JobsRetentionScenarios
         for (var i = 1; i < members.Length; i++)
         {
             members[i].RunCondition = RunCondition.OnAnyCompletedStatus;
-            members[i].ExecutionTime = null;
+            members[i].ScheduledAt = null;
             members[i - 1].Children.Add(members[i]);
         }
 
@@ -549,7 +549,7 @@ public static class JobsRetentionScenarios
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = status,
-            ExecutionTime = createdAt.UtcDateTime,
+            ScheduledAt = createdAt.UtcDateTime,
             ExecutedAt = finishedAge is null ? null : createdAt,
             CreatedAt = createdAt,
             UpdatedAt = createdAt,
@@ -571,7 +571,7 @@ public static class JobsRetentionScenarios
             CronJobId = cronJobId,
             Function = "report.build",
             Status = status,
-            ExecutionTime = dueAt.UtcDateTime,
+            ScheduledAt = dueAt.UtcDateTime,
             ExecutedAt = status is JobStatus.Idle ? null : dueAt,
             CreatedAt = dueAt,
             UpdatedAt = dueAt,

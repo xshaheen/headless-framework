@@ -26,8 +26,8 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         var entity = _Model.FindEntityType(typeof(TimeJobEntity))!;
 
         entity.GetTableName().Should().Be("time_jobs");
-        entity.ColumnName(nameof(TimeJobEntity.ExecutionTime)).Should().Be("execution_time");
-        entity.ColumnName(nameof(TimeJobEntity.AuthoredExecutionTime)).Should().Be("authored_execution_time");
+        entity.ColumnName(nameof(TimeJobEntity.ScheduledAt)).Should().Be("scheduled_at");
+        entity.ColumnName(nameof(TimeJobEntity.AuthoredScheduledAt)).Should().Be("authored_scheduled_at");
         entity.LeaseColumnName(nameof(RowLeaseSnapshot.ExpiresAt)).Should().Be("lease_expires_at");
         entity.ColumnName(nameof(TimeJobEntity.IsCurrentGeneration)).Should().Be("is_current_generation");
         entity.FindPrimaryKey()!.GetName().Should().Be("pk_time_jobs");
@@ -41,8 +41,8 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 "ix_time_jobs_workflow_id_result_name",
                 "ix_time_jobs_active_lease",
                 "ix_time_jobs_retention",
-                "ix_time_jobs_status_execution_time",
-                "ix_time_jobs_execution_time_id",
+                "ix_time_jobs_status_scheduled_at",
+                "ix_time_jobs_scheduled_at_id",
                 "ix_time_jobs_function_failure_fingerprint_status",
                 "ux_time_jobs_key_generation_tenant",
                 "ux_time_jobs_current_key_system",
@@ -74,7 +74,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
     {
         var cron = _Model.FindEntityType(typeof(CronJobEntity))!;
         cron.GetTableName().Should().Be("cron_jobs");
-        cron.ColumnName(nameof(CronJobEntity.NextDueUtc)).Should().Be("next_due_utc");
+        cron.ColumnName(nameof(CronJobEntity.NextDueAt)).Should().Be("next_due_at");
         cron.FindPrimaryKey()!.GetName().Should().Be("pk_cron_jobs");
         cron.IndexNames().Should().Contain("ix_cron_jobs_function_expression");
 
@@ -94,7 +94,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Single(index =>
                 string.Equals(
                     index.GetDatabaseName(),
-                    "uq_cron_job_occurrences_cron_job_id_execution_time",
+                    "uq_cron_job_occurrences_cron_job_id_scheduled_at",
                     StringComparison.Ordinal
                 )
             );
@@ -210,13 +210,13 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 .Single(index => string.Equals(index.GetDatabaseName(), indexName, StringComparison.Ordinal))
                 .GetFilter();
 
-        filterOf("ix_cron_job_occurrences_execution_time_id_claimable")
+        filterOf("ix_cron_job_occurrences_scheduled_at_id_claimable")
             .Should()
             .Be("occurrence_status IN ('Idle', 'Queued')");
-        filterOf("uq_cron_job_occurrences_cron_job_id_execution_time")
+        filterOf("uq_cron_job_occurrences_cron_job_id_scheduled_at")
             .Should()
             .Be("occurrence_status IN ('Idle', 'Queued', 'InProgress')");
-        filterOf("ix_cron_job_occurrences_status_execution_time").Should().Be("occurrence_status <> 'Succeeded'");
+        filterOf("ix_cron_job_occurrences_status_scheduled_at").Should().Be("occurrence_status <> 'Succeeded'");
     }
 
     [Fact]

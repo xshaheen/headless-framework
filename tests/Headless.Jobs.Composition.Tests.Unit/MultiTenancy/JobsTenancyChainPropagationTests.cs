@@ -132,7 +132,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         // #278: a batch that mixes an unknown-function failure with a mid-loop tenant-validation failure must
         // surface BOTH in the aggregated JobValidationException, not just the one that threw first.
         var (manager, _) = _CreateManager(ambient: null);
-        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ScheduledAt = _NotDueAt };
         var blankChild = _Job(tenantId: "   ");
         var tenantFailure = _Job(tenantId: "t1", children: [blankChild]);
 
@@ -153,7 +153,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         var (manager, _) = _CreateManager(ambient: null);
         var inheritedChild = _Job(); // unset tenant — inherits the root's "t1" during resolution
         var validRoot = _Job(tenantId: "t1", children: [inheritedChild]);
-        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ExecutionTime = _NotDueAt };
+        var unknownFunction = new TimeJobEntity { Function = "unknown-fn", ScheduledAt = _NotDueAt };
 
         var act = () => manager.AddBatchAsync([validRoot, unknownFunction], AbortToken);
 
@@ -313,7 +313,7 @@ public sealed class JobsTenancyChainPropagationTests : TestBase
         return new TimeJobEntity
         {
             Function = _Function,
-            ExecutionTime = _NotDueAt,
+            ScheduledAt = _NotDueAt,
             TenantId = tenantId,
             IsSystemJob = isSystemJob,
             Children = children ?? [],

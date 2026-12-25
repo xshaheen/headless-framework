@@ -407,10 +407,13 @@ builder.Services.AddHeadlessMessaging(setup => { /* ... */ })
 
 ### Lock names and isolation
 
-- `messaging.publish-retry-bus-{version}`, `messaging.publish-retry-queue-{version}`, `messaging.receive-retry-bus-{version}`, `messaging.receive-retry-queue-{version}`.
-- `messaging.publish-retry-{lane}-{version}-outbox-{key}` for an [additional outbox](storage.md#additional-outboxes), where `{key}` is a 16-hex-digit hash of the outbox's provider, data source, and database.
-- `{version}` is `MessagingOptions.Version`. Two services that share one lock store must set distinct `Version` values, or matching loops collide and starve each other.
-- The names carry no `Headless:Prefix` of their own. A Redis or in-memory lock from `Headless.DistributedLocks` already starts its key with the prefix ([Isolation prefix](../utilities.md#isolation-prefix)), so environments with different prefixes do not need distinct `Version` values on such a store. A PostgreSQL or SQL Server lock is not prefixed; there, environments that share the database still need distinct `Version` values.
+- `messaging.publish-retry-bus-{key}`, `messaging.publish-retry-queue-{key}`, `messaging.receive-retry-bus-{key}`, `messaging.receive-retry-queue-{key}` for the primary storage.
+- `messaging.publish-retry-{lane}-outbox-{key}` for an [additional outbox](storage.md#additional-outboxes), with the key of that outbox's database. It differs from the name the service whose primary storage is that database uses, so neither blocks the other.
+- On PostgreSQL and SQL Server storage, `{key}` is a 16-hex-digit hash of the provider, hosts, database, and schema. Replicas of one service build the same key, whatever their other connection settings are, and services with their own database or schema build different ones. What two services that share a database or a lock store set is in [Host options](../messaging.md#host-options).
+- Two replicas that spell the host differently (`db` and `db.internal`) build different keys, so both poll. Row leases still keep each message on one host.
+- `localhost` and the loopback addresses count as one host name. Two machines that each run a database of the same name and schema on `localhost`, and share a lock store, build the same key and take turns.
+- On any other storage, and when the connection string names no host or no database, each host builds a key of its own at startup, so its retry locks serialize nothing across replicas.
+- The names carry no `Headless:Prefix` of their own. A Redis or in-memory lock from `Headless.DistributedLocks` starts its key with the prefix ([Isolation prefix](../utilities.md#isolation-prefix)). A PostgreSQL or SQL Server lock does not.
 - Every retry lock is try-once (no wait), leased for that loop's current polling interval, and auto-extended. Contention skips only that loop's cycle. Releasing one sends no lock-release broadcast.
 - When a held retry lock's lease is lost (EventId 79), no new pickup starts under it. A dispatch already in flight is not canceled: its own row lease still governs it.
 

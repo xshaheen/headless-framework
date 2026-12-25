@@ -38,10 +38,10 @@ internal interface IJobsDashboardWriter
 
     /// <summary>
     /// Adds a new standalone time job carrying a stored time job's function, request, retries, retry delays,
-    /// description, and tenant, with no business key, due at <paramref name="executionTime"/> or now.
+    /// description, and tenant, with no business key, due at <paramref name="scheduledAt"/> or now.
     /// </summary>
     /// <returns>The new job's id, or <see langword="null"/> when the source no longer exists.</returns>
-    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? executionTime, CancellationToken cancellationToken);
+    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? scheduledAt, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes a running time job whose cancel was requested, only while it is still running with the request
@@ -109,7 +109,7 @@ internal sealed record JobsDashboardTimeJobDraft
     public required string Function { get; init; }
 
     /// <summary>The due time (UTC), or <see langword="null"/> to run now, or after its parent for a chain step.</summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     public string? RequestJson { get; init; }
 
@@ -147,7 +147,7 @@ internal sealed record JobsDashboardCronJobDraft
 internal sealed record JobsDashboardTimeJobEdit
 {
     /// <summary>The new due time (UTC).</summary>
-    public DateTime? ExecutionTime { get; init; }
+    public DateTime? ScheduledAt { get; init; }
 
     /// <summary>Whether <see cref="RequestJson"/> replaces the stored request, so an empty one clears it.</summary>
     public bool ReplacesRequest { get; init; }

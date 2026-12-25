@@ -176,7 +176,7 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-not-due",
-            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5),
+            ScheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(5),
         };
         await persistence.AddTimeJobsAsync([notDue], ct);
         var storedNotDue = (await persistence.GetTimeJobByIdAsync(notDue.Id, ct))!;
@@ -188,13 +188,13 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         {
             Id = Guid.NewGuid(),
             Function = "clock-scheduled",
-            ExecutionTime = await fixture.ReadStoreUtcNowAsync(ct),
+            ScheduledAt = await fixture.ReadStoreUtcNowAsync(ct),
         };
         var timedOut = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "clock-timed-out",
-            ExecutionTime = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(-5),
+            ScheduledAt = (await fixture.ReadStoreUtcNowAsync(ct)).AddMinutes(-5),
         };
         var immediate = new TimeJobEntity { Id = Guid.NewGuid(), Function = "clock-immediate" };
         var cronId = Guid.NewGuid();
@@ -482,11 +482,11 @@ public abstract class JobsDatabaseClockConformanceTests<TFixture>(TFixture fixtu
         new()
         {
             CronJobId = cronId,
-            ObservedReconciledThroughUtc = observed.ReconciledThroughUtc,
-            ObservedNextDueUtc = observed.NextDueUtc,
+            ObservedReconciledThrough = observed.ReconciledThrough,
+            ObservedNextDueAt = observed.NextDueAt,
             ExpectedScheduleRevision = 0L,
-            ReconciledThroughUtc = observed.NextDueUtc,
-            NextDueUtc = observed.NextDueUtc.AddMinutes(1),
+            ReconciledThrough = observed.NextDueAt,
+            NextDueAt = observed.NextDueAt.AddMinutes(1),
             RequireProjectionDue = requireProjectionDue,
         };
 
@@ -811,7 +811,7 @@ public static partial class LeaseSqlAnalysis
         _Predicates(statement, LeaseColumn);
 
     /// <summary>
-    /// Due-ness comparisons on the dispatch projection: <c>NextDueUtc &lt;= &lt;clock&gt;</c>. Deliberately excludes the
+    /// Due-ness comparisons on the dispatch projection: <c>NextDueAt &lt;= &lt;clock&gt;</c>. Deliberately excludes the
     /// <c>=</c> arm, because the advance's SET of the projection legitimately binds an app-derived timestamp parameter
     /// — deriving a fire time from a cron expression is tz-database authority, not store authority. It is the
     /// COMPARISON that must belong to the store.
@@ -996,7 +996,7 @@ public static partial class LeaseSqlAnalysis
     private static partial Regex LeaseColumn { get; }
 
     [GeneratedRegex(
-        """["\[]NextDueUtc["\]]|\bnext_due_utc\b""",
+        """["\[]NextDueAt["\]]|\bnext_due_at\b""",
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000
     )]

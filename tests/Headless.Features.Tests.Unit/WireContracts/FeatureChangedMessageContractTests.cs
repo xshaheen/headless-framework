@@ -140,7 +140,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 
@@ -152,7 +151,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Reports"] = "false" },
                 FeatureValueProviderNames.Tenant,
                 providerKey: "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 
@@ -248,7 +246,6 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
-                forceToSet: true,
                 cancellationToken: AbortToken
             );
 

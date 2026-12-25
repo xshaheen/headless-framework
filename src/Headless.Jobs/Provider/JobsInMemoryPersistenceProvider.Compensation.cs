@@ -100,7 +100,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var candidate = futureDeadline;
                 var completion = _FindWorkflowCompletionLocked(futureWorkflowId);
                 if (
-                    completion is { RetryCount: > 0, ExecutionTime: { } retryDue }
+                    completion is { RetryCount: > 0, ScheduledAt: { } retryDue }
                     && new DateTimeOffset(DateTime.SpecifyKind(retryDue, DateTimeKind.Utc)) is var retryOffset
                     && retryOffset > candidate
                 )
@@ -135,7 +135,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var completion = _FindWorkflowCompletionLocked(workflowId);
             if (
-                completion is { RetryCount: > 0, ExecutionTime: { } retryDue }
+                completion is { RetryCount: > 0, ScheduledAt: { } retryDue }
                 && new DateTimeOffset(DateTime.SpecifyKind(retryDue, DateTimeKind.Utc)) is var retryOffset
                 && retryOffset > now
                 && (earliest is null || retryOffset < earliest.Value)
@@ -245,14 +245,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private static bool _IsInRetryBackoff(TTimeJob job, DateTimeOffset now) =>
-        job.RetryCount > 0 && job.ExecutionTime is { } due && due > now.UtcDateTime;
+        job.RetryCount > 0 && job.ScheduledAt is { } due && due > now.UtcDateTime;
 
     private static bool _IsIncompatibleBackedOff(TTimeJob job, DateTimeOffset now) =>
         job.IncompatibleBackoffUntil is { } until && until > now;
 
     private static DateTimeOffset _ComputeEligibleAt(TTimeJob job, DateTimeOffset now)
     {
-        if (job.ExecutionTime is { } due)
+        if (job.ScheduledAt is { } due)
         {
             var dueOffset = new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc));
             return dueOffset > now ? dueOffset : now;
@@ -943,7 +943,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 CompensationRound = round,
                 CompensationAttemptTimeoutTicks = descriptor.AttemptTimeoutTicks,
                 Status = JobStatus.Idle,
-                ExecutionTime = now.UtcDateTime,
+                ScheduledAt = now.UtcDateTime,
                 EligibleAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -980,7 +980,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var waitingRow = _CloneTicker(current);
                 waitingRow.Lease = released.Next;
                 waitingRow.Status = JobStatus.Idle;
-                waitingRow.ExecutionTime = now.UtcDateTime;
+                waitingRow.ScheduledAt = now.UtcDateTime;
                 waitingRow.RetryCount = 0;
                 waitingRow.UpdatedAt = now;
                 waitingRow.ChangedAt = _NextChangeMarker();
@@ -1040,7 +1040,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             var rearmed = _CloneTicker(current);
             rearmed.Status = JobStatus.Idle;
-            rearmed.ExecutionTime = now.UtcDateTime;
+            rearmed.ScheduledAt = now.UtcDateTime;
             rearmed.RetryCount = 0;
             rearmed.ExecutedAt = null;
             rearmed.ExceptionMessage = null;
@@ -1149,7 +1149,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 reset.CancelRequestedAt = null;
                 reset.IncompatibleBackoffUntil = null;
                 reset.Lease = _Revoked(undo.Lease);
-                reset.ExecutionTime = now.UtcDateTime;
+                reset.ScheduledAt = now.UtcDateTime;
                 reset.EligibleAt = now;
                 reset.UpdatedAt = now;
                 reset.ChangedAt = _NextChangeMarker();
@@ -1411,27 +1411,27 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 if (frontierSet.Contains(id))
                 {
-                    reset.ExecutionTime = now.UtcDateTime;
+                    reset.ScheduledAt = now.UtcDateTime;
                     reset.EligibleAt = now;
                 }
                 else if (JobContract.IsWorkflowWaitFunction(original.Function))
                 {
-                    reset.ExecutionTime = null;
+                    reset.ScheduledAt = null;
                     reset.EligibleAt = null;
                 }
-                else if (original.AuthoredExecutionTime is { } authored)
+                else if (original.AuthoredScheduledAt is { } authored)
                 {
-                    reset.ExecutionTime = authored > now.UtcDateTime ? authored : now.UtcDateTime;
+                    reset.ScheduledAt = authored > now.UtcDateTime ? authored : now.UtcDateTime;
                     reset.EligibleAt = null;
                 }
                 else if (original.JoinId is not null || original.JoinPolicy is not null)
                 {
-                    reset.ExecutionTime = now.UtcDateTime;
+                    reset.ScheduledAt = now.UtcDateTime;
                     reset.EligibleAt = null;
                 }
                 else
                 {
-                    reset.ExecutionTime = null;
+                    reset.ScheduledAt = null;
                     reset.EligibleAt = null;
                 }
 
@@ -1446,7 +1446,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var resetCompletion = _CloneTicker(completionJob);
             _ClearRuntimeFieldsForWorkflowRetry(resetCompletion, completionJob.Lease, now);
-            resetCompletion.ExecutionTime = now.UtcDateTime;
+            resetCompletion.ScheduledAt = now.UtcDateTime;
             resetCompletion.EligibleAt = null;
             stagedJobs.Add(resetCompletion);
 
@@ -1653,7 +1653,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         row.CancelRequested = false;
         row.CancelRequestedAt = null;
         row.ExecutedAt = null;
-        row.ElapsedTime = 0;
+        row.ElapsedMilliseconds = 0;
         row.AttemptStartedAt = null;
         row.ProgressPercent = null;
         row.ProgressMessage = null;
@@ -1813,9 +1813,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.AttemptStartedAt = null;
             updated.IncompatibleBackoffUntil = JobContract.SafeAddOffset(now, backoff);
             // Deliberately keep EligibleAt intact and do not charge RetryCount.
-            // If an untimed child was claimed with an incompatible root, stamp ExecutionTime and EligibleAt so the
+            // If an untimed child was claimed with an incompatible root, stamp ScheduledAt and EligibleAt so the
             // dispatch-grace sweep sees it.
-            updated.ExecutionTime ??= now.UtcDateTime;
+            updated.ScheduledAt ??= now.UtcDateTime;
 
             updated.EligibleAt ??= now;
             updated.UpdatedAt = now;
@@ -2165,15 +2165,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    internal void SetTimeJobExecutionTimeForTest(Guid jobId, DateTime executionTime)
+    internal void SetTimeJobScheduledAtForTest(Guid jobId, DateTime scheduledAt)
     {
         lock (_keyedOperations)
         {
             if (_timeJobs.TryGetValue(jobId, out var job))
             {
                 var clone = _CloneTicker(job);
-                var utc = DateTime.SpecifyKind(executionTime, DateTimeKind.Utc);
-                clone.ExecutionTime = utc;
+                var utc = DateTime.SpecifyKind(scheduledAt, DateTimeKind.Utc);
+                clone.ScheduledAt = utc;
                 if (clone.WaitArmedAt is not null && clone.WaitTimeoutTicks is { } timeoutTicks)
                 {
                     clone.WaitArmedAt = new DateTimeOffset(utc, TimeSpan.Zero) - TimeSpan.FromTicks(timeoutTicks);

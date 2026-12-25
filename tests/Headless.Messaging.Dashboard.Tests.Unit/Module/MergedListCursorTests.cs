@@ -92,7 +92,6 @@ public sealed class MergedListCursorTests : TestBase
                 {
                     StorageId = Guid.NewGuid(),
                     MessageId = name,
-                    Version = "v1",
                     Name = name,
                     StatusName = StatusName.Succeeded,
                 }),

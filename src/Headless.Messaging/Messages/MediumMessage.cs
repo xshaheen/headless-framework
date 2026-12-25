@@ -136,6 +136,12 @@ public class MediumMessage
     /// </summary>
     internal (Message Origin, TransportMessage Transport)? PreparedTransport { get; set; }
 
+    /// <summary>
+    /// Completed when the broker accepts the current send, before the row is marked as sent, so the dispatcher can start
+    /// the next send while that write runs. <see langword="null"/> when nobody waits for it. In-memory state only.
+    /// </summary>
+    internal TaskCompletionSource? BrokerAccepted { get; set; }
+
     public string? ExceptionInfo { get; set; }
 
     /// <summary>

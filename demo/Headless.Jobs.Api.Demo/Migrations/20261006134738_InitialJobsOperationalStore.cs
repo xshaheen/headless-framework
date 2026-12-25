@@ -25,11 +25,11 @@ public partial class InitialJobsOperationalStore : Migration
                 time_zone_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                 is_paused = table.Column<bool>(type: "boolean", nullable: false, defaultValue: false),
                 schedule_revision = table.Column<long>(type: "bigint", nullable: false, defaultValue: 0L),
-                reconciled_through_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
-                next_due_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                reconciled_through = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                next_due_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                 evaluation_fingerprint = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
                 fingerprint_failure_count = table.Column<int>(type: "integer", nullable: false, defaultValue: 0),
-                fingerprint_retry_after_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                fingerprint_retry_after = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 missed_run_grace_seconds = table.Column<int>(type: "integer", nullable: false),
                 on_missed_run = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "Coalesce"),
                 on_overlap = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false, defaultValue: "Allow"),
@@ -96,14 +96,14 @@ public partial class InitialJobsOperationalStore : Migration
                 status = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                 owner_id = table.Column<string>(type: "text", nullable: true),
                 request = table.Column<byte[]>(type: "bytea", nullable: true),
-                execution_time = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                scheduled_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 locked_until = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 executed_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                 cancel_requested = table.Column<bool>(type: "boolean", nullable: false, defaultValue: false),
                 on_node_death = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                 exception_message = table.Column<string>(type: "text", nullable: true),
                 skipped_reason = table.Column<string>(type: "text", nullable: true),
-                elapsed_time = table.Column<long>(type: "bigint", nullable: false),
+                elapsed_milliseconds = table.Column<long>(type: "bigint", nullable: false),
                 progress_percent = table.Column<double>(type: "double precision", nullable: true),
                 progress_message = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
                 progress_updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
@@ -140,7 +140,7 @@ public partial class InitialJobsOperationalStore : Migration
                 trace_parent = table.Column<string>(type: "character varying(55)", maxLength: 55, nullable: true),
                 status = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
                 owner_id = table.Column<string>(type: "text", nullable: true),
-                execution_time = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                scheduled_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                 cron_job_id = table.Column<Guid>(type: "uuid", nullable: false),
                 locked_until = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 executed_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
@@ -148,12 +148,12 @@ public partial class InitialJobsOperationalStore : Migration
                 exception_message = table.Column<string>(type: "text", nullable: true),
                 skipped_reason = table.Column<string>(type: "text", nullable: true),
                 disposition = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
-                elapsed_time = table.Column<long>(type: "bigint", nullable: false),
+                elapsed_milliseconds = table.Column<long>(type: "bigint", nullable: false),
                 progress_percent = table.Column<double>(type: "double precision", nullable: true),
                 progress_message = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
                 progress_updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: true),
                 retry_count = table.Column<int>(type: "integer", nullable: false),
-                recovered_from_utc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
+                recovered_from = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                 created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
                 updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
             },
@@ -176,10 +176,10 @@ public partial class InitialJobsOperationalStore : Migration
             column: "cron_job_id");
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_job_occurrences_execution_time",
+            name: "ix_cron_job_occurrences_scheduled_at",
             schema: "headless",
             table: "cron_job_occurrences",
-            column: "execution_time");
+            column: "scheduled_at");
 
         migrationBuilder.CreateIndex(
             name: "ix_cron_job_occurrences_owner_id_status",
@@ -188,10 +188,10 @@ public partial class InitialJobsOperationalStore : Migration
             columns: new[] { "owner_id", "status" });
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_job_occurrences_status_execution_time",
+            name: "ix_cron_job_occurrences_status_scheduled_at",
             schema: "headless",
             table: "cron_job_occurrences",
-            columns: new[] { "status", "execution_time" });
+            columns: new[] { "status", "scheduled_at" });
 
         migrationBuilder.CreateIndex(
             name: "ix_cron_job_occurrences_status_locked_until",
@@ -200,10 +200,10 @@ public partial class InitialJobsOperationalStore : Migration
             columns: new[] { "status", "locked_until" });
 
         migrationBuilder.CreateIndex(
-            name: "uq_cron_job_occurrences_cron_job_id_execution_time",
+            name: "uq_cron_job_occurrences_cron_job_id_scheduled_at",
             schema: "headless",
             table: "cron_job_occurrences",
-            columns: new[] { "cron_job_id", "execution_time" },
+            columns: new[] { "cron_job_id", "scheduled_at" },
             unique: true,
             filter: "\"status\" IN ('Idle', 'Queued', 'InProgress')");
 
@@ -220,10 +220,10 @@ public partial class InitialJobsOperationalStore : Migration
             column: "expression");
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_jobs_fingerprint_retry_after_utc_id",
+            name: "ix_cron_jobs_fingerprint_retry_after_id",
             schema: "headless",
             table: "cron_jobs",
-            columns: new[] { "fingerprint_retry_after_utc", "id" });
+            columns: new[] { "fingerprint_retry_after", "id" });
 
         migrationBuilder.CreateIndex(
             name: "ix_cron_jobs_function_expression",
@@ -232,10 +232,10 @@ public partial class InitialJobsOperationalStore : Migration
             columns: new[] { "function", "expression" });
 
         migrationBuilder.CreateIndex(
-            name: "ix_cron_jobs_is_paused_next_due_utc",
+            name: "ix_cron_jobs_is_paused_next_due_at",
             schema: "headless",
             table: "cron_jobs",
-            columns: new[] { "is_paused", "next_due_utc" });
+            columns: new[] { "is_paused", "next_due_at" });
 
         migrationBuilder.CreateIndex(
             name: "ix_time_job_idempotency_reservations_expires_at",
@@ -244,10 +244,10 @@ public partial class InitialJobsOperationalStore : Migration
             column: "expires_at");
 
         migrationBuilder.CreateIndex(
-            name: "ix_time_jobs_execution_time",
+            name: "ix_time_jobs_scheduled_at",
             schema: "headless",
             table: "time_jobs",
-            column: "execution_time");
+            column: "scheduled_at");
 
         migrationBuilder.CreateIndex(
             name: "ix_time_jobs_owner_id_status",
@@ -262,10 +262,10 @@ public partial class InitialJobsOperationalStore : Migration
             column: "parent_id");
 
         migrationBuilder.CreateIndex(
-            name: "ix_time_jobs_status_execution_time",
+            name: "ix_time_jobs_status_scheduled_at",
             schema: "headless",
             table: "time_jobs",
-            columns: new[] { "status", "execution_time" });
+            columns: new[] { "status", "scheduled_at" });
 
         migrationBuilder.CreateIndex(
             name: "ix_time_jobs_status_locked_until",
@@ -274,10 +274,10 @@ public partial class InitialJobsOperationalStore : Migration
             columns: new[] { "status", "locked_until" });
 
         migrationBuilder.CreateIndex(
-            name: "ix_time_jobs_tenant_id_status_execution_time",
+            name: "ix_time_jobs_tenant_id_status_scheduled_at",
             schema: "headless",
             table: "time_jobs",
-            columns: new[] { "tenant_id", "status", "execution_time" });
+            columns: new[] { "tenant_id", "status", "scheduled_at" });
 
         migrationBuilder.CreateIndex(
             name: "ux_time_jobs_current_key_system",

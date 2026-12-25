@@ -221,7 +221,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                         new JobSignalSendResult
                                         {
                                             Outcome = JobSignalOutcome.Closed,
-                                            EarliestWakeUtc = now.UtcDateTime,
+                                            EarliestWakeAt = now.UtcDateTime,
                                             ChangedJobIds = expiredChanged,
                                         }
                                     );
@@ -236,7 +236,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 new JobSignalSendResult
                                 {
                                     Outcome = JobSignalOutcome.Closed,
-                                    EarliestWakeUtc = now.UtcDateTime,
+                                    EarliestWakeAt = now.UtcDateTime,
                                     ChangedJobIds = expiredChanged,
                                 }
                             );
@@ -248,7 +248,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             existing.OwnerJobId is { } reservedOwnerId
                             && _timeJobs.TryGetValue(reservedOwnerId, out var reservedWait)
                             && reservedWait.Status == JobStatus.Idle
-                            && reservedWait.ExecutionTime is null
+                            && reservedWait.ScheduledAt is null
                             && reservedWait.ParentId is { } reservedParentId
                             && reservedWait.WaitTimeoutTicks is { } reservedTimeoutTicks
                             && _timeJobs.TryGetValue(reservedParentId, out var reservedParent)
@@ -262,14 +262,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         )
                         {
                             var parentTerminalAt = reservedParent.ExecutedAt ?? now;
-                            var strandedDueUtc = JobContract.SafeAddUtc(
+                            var strandedDueAt = JobContract.SafeAddUtc(
                                 parentTerminalAt.UtcDateTime,
                                 TimeSpan.FromTicks(reservedTimeoutTicks)
                             );
                             // A reply already held is judged by when it arrived, so a later send cannot close a wait
                             // whose reply came in time.
                             var arrivedAt = existing.PayloadDigest is null ? now : existing.ReceivedAt;
-                            if (arrivedAt is { } arrived && arrived.UtcDateTime >= strandedDueUtc)
+                            if (arrivedAt is { } arrived && arrived.UtcDateTime >= strandedDueAt)
                             {
                                 var strandedChanged = new List<Guid>();
                                 var strandedWake = _TimeoutArmedWaitLocked(
@@ -284,7 +284,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                     new JobSignalSendResult
                                     {
                                         Outcome = JobSignalOutcome.Closed,
-                                        EarliestWakeUtc = strandedWake,
+                                        EarliestWakeAt = strandedWake,
                                         ChangedJobIds = strandedChanged,
                                     }
                                 );
@@ -471,18 +471,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return new JobSignalSendResult
                 {
                     Outcome = JobSignalOutcome.Closed,
-                    EarliestWakeUtc = now.UtcDateTime,
+                    EarliestWakeAt = now.UtcDateTime,
                     ChangedJobIds = cancelChanged,
                 };
             }
 
             // Store-clock expiry check against the immutable wait deadline wins even when the timeout
-            // sweep has not run yet or a retry backoff shifted ExecutionTime.
+            // sweep has not run yet or a retry backoff shifted ScheduledAt.
             if (
-                JobContract.AuthoritativeWaitDeadlineUtc(
+                JobContract.AuthoritativeWaitDeadline(
                     waitJob.WaitArmedAt,
                     waitJob.WaitTimeoutTicks,
-                    waitJob.ExecutionTime
+                    waitJob.ScheduledAt
                 )
                     is { } due
                 && now.UtcDateTime >= due
@@ -507,7 +507,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return new JobSignalSendResult
                 {
                     Outcome = JobSignalOutcome.Closed,
-                    EarliestWakeUtc = wake,
+                    EarliestWakeAt = wake,
                     ChangedJobIds = changed,
                 };
             }
@@ -540,7 +540,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return new JobSignalSendResult
             {
                 Outcome = JobSignalOutcome.Delivered,
-                EarliestWakeUtc = deliveredWake,
+                EarliestWakeAt = deliveredWake,
                 ChangedJobIds = deliveredChanged,
                 DiscardedVersionMismatches = discarded,
             };
@@ -632,7 +632,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         new WorkflowWaitTimeoutResult
                         {
                             Outcome = WorkflowWaitTimeoutOutcome.Cancelled,
-                            EarliestWakeUtc = now.UtcDateTime,
+                            EarliestWakeAt = now.UtcDateTime,
                         }
                     );
                 }
@@ -653,7 +653,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     var unarmed = _CloneTicker(waitJob);
                     unarmed.Status = JobStatus.Idle;
-                    unarmed.ExecutionTime = null;
+                    unarmed.ScheduledAt = null;
                     unarmed.Lease = released.Next;
                     unarmed.UpdatedAt = now;
                     unarmed.ChangedAt = _NextChangeMarker();
@@ -669,10 +669,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
 
                 if (
-                    JobContract.AuthoritativeWaitDeadlineUtc(
+                    JobContract.AuthoritativeWaitDeadline(
                         waitJob.WaitArmedAt,
                         waitJob.WaitTimeoutTicks,
-                        waitJob.ExecutionTime
+                        waitJob.ScheduledAt
                     )
                         is { } due
                     && now.UtcDateTime < due
@@ -696,7 +696,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     _SyncReconcileCandidate(waiting);
                     return Task.FromResult(
-                        new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting, NextDueUtc = due }
+                        new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting, NextDueAt = due }
                     );
                 }
 
@@ -739,7 +739,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     new WorkflowWaitTimeoutResult
                     {
                         Outcome = WorkflowWaitTimeoutOutcome.TimedOut,
-                        EarliestWakeUtc = earliestWake,
+                        EarliestWakeAt = earliestWake,
                     }
                 );
             }
@@ -1125,7 +1125,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_timeJobs.TryGetValue(childId, out var child)
                 || !JobContract.IsWorkflowWaitFunction(child.Function)
                 || child.Status != JobStatus.Idle
-                || child.ExecutionTime is not null
+                || child.ScheduledAt is not null
             )
             {
                 continue;
@@ -1167,7 +1167,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 !_timeJobs.TryGetValue(waitJobId, out var waitJob)
                 || !JobContract.IsWorkflowWaitFunction(waitJob.Function)
                 || waitJob.Status != JobStatus.Idle
-                || waitJob.ExecutionTime is not null
+                || waitJob.ScheduledAt is not null
                 || waitJob.SignalName is not { } signalName
                 || waitJob.SignalOccurrence is not { } occurrence
                 || waitJob.WaitTimeoutTicks is not { } timeoutTicks
@@ -1196,12 +1196,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return now.UtcDateTime;
             }
 
-            var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+            var dueAt = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
 
             if (keyRow.PayloadDigest is not null && keyRow.PendingPayload is not null)
             {
                 var receivedAtUtc = (keyRow.ReceivedAt ?? now).UtcDateTime;
-                if (receivedAtUtc >= dueUtc)
+                if (receivedAtUtc >= dueAt)
                 {
                     // Held reply arrived after the wait's logical deadline during delayed recovery: time out instead
                     // of delivering a late reply.
@@ -1265,7 +1265,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 keyRow.ReceivedAt = null;
             }
 
-            if (now.UtcDateTime >= dueUtc)
+            if (now.UtcDateTime >= dueAt)
             {
                 if (
                     !_TryTimeoutArmedWaitLocked(
@@ -1287,7 +1287,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var armed = _CloneTicker(waitJob);
             armed.WaitArmedAt = parentTerminalAt;
-            armed.ExecutionTime = dueUtc;
+            armed.ScheduledAt = dueAt;
             armed.Lease = _Revoked(waitJob.Lease);
             armed.UpdatedAt = now;
             armed.ChangedAt = _NextChangeMarker();
@@ -1300,7 +1300,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _SyncReconcileCandidate(armed);
             changedIds?.Add(waitJob.Id);
 
-            return dueUtc;
+            return dueAt;
         }
     }
 
@@ -1528,10 +1528,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private DateTime? _ReleaseWaitSuccessorLocked(TTimeJob child, DateTimeOffset now, List<Guid>? changedIds)
     {
         // A join stays gated on its branches; only stamp due time now on non-join successors (or branches).
-        var targetDue = child.ExecutionTime is { } existing && existing > now.UtcDateTime ? existing : now.UtcDateTime;
+        var targetDue = child.ScheduledAt is { } existing && existing > now.UtcDateTime ? existing : now.UtcDateTime;
 
         var released = _CloneTicker(child);
-        released.ExecutionTime = targetDue;
+        released.ScheduledAt = targetDue;
         if (
             released.WorkflowId is not null
             && !JobContract.IsReservedWorkflowFunction(released.Function)

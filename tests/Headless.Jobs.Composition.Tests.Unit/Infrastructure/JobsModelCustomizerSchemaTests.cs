@@ -118,7 +118,7 @@ public sealed class JobsModelCustomizerSchemaTests : TestBase
             .GetIndexes()
             .Select(index => index.GetDatabaseName())
             .Should()
-            .Contain("UQ_CronJobOccurrences_CronJobId_ExecutionTime");
+            .Contain("UQ_CronJobOccurrences_CronJobId_ScheduledAt");
     }
 
     [Fact]

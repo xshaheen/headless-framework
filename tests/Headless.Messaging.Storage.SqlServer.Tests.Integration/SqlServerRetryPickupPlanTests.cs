@@ -92,9 +92,9 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
 
         foreach (var plan in plans)
         {
-            var table = plan.QueryText.Contains("MessagingPublished", StringComparison.Ordinal)
-                ? "MessagingPublished"
-                : "MessagingReceived";
+            var index = plan.QueryText.Contains("MessagingPublished", StringComparison.Ordinal)
+                ? "IX_MessagingPublished_Version_NextRetryAt"
+                : "IX_MessagingReceived_RetryPickup";
             // The plan of an UPDATE also names every index it maintains, so only the operators that read rows count.
             XDocument
                 .Parse(plan.Plan)
@@ -102,10 +102,58 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
                 .Elements(_ShowPlanNs + "Object")
                 .Select(static x => (string?)x.Attribute("Index"))
                 .Should()
-                .Contain($"[IX_{table}_Version_NextRetryAt]", "of {0}", plan.QueryText);
+                .Contain($"[{index}]", "of {0}", plan.QueryText);
             plan.Plan.Should().NotContain("PhysicalOp=\"Clustered Index Scan\"", "of {0}", plan.QueryText);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_look_up_the_other_kinds_backlog(bool orphanBacklog)
+    {
+        // given: one due row of each kind per lane, then 2,000 more per lane of the kind the measured pickup leaves
+        var options = new SqlServerOptions { ConnectionString = fixture.ConnectionString };
+        await TestMessagingSchema.ApplyAsync(options, _schema, AbortToken);
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await connection.ExecuteAsync(_SeedSql("MessagingReceived", received: true), commandTimeout: 300);
+        await connection.ExecuteAsync(
+            $"""
+            UPDATE [{_schema}].[MessagingReceived]
+            SET StatusName=N'Failed',NextRetryAt=DATEADD(hour,-1,SYSDATETIMEOFFSET()),IsInboxOrphaned=@orphanBacklog
+            WHERE CONVERT(int,MessageId) BETWEEN 1001 AND 5000;
+            UPDATE STATISTICS [{_schema}].[MessagingReceived] WITH FULLSCAN;
+            """,
+            new { orphanBacklog },
+            commandTimeout: 300
+        );
+        var storage = _Storage(options);
+        var before = await _RowLookupsAsync(connection);
+
+        // when
+        var claimed = orphanBacklog
+            ? await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, filter: null, AbortToken)
+            : await storage.GetReceivedInboxOrphansOfNeedRetryAsync(
+                MessageLane.Bus,
+                consumerIdentities: null,
+                AbortToken
+            );
+
+        // then: the pickup looks up its own row, not the backlog in front of it
+        claimed.Should().ContainSingle();
+        (await _RowLookupsAsync(connection) - before).Should().BeLessThan(50);
+    }
+
+    // The server counts each row fetched by its primary key, which is how a pickup reads what its index does not hold.
+    private async Task<long> _RowLookupsAsync(SqlConnection connection) =>
+        await connection.ExecuteScalarAsync<long>(
+            """
+            SELECT COALESCE(SUM(singleton_lookup_count),0)
+            FROM sys.dm_db_index_operational_stats(DB_ID(),OBJECT_ID(@table),1,NULL);
+            """,
+            new { table = $"[{_schema}].[MessagingReceived]" }
+        );
 
     // Rows 1 to 4 are due: one ordinary and one orphaned row per lane. Every other row finished long ago.
     private string _SeedSql(string table, bool received)
@@ -134,7 +182,7 @@ public sealed class SqlServerRetryPickupPlanTests(SqlServerTestFixture fixture) 
 
     private RelationalDataStorage _Storage(SqlServerOptions options)
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
 
         return new RelationalDataStorage(
             options.ToStorage(),

@@ -138,7 +138,7 @@ public sealed class JobSchedulerTests : TestBase
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("typed");
-        captured.ExecutionTime.Should().BeNull();
+        captured.ScheduledAt.Should().BeNull();
         captured.Description.Should().Be("Create invoice");
         captured.Retries.Should().Be(3);
         captured.RetryDelays.Should().Equal(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
@@ -218,33 +218,29 @@ public sealed class JobSchedulerTests : TestBase
     public async Task should_schedule_requestless_delayed_job_without_payload()
     {
         var harness = new SchedulerHarness();
-        var executionTime = new DateTimeOffset(2026, 7, 14, 3, 0, 0, TimeSpan.Zero);
+        var scheduledAt = new DateTimeOffset(2026, 7, 14, 3, 0, 0, TimeSpan.Zero);
 
-        var id = await harness.Scheduler.ScheduleAsync<CleanupJob>(executionTime, cancellationToken: AbortToken);
+        var id = await harness.Scheduler.ScheduleAsync<CleanupJob>(scheduledAt, cancellationToken: AbortToken);
 
         id.Should().Be(harness.PersistedId);
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
         captured.Function.Should().Be("requestless");
         captured.Request.Should().BeNull();
-        captured.ExecutionTime.Should().Be(executionTime.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
     }
 
     [Fact]
     public async Task should_schedule_typed_delayed_job_with_default_options()
     {
         var harness = new SchedulerHarness();
-        var executionTime = new DateTimeOffset(2026, 7, 15, 3, 0, 0, TimeSpan.Zero);
+        var scheduledAt = new DateTimeOffset(2026, 7, 15, 3, 0, 0, TimeSpan.Zero);
 
-        await harness.Scheduler.ScheduleAsync(
-            new SampleRequest("delayed"),
-            executionTime,
-            cancellationToken: AbortToken
-        );
+        await harness.Scheduler.ScheduleAsync(new SampleRequest("delayed"), scheduledAt, cancellationToken: AbortToken);
 
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
-        captured.ExecutionTime.Should().Be(executionTime.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
         captured.Description.Should().BeNull();
         captured.Retries.Should().Be(0);
         captured.RetryDelays.Should().BeNull();

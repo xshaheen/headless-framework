@@ -144,7 +144,7 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
             Id = Guid.NewGuid(),
             Function = "pickup-tenant",
             TenantId = "tenant-a",
-            ExecutionTime = FixedInstants.LongPastUtc,
+            ScheduledAt = FixedInstants.LongPastUtc,
         };
         await host.Persistence.AddTimeJobsAsync([job], ct);
 
@@ -239,6 +239,6 @@ public abstract class JobsTenancyConformanceTests<TFixture>(TFixture fixture) : 
             Request = [],
             TenantId = tenantId,
             // Far-future so the deferred immediate-dispatch branch never runs — keeps the assertion on row presence.
-            ExecutionTime = FixedInstants.FarFutureUtc,
+            ScheduledAt = FixedInstants.FarFutureUtc,
         };
 }

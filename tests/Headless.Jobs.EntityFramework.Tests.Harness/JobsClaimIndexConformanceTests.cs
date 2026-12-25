@@ -14,7 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// The peek and the claims read the not-yet-started rows in (ExecutionTime, Id) order. Once the table holds a long
+/// The peek and the claims read the not-yet-started rows in (ScheduledAt, Id) order. Once the table holds a long
 /// history of finished rows, each database must serve those reads from the filtered claimable index rather than walk
 /// past the history. The dashboard's last-run read goes the other way, over the finished history itself, and must take
 /// it from the last-run index already in order rather than sort it.
@@ -65,7 +65,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
         peek.Jobs.Should().HaveCount(_DueRows);
 
-        // The windowed read is the one that pages the due rows in (ExecutionTime, Id) order.
+        // The windowed read is the one that pages the due rows in (ScheduledAt, Id) order.
         var windowed = capture.Statements.Last(x => x.Text.Contains("ORDER BY", StringComparison.Ordinal));
 
         await using var connection = fixture.CreateConnection();
@@ -114,7 +114,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             Id = Guid.NewGuid(),
             Function = "claim-index",
             Status = JobStatus.Idle,
-            ExecutionTime = past,
+            ScheduledAt = past,
             ParentId = parent.Id,
             RunCondition = RunCondition.OnSuccess,
             CreatedAt = new DateTimeOffset(past),
@@ -169,7 +169,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     }
 
     [Fact]
-    public virtual async Task time_job_page_reads_its_rows_in_order_from_the_execution_time_index()
+    public virtual async Task time_job_page_reads_its_rows_in_order_from_the_scheduled_time_index()
     {
         var ct = AbortToken;
         var capture = new ParameterizedSqlCapture();
@@ -183,7 +183,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         await using var db = await _CreateDbContextAsync(host, ct);
         var indexName = _IndexName(
             db.Model.FindEntityType(typeof(TimeJobEntity))!,
-            nameof(TimeJobEntity.ExecutionTime),
+            nameof(TimeJobEntity.ScheduledAt),
             nameof(TimeJobEntity.Id),
             nameof(TimeJobEntity.Status)
         );
@@ -436,7 +436,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                         Id = Guid.NewGuid(),
                         Function = "retention-index",
                         Status = JobStatus.Succeeded,
-                        ExecutionTime = past.UtcDateTime,
+                        ScheduledAt = past.UtcDateTime,
                         ExecutedAt = past.AddMinutes(i),
                         CreatedAt = past,
                         UpdatedAt = past,
@@ -474,11 +474,11 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                 mapping.Table,
                 [mapping.Id],
                 $"""
-                {mapping.ExecutionTime} IS NOT NULL
-                  AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}
+                {mapping.ScheduledAt} IS NOT NULL
+                  AND {mapping.ScheduledAt} <= {SqlDialectTokens.Now}
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}{gate}
                 """,
-                [mapping.ExecutionTime, mapping.Id],
+                [mapping.ScheduledAt, mapping.Id],
                 $"{mapping.UpdatedAt} = {SqlDialectTokens.Now}",
                 [mapping.Id],
                 "batchSize"
@@ -523,7 +523,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     CronJobId = cronJobId,
                     Function = "last-run-index",
                     Status = finished ? JobStatus.Succeeded : JobStatus.Idle,
-                    ExecutionTime = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
+                    ScheduledAt = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
                     ExecutedAt = finished ? new DateTimeOffset(past) : null,
                     CreatedAt = new DateTimeOffset(past),
                     UpdatedAt = new DateTimeOffset(past),
@@ -558,7 +558,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     .Take(3)
                     .SequenceEqual([
                         nameof(CronJobOccurrenceEntity<>.CronJobId),
-                        nameof(CronJobOccurrenceEntity<>.ExecutionTime),
+                        nameof(CronJobOccurrenceEntity<>.ScheduledAt),
                         nameof(CronJobOccurrenceEntity<>.Id),
                     ])
             )
@@ -601,17 +601,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             .GetIndexes()
             .Single(index =>
                 index.GetFilter() is not null
-                && index.Properties.Select(p => p.Name).SequenceEqual([nameof(TimeJobEntity.ExecutionTime), "Id"])
+                && index.Properties.Select(p => p.Name).SequenceEqual([nameof(TimeJobEntity.ScheduledAt), "Id"])
             )
             .GetDatabaseName()!;
 
-        TimeJobEntity job(JobStatus status, DateTime executionTime) =>
+        TimeJobEntity job(JobStatus status, DateTime scheduledAt) =>
             new()
             {
                 Id = Guid.NewGuid(),
                 Function = "claim-index",
                 Status = status,
-                ExecutionTime = executionTime,
+                ScheduledAt = scheduledAt,
                 CreatedAt = new DateTimeOffset(past),
                 UpdatedAt = new DateTimeOffset(past),
             };

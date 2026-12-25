@@ -402,7 +402,6 @@ public sealed class MessagingOptionsCopyToTests : TestBase
     private static void _SetNonDefaultValues(MessagingOptions options)
     {
         options.MessageNamePrefix = "messageName-prefix";
-        options.Version = "v99";
         options.SucceededMessageRetention = TimeSpan.FromSeconds(1);
         options.FailedMessageRetention = TimeSpan.FromSeconds(2);
         options.InboxCleanupReceiptRetention = TimeSpan.FromDays(1);

@@ -22,9 +22,15 @@ namespace Headless.Threading;
 /// another holder took.
 /// </para>
 /// <para>
+/// Each renewal call ends within one interval, and within half of what the last confirmed lease has left when that is
+/// shorter. Without the second limit, a call that starts late in the lease and hangs would keep the work running after
+/// another holder could take it. Half, so the work still has time to stop once the call ends. A lease that ended during
+/// the wait, as on a paused host, is lost without another call: the work must not run on while the store answers.
+/// </para>
+/// <para>
 /// Stopping never cancels a renewal already in flight. A renewal that committed but was cancelled before it returned
 /// would leave the holder with an identity the store has already replaced, and its next fenced write would then fail
-/// against its own lease. Stopping waits for that renewal instead, which the interval bounds as long as the renewal
+/// against its own lease. Stopping waits for that renewal instead, which the limit above bounds as long as the renewal
 /// honors its token.
 /// </para>
 /// <para>
@@ -91,8 +97,8 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     /// <summary>Starts renewing a lease the caller has just taken. The first renewal runs one interval from now.</summary>
     /// <param name="leaseDuration">How long the lease lasts from each renewal that confirms it.</param>
     /// <param name="interval">
-    /// The time between renewals, and the bound on each renewal call; shorter than <paramref name="leaseDuration"/>. A
-    /// third of it leaves room for one failed renewal.
+    /// The time between renewals, and the longest one renewal call may take; shorter than
+    /// <paramref name="leaseDuration"/>. A third of it leaves room for one failed renewal.
     /// </param>
     /// <param name="renew">Renews the lease once. It must honor its token, which ends a call that hangs.</param>
     /// <param name="onRenewalFailed">
@@ -102,7 +108,8 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     /// <param name="onLost">
     /// Called at most once, before <see cref="WorkToken"/> is cancelled, with <see langword="null"/> when a renewal
     /// answered <see cref="LeaseRenewalOutcome.Lost"/>, or with the exception of the failed renewal after which the last
-    /// confirmed lease could lapse. Must not throw.
+    /// confirmed lease could lapse. When that lease ended during the wait, it is the last failure since the lease was
+    /// confirmed, or <see langword="null"/> when there was none. Must not throw.
     /// </param>
     /// <param name="clock">The clock the cadence and the lapse estimate run on.</param>
     /// <param name="timeoutClock">
@@ -228,6 +235,7 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         // taken before the loop started has already used part of that wait.
         var elapsed = _clock.GetElapsedTime(_lastConfirmedAt);
         var wait = elapsed < _cadence ? _cadence - elapsed : TimeSpan.Zero;
+        Exception? failure = null;
 
         while (true)
         {
@@ -242,16 +250,26 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
 
             wait = _cadence;
             var renewalStartedAt = _clock.GetTimestamp();
+            var remaining = _confirmedDuration - _clock.GetElapsedTime(_lastConfirmedAt, renewalStartedAt);
+            if (remaining <= TimeSpan.Zero)
+            {
+                await _LoseAsync(failure).ConfigureAwait(false);
+                return;
+            }
+
             LeaseRenewalOutcome outcome;
-            Exception? failure = null;
             try
             {
-                // Bounded by one interval, not by the stop signal; see the remarks.
-                using var timeout = new CancellationTokenSource(_cadence, _timeoutClock);
+                // Bounded by the interval and the lease, not by the stop signal; see the remarks.
+                var limit = remaining / 2 < _cadence ? remaining / 2 : _cadence;
+                using var timeout = new CancellationTokenSource(limit, _timeoutClock);
                 outcome = await _renew(timeout.Token).ConfigureAwait(false);
+                failure = null;
             }
             catch (Exception exception)
             {
+                failure = exception;
+
                 // Lost only once the last confirmed lease could lapse before the next tick; until then, try again.
                 if (_clock.GetElapsedTime(_lastConfirmedAt) + _cadence < _confirmedDuration)
                 {
@@ -259,7 +277,6 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
                     continue;
                 }
 
-                failure = exception;
                 outcome = LeaseRenewalOutcome.Lost;
             }
 
@@ -274,12 +291,17 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
                 case LeaseRenewalOutcome.CannotRenew:
                     return;
                 default:
-                    Volatile.Write(ref _lost, 1);
-                    _onLost(failure);
-                    await _work.CancelAsync().ConfigureAwait(false);
+                    await _LoseAsync(failure).ConfigureAwait(false);
                     return;
             }
         }
+    }
+
+    private async Task _LoseAsync(Exception? failure)
+    {
+        Volatile.Write(ref _lost, 1);
+        _onLost(failure);
+        await _work.CancelAsync().ConfigureAwait(false);
     }
 }
 

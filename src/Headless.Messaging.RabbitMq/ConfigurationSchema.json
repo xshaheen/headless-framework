@@ -12,7 +12,7 @@
         },
         "ExchangeName": {
           "type": "string",
-          "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. When the messaging version is not \"v1\", the version suffix is appended before the lane suffix (for example \"messaging.default.router.v2.bus\").",
+          "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. The lane suffix is appended to it (for example \"messaging.default.router.bus\").",
           "default": "messaging.default.router"
         },
         "HostName": {
@@ -105,7 +105,7 @@
                 },
                 "ExchangeName": {
                   "type": "string",
-                  "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. When the messaging version is not \"v1\", the version suffix is appended before the lane suffix (for example \"messaging.default.router.v2.bus\").",
+                  "description": "The base exchange name used for lane-qualified exchanges. Defaults to RabbitMqMessagingOptions.DefaultExchangeName. The lane suffix is appended to it (for example \"messaging.default.router.bus\").",
                   "default": "messaging.default.router"
                 },
                 "HostName": {

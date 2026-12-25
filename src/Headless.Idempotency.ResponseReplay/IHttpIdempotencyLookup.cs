@@ -46,7 +46,9 @@ public interface IHttpIdempotencyLookup
 
     /// <summary>
     /// Writes the earlier request's stored response to the current response (status, allowlisted headers, body, and
-    /// <c>Idempotent-Replayed: true</c>) when that request completed.
+    /// <c>Idempotent-Replayed: true</c>) when that request completed. The application-level
+    /// <see cref="HttpIdempotencyOptions.TransformReplayedResponse" /> runs first; one an endpoint set with
+    /// <c>WithIdempotency</c> does not.
     /// </summary>
     /// <param name="context">The current request; its user and tenant claim select the record.</param>
     /// <param name="target">The earlier request.</param>
@@ -56,7 +58,10 @@ public interface IHttpIdempotencyLookup
     /// write (absent, pending, or past retention), leaving the response untouched for the caller to answer.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="target" /> has a blank or malformed key, or a blank method.</exception>
-    /// <exception cref="InvalidOperationException">The current response has already started.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The current response has already started, or <see cref="HttpIdempotencyOptions.TransformReplayedResponse" />
+    /// returned an unusable response.
+    /// </exception>
     ValueTask<bool> TryReplayAsync(
         HttpContext context,
         IdempotentRequestTarget target,

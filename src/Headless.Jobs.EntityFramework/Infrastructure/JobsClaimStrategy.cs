@@ -308,9 +308,9 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
                             .Where(x =>
                                 x.Function == JobContract.WorkflowWaitFunction
-                                    ? x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow
-                                    : x.ExecutionTime == null
-                                        || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+                                    ? x.ScheduledAt != null && x.ScheduledAt <= DateTime.UtcNow
+                                    : x.ScheduledAt == null
+                                        || x.ScheduledAt <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
@@ -320,7 +320,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .WhereJoinGroupComplete(jobs)
                             .WhereWorkflowCompletionReady(jobs),
                     set =>
-                        $"(({set.Column(nameof(TimeJobEntity.Function))} = {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NOT NULL AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.Zero)}) OR ({set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND ({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})))",
+                        $"(({set.Column(nameof(TimeJobEntity.Function))} = {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NOT NULL AND {set.Column(nameof(TimeJobEntity.ScheduledAt))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.Zero)}) OR ({set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND ({set.Column(nameof(TimeJobEntity.ScheduledAt))} IS NULL OR {set.Column(nameof(TimeJobEntity.ScheduledAt))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})))",
                     rootId,
                     owner,
                     cancellationToken
@@ -381,18 +381,18 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 ct =>
                     context
                         .AsNoTracking()
-                        .Where(x => x.ExecutionTime != null)
+                        .Where(x => x.ScheduledAt != null)
                         .WhereRunnable(_runFilter)
                         .WhereNotIncompatibleBackedOff(storeNow)
                         .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
                         .WhereCanFallbackClaimUsingDatabaseClock()
-                        .Where(x => x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
-                        // The fallback selects timed rows directly (ExecutionTime != null), so a timed descendant is
+                        .Where(x => x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
+                        // The fallback selects timed rows directly (ScheduledAt != null), so a timed descendant is
                         // gated here too — claimable only once its parent reached its matching terminal state.
                         .WhereClaimableUnderParentTerminalGate(context)
                         .WhereJoinGroupComplete(context)
                         .WhereWorkflowCompletionReady(context)
-                        .OrderBy(x => x.ExecutionTime)
+                        .OrderBy(x => x.ScheduledAt)
                         .ThenBy(x => x.Id)
                         .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
                         .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
@@ -437,7 +437,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         // An exact token, plus the peek's due-time test on the database clock: a root rescheduled after
                         // the peek, even by a writer whose clock stamped an equal or earlier UpdatedAt, must not run early.
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
-                            .Where(x => x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
+                            .Where(x => x.ScheduledAt != null && x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
                             .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
@@ -446,7 +446,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .WhereJoinGroupComplete(context)
                             .WhereWorkflowCompletionReady(context),
                     set =>
-                        $"{set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(-1))}",
+                        $"{set.Column(nameof(TimeJobEntity.ScheduledAt))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ScheduledAt), TimeSpan.FromSeconds(-1))}",
                     rootId,
                     owner,
                     cancellationToken
@@ -496,8 +496,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         .Where(x => !x.CronJob.IsPaused)
                         .WhereRunnable(_runFilter)
                         .WhereCanFallbackClaimUsingDatabaseClock()
-                        .Where(x => x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
-                        .OrderBy(x => x.ExecutionTime)
+                        .Where(x => x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
+                        .OrderBy(x => x.ScheduledAt)
                         .ThenBy(x => x.Id)
                         .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
                         .Include(x => x.CronJob)
@@ -574,7 +574,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
 
         var now = timeProvider.GetUtcNow();
-        var executionTime = cronJobOccurrences.Key;
+        var scheduledAt = cronJobOccurrences.Key;
 
         // The definition fences, the occurrence inserts, and the reuse pairing commit together, inside the context's
         // execution strategy so a retrying strategy replays the whole wave; the lease stamp below stays autocommit.
@@ -594,8 +594,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     var lost = 0;
 
                     // R3b: ONE occupancy probe per claim wave instead of one round trip per candidate. Every item in
-                    // the wave shares the same execution instant (it is the batch key), so the accounting question is a
-                    // single indexed read over (ExecutionTime, CronJobId). Reading it before the loop widens the window
+                    // the wave shares the same scheduled instant (it is the batch key), so the accounting question is a
+                    // single indexed read over (ScheduledAt, CronJobId). Reading it before the loop widens the window
                     // between probe and insert, which is harmless: only live rows can appear in that window, and the
                     // filtered unique index rejects the insert that would collide with one.
                     var insertCandidateIds = cronJobOccurrences
@@ -610,7 +610,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                                 await context
                                     .AsNoTracking()
                                     .Where(x =>
-                                        insertCandidateIds.Contains(x.CronJobId) && x.ExecutionTime == executionTime
+                                        insertCandidateIds.Contains(x.CronJobId) && x.ScheduledAt == scheduledAt
                                     )
                                     .Select(CronOccurrenceAccounting.InstantViewSelector<TCronJob>())
                                     .ToArrayAsync(cancellationToken)
@@ -669,7 +669,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             {
                                 Id = guidGenerator.Create(),
                                 Status = JobStatus.Idle,
-                                ExecutionTime = executionTime,
+                                ScheduledAt = scheduledAt,
                                 CronJobId = item.Id,
                                 OnNodeDeath = item.OnNodeDeath,
                                 CreatedAt = now,
@@ -707,7 +707,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
                         var affectedUpdate = await context
                             .Where(x => x.Id == item.NextCronOccurrence.Id)
-                            .Where(x => x.ExecutionTime == executionTime)
+                            .Where(x => x.ScheduledAt == scheduledAt)
                             .WhereCanAcquireUsingDatabaseClock(owner)
                             .ExecuteUpdateAsync(
                                 prop =>

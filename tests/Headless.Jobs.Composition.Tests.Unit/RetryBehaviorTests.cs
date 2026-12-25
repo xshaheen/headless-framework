@@ -1705,7 +1705,7 @@ public sealed class RetryBehaviorTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = functionName,
             Type = type,
-            ExecutionTime = _BaseUtc,
+            ScheduledAt = _BaseUtc,
             RetryDelays = retryDelays ?? [TimeSpan.Zero],
             Retries = retries,
             RetryCount = 0,

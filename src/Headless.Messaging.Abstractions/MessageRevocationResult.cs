@@ -6,7 +6,7 @@ namespace Headless.Messaging;
 [PublicAPI]
 public enum MessageRevocationResult
 {
-    /// <summary>No published row exists for this handle in the configured storage version.</summary>
+    /// <summary>No published row exists for this handle.</summary>
     NotFound = 0,
 
     /// <summary>The row was deleted before any dispatch reservation and will not reach a transport.</summary>
