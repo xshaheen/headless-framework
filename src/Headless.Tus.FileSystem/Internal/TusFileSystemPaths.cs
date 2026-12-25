@@ -113,7 +113,10 @@ internal static class TusFileSystemPaths
     /// Writes a sidecar of an existing upload through a temporary file that is moved over it, so a crash leaves either
     /// the old content or the new one, never a torn file.
     /// </summary>
-    /// <returns><see langword="false"/> when the upload was deleted meanwhile; then the sidecar is not left behind.</returns>
+    /// <returns>
+    /// <see langword="false"/> when the upload was deleted meanwhile. The sidecar is then not left behind, except the
+    /// commitment to the removal, which the delete or the next cleanup pass removes last.
+    /// </returns>
     public static async Task<bool> TryWriteSidecarAsync(
         string folder,
         string fileId,
@@ -127,7 +130,7 @@ internal static class TusFileSystemPaths
 
         try
         {
-            await File.WriteAllTextAsync(temporary, content, cancellationToken).ConfigureAwait(false);
+            await _WriteNewAsync(temporary, content, cancellationToken).ConfigureAwait(false);
             File.Move(temporary, path, overwrite: true);
         }
         catch (FileNotFoundException)
@@ -137,7 +140,7 @@ internal static class TusFileSystemPaths
         }
         catch
         {
-            File.Delete(temporary);
+            _TryDelete(temporary);
 
             throw;
         }
@@ -149,7 +152,12 @@ internal static class TusFileSystemPaths
             return true;
         }
 
-        File.Delete(path);
+        // The delete that removed the data file may still be running, or may stop: without its commitment, nothing would
+        // lead a pass to the sidecars it leaves.
+        if (!string.Equals(extension, RemovingExtension, StringComparison.Ordinal))
+        {
+            File.Delete(path);
+        }
 
         return false;
     }
@@ -191,11 +199,44 @@ internal static class TusFileSystemPaths
     {
         try
         {
-            return await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            // Readers hold no lock. Windows refuses to delete a file that is open without this sharing, so a client asking
+            // for the offset could fail the request that settles the chunk.
+            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+            await using (stream.ConfigureAwait(false))
+            {
+                using var reader = new StreamReader(stream);
+
+                return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
+        }
+    }
+
+    /// <summary>Writes a new file that a delete of its upload may remove meanwhile, on Windows too.</summary>
+    private static async Task _WriteNewAsync(string path, string content, CancellationToken cancellationToken)
+    {
+        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete);
+
+        await using (stream.ConfigureAwait(false))
+        {
+            await stream.WriteAsync(Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Deletes a temporary file without hiding the failure that made it useless.</summary>
+    private static void _TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The delete of the upload removes it.
         }
     }
 }

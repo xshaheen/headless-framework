@@ -70,7 +70,9 @@ public sealed partial class TusFileSystemStore
     /// <param name="loggerFactory">The logger factory.</param>
     /// <param name="timeProvider">The clock deadlines and expiry are judged on.</param>
     /// <param name="httpContextAccessor">
-    /// Lets a creating request's free-space reservation reach the store's create call.
+    /// Lets a creating request's free-space reservation reach the store's create call, and lets the store see that a
+    /// request announced its <c>Upload-Checksum</c> as a trailer. Without it, a chunk whose trailer was not verified when
+    /// the process stopped counts as received.
     /// </param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ValidationException">Thrown when <paramref name="options"/> is invalid.</exception>
@@ -280,9 +282,12 @@ public sealed partial class TusFileSystemStore
         var folder = _CurrentFolder(create: false);
         var file = await _StoreFor(folder).GetFileAsync(fileId, cancellationToken).ConfigureAwait(false);
 
-        return await _ReadUnverifiedStartAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } start
+        // tusdotnet answers null for a missing upload, whose delete may have stopped before it removed the sidecar.
+        return
+            file is not null
+            && await _ReadUnverifiedStartAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } start
             ? new TusVerifiedFile(file, start)
-            : file;
+            : file!;
     }
 
     /// <inheritdoc />

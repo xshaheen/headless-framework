@@ -9,6 +9,7 @@ using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Time.Testing;
 using Tests.Endpoint;
+using tusdotnet;
 using tusdotnet.Interfaces;
 using tusdotnet.Models;
 
@@ -60,17 +61,24 @@ public sealed class TusFileSystemChecksumTests : TestBase
         return store;
     }
 
-    [Fact]
-    public async Task should_resume_at_the_chunks_start_when_the_process_stopped_before_its_checksum_header_was_verified()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_resume_at_the_chunks_start_when_the_process_stopped_before_its_checksum_header_was_verified(
+        bool throughPipe
+    )
     {
         // given - an endpoint whose process dies between the last chunk's bytes and their verification
         var interrupted = InterruptedTusStore.Create(_Store(), nameof(ITusChecksumStore.VerifyChecksumAsync));
         await using var host = await TusEndpointTestHost.StartAsync(
             new TusEndpointTestHostSetup
             {
-                ConfigureTus = (tus, _) =>
-                    tus.UseStore(interrupted)
-                        .AddUploadEndpoint(static options => options.MaxSize = TusEndpointTestHost.DefaultMaxSize),
+                Map = endpoints =>
+                    endpoints.MapTus(TusEndpointTestHost.Route, _ =>
+                        Task.FromResult(
+                            new DefaultTusConfiguration { Store = interrupted, UsePipelinesIfAvailable = throughPipe }
+                        )
+                    ),
             },
             AbortToken
         );
@@ -132,6 +140,25 @@ public sealed class TusFileSystemChecksumTests : TestBase
         (await store.GetUploadOffsetAsync(fileId, AbortToken)).Should().Be(_First.Length + _Second.Length);
         (await _ReadAsync(store, fileId)).Should().Equal([.. _First, .. _Second]);
         _UnverifiedFile(fileId).Exists.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_find_no_file_when_a_delete_stopped_beside_an_unverified_chunk()
+    {
+        // given - a delete that removed the data file and died before it removed the rest
+        var store = _Store();
+        var fileId = await store.CreateFileAsync(_Second.Length, string.Empty, AbortToken);
+        _accessor.HttpContext = TusTrailerRequest.Create(_Trailer(_Second));
+        await _AppendAsync(store, fileId, _Second);
+        _accessor.HttpContext = null;
+        File.Delete(Path.Combine(_root.FullName, fileId));
+        _UnverifiedFile(fileId).Exists.Should().BeTrue();
+
+        // when
+        var file = await store.GetFileAsync(fileId, AbortToken);
+
+        // then
+        file.Should().BeNull();
     }
 
     [Fact]

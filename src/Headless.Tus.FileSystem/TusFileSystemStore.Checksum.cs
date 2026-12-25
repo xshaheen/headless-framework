@@ -145,6 +145,7 @@ public sealed partial class TusFileSystemStore
 
         // Last: until the bytes are gone, this file is all that says they do not count.
         File.Delete(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.UnverifiedExtension));
-        await _RecordTruncationAsync(folder, fileId, cancellationToken).ConfigureAwait(false);
+        // The bytes are gone already, so a client that leaves now must not keep them from being counted as owed.
+        await _RecordTruncationAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
     }
 }

@@ -16,7 +16,7 @@ internal sealed class TusVerifiedFile(ITusFile file, long verifiedLength) : ITus
         var content = await file.GetContentAsync(cancellationToken).ConfigureAwait(false);
 
         // A slice does not own the stream it reads from, so the file is closed with it here.
-        return new ActionableStream(content.ReadSlice(verifiedLength), content.Dispose);
+        return new ActionableStream(content.ReadSlice(Math.Min(verifiedLength, content.Length)), content.Dispose);
     }
 
     public Task<Dictionary<string, Metadata>> GetMetadataAsync(CancellationToken cancellationToken)
