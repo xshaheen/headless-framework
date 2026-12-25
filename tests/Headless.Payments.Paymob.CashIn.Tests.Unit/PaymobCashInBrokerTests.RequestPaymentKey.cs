@@ -3,6 +3,7 @@
 using System.Net;
 using Headless.Payments.Paymob.CashIn;
 using Microsoft.Extensions.Options;
+using WireMock.Matchers;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
 
@@ -10,15 +11,26 @@ namespace Tests;
 
 public sealed partial class PaymobCashInBrokerTests
 {
-    public static readonly TheoryData<TimeSpan?, int> RequestPaymentKeyData = new()
+    public static readonly TheoryData<TimeSpan, TimeSpan?, int> RequestPaymentKeyData = new()
     {
-        { null, 2_700 },
-        { TimeSpan.FromMinutes(30), 1_800 },
+        {
+            new PaymobCashInOptions
+            {
+                ApiKey = "",
+                Hmac = "",
+                SecretKey = "",
+            }.PaymentKeyLifetime,
+            null,
+            3_600
+        },
+        { TimeSpan.FromMinutes(45), null, 2_700 },
+        { TimeSpan.FromMinutes(45), TimeSpan.FromMinutes(30), 1_800 },
     };
 
     [Theory]
     [MemberData(nameof(RequestPaymentKeyData))]
     public async Task should_make_call_and_return_response_when_request_payment_key(
+        TimeSpan lifetime,
         TimeSpan? requestExpiration,
         int expectedSeconds
     )
@@ -26,7 +38,6 @@ public sealed partial class PaymobCashInBrokerTests
         // given
         var request = _GetPaymentKeyRequest(requestExpiration);
         var (authenticator, token) = _SetupGentAuthenticationToken();
-        var lifetime = TimeSpan.FromMinutes(45);
         var optionsAccessor = Substitute.For<IOptionsMonitor<PaymobCashInOptions>>();
         optionsAccessor.CurrentValue.Returns(fixture.CashInOptions with { PaymentKeyLifetime = lifetime });
         var internalRequest = new CashInPaymentKeyInternalRequest(request, token, lifetime);
@@ -36,7 +47,11 @@ public sealed partial class PaymobCashInBrokerTests
 
         fixture
             .Server.Given(
-                Request.Create().WithPath("/acceptance/payment_keys").UsingPost().WithBody(internalRequestJson)
+                Request
+                    .Create()
+                    .WithPath("/acceptance/payment_keys")
+                    .UsingPost()
+                    .WithBody(new JsonMatcher(internalRequestJson))
             )
             .RespondWith(Response.Create().WithBody(responseJson));
 
