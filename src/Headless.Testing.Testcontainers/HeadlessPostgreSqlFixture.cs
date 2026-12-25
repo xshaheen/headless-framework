@@ -230,7 +230,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         if (templateKey is null)
         {
             _ownership = await PostgreSqlDatabaseOwnership
-                .CreateAsync(AdminConnectionString, cancellationToken)
+                .CreateAsync(() => AdminConnectionString, cancellationToken)
                 .ConfigureAwait(false);
 
             return;
@@ -251,13 +251,22 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Drops the fixture's databases, then removes its container unless the container is shared.</summary>
+    /// <summary>Drops the fixture's databases on a shared container, or removes its private container with them.</summary>
     /// <remarks>A shared container is left running for the next fixture; disposing it would stop it under every other run.</remarks>
     protected virtual async ValueTask DisposeAsyncCore()
     {
         if (_ownership is not null)
         {
-            await _ownership.DisposeAsync().ConfigureAwait(false);
+            // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
+            // when a test left the server stopped.
+            if (_shared)
+            {
+                await _ownership.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await _ownership.ReleaseLockAsync().ConfigureAwait(false);
+            }
         }
 
         if (_container is not null && !_shared)
@@ -273,7 +282,7 @@ public class HeadlessPostgreSqlFixture : IAsyncLifetime
     {
         return _WithTemplateRetryAsync(
             templateKey,
-            (template, ct) => PostgreSqlDatabaseOwnership.CreateAsync(AdminConnectionString, template, ct),
+            (template, ct) => PostgreSqlDatabaseOwnership.CreateAsync(() => AdminConnectionString, template, ct),
             cancellationToken
         );
     }

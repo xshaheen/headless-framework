@@ -716,6 +716,13 @@ public sealed partial class HybridCache
             _GetUtcNow()
         );
 
+        // The entry can already be expired here: a zero or negative duration stamps it at the write's own time, and a
+        // very short one can pass before this line. UpsertAsync rejects a negative expiration; zero removes the key.
+        if (expiresIn < TimeSpan.Zero)
+        {
+            expiresIn = TimeSpan.Zero;
+        }
+
         try
         {
             await l2Cache.UpsertAsync(key, entry.IsNull ? default : entry.Value, expiresIn, ct).ConfigureAwait(false);

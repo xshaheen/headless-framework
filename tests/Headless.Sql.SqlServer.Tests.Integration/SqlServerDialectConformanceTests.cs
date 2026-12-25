@@ -2,6 +2,7 @@
 
 using Headless.Sql;
 using Headless.Sql.SqlServer;
+using Microsoft.Data.SqlClient;
 using Tests.TestSetup;
 
 namespace Tests;
@@ -56,5 +57,110 @@ public sealed class SqlServerDialectConformanceTests(SqlServerTestFixture fixtur
     public override Task should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing()
     {
         return base.should_surface_the_deadlock_after_the_attempt_cap_and_apply_nothing();
+    }
+
+    [Fact]
+    public async Task should_insert_an_absent_key_while_another_transaction_holds_an_unrelated_row()
+    {
+        // given: a nearly empty table, where scanning it costs the optimizer less than a seek and a lookup
+        var name = $"Absent{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        await _ExecuteAsync(CreatePartialKeySql(table, $"Ux{name}"));
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value], [Flag], [Owner]) VALUES ('held', 1, 1, 'other')");
+
+        await using var holder = new SqlConnection(ConnectionString);
+        await holder.OpenAsync(AbortToken);
+        await using var transaction = await holder.BeginTransactionAsync(AbortToken);
+        await using (var update = holder.CreateCommand())
+        {
+            update.Transaction = (SqlTransaction)transaction;
+            update.CommandText = $"UPDATE {table} SET [Value] = 2 WHERE [Key] = 'held'";
+            await update.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        // when
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var insert = connection.CreateCommand();
+        insert.CommandTimeout = 5;
+        insert.CommandText = Dialect.Render(
+            new SqlInsertIfAbsent(
+                table,
+                [new SqlKeyColumn("[Owner]", "o")],
+                ["[Key]", "[Value]", "[Flag]"],
+                ["@k", "7", "1"],
+                ["[Key]", "[Value]"],
+                "[Flag] = 1"
+            )
+        );
+        Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), "new");
+        Dialect.AddParameter(insert, "o", SqlColumnType.Text(64), "owner");
+        await using var reader = await insert.ExecuteReaderAsync(AbortToken);
+
+        // then
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue();
+        reader.GetBoolean(0).Should().BeTrue();
+        reader.GetString(1).Should().Be("new");
+        reader.GetInt64(2).Should().Be(7);
+    }
+
+    [Fact]
+    public async Task should_insert_an_absent_key_while_an_uncommitted_insert_holds_another_key_range()
+    {
+        // given: a key index whose filter tests a column it does not carry, so confirming a match costs a lookup and,
+        // on a nearly empty table, scanning the clustered index costs the optimizer less
+        var name = $"Range{Guid.NewGuid():N}";
+        var table = Dialect.Qualify("KitConformance", name);
+        await _ExecuteAsync(CreateTableSql("KitConformance", name));
+        await _ExecuteAsync(
+            $"CREATE UNIQUE INDEX [Ux{name}] ON {table} ([Owner]) WHERE [Flag] = 1 AND [Stamp] IS NULL;"
+        );
+
+        // The stored key sits between the two inserted ones, so their key ranges do not touch.
+        await _ExecuteAsync($"INSERT INTO {table} ([Key], [Value], [Flag], [Owner]) VALUES ('stored', 1, 1, 'm')");
+
+        await using var first = new SqlConnection(ConnectionString);
+        await first.OpenAsync(AbortToken);
+        await using var transaction = (SqlTransaction)await first.BeginTransactionAsync(AbortToken);
+        (await insertAsync(first, transaction, key: "first", owner: "a")).Should().BeTrue();
+
+        // when
+        await using var second = new SqlConnection(ConnectionString);
+        await second.OpenAsync(AbortToken);
+        var applied = await insertAsync(second, transaction: null, key: "second", owner: "z");
+
+        // then
+        applied.Should().BeTrue();
+
+        async Task<bool> insertAsync(SqlConnection connection, SqlTransaction? transaction, string key, string owner)
+        {
+            await using var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandTimeout = 5;
+            insert.CommandText = Dialect.Render(
+                new SqlInsertIfAbsent(
+                    table,
+                    [new SqlKeyColumn("[Owner]", "o")],
+                    ["[Key]", "[Value]", "[Flag]"],
+                    ["@k", "7", "1"],
+                    [],
+                    "[Flag] = 1 AND [Stamp] IS NULL"
+                )
+            );
+            Dialect.AddParameter(insert, "k", SqlColumnType.KeyText(64), key);
+            Dialect.AddParameter(insert, "o", SqlColumnType.Text(64), owner);
+
+            return (bool)(await insert.ExecuteScalarAsync(AbortToken))!;
+        }
+    }
+
+    private async Task _ExecuteAsync(string sql)
+    {
+        await using var connection = new SqlConnection(ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(AbortToken);
     }
 }

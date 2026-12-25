@@ -1,5 +1,3 @@
-using HeadlessObjectExtensions = System.HeadlessObjectExtensions;
-
 namespace Tests.Core;
 
 public sealed class ObjectExtensionsTests
@@ -21,13 +19,13 @@ public sealed class ObjectExtensionsTests
     }
 
     [Fact]
-    public void as_tests()
+    public void should_leave_as_to_the_assertion_library_when_a_file_imports_both()
     {
-        object o1 = new ObjectExtensionsTests();
-        HeadlessObjectExtensions.As<ObjectExtensionsTests>(o1).Should().NotBe(null);
+        // This file imports System, the namespace of the Headless extension methods, and AwesomeAssertions. A second
+        // As<T>(object) in scope makes the call ambiguous, so the test project stops compiling (CS0121).
+        object value = "text";
 
-        object? o2 = null;
-        HeadlessObjectExtensions.As<ObjectExtensionsTests>(o2).Should().Be(null);
+        value.As<string>().Should().Be("text");
     }
 
     [Fact]

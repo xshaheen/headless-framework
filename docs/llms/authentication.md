@@ -537,7 +537,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 });
 
 builder.Services
-    .AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+    .AddAuthentication(AuthenticationConstants.Schemes.Bearer)
     .AddHeadlessJwtBearer();
 ```
 

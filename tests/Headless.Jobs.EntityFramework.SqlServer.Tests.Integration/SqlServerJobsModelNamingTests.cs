@@ -41,7 +41,8 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
                 "IX_TimeJobs_ActiveLease",
                 "IX_TimeJobs_Retention",
                 "IX_TimeJobs_Status_ExecutionTime",
-                "IX_TimeJobs_TenantId_Status_ExecutionTime",
+                "IX_TimeJobs_ExecutionTime_Id",
+                "IX_TimeJobs_Function_FailureFingerprint_Status",
                 "UX_TimeJobs_KeyGeneration_Tenant",
                 "UX_TimeJobs_CurrentKey_System",
             ]);
@@ -178,6 +179,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
         filterOf("UQ_CronJobOccurrences_CronJobId_ExecutionTime")
             .Should()
             .Be("[occurrence_status] IN ('Idle', 'Queued', 'InProgress')");
+        filterOf("IX_CronJobOccurrences_Status_ExecutionTime").Should().Be("[occurrence_status] <> 'Succeeded'");
     }
 
     [Fact]

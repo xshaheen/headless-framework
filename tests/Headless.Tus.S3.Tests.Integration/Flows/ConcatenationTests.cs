@@ -150,7 +150,9 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         var finalId = TusS3TestHost.FileIdOf(created.Headers.Location!.ToString());
         var concat = await Store.GetUploadConcatAsync(finalId, AbortToken);
         concat.Should().BeOfType<FileConcatFinal>().Which.Files.Should().Equal(ids);
-        (await _raw.ReadStateAsync(finalId, AbortToken)).Should().BeNull("a final upload never has a working set");
+        (await _raw.ReadStateAsync(finalId, AbortToken))
+            .Should()
+            .BeNull("a finished final upload keeps no working set");
     }
 
     [Fact]
@@ -230,7 +232,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
             var path = request.RequestUri?.AbsolutePath ?? "";
             var folder = path.IndexOf(recordFolder, StringComparison.Ordinal);
 
-            if (folder < 0 || !string.Equals(S3Operation.Of(request), S3Operation.PutObject, StringComparison.Ordinal))
+            if (folder < 0 || !string.Equals(S3Operation.Of(request), S3Operation.CopyObject, StringComparison.Ordinal))
             {
                 return false;
             }
@@ -248,6 +250,7 @@ public abstract class ConcatenationTestsBase(IS3TestBackend backend) : TestBase
         _client.Gate.FailWhen(null);
         finalId.Should().NotBeNull("the build reached its record write");
         (await _raw.ReadFinishedObjectAsync(finalId!, AbortToken)).Should().BeNull();
+        (await _raw.ReadStateAsync(finalId!, AbortToken)).Should().BeNull();
         (await _ListCompletedRecordsAsync()).Should().Equal(recordsBefore);
     }
 

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Messaging.Persistence;
+using Headless.Messaging.Storage.InMemory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -19,4 +21,18 @@ public sealed class InMemoryInboxStorageConformanceTests : InboxStorageConforman
 
     protected override Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider) =>
         Task.FromResult(_clock.GetUtcNow());
+
+    protected override Task AgeReceivedRowAsync(
+        IServiceProvider provider,
+        Guid storageId,
+        TimeSpan storedFor,
+        TimeSpan dueFor
+    )
+    {
+        var row = ((InMemoryDataStorage)provider.GetRequiredService<IDataStorage>()).ReceivedMessages[storageId];
+        row.Added = _clock.GetUtcNow() - storedFor;
+        row.NextRetryAt = _clock.GetUtcNow() - dueFor;
+
+        return Task.CompletedTask;
+    }
 }

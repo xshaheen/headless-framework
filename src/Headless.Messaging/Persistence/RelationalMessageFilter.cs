@@ -19,6 +19,13 @@ internal static class RelationalMessageFilter
     public static string Terminal(MessagingTables t) =>
         $"{t.StatusName} IN ('{nameof(StatusName.Succeeded)}','{nameof(StatusName.Failed)}') AND {t.NextRetryAt} IS NULL";
 
+    /// <summary>The predicate of the rows in <paramref name="status"/>.</summary>
+    /// <remarks>
+    /// The (status, added) index leaves out the succeeded rows, and SQL Server uses a filtered index only for a status it
+    /// can read in the statement, so the status is a literal rather than a parameter.
+    /// </remarks>
+    public static string StatusIs(MessagingTables t, StatusName status) => $"{t.StatusName} = '{status:G}'";
+
     /// <summary>Returns the predicate and the binder of <paramref name="query"/>'s filters.</summary>
     public static (string Where, Action<DbCommand> Bind) Build(
         MessagingTables t,
@@ -29,9 +36,9 @@ internal static class RelationalMessageFilter
         var received = query.MessageType == MessageType.Subscribe;
         var where = $"{t.IntentType} IN (0, 1)";
 
-        if (query.Status is not null)
+        if (query.Status is { } status)
         {
-            where += $" AND {t.StatusName} = @FilterStatus";
+            where += $" AND {StatusIs(t, status)}";
         }
 
         if (query.TerminalOnly)
@@ -103,11 +110,6 @@ internal static class RelationalMessageFilter
 
         void bind(DbCommand command)
         {
-            if (query.Status is { } status)
-            {
-                dialect.AddParameter(command, "FilterStatus", SqlColumnType.Text(50), status.ToString("G"));
-            }
-
             if (query.Lane is { } lane)
             {
                 dialect.AddParameter(

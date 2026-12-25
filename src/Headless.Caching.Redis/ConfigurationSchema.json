@@ -17,7 +17,7 @@
             "object",
             "null"
           ],
-          "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in.",
+          "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in. A value whose Duration is zero or negative fails options validation at startup.",
           "properties": {
             "BackgroundFactoryCeiling": {
               "type": "string",
@@ -201,7 +201,7 @@
                     "object",
                     "null"
                   ],
-                  "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in.",
+                  "description": "Default CacheEntryOptions for entries created through the option-less GetOrAddAsync extension overloads. Exposed by the cache instance as DefaultEntryOptions. When null (the default) those overloads throw InvalidOperationException: set this explicitly at registration to opt in. A value whose Duration is zero or negative fails options validation at startup.",
                   "properties": {
                     "BackgroundFactoryCeiling": {
                       "type": "string",

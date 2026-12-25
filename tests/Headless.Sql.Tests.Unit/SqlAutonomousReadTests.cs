@@ -139,4 +139,44 @@ public sealed class SqlAutonomousReadTests : TestBase
         canceled.InnerException.Should().BeSameAs(fault);
         connections.Should().ContainSingle();
     }
+
+    [Fact]
+    public async Task should_not_repeat_a_statement_that_ran_past_its_timeout()
+    {
+        var connections = new List<FakeConnection>();
+        var fault = SqlAutonomousFakes.DriverTimeout();
+
+        var act = async () =>
+            await SqlAutonomousRead.RunAsync<int>(
+                "test.read",
+                () => SqlAutonomousFakes.Track(connections),
+                (_, _) => throw fault,
+                TimeProvider.System,
+                AbortToken
+            );
+
+        (await act.Should().ThrowAsync<FakeDbException>()).Which.Should().BeSameAs(fault);
+        connections.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_retry_a_timeout_raised_while_the_connection_opens()
+    {
+        var connections = new List<FakeConnection>();
+
+        var result = await SqlAutonomousRead.RunAsync(
+            "test.read",
+            () =>
+                SqlAutonomousFakes.Track(
+                    connections,
+                    openFault: connections.Count == 0 ? SqlAutonomousFakes.DriverTimeout() : null
+                ),
+            static (_, _) => Task.FromResult(42),
+            TimeProvider.System,
+            AbortToken
+        );
+
+        result.Should().Be(42);
+        connections.Should().HaveCount(2, "no statement ran on the connection that never opened");
+    }
 }

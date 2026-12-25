@@ -409,7 +409,7 @@ The parameterless overloads and the shared `headless` schema are described in [s
 - The verbs are the shared relational store's (see [Headless.Idempotency](#headlessidempotency)). Two first admissions of one key never raise a unique violation, so the caller's PostgreSQL transaction is never aborted by one.
 - Every decision reads `clock_timestamp()` after the row lock, so an expired lease never looks live inside a long enlisted unit.
 - The autonomous path runs in its own READ COMMITTED transaction. The enlisted path runs on the unit's own connection and transaction with no retry.
-- Autonomous renewal, peek, and purge retry a transient fault raised before the commit, including a deadlock or serialization failure (`40P01`, `40001`) and anything Npgsql reports as transient. The purge skips rows another transaction holds.
+- Autonomous renewal, peek, and purge retry a transient fault raised before the commit, including a deadlock or serialization failure (`40P01`, `40001`) and anything Npgsql reports as transient, except a statement that ran past `CommandTimeout`. The purge skips rows another transaction holds.
 - The sequence, table, and index are step `Idempotency/1`, and the `idempotency_record_tags` table and lookup index are step `Idempotency/2`, applied by `resources provision` through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies the steps and fails fast when any is missing; see [Resource provisioning](utilities.md#resource-provisioning).
 
 ---

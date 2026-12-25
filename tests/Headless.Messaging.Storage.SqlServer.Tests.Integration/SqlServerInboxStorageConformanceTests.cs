@@ -2,7 +2,9 @@
 
 using Dapper;
 using Headless.Messaging;
+using Headless.Messaging.Persistence;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
@@ -22,5 +24,31 @@ public sealed class SqlServerInboxStorageConformanceTests(SqlServerTestFixture f
         var now = await connection.ExecuteScalarAsync<DateTime>("SELECT SYSUTCDATETIME()");
 
         return new DateTimeOffset(now, TimeSpan.Zero);
+    }
+
+    protected override async Task AgeReceivedRowAsync(
+        IServiceProvider provider,
+        Guid storageId,
+        TimeSpan storedFor,
+        TimeSpan dueFor
+    )
+    {
+        var table = provider.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        var aged = await connection.ExecuteAsync(
+            $"""
+            UPDATE {table}
+            SET [Added]=TODATETIMEOFFSET(DATEADD(second,-@StoredForSeconds,SYSUTCDATETIME()),0),
+                [NextRetryAt]=TODATETIMEOFFSET(DATEADD(second,-@DueForSeconds,SYSUTCDATETIME()),0)
+            WHERE [Id]=@Id;
+            """,
+            new
+            {
+                Id = storageId,
+                StoredForSeconds = (int)storedFor.TotalSeconds,
+                DueForSeconds = (int)dueFor.TotalSeconds,
+            }
+        );
+        aged.Should().Be(1);
     }
 }

@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using Docker.DotNet;
 using DotNet.Testcontainers.Containers;
 using DotNet.Testcontainers.Images;
 using Headless.Testing.Testcontainers;
@@ -46,6 +47,27 @@ public sealed class PublishedPortCheckTests : TestBase
 
         // then
         await container.Received(1).StartAsync(Arg.Any<CancellationToken>());
+        await container.DidNotReceive().StopAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_start_again_when_the_image_was_not_downloaded()
+    {
+        // given
+        using var own = _Listen();
+        var container = _Container(_PortOf(own));
+        container
+            .StartAsync(Arg.Any<CancellationToken>())
+            .Returns(
+                Task.FromException(new DockerImageNotFoundException(HttpStatusCode.NotFound, "No such image")),
+                Task.CompletedTask
+            );
+
+        // when
+        await _Check(_Answers([own])).StartAsync(container, AbortToken);
+
+        // then
+        await container.Received(2).StartAsync(Arg.Any<CancellationToken>());
         await container.DidNotReceive().StopAsync(Arg.Any<CancellationToken>());
     }
 
@@ -194,6 +216,7 @@ public sealed class PublishedPortCheckTests : TestBase
             ProbeTimeout = TimeSpan.FromMilliseconds(400),
             RefusedTimeout = TimeSpan.FromMilliseconds(600),
             AnswerTimeout = TimeSpan.FromMilliseconds(900),
+            ImagePullDelay = TimeSpan.Zero,
         };
     }
 

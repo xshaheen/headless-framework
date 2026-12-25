@@ -382,7 +382,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         indexCount.Should().Be(2);
         constraintCount.Should().Be(2);
         receiptColumnCount.Should().Be(9);
-        steps.Should().Equal("1", "2", "3", "4", "5");
+        steps.Should().Equal("1", "2", "3", "4", "5", "6");
     }
 
     [Fact]
@@ -747,9 +747,22 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
     }
 
     [Theory]
-    // #508 — ("status_name","added","id") with INCLUDE (intent_type) serves dashboard counts and status-filtered keyset list.
-    [InlineData("idx_messaging_published_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
-    [InlineData("idx_messaging_received_status_name_added", "(status_name, added, id)|INCLUDE (intent_type)")]
+    // The status index serves the backlog, the failure counts, and the status-filtered lists, without the succeeded rows.
+    [InlineData(
+        "idx_messaging_published_unsucceeded",
+        "(status_name, added, id)|INCLUDE (intent_type, expires_at, next_retry_at)|WHERE|<>|Succeeded"
+    )]
+    [InlineData(
+        "idx_messaging_received_unsucceeded",
+        "(status_name, added, id)|INCLUDE (intent_type, expires_at, next_retry_at)|WHERE|<>|Succeeded"
+    )]
+    [InlineData("idx_messaging_published_added_status", "(added, id)|INCLUDE (intent_type, status_name)")]
+    [InlineData("idx_messaging_received_added_status", "(added, id)|INCLUDE (intent_type, status_name)")]
+    [InlineData("idx_messaging_published_expired", "(expires_at, id)|WHERE|Succeeded|Failed|next_retry_at IS NULL")]
+    [InlineData(
+        "idx_messaging_received_expired",
+        "(expires_at, id)|WHERE|next_retry_at IS NULL|is_inbox_record = false"
+    )]
     // #509 — partial index for the Queued branch of the delayed scheduler's OR predicate.
     [InlineData("idx_messaging_published_version_expires_at_queued", "(version, expires_at)|WHERE|Queued")]
     // #507 — trigram content indexes created when pg_trgm is available (managed-PG degradation is covered by restricted-role tests).
@@ -794,7 +807,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                         $"""
                         SELECT
                             (SELECT COUNT(1)::int FROM information_schema.tables WHERE table_schema = 'headless' AND table_name IN ('messaging_published', 'messaging_received')) AS "Tables",
-                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_status_name_added', 'idx_messaging_received_status_name_added')) AS "CoreIndexes",
+                            (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND indexname IN ('idx_messaging_published_unsucceeded', 'idx_messaging_received_unsucceeded')) AS "CoreIndexes",
                             (SELECT COUNT(1)::int FROM pg_indexes WHERE schemaname = 'headless' AND {trgmPredicate}) AS "TrgmIndexes";
                         """,
                         cancellationToken: AbortToken

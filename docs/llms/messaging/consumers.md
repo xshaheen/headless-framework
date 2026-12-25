@@ -114,7 +114,7 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
 - The contract callback runs once, synchronously. A contract builder used after the callback returns throws.
 - `setup.WithMessageNameMapping<TMessage>("message.name")` maps a type to a name host-wide, without a version or lane settings. With neither mapping, the name comes from `UseConventions(...)`, the type name by default. Mapping one type to two names fails startup.
 - Explicit names (contract names and `PublishOptions.MessageName`) go through one validator. Invalid dot shapes and invalid characters are rejected before publish.
-- `MessagingOptions.MessageNamePrefix` prefixes every message name. Consumer identities are never prefixed.
+- `MessagingOptions.MessageNamePrefix` prefixes every message name, joined with a dot: `"prod"` turns `orders.placed` into `prod.orders.placed`. The prefix follows the same rules as an explicit name, so `"prod."` fails startup. Consumer identities are never prefixed.
 
 ### Restricting a contract to one lane
 
@@ -225,7 +225,7 @@ services.AddHeadlessMessaging(setup =>
 
 - An entry is an exact identity or an `owner.*` pattern that matches the first identity segment, such as `ConsumeOnly("orders.*", "billing.invoice-projection")`.
 - Consumers outside the filter stay registered, so the host still publishes their messages. Another host consumes them.
-- The filter also scopes this host's received-retry and orphan pickup. The host never leases a row of an identity outside the filter, so it never marks another host's healthy row as an orphan or fails its retry for want of a subscriber. A host without the filter picks up rows of every identity.
+- The filter also scopes this host's received-retry and orphan pickup. The host never leases a row of an identity outside the filter, so it never marks another host's healthy row as an orphan or fails its retry for want of a subscriber. The one exception is a runtime subscription's message that [waited past its limit](operations.md#messages-waiting-for-a-runtime-subscription), which any host ends. A host without the filter picks up inbox rows of every identity.
 - Every-instance consumers and runtime subscriptions are never filtered. Pickup includes every competing runtime subscription attached to the host.
 - An entry that matches no registered consumer, or only every-instance consumers, fails startup.
 
@@ -469,8 +469,10 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 `IRuntimeSubscriber.SubscribeAsync<T>(handler, options)` attaches a delegate to the Bus lane after startup. Use it for ephemeral, broker-attached handlers. Runtime handlers share scoped DI, middleware, diagnostics, retry, and correlation with class consumers.
 
 - `RuntimeSubscriptionOptions` carries `Identity` (the consumer identity and Bus subscription name, derived from `HandlerId` when omitted), `HandlerId` (defaults to `{DeclaringType}|{Method}|{Message}`; required for anonymous delegates), `MessageName`, `Concurrency`, `EveryInstance`, and `DuplicateBehavior` (`RuntimeSubscriptionDuplicateBehavior.Reject` by default, or `Ignore` or `Replace`). A duplicate runtime subscription throws unless you opt out.
-- The returned `RuntimeSubscriptionHandle` exposes `Identity`, `HandlerId`, `MessageName`, `SubscriptionId`, and `IsAttached`. Dispose it to unsubscribe.
+- The returned `RuntimeSubscriptionHandle` exposes `Identity`, `HandlerId`, `MessageName`, `SubscriptionId`, and `IsAttached`. Dispose it to unsubscribe. An attempt that already started finishes on the handler it started with, so keep what the delegate captured usable until then. A later immediate retry does not run the detached handler: it waits for a subscription like any stored message.
 - A competing runtime subscription retries by the host's `DefaultFailurePolicy`. It keeps no inbox record, so a broker redelivery of a message it already stored finds the stored row: a due row runs again as its next attempt, keeping its retry count, and a row whose retry, circuit deferral, or dispatch grace is still ahead is left to retry pickup.
+- Only a host with the subscription attached runs its stored messages. When none has it, they wait without spending a retry and end `Failed` after `MissingSubscriptionTimeout` (24 hours by default). See [Messages waiting for a runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription).
+- Keep `Identity` and `MessageName` stable across deployments and hosts, or a new release leaves the stored messages of the old identity waiting. When several subscriptions share one explicit `Identity`, attach all of them on every host that attaches one.
 - On a running host, `SubscribeAsync` and `UnsubscribeAsync` apply the change before they return. While the host is starting or rebuilding clients after a broker failure, they return at once and the change applies afterwards. If old clients do not stop in time, or the broker is unreachable, the call still returns, the host reports itself unhealthy, and the transport health check's full rebuild applies the change. Only subscription groups whose consumers or concurrency changed are restarted.
 - The handler does not run under the subscriber's ambient state. A request that calls `SubscribeAsync` under a tenant, culture, or activity lends none of them to the messages that arrive later. To give the handler a value, capture it in the delegate.
 - A runtime subscription handles one message per call. It cannot batch; declare an `IConsumeBatch<T>` class for that.
@@ -490,7 +492,7 @@ A runtime subscription sets `RuntimeSubscriptionOptions.EveryInstance = true`.
 
 ## Framework messages
 
-Every message a Headless package publishes or consumes is declared by that package as `headless.<domain>.<event>`, version `1`, through `ConfigureMessaging`. The name is a `MessageName` constant on the message type. Host conventions (`UseConventions` prefix, suffix, kebab-case) never rename them, so services with different conventions interoperate on one broker. Only `MessagingOptions.MessageNamePrefix` applies.
+Every message a Headless package publishes or consumes is declared by that package as `headless.<domain>.<event>`, version `1`, through `ConfigureMessaging`. The name is a `MessageName` constant on the message type. Host conventions (`UseConventions` suffix, kebab-case) never rename them, so services with different conventions interoperate on one broker. Only `MessagingOptions.MessageNamePrefix` applies.
 
 An application consumer of a framework message declares only its consumer, never a second `Message<T>` for it.
 

@@ -114,11 +114,110 @@ public sealed class GeneratedSourceCompilationTests : TestBase
                     public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
                 }
 
-                [StringLength(2, 8)]
+                [PrimitiveLength(2, 8)]
                 public sealed partial class Sku : IPrimitive<Code>
                 {
                     public static PrimitiveValidationResult Validate(Code value) => PrimitiveValidationResult.Ok;
                 }
+            }
+            """;
+
+        // when
+        var (diagnostics, _) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("a", false)]
+    [InlineData("ab", true)]
+    [InlineData("abcdefgh", true)]
+    [InlineData("abcdefghi", false)]
+    public void should_enforce_the_declared_length_bounds_when_a_string_primitive_is_created(string text, bool accepted)
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Sku", throwOnError: true)!;
+
+        // when
+        var create = () => Activator.CreateInstance(type, text)!;
+
+        // then
+        _TryCreate(type, text).Created.Should().Be(accepted);
+
+        if (accepted)
+        {
+            create().ToString().Should().Be(text);
+        }
+        else
+        {
+            create
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidPrimitiveValueException>()
+                .WithMessage("*String length is out of range 2..8");
+        }
+    }
+
+    [Fact]
+    public void should_accept_a_value_past_the_declared_maximum_when_the_length_check_is_off()
+    {
+        // given
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8, validate: false)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Sku", throwOnError: true)!;
+        _TryCreate(type, "abcdefghi").Created.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_resolve_string_length_to_data_annotations_when_both_namespaces_are_imported()
+    {
+        // given
+        const string source = """
+            using System.ComponentModel.DataAnnotations;
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [PrimitiveLength(2, 8)]
+            public sealed partial class Sku : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            public sealed class CreateProductRequest
+            {
+                [StringLength(50)]
+                public string? Name { get; init; }
             }
             """;
 

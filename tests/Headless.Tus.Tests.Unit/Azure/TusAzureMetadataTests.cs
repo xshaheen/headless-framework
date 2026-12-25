@@ -144,6 +144,62 @@ public sealed class TusAzureMetadataTests : TestBase
     }
 
     [Fact]
+    public void should_keep_room_for_what_a_finished_upload_gains_later()
+    {
+        // given - a final upload whose partial ids fill the metadata as far as the store accepts
+        const int azureLimit = 8 * 1024;
+        const int keptBytes = 203;
+        var metadata = TusAzureMetadata.FromTus(null);
+        metadata.PartialUploads = [new string('a', azureLimit - keptBytes - TusAzureMetadata.PartialUploadsKey.Length)];
+        var accept = metadata.EnsureWithinAzureMetadataLimit;
+        accept.Should().NotThrow();
+
+        // when - it gets its expiration, its deadline, and a consumer's claim
+        var instant = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        metadata.ExpiresAt = instant;
+        metadata.FinishedExpiresAt = instant;
+        metadata.ClaimExpiresAt = instant;
+        metadata.ClaimToken = Guid.NewGuid();
+
+        // then - Azure still accepts it, and not one byte more was taken from the client
+        metadata.ToAzure().Sum(static pair => pair.Key.Length + pair.Value.Length).Should().Be(azureLimit);
+        accept.Should().NotThrow();
+        metadata.PartialUploads = [metadata.PartialUploads![0] + "a"];
+        accept.Should().Throw<TusStoreException>().WithMessage("*too large*");
+        metadata.ClaimToken = null;
+        accept.Should().Throw<TusStoreException>().WithMessage("*too large*");
+    }
+
+    [Fact]
+    public void should_round_trip_a_claim_and_leave_nothing_of_one_that_ended()
+    {
+        // given
+        var now = new DateTimeOffset(2026, 10, 28, 12, 0, 0, TimeSpan.Zero);
+        var token = Guid.NewGuid();
+        var metadata = TusAzureMetadata.FromTus("filename dGVzdC5iaW4=");
+        metadata.ClaimToken = token;
+        metadata.ClaimExpiresAt = now;
+
+        // when
+        var read = TusAzureMetadata.FromAzure(
+            new Dictionary<string, string>(metadata.ToAzure(), StringComparer.Ordinal)
+        );
+
+        // then - it holds the upload until its expiry, and the client never sees it
+        read.ClaimToken.Should().Be(token);
+        read.ClaimExpiresAt.Should().Be(now);
+        read.IsClaimed(now.AddTicks(-1)).Should().BeTrue();
+        read.IsClaimed(now).Should().BeFalse();
+        read.ToUser().Should().ContainSingle().Which.Key.Should().Be("filename");
+
+        // and one that ended leaves the metadata an upload without a claim has
+        read.ClaimToken = null;
+        read.ClaimExpiresAt = null;
+        read.ToAzure().Keys.Should().Equal(TusAzureMetadata.RawMetadataKey);
+        read.IsClaimed(now.AddTicks(-1)).Should().BeFalse();
+    }
+
+    [Fact]
     public void should_reject_oversized_metadata()
     {
         // given - Azure caps total blob metadata at 8 KB; the store reserves headroom for its own
@@ -493,6 +549,23 @@ public sealed class TusAzureMetadataTests : TestBase
         dict.Should().NotContainKey(TusAzureMetadata.PartialUploadsKey);
     }
 
+    [Fact]
+    public void should_forget_the_deletion_of_partial_uploads_and_keep_their_ids_when_it_is_done()
+    {
+        // given
+        var (dict, metadata) = _FromAzure((TusAzureMetadata.PartialUploadsKey, "id1,id2"));
+        metadata.DeletesPartials.Should().BeFalse();
+        metadata.DeletesPartials = true;
+        TusAzureMetadata.FromAzure(dict).DeletesPartials.Should().BeTrue();
+
+        // when
+        metadata.DeletesPartials = false;
+
+        // then
+        metadata.DeletesPartials.Should().BeFalse();
+        dict.Should().ContainSingle().Which.Key.Should().Be(TusAzureMetadata.PartialUploadsKey);
+    }
+
     #endregion
 
     #region LastChunkBlocks Property
@@ -563,6 +636,7 @@ public sealed class TusAzureMetadataTests : TestBase
         TusAzureMetadata.CreatedDateKey.Should().Be("tus_created");
         TusAzureMetadata.ConcatTypeKey.Should().Be("tus_concat_type");
         TusAzureMetadata.PartialUploadsKey.Should().Be("tus_partial_uploads");
+        TusAzureMetadata.DeletePartialsKey.Should().Be("tus_delete_partials");
         TusAzureMetadata.RawMetadataKey.Should().Be("tus_metadata");
         TusAzureMetadata.LastChunkBlocksKey.Should().Be("tus_last_chunk_blocks");
         TusAzureMetadata.LastChunkChecksumKey.Should().Be("tus_last_chunk_checksum");

@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Threading.Channels;
+using System.Xml.Linq;
 
 namespace Tests.TestSetup;
 
@@ -21,6 +22,9 @@ internal sealed class S3RequestGate : DelegatingHandler
     private volatile Func<HttpRequestMessage, bool>? _armed;
     private volatile Func<HttpRequestMessage, bool>? _fail;
     private volatile Func<HttpRequestMessage, bool>? _landThenReject;
+    private volatile Func<HttpRequestMessage, bool>? _loseAnswer;
+    private Action? _onAnswerLost;
+    private Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? _answer;
     private int _total;
 
     public S3RequestGate()
@@ -77,6 +81,40 @@ internal sealed class S3RequestGate : DelegatingHandler
     }
 
     /// <summary>
+    /// Refuses every request after the first one <paramref name="isLast" /> matches, which goes through, so storage
+    /// keeps what a process that stopped at that point leaves. <see cref="FailWhen" /> with <see langword="null" />
+    /// lets requests through again.
+    /// </summary>
+    public void StopAfter(Func<HttpRequestMessage, bool> isLast)
+    {
+        var stopped = false;
+        FailWhen(request =>
+        {
+            if (Volatile.Read(ref stopped))
+            {
+                return true;
+            }
+
+            if (isLast(request))
+            {
+                Volatile.Write(ref stopped, true);
+            }
+
+            return false;
+        });
+    }
+
+    /// <summary>
+    /// Lets the first request <paramref name="predicate" /> matches land, then runs <paramref name="cancel" /> before
+    /// its answer reaches the client, as a caller that gives up at that point does.
+    /// </summary>
+    public void CancelBeforeAnswer(Func<HttpRequestMessage, bool> predicate, Action cancel)
+    {
+        _onAnswerLost = cancel;
+        _loseAnswer = predicate;
+    }
+
+    /// <summary>
     /// Sends every request <paramref name="predicate" /> matches to the server, then answers it with a 412 instead of
     /// the server's response, as an SDK retry of a write whose response was lost would be answered;
     /// <see langword="null" /> stops it.
@@ -84,6 +122,60 @@ internal sealed class S3RequestGate : DelegatingHandler
     public void LandThenRejectWhen(Func<HttpRequestMessage, bool>? predicate)
     {
         _landThenReject = predicate;
+    }
+
+    /// <summary>
+    /// Refuses the first delete of <paramref name="key" />, on its own or in a batch. Storage deletes the other keys
+    /// of a batch all the same and names the refused one in its answer; <paramref name="deleteAsync" /> deletes them.
+    /// </summary>
+    public void RefuseDeleteOnce(string key, Func<string, CancellationToken, Task> deleteAsync)
+    {
+        _answer = async (request, cancellationToken) =>
+        {
+            if (S3Operation.Of(request) is S3Operation.DeleteObject)
+            {
+                if (!(request.RequestUri?.AbsolutePath ?? "").EndsWith("/" + key, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                _answer = null;
+
+                return _Error(request, HttpStatusCode.Forbidden, "AccessDenied", "Refused by the test gate");
+            }
+
+            if (S3Operation.Of(request) is not S3Operation.DeleteObjects)
+            {
+                return null;
+            }
+
+            var body = XDocument.Parse(
+                await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
+            );
+            var keys = body.Descendants().Where(e => e.Name.LocalName is "Key").Select(e => e.Value).ToList();
+
+            if (!keys.Contains(key, StringComparer.Ordinal))
+            {
+                return null;
+            }
+
+            _answer = null;
+
+            foreach (var other in keys.Where(other => !string.Equals(other, key, StringComparison.Ordinal)))
+            {
+                await deleteAsync(other, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = request,
+                Content = new StringContent(
+                    $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><DeleteResult><Error><Key>{key}</Key><Code>AccessDenied</Code><Message>Refused by the test gate</Message></Error></DeleteResult>",
+                    Encoding.UTF8,
+                    "application/xml"
+                ),
+            };
+        };
     }
 
     /// <summary>Completes with the held request's key when one more matching request is waiting for release.</summary>
@@ -109,15 +201,12 @@ internal sealed class S3RequestGate : DelegatingHandler
 
         if (_fail?.Invoke(request) == true)
         {
-            return new HttpResponseMessage(HttpStatusCode.BadRequest)
-            {
-                RequestMessage = request,
-                Content = new StringContent(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>InvalidRequest</Code><Message>Failed by the test gate</Message></Error>",
-                    Encoding.UTF8,
-                    "application/xml"
-                ),
-            };
+            return _Error(request, HttpStatusCode.BadRequest, "InvalidRequest", "Failed by the test gate");
+        }
+
+        if (_answer is { } answer && await answer(request, cancellationToken).ConfigureAwait(false) is { } answered)
+        {
+            return answered;
         }
 
         if (_landThenReject?.Invoke(request) == true)
@@ -125,15 +214,12 @@ internal sealed class S3RequestGate : DelegatingHandler
             using var landed = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             landed.EnsureSuccessStatusCode();
 
-            return new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
-            {
-                RequestMessage = request,
-                Content = new StringContent(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>PreconditionFailed</Code><Message>At least one of the pre-conditions you specified did not hold</Message></Error>",
-                    Encoding.UTF8,
-                    "application/xml"
-                ),
-            };
+            return _Error(
+                request,
+                HttpStatusCode.PreconditionFailed,
+                "PreconditionFailed",
+                "At least one of the pre-conditions you specified did not hold"
+            );
         }
 
         var armed = _armed;
@@ -145,7 +231,39 @@ internal sealed class S3RequestGate : DelegatingHandler
             await _release.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        if (_loseAnswer?.Invoke(request) == true)
+        {
+            _loseAnswer = null;
+            _onAnswerLost?.Invoke();
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                response.Dispose();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+
+        return response;
+    }
+
+    private static HttpResponseMessage _Error(
+        HttpRequestMessage request,
+        HttpStatusCode status,
+        string code,
+        string message
+    )
+    {
+        return new HttpResponseMessage(status)
+        {
+            RequestMessage = request,
+            Content = new StringContent(
+                $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code><Message>{message}</Message></Error>",
+                Encoding.UTF8,
+                "application/xml"
+            ),
+        };
     }
 
     protected override void Dispose(bool disposing)

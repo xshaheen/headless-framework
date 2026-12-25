@@ -206,7 +206,7 @@ The JSON converter is on by default. Turn on each other converter kind you need 
 using System.Text.Json;
 using Headless.Generator.Primitives;
 
-[StringLength(1, 50)]
+[PrimitiveLength(1, 50)]
 public sealed partial class Email : IPrimitive<string>
 {
     public static PrimitiveValidationResult Validate(string value)
@@ -279,8 +279,9 @@ Set these MSBuild properties in the project that declares the primitives.
 - A primitive implements `IConvertible` only when its underlying type does, so `Guid`, `DateTimeOffset`, and `TimeSpan` primitives do not.
 - The Dapper handler binds the underlying value. Its `Parse` accepts a wider integer or floating-point type that a provider returns (for example `short` for a `byte` primitive on PostgreSQL) when the value fits, and throws `InvalidCastException` otherwise.
 - The MessagePack formatter writes the underlying value and reads it back through the validating constructor, so an invalid payload fails the read. A `class` primitive writes and reads nil as `null`. MessagePack's standard and contractless resolvers honor `[MessagePackFormatter]`, so `MessagePackBinarySerializer` picks the formatter up with no resolver to compose. With the property off, a primitive serializes as an empty map and reads back uninitialized.
-- No OpenAPI mapping is generated. `Headless.OpenApi` documents every `IPrimitive<T>` as its underlying JSON type (the innermost type for a primitive that wraps another), with a string primitive's `[StringLength]` bounds as `minLength` and `maxLength`.
+- No OpenAPI mapping is generated. `Headless.OpenApi` documents every `IPrimitive<T>` as its underlying JSON type (the innermost type for a primitive that wraps another), with a string primitive's `[PrimitiveLength]` bounds as `minLength` and `maxLength`.
 - The generator adds no runtime dependency.
+- Upgrade this package together with `Headless.Generator.Primitives.Abstractions`, and keep both on one version. The generator skips an attribute it does not know without a diagnostic. A release that does not match builds without errors and can drop the `[PrimitiveLength]` check. **Verify:** `TryCreate` returns `false` for a value longer than the declared maximum.
 
 ### Diagnostics
 
@@ -314,7 +315,7 @@ Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgenera
 | Attribute | Effect |
 | --- | --- |
 | `IdPrefixAttribute` | The prefix every value of a string ID starts with. Generates `Prefix`, `New(Guid)`, and the check that refuses another type's ID. |
-| `StringLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
+| `PrimitiveLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
 | `SupportedOperationsAttribute` | Turns on arithmetic operators for a numeric primitive (`Addition`, `Subtraction`, ...) |
 | `SerializationFormatAttribute` | The format string a date or time primitive serializes with |
 | `UnderlyingPrimitiveTypeAttribute` | Names the underlying type explicitly |

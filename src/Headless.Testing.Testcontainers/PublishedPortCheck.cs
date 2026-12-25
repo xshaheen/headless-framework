@@ -82,13 +82,19 @@ public sealed class PublishedPortCheck
     /// </summary>
     internal TimeSpan AnswerTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>Starts <paramref name="container"/>, then verifies its ports as <see cref="VerifyAsync"/> does.</summary>
+    /// <summary>Gets how long to wait before the second start when the first one could not download the image.</summary>
+    internal TimeSpan ImagePullDelay { get; init; } = ImagePullRetry.DefaultDelay;
+
+    /// <summary>
+    /// Starts <paramref name="container"/>, up to twice more when its image was not downloaded, then verifies its ports as
+    /// <see cref="VerifyAsync"/> does.
+    /// </summary>
     /// <exception cref="InvalidOperationException">Every start of three landed on a lost port.</exception>
     public async Task StartAsync(IContainer container, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(container);
 
-        await container.StartAsync(cancellationToken).ConfigureAwait(false);
+        await ImagePullRetry.StartAsync(container.StartAsync, ImagePullDelay, cancellationToken).ConfigureAwait(false);
         await VerifyAsync(container, allowRestart: true, cancellationToken).ConfigureAwait(false);
     }
 

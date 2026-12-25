@@ -66,6 +66,13 @@ job=$(awk '/^  coverage:$/ { found = 1 } /^  status:$/ { found = 0 } found' "$wo
 [[ "$(grep -cF "needs.scope.outputs.spa == 'true'" <<<"$job")" == 4 ]] || fail "the coverage job must restore or build the dashboards"
 pass "the coverage job supplies the dashboards its build embeds"
 
+# The event's base commit can be older than the main the pull request was merged into. Against it, the changed lines also
+# hold what other pull requests merged since, and the report measures packages this one never touched.
+# shellcheck disable=SC2016 # the workflow's shell expands it
+[[ "$(grep -cF 'AFFECTED_BASE="$(git rev-parse HEAD^1)"' "$workflow")" == 2 ]] \
+  || fail "the coverage check and the coverage job must diff against the main the pull request was merged into"
+pass "the coverage report measures only the pull request's own lines"
+
 # A required check that never reports blocks every pull request, so each status job must run whatever its needs did, and
 # must need the suites. The coverage report must not decide the integration status.
 for file in integration.yml messaging-integration.yml; do

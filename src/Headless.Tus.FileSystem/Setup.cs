@@ -59,7 +59,7 @@ public static class SetupTusFileSystem
         /// it with <c>resources provision</c>, and a starting host holds readiness until it exists and is writable.
         /// An <c>ITusFileIdProvider</c> or <c>ITusFileLockProvider</c> the application registers is honored. It
         /// also adds <c>IHttpContextAccessor</c>, which carries a creating request's free-space reservation to the
-        /// store.
+        /// store and tells it about an <c>Upload-Checksum</c> trailer.
         /// </remarks>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
         public HeadlessTusSetupBuilder UseFileSystem(IConfiguration configuration)
@@ -120,6 +120,7 @@ public static class SetupTusFileSystem
             // Registered by AddHeadlessTus: the store keeps each tenant's uploads in a folder of their own once the
             // application's tenancy setup scopes uploads by tenant.
             provider.GetRequiredService<TusTenantScope>(),
+            provider.GetRequiredService<TusUploadLifetimeScope>(),
             provider.GetService<ITusFileIdProvider>(),
             // The lock the upload endpoints take, so the expired-uploads pass never deletes an upload being written.
             provider.GetService<ITusFileLockProvider>(),

@@ -36,6 +36,12 @@ namespace Headless.UnitOfWork;
 /// The commit phase is not this classifier's concern: whoever replays must refuse to replay a commit, which may
 /// have succeeded on the server before it failed on the wire, whatever this classifier says about its fault.
 /// </para>
+/// <para>
+/// Neither is a PostgreSQL command that ran past its timeout: Npgsql reports it exactly like a connection that could
+/// not open in time, so it counts as transient here. A retry loop that knows its connection was open must stop on a
+/// <see cref="DbException" /> whose <see cref="Exception.InnerException" /> is a <see cref="TimeoutException" />, as
+/// <c>RunAsync</c> and the SQL store kit do.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public static class RelationalTransientFaults

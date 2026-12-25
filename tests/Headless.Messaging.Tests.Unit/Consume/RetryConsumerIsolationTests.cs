@@ -94,7 +94,7 @@ public sealed class RetryConsumerIsolationTests : TestBase
 
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
             MessageLane.Queue,
-            consumerIdentities: null,
+            filter: null,
             AbortToken
         );
         claimable.Should().BeEmpty("every queued row is still claimed by the host that queued it");

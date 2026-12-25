@@ -27,7 +27,7 @@ public abstract class TusConformanceTestsBase<TStore>(ITusConformanceBackend<TSt
     public override async ValueTask InitializeAsync()
     {
         await base.InitializeAsync();
-        Store = await backend.CreateStoreAsync(LoggerFactory, AbortToken);
+        Store = await backend.CreateStoreAsync(LoggerFactory, timeProvider: null, AbortToken);
     }
 
     /// <summary>

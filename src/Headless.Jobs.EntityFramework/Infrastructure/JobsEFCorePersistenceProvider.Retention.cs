@@ -238,12 +238,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         resilienceContext.Properties.Set(_TreeDeleteCommitStartedKey, value: false);
+        resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: false);
 
         return await JobsStoreTransaction
             .ExecuteAsync<TDbContext, (int Rows, int Chains)>(
                 DbContextFactory,
                 async (attempt, ct) =>
                 {
+                    resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: true);
                     var dbContext = attempt.DbContext;
                     // SQLite cannot repeat the finish-time check in the delete, but it admits one writer at a time, so
                     // checking the roots inside this write transaction is as strong.

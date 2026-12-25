@@ -117,7 +117,7 @@ A message the policy gives up on is stored as `Failed` with no `NextRetryAt`. Th
 - a fail rule or the built-in permanent set matches (`PermanentFailure`);
 - the payload fails to deserialize at execution (`PermanentFailure`);
 - a [claimed](claim-check.md#consume-behavior) body is gone or does not match its reference (`PermanentFailure`, fingerprint `v1:claim-check-missing`); a store that cannot be reached is retried instead;
-- the stored message's consumer is no longer registered (`PermanentFailure`);
+- no host attached the stored message's [runtime subscription](operations.md#messages-waiting-for-a-runtime-subscription) within `MissingSubscriptionTimeout` (`PermanentFailure`);
 - the delivery deadline, or a request's response deadline, passed before the attempt (`DeliveryDeadlineExpired`);
 - the message is poisoned on arrival (`PermanentFailure`, no storage id). The transport message is dead-lettered with a reason code where the transport supports it (Azure Service Bus, RabbitMQ with a dead-letter exchange, NATS JetStream `AckTerminate`) and committed elsewhere. A redelivery of the message is dead-lettered again without a second `OnTerminal` call, so a crash or a failed dead-letter call loses no copy, and the destination can hold more than one. The poison row is the record the dashboard shows and re-executes.
 
@@ -145,7 +145,7 @@ A [batch consumer](consumers.md#batch-consumers) is judged per message. These ru
 
 `RetryPolicy.RetryStrategy` and `RetryPolicy.MaxPersistedRetries` govern publishing only.
 
-- `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst.
+- `RetryStrategy` is a Polly `RetryStrategyOptions`. Its `MaxRetryAttempts` excludes the original execution and controls inline retries. Each attempt is reserved before it runs, so a process crash and recovery do not reset the current inline burst. The first attempt can be reserved [when the row is stored](storage.md#storage-clock-and-leases), so a host that stops before the first send also spends one.
 - Once the inline budget is spent, Messaging stores `NextRetryAt`, and the retry processor performs up to `MaxPersistedRetries` (default 15) pickups, each with a fresh inline burst. Total attempts are `(RetryStrategy.MaxRetryAttempts + 1) × (MaxPersistedRetries + 1)`. With the defaults (2 and 15) a publish gets 48 attempts.
 - A row already past a lowered cap is claimed, written `Failed` without another send, and fires `OnTerminal` once with `RetriesExhausted`.
 - A publish the broker refuses for good ends `Failed` after one send, with no retry scheduled, and fires `OnTerminal` once with `PermanentFailure` and the transport's reason as `Exception`. This holds whatever `RetryStrategy.ShouldHandle` says, so a custom strategy cannot spend the budget on a send that can never succeed. The messages beside it keep flowing. The [permanent set](#permanent-publish-refusals) lists what each transport reports. A stored lane no registered transport serves ends with `NoTransport`.
@@ -205,7 +205,7 @@ A size refusal names `ClaimCheck(thresholdBytes)` in its message: enable [claim 
 | `MessageTerminalReason` | Publish | Consume |
 | --- | --- | --- |
 | `RetriesExhausted` (0) | The publish budget is spent, or a row is already past a lowered cap | The failure policy budget is spent, or a request's remaining retries cannot finish before its deadline |
-| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, the consumer is no longer registered, a responder returns null, or the message is poisoned on arrival |
+| `PermanentFailure` (1) | The transport refused the send for good, or the retry classification calls the failure non-retryable | A fail rule or the built-in permanent set matches, the payload fails to deserialize, no host attached the runtime subscription within `MissingSubscriptionTimeout`, a responder returns null, or the message is poisoned on arrival |
 | `DeliveryDeadlineExpired` (2) | The row's `DeliverWithin` deadline passed before the relay sent it | The row's delivery deadline, or a request's response deadline, passed before an attempt ran |
 | `NoTransport` (3) | No registered transport serves the row's lane | Not applicable |
 

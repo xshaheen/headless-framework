@@ -12,3 +12,7 @@ public sealed class ExpirationCleanupTests(TusAzureFixture fixture)
 [Collection<TusAzureFixture>]
 public sealed class UploadLifecycleTests(TusAzureFixture fixture)
     : TusUploadLifecycleConformanceTestsBase<TusAzureStore>(fixture);
+
+[Collection<TusAzureFixture>]
+public sealed class UploadClaimTests(TusAzureFixture fixture)
+    : TusUploadClaimConformanceTestsBase<TusAzureStore>(fixture);
