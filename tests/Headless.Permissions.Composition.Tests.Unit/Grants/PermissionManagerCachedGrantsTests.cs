@@ -141,7 +141,8 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
         _Cache("Role", "editor", read: null, edit: null);
         _Cache("Role", "auditor", read: null, edit: null);
         _Cache("User", _User, read: true, edit: null);
-        _cached.Remove(PermissionGrantCacheItem.CalculateCacheKey(_Edit, "User", _User));
+        var missingKey = PermissionGrantCacheItem.CalculateCacheKey(_Edit, "User", _User);
+        _cached.Remove(missingKey);
         _repository
             .GetListAsync(Arg.Any<IReadOnlyCollection<string>>(), "User", _User, AbortToken)
             .Returns([
@@ -153,6 +154,9 @@ public sealed class PermissionManagerCachedGrantsTests : TestBase
 
         // then
         results.Should().OnlyContain(x => x.IsGranted);
+        _cacheReads[0]
+            .Should()
+            .BeEquivalentTo([.. _cached.Keys, missingKey], "one read asks for every provider before any of them loads");
         _cacheReads
             .Skip(1)
             .SelectMany(x => x)
