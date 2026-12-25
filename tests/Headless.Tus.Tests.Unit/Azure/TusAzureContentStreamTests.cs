@@ -85,7 +85,7 @@ public sealed class TusAzureContentStreamTests : TestBase
         blob.Content = Faker.Random.Bytes(5000);
 
         // when
-        var act = () => _ReadToEndAsync(content, isAsync);
+        var act = async () => await _ReadToEndAsync(content, isAsync);
 
         // then - bytes of two contents are never joined
         await act.Should().ThrowAsync<IOException>().WithMessage("*'file-1' changed*");
@@ -105,7 +105,7 @@ public sealed class TusAzureContentStreamTests : TestBase
         await using var content = await _OpenAsync(blob);
 
         // when
-        var act = () => _ReadToEndAsync(content, isAsync: true);
+        var act = async () => await _ReadToEndAsync(content, isAsync: true);
 
         // then - the first download, and three more
         (await act.Should().ThrowAsync<RequestFailedException>()).Which.Status.Should().Be(412);
@@ -206,7 +206,7 @@ public sealed class TusAzureContentStreamTests : TestBase
 
         protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            if (request.Headers.IfMatch.SingleOrDefault() is { } match && match != _ETag())
+            if (request.Headers.IfMatch.SingleOrDefault() is { } match && !match.Equals(_ETag()))
             {
                 return new HttpResponseMessage(HttpStatusCode.PreconditionFailed)
                 {
