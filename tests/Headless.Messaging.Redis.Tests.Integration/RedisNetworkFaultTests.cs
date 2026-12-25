@@ -44,6 +44,45 @@ public sealed class RedisNetworkFaultTests(RedisMessagingFixture fixture) : Netw
         }
     }
 
+    protected override async ValueTask<HostRoutes> CreateHostRoutesAsync(CancellationToken cancellationToken)
+    {
+        var toxiproxy = new ToxiproxyServer();
+
+        try
+        {
+            await toxiproxy.StartAsync(cancellationToken);
+            var proxy = await toxiproxy.CreateProxyAsync(
+                "redis",
+                fixture.Container.GetMappedPublicPort(6379),
+                cancellationToken
+            );
+            var claimAfter = TimeSpan.FromSeconds(3);
+
+            return new HostRoutes(
+                proxy,
+                $"conformance.unacknowledged.{Guid.NewGuid():N}",
+                setup => _Configure(setup, $"{proxy.Host}:{proxy.Port},abortConnect=false"),
+                setup => _Configure(setup, fixture.ConnectionString),
+                toxiproxy.DisposeAsync
+            )
+            {
+                RedeliveryDelay = claimAfter,
+            };
+
+            void _Configure(MessagingSetupBuilder setup, string configuration) =>
+                setup.UseRedis(options =>
+                {
+                    options.Configuration = ConfigurationOptions.Parse(configuration);
+                    options.PendingClaimMinIdleTime = claimAfter;
+                });
+        }
+        catch
+        {
+            await toxiproxy.DisposeAsync();
+            throw;
+        }
+    }
+
     protected override ValueTask<TransportConsumerConformanceSession> CreateSessionAsync(
         CancellationToken cancellationToken
     )

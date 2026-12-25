@@ -411,6 +411,7 @@ public sealed class MessagingOptionsCopyToTests : TestBase
         options.InboxOperatorAuditRetention = TimeSpan.FromDays(4);
         options.OrphanProbeInterval = TimeSpan.FromSeconds(47);
         options.OrphanProbeBatchSize = 11;
+        options.MissingSubscriptionTimeout = TimeSpan.FromHours(5);
         options.ConsumerThreadCount = 3;
         options.EnableSubscriberParallelExecute = true;
         options.SubscriberParallelExecuteThreadCount = 4;

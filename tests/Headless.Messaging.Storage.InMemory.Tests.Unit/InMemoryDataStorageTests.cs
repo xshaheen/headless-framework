@@ -1038,6 +1038,50 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
 
     private InMemoryDataStorage _CreateStorage(int retryBatchSize) => _BuildStorage(_StartedAt, retryBatchSize).Storage;
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task should_let_exactly_one_of_ending_and_waiting_apply_at_the_missing_subscription_limit(
+        long ticksPastLimit,
+        bool waits
+    )
+    {
+        // given: a row stored and due the limit ago, to the tick or one tick longer
+        var limit = TimeSpan.FromHours(24);
+        var stored = await _storage!.StoreReceivedMessageAsync("limit", "runtime", CreateMessage(), AbortToken);
+        var row = _storage.ReceivedMessages[stored.StorageId];
+        row.Added = _fakeTimeProvider!.GetUtcNow() - limit - TimeSpan.FromTicks(ticksPastLimit);
+        row.NextRetryAt = row.Added;
+        var filter = new ReceivedRetryFilter
+        {
+            ConsumerIdentities = [],
+            LimitsInboxRows = false,
+            MissingSubscriptionTimeout = limit,
+        };
+
+        // when: a host without the subscription polls, and one with the identity puts the row back
+        var toEnd = await _storage.GetReceivedMessagesOfNeedRetryAsync(row.Lane, filter, AbortToken);
+        var claimed = toEnd.SingleOrDefault()
+            ?? (await _storage.GetReceivedMessagesOfNeedRetryAsync(row.Lane, filter: null, AbortToken)).Single();
+        var keptDue = await _storage.DeferReceivedMissingSubscriptionAsync(claimed, limit, delay: null, AbortToken);
+        if (keptDue)
+        {
+            claimed = (await _storage.GetReceivedMessagesOfNeedRetryAsync(row.Lane, filter: null, AbortToken)).Single();
+        }
+
+        var movedDue = await _storage.DeferReceivedMissingSubscriptionAsync(
+            claimed,
+            limit,
+            TimeSpan.FromSeconds(1),
+            AbortToken
+        );
+
+        // then
+        toEnd.Any().Should().Be(!waits);
+        keptDue.Should().Be(waits);
+        movedDue.Should().Be(waits);
+    }
+
     private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(
         DateTimeOffset now,
         int? retryBatchSize

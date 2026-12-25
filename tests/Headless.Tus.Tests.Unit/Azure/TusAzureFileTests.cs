@@ -258,11 +258,12 @@ public sealed class TusAzureFileTests : TestBase
         _SetupDownloadStreamingResponse(blobClient, contentStream);
 
         // when
-        var result = await wrapper.GetContentAsync(AbortToken);
+        await using var result = await wrapper.GetContentAsync(AbortToken);
 
         // then
-        result.Should().NotBeNull();
-        result.Should().BeSameAs(contentStream);
+        await using var read = new MemoryStream();
+        await result.CopyToAsync(read, AbortToken);
+        read.ToArray().Should().Equal(contentBytes);
     }
 
     [Fact]
@@ -363,7 +364,10 @@ public sealed class TusAzureFileTests : TestBase
 
     private static void _SetupDownloadStreamingResponse(BlobClient blobClient, Stream contentStream)
     {
-        var downloadStreamingResult = BlobsModelFactory.BlobDownloadStreamingResult(content: contentStream);
+        var downloadStreamingResult = BlobsModelFactory.BlobDownloadStreamingResult(
+            content: contentStream,
+            details: BlobsModelFactory.BlobDownloadDetails(contentLength: contentStream.Length)
+        );
 
         var response = Substitute.For<Response<BlobDownloadStreamingResult>>();
         response.Value.Returns(downloadStreamingResult);

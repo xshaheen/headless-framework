@@ -196,6 +196,18 @@ public sealed class MessagingOptions
     public int OrphanProbeBatchSize { get; set; } = 10;
 
     /// <summary>
+    /// How long a stored message waits for a host that runs its runtime subscription before it ends as failed. Defaults
+    /// to 24 hours.
+    /// </summary>
+    /// <remarks>
+    /// Must be positive and at most 3,650 days. A runtime subscription exists only on the hosts that attached it, so when
+    /// its host stops, a message that still has a retry due waits in the store without spending a retry and runs on the
+    /// next host that attaches the subscription. The wait counts from the message's due time. When a host runs another
+    /// message under the same identity, it also counts from when the message was stored.
+    /// </remarks>
+    public TimeSpan MissingSubscriptionTimeout { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>
     /// Gets the JSON serialization options used for message content serialization and deserialization.
     /// Customize this to control JSON formatting, naming policies, converters, and other serialization behavior.
     /// </summary>
@@ -458,6 +470,7 @@ public sealed class MessagingOptions
         target.RetryBatchSize = RetryBatchSize;
         target.OrphanProbeInterval = OrphanProbeInterval;
         target.OrphanProbeBatchSize = OrphanProbeBatchSize;
+        target.MissingSubscriptionTimeout = MissingSubscriptionTimeout;
         target.UseStorageLock = UseStorageLock;
         target.TenantContextRequired = TenantContextRequired;
         target.PropagateCulture = PropagateCulture;
@@ -704,6 +717,11 @@ internal sealed class MessagingOptionsValidator : AbstractValidator<MessagingOpt
         RuleFor(x => x).Custom((_, _) => _ValidateMiddlewareDescriptors(middlewareDescriptorRegistry));
         RuleFor(x => x.OrphanProbeInterval).GreaterThan(TimeSpan.Zero);
         RuleFor(x => x.OrphanProbeBatchSize).InclusiveBetween(1, 100_000);
+        // The stores subtract the limit from their clock, so a value near TimeSpan.MaxValue would leave the range of a
+        // database instant and fail every retry pickup.
+        RuleFor(x => x.MissingSubscriptionTimeout)
+            .GreaterThan(TimeSpan.Zero)
+            .LessThanOrEqualTo(TimeSpan.FromDays(3650));
         RuleFor(x => x.MaxPoisonEnvelopeBytes)
             .GreaterThan(0)
             .When(x => x.MaxPoisonEnvelopeBytes.HasValue)

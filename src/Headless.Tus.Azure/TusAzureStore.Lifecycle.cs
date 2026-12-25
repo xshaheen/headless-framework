@@ -19,10 +19,10 @@ public sealed partial class TusAzureStore : ITusUploadLifecycleStore
     /// <see langword="true"/>
     /// </returns>
     /// <remarks>
-    /// The write is conditional on the blob's ETag and replaces it, and the cleanup deletes a blob only while it
-    /// still carries the ETag the pass listed. So a deadline cleared here is never lost to a pass that read the old
-    /// one: whichever of the two reaches the blob first makes the other fail, and a write that lost reads the blob
-    /// again.
+    /// The write keeps the claim of the upload's consumer. It is conditional on the blob's ETag and replaces it, and
+    /// the cleanup deletes a blob only while it still carries the ETag the pass listed. So a deadline cleared here is
+    /// never lost to a pass that read the old one: whichever of the two reaches the blob first makes the other fail,
+    /// and a write that lost reads the blob again.
     /// </remarks>
     /// <exception cref="RequestFailedException">
     /// thrown with status 412 when concurrent writers kept changing the blob through every retry
@@ -89,11 +89,11 @@ public sealed partial class TusAzureStore : ITusUploadLifecycleStore
     /// <param name="cancellationToken">token to cancel the listing, also given to <paramref name="beforeRemove"/></param>
     /// <returns>the number of uploads deleted in this call</returns>
     /// <remarks>
-    /// Everything <see cref="RemoveExpiredFilesAsync"/> states about the pass holds here: it runs outside the
-    /// per-file lock, each delete is conditional on the ETag the blob had when it was listed, and a failed delete
-    /// is logged and does not stop the rest. A blob that changed between the listing and the delete (a resumed
-    /// upload, or a finished upload the application kept in that instant) is therefore skipped after
-    /// <paramref name="beforeRemove"/> already ran for it.
+    /// A finished upload with a live claim is left to its consumer. Everything <see cref="RemoveExpiredFilesAsync"/>
+    /// states about the pass holds here: it runs outside the per-file lock, each delete is conditional on the ETag the
+    /// blob had when it was listed, and a failed delete is logged and does not stop the rest. A blob that changed
+    /// between the listing and the delete (a resumed upload, or a finished upload the application kept or a consumer
+    /// claimed in that instant) is therefore skipped after <paramref name="beforeRemove"/> already ran for it.
     /// </remarks>
     public Task<int> RemoveExpiredUploadsAsync(
         Func<TusExpiredUpload, CancellationToken, ValueTask> beforeRemove,

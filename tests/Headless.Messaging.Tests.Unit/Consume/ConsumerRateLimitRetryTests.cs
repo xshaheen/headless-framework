@@ -160,7 +160,7 @@ public sealed class ConsumerRateLimitRetryTests : TestBase
         host.Storage.CallsFinished(StorageOperation.DeferReceivedRetry).Should().Be(0);
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
             MessageLane.Queue,
-            consumerIdentities: null,
+            filter: null,
             AbortToken
         );
         claimable.Should().BeEmpty("the pickup of a row whose delivery waits for its permit keeps being put off");

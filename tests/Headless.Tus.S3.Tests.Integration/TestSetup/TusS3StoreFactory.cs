@@ -28,6 +28,7 @@ internal sealed class TusS3StoreFactory(string bucket = TusS3StoreFactory.Bucket
     public async Task<TusS3Store> CreateAsync(
         S3TestClient client,
         ILoggerFactory loggerFactory,
+        TimeProvider? timeProvider,
         CancellationToken cancellationToken
     )
     {
@@ -44,7 +45,7 @@ internal sealed class TusS3StoreFactory(string bucket = TusS3StoreFactory.Bucket
         // before a scenario touches it.
         await new TusS3BucketProvisioner(client.S3, options, loggerFactory).ProvisionAsync(cancellationToken);
 
-        return new TusS3Store(client.S3, options, loggerFactory: loggerFactory);
+        return new TusS3Store(client.S3, options, loggerFactory: loggerFactory, timeProvider: timeProvider);
     }
 
     public void Dispose()

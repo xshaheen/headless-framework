@@ -27,7 +27,9 @@ public sealed class ConsumerHostOwnershipTests : TestBase
             .Select(static consumer => consumer.ConsumerIdentity)
             .Should()
             .BeEquivalentTo([TestConsumers.InvoiceProjection, TestConsumers.Shipment, TestConsumers.PriceCache]);
-        ownership.GetRetriedIdentities().Should().BeNull();
+        var filter = ownership.GetRetryFilter();
+        filter.LimitsInboxRows.Should().BeFalse("an unfiltered host may claim an inbox row of any consumer");
+        filter.ConsumerIdentities.Should().Equal(TestConsumers.InvoiceProjection, TestConsumers.Shipment);
     }
 
     [Fact]
@@ -54,10 +56,11 @@ public sealed class ConsumerHostOwnershipTests : TestBase
         using var provider = _BuildHost(consumeOnly: "orders.*");
 
         // when
-        var retried = provider.GetRequiredService<IConsumerHostOwnership>().GetRetriedIdentities();
+        var filter = provider.GetRequiredService<IConsumerHostOwnership>().GetRetryFilter();
 
         // then - every-instance consumers store no rows, so they add no identity
-        retried.Should().Equal(TestConsumers.Shipment);
+        filter.LimitsInboxRows.Should().BeTrue();
+        filter.ConsumerIdentities.Should().Equal(TestConsumers.Shipment);
     }
 
     [Fact]
@@ -76,7 +79,8 @@ public sealed class ConsumerHostOwnershipTests : TestBase
             );
 
         // then
-        ownership.GetRetriedIdentities().Should().Equal(_RuntimeIdentity, TestConsumers.Shipment);
+        ownership.GetRetryFilter().ConsumerIdentities.Should().Equal(_RuntimeIdentity, TestConsumers.Shipment);
+        ownership.Runs(_RuntimeIdentity).Should().BeTrue();
     }
 
     [Fact]
@@ -100,7 +104,8 @@ public sealed class ConsumerHostOwnershipTests : TestBase
             );
 
         // then
-        ownership.GetRetriedIdentities().Should().Equal(TestConsumers.Shipment);
+        ownership.GetRetryFilter().ConsumerIdentities.Should().Equal(TestConsumers.Shipment);
+        ownership.Runs(_RuntimeIdentity).Should().BeFalse();
     }
 
     private static ServiceProvider _BuildHost(string? consumeOnly)

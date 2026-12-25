@@ -35,7 +35,8 @@ public sealed partial class TusAzureStore : ITusTerminationStore
     /// Deletes the blob the caller resolved for <paramref name="fileId"/>. A request names the blob by its
     /// ambient tenant; the removal of expired uploads names it by the tenant it found the blob under.
     /// </summary>
-    private async Task _DeleteBlobAsync(
+    /// <returns><see langword="false"/> when there was no blob to delete.</returns>
+    private async Task<bool> _DeleteBlobAsync(
         BlobClient blobClient,
         string fileId,
         BlobRequestConditions? conditions,
@@ -73,6 +74,8 @@ public sealed partial class TusAzureStore : ITusTerminationStore
         {
             _logger.FileNotFoundForDeletion(fileId);
         }
+
+        return deleted;
     }
 }
 

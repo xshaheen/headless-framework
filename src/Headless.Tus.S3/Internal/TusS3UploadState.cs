@@ -170,10 +170,36 @@ internal sealed class TusS3CompletedRecord
     public DateTimeOffset? ExpiresAt { get; set; }
 
     /// <summary>
-    /// When the sweep claimed the upload for removal. From then on the deadline can no longer be cleared, so the
-    /// sweep deletes the upload's objects knowing nobody was told it is kept.
+    /// When the sweep, or the consumer that held the upload, committed its removal. From then on the deadline can no
+    /// longer be cleared, so the upload's objects are deleted knowing nobody was told it is kept.
     /// </summary>
     public DateTimeOffset? RemovalClaimedAt { get; set; }
+
+    /// <summary>
+    /// The consumer that holds the upload, or <see langword="null"/> when none does. It outlasts
+    /// <see cref="ClaimExpiresAt"/> until another consumer or the sweep takes the upload.
+    /// </summary>
+    /// <remarks>
+    /// Completion copies the state object's JSON into this record, so none of these members may share a name with one
+    /// of <see cref="TusS3UploadState"/>.
+    /// </remarks>
+    public Guid? ClaimToken { get; set; }
+
+    /// <summary>When another consumer or the sweep may take the upload from the one that holds it.</summary>
+    public DateTimeOffset? ClaimExpiresAt { get; set; }
+
+    /// <summary>
+    /// The removal <see cref="RemovalClaimedAt"/> commits is the consumer's, so a sweep that finishes it tells nobody
+    /// that the upload expired.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsConsumed { get; set; }
+
+    /// <summary>
+    /// The deadline the consumer's removal replaced with a nearer one, so whoever finishes the removal can delete its
+    /// marker too.
+    /// </summary>
+    public DateTimeOffset? ReplacedExpiresAt { get; set; }
 
     public byte[] ToJson()
     {

@@ -79,6 +79,21 @@ services.AddMessagingProviderCapabilities(
   - Compare versions, keys, and identities ordinally, and answer from an indexed read.
   - The default returns `null`, so a store without it orders each key per host only.
 
+## Rows waiting for a runtime subscription
+
+A row without an inbox record belongs to a runtime subscription, which only some hosts attach. Two members keep such a row waiting until a host that attaches it takes over. Both decide on the store's clock.
+
+- **`GetReceivedMessagesOfNeedRetryAsync(lane, filter, cancellationToken)`** takes a `ReceivedRetryFilter`. Apply it inside the claim, before the batch limit, and compare identities ordinally. Write nothing to a row the filter leaves out. A `null` filter claims every due row, and an empty `ConsumerIdentities` is a filter that lists nobody. Claim a due row when one of these holds:
+  - Its consumer identity is in `ConsumerIdentities`.
+  - It has an inbox record and `LimitsInboxRows` is `false`.
+  - It has no inbox record and has been due for longer than `MissingSubscriptionTimeout`.
+- **`DeferReceivedMissingSubscriptionAsync(message, missingSubscriptionTimeout, delay, cancellationToken)`** ends the claim of a row whose subscription the host does not run. In one statement, end the lease, keep the status and the retry counters, and stamp the change marker. With a `delay`, also set the due time to the store's clock plus `delay`; with `null`, keep the due time. Copy the ended lease and the due time onto the message and return `true`. Write nothing and return `false` when any of these holds:
+  - The message's lease generation is no longer the row's.
+  - The row is terminal or has an inbox record.
+  - The row has been due for longer than `missingSubscriptionTimeout`.
+  - `delay` has a value, and the row was stored longer ago than `missingSubscriptionTimeout`. The delay moves the due time, so only the row's age still bounds the wait.
+- **After a refusal**, core ends the row as `Failed`, or leaves it alone when the lease was lost.
+
 ## Bulk received-row operations
 
 [Batch consumers](consumers.md#batch-consumers) lease, reserve, renew, settle, defer, and release many received rows per store call. `IDataStorage` declares six abstract members for this, with no default implementation (and a default-implemented `RenewPublishLeasesAsync(messages, leaseDuration, ct)` for published claim batches that delegates to `RenewPublishLeaseAsync` unless overridden):

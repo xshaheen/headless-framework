@@ -24,7 +24,7 @@ internal sealed partial class RelationalDataStorage
             _publishedTable,
             lane,
             orphaned: false,
-            consumerIdentities: null,
+            consumerFilter: null,
             cancellationToken
         );
     }
@@ -35,7 +35,7 @@ internal sealed partial class RelationalDataStorage
     /// </summary>
     public ValueTask<IEnumerable<MediumMessage>> GetReceivedMessagesOfNeedRetryAsync(
         MessageLane lane,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ReceivedRetryFilter? filter,
         CancellationToken cancellationToken = default
     )
     {
@@ -44,7 +44,7 @@ internal sealed partial class RelationalDataStorage
             _receivedTable,
             lane,
             orphaned: false,
-            consumerIdentities,
+            filter is null ? null : _RenderRetryFilter(filter),
             cancellationToken
         );
     }
@@ -59,27 +59,60 @@ internal sealed partial class RelationalDataStorage
             _receivedTable,
             lane,
             orphaned: true,
-            consumerIdentities,
+            consumerIdentities is null
+                ? null
+                : new ConsumerFilterSql(
+                    _dialect.InList(_t.ConsumerIdentity, _IdentitiesParameter, _IdentityType),
+                    command => _BindIdentities(command, consumerIdentities)
+                ),
             cancellationToken
         );
+
+    // The parameters of the received-row claim's consumer filter.
+    private const string _IdentitiesParameter = "ConsumerIdentities";
+    private const string _MissingSubscriptionTimeoutParameter = "MissingSubscriptionTimeout";
+
+    /// <summary>A predicate that narrows a received-row claim to the consumers a host runs, and its parameters.</summary>
+    private sealed record ConsumerFilterSql(string Condition, Action<DbCommand> Bind);
+
+    private void _BindIdentities(DbCommand command, IReadOnlyCollection<string> consumerIdentities)
+    {
+        _dialect.AddListParameter(command, _IdentitiesParameter, _IdentityType, consumerIdentities);
+    }
+
+    /// <summary>
+    /// Renders which rows a retry claim may take: a row whose identity the host runs, a row that waited for its
+    /// subscription past the limit, and, unless the filter covers them, every row with an inbox record.
+    /// </summary>
+    private ConsumerFilterSql _RenderRetryFilter(ReceivedRetryFilter filter)
+    {
+        var listed = _dialect.InList(_t.ConsumerIdentity, _IdentitiesParameter, _IdentityType);
+        var waitedOut =
+            $"{_t.NextRetryAt} < {_dialect.ShiftByDuration(SqlDialectTokens.Now, _MissingSubscriptionTimeoutParameter, subtract: true)}";
+        var condition = filter.LimitsInboxRows
+            ? $"({listed} OR ({_t.IsInboxRecord} = {_t.False} AND {waitedOut}))"
+            : $"({_t.IsInboxRecord} = {_t.True} OR {listed} OR {waitedOut})";
+
+        return new ConsumerFilterSql(condition, command =>
+        {
+            _BindIdentities(command, filter.ConsumerIdentities);
+            _dialect.AddDuration(command, _MissingSubscriptionTimeoutParameter, filter.MissingSubscriptionTimeout);
+        });
+    }
 
     private async ValueTask<IEnumerable<MediumMessage>> _GetMessagesOfNeedRetryAsync(
         string operation,
         string table,
         MessageLane lane,
         bool orphaned,
-        IReadOnlyCollection<string>? consumerIdentities,
+        ConsumerFilterSql? consumerFilter,
         CancellationToken cancellationToken
     )
     {
         var received = _IsReceived(table);
         var orphanFilter = received ? $" AND {_t.IsInboxOrphaned} = {(orphaned ? _t.True : _t.False)}" : string.Empty;
-        // A host started with ConsumeOnly claims only the rows of the consumers it runs, inside the claim so the batch
-        // limit counts only those; a host without the filter keeps claiming rows of every consumer identity.
-        var filterConsumers = received && consumerIdentities is not null;
-        var consumerFilter = filterConsumers
-            ? $" AND {_dialect.InList(_t.ConsumerIdentity, "ConsumerIdentities", _IdentityType)}"
-            : string.Empty;
+        // Inside the claim, so the batch limit counts only the rows this host may take.
+        var consumerCondition = consumerFilter is null ? string.Empty : $" AND {consumerFilter.Condition}";
         // A received row starts a new inbox attempt with each claim, so a stale attempt is fenced out.
         var attemptAssignment = received
             ? $"{_t.AttemptId} = CASE WHEN {_t.IsInboxRecord} = {_t.True} THEN {_dialect.NewGuid()} ELSE NULL END"
@@ -103,7 +136,7 @@ internal sealed partial class RelationalDataStorage
         var scope = FencedRows.GrantScope(_LeaseTable(table), _ClaimPrefix);
         var holder = LeaseHolder;
         var sql = scope.RenderClaim(
-            $"{_t.Version} = @Version AND {_t.IntentType} = @IntentType AND {_t.NextRetryAt} IS NOT NULL AND {_t.NextRetryAt} <= {SqlDialectTokens.Now}{orphanFilter}{consumerFilter} AND {_terminalGuard}",
+            $"{_t.Version} = @Version AND {_t.IntentType} = @IntentType AND {_t.NextRetryAt} IS NOT NULL AND {_t.NextRetryAt} <= {SqlDialectTokens.Now}{orphanFilter}{consumerCondition} AND {_terminalGuard}",
             [_t.NextRetryAt, _t.Id],
             attemptAssignment,
             returning,
@@ -139,16 +172,7 @@ internal sealed partial class RelationalDataStorage
                                     MessageLaneCompatibility.ToPersistedValue(lane)
                                 );
                                 scope.Bind(command, Options.RetryPolicy.DispatchTimeout, holder);
-
-                                if (filterConsumers)
-                                {
-                                    _dialect.AddListParameter(
-                                        command,
-                                        "ConsumerIdentities",
-                                        _IdentityType,
-                                        consumerIdentities!
-                                    );
-                                }
+                                consumerFilter?.Bind(command);
                             },
                             (reader, token) =>
                                 _ReadRetryClaimAsync(reader, table, lane, received, holder, poisonMessages, token),

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
+using Headless.Messaging;
 using Tests.Toxiproxy;
 
 namespace Tests;
@@ -35,17 +37,54 @@ public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
             );
             _broker = broker;
 
-            return new NetworkFaultSession(session, broker.Proxy, async () =>
+            return new NetworkFaultSession(session, broker.Proxy, () => _DisposeAsync(broker, toxiproxy));
+        }
+        catch
+        {
+            if (broker is not null)
             {
-                try
+                await broker.DisposeAsync();
+            }
+
+            await toxiproxy.DisposeAsync();
+            throw;
+        }
+    }
+
+    protected override async ValueTask<HostRoutes> CreateHostRoutesAsync(CancellationToken cancellationToken)
+    {
+        var toxiproxy = new ToxiproxyServer();
+        ProxiedKafkaContainer? broker = null;
+
+        try
+        {
+            await toxiproxy.StartAsync(cancellationToken);
+            broker = await ProxiedKafkaContainer.StartAsync(toxiproxy, cancellationToken);
+            var started = broker;
+
+            // The shortest session timeout the broker accepts by default (group.min.session.timeout.ms).
+            var sessionTimeout = TimeSpan.FromSeconds(6);
+
+            return new HostRoutes(
+                started.Proxy,
+                $"conformance.unacknowledged.{Guid.NewGuid():N}",
+                setup => _Configure(setup, started.ProxiedBootstrap),
+                setup => _Configure(setup, started.DirectBootstrap),
+                () => _DisposeAsync(started, toxiproxy)
+            )
+            {
+                RedeliveryDelay = sessionTimeout,
+            };
+
+            void _Configure(MessagingSetupBuilder setup, string servers) =>
+                setup.UseKafka(options =>
                 {
-                    await broker.DisposeAsync();
-                }
-                finally
-                {
-                    await toxiproxy.DisposeAsync();
-                }
-            });
+                    options.Servers = servers;
+                    options.MainConfig["session.timeout.ms"] = sessionTimeout.TotalMilliseconds.ToString(
+                        CultureInfo.InvariantCulture
+                    );
+                    options.MainConfig["heartbeat.interval.ms"] = "2000";
+                });
         }
         catch
         {
@@ -79,5 +118,17 @@ public sealed class KafkaNetworkFaultTests : NetworkFaultTestsBase
                     _broker ?? throw new InvalidOperationException("The proxied broker has not started.")
                 ).PublishDirectAsync(message, cancellationToken)
         );
+    }
+
+    private static async ValueTask _DisposeAsync(ProxiedKafkaContainer broker, ToxiproxyServer toxiproxy)
+    {
+        try
+        {
+            await broker.DisposeAsync();
+        }
+        finally
+        {
+            await toxiproxy.DisposeAsync();
+        }
     }
 }

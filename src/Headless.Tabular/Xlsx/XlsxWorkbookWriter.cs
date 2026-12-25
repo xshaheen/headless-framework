@@ -149,7 +149,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         CancellationToken cancellationToken
     )
     {
-        var entry = archive.CreateEntry(entryPath, CompressionLevel.Fastest);
+        var entry = XlsxArchive.CreateEntry(archive, entryPath);
         await using var stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var xml = _CreateXmlWriter(stream);
         await write(xml).ConfigureAwait(false);
@@ -389,7 +389,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
     {
         var effectiveColumnWidths = _ComputeColumnWidths(sheet);
 
-        var entry = archive.CreateEntry(entryPath, CompressionLevel.Fastest);
+        var entry = XlsxArchive.CreateEntry(archive, entryPath);
         await using var stream = await entry.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var xml = _CreateXmlWriter(stream);
 

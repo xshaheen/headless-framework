@@ -356,7 +356,7 @@ services.AddHeadlessMessaging(setup =>
 
 ### Host options
 
-Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the options of their area: retry and lease options in [Retries](messaging/retries.md), circuit breaker in [Circuit Breaker](messaging/retries.md#circuit-breaker), request/reply in [Request/reply](messaging/request-reply.md#setup), history retention and orphan probes in [Operations](messaging/operations.md#operation-history-retention), and `BacklogSamplingInterval` in [Outbox and inbox backlog](messaging/observability.md#outbox-and-inbox-backlog).
+Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the options of their area: retry and lease options in [Retries](messaging/retries.md), circuit breaker in [Circuit Breaker](messaging/retries.md#circuit-breaker), request/reply in [Request/reply](messaging/request-reply.md#setup), history retention and orphan probes in [Operations](messaging/operations.md#operation-history-retention), `MissingSubscriptionTimeout` in [Messages waiting for a runtime subscription](messaging/operations.md#messages-waiting-for-a-runtime-subscription), and `BacklogSamplingInterval` in [Outbox and inbox backlog](messaging/observability.md#outbox-and-inbox-backlog).
 
 | Option | Default | Effect |
 | --- | --- | --- |

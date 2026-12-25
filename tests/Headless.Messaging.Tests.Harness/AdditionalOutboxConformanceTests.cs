@@ -22,8 +22,9 @@ namespace Tests;
 /// One outbox per database, against a real provider: a unit begun on an additional outbox's database commits its
 /// row there and the relay delivers it, a rollback leaves no row anywhere, a unit on an unregistered database is
 /// refused, two outboxes on one database fail startup, one database's outage does not stop the others' relay, and
-/// an outbox whose database is down at startup does not stop the host and works once its database is back. The
-/// host's deploy script also creates an outbox's tables on an empty database.
+/// an outbox whose database is down at startup does not stop the host and works once its database is back. A row of
+/// an outbox whose host died, before the relay or during the send, is relayed by another host. The host's deploy script
+/// also creates an outbox's tables on an empty database.
 /// </summary>
 /// <remarks>Each test creates its own databases, so the primary and the outboxes never share one by accident.</remarks>
 public abstract class AdditionalOutboxConformanceTests : TestBase
@@ -263,6 +264,81 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     }
 
     [Fact]
+    [Guarantee("MSG-PUB-13")]
+    public async Task should_relay_a_named_outbox_row_from_another_host_when_its_host_died_before_the_relay()
+    {
+        // given — a host that commits a message to the billing outbox and never dispatches or relays anything, which
+        // is what a host leaves that dies right after the commit; the default outbox holds a message due tomorrow
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var dead = _BuildHost(orders, billing, _RelaySoon, setupResources: false);
+        await _InitializeAllOutboxesAsync(dead);
+        await _PublishAsync<OrdersOutboxDbContext>(dead.Services, "orders-later", delay: TimeSpan.FromDays(1));
+        var marker = $"billing-{Guid.NewGuid():N}";
+        await _PublishAsync<BillingOutboxDbContext>(dead.Services, marker);
+        using var host = _BuildHost(orders, billing, _RelaySoon, setupResources: false);
+        var defaultOutbox = host.Services.GetRequiredService<MessagingOutboxes>().Primary!;
+        var ordersBefore = await _ReadPublishedViewsAsync(defaultOutbox);
+        (await ReadPublishedAsync(billing.ConnectionString))
+            .Should()
+            .ContainSingle(row => row.Contains(marker))
+            .Which.StatusName.Should()
+            .NotBe("Succeeded");
+
+        // when
+        await _StartAsync(host);
+
+        // then — the other host sends it once, from the outbox it was committed to
+        var inbox = host.Services.GetRequiredService<ProbeInbox>();
+        await inbox.WaitAsync(marker, _DeliveryTimeout, AbortToken);
+        await _WaitForStatusAsync(billing.ConnectionString, marker, "Succeeded");
+        inbox.Count(marker).Should().Be(1);
+        dead.Services.GetRequiredService<ProbeInbox>().Count(marker).Should().Be(0);
+        (await ReadPublishedAsync(billing.ConnectionString)).Should().ContainSingle();
+        ordersBefore.Should().ContainSingle();
+        (await _ReadPublishedViewsAsync(defaultOutbox)).Should().BeEquivalentTo(ordersBefore);
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
+    [Guarantee("MSG-PUB-13")]
+    public async Task should_relay_a_named_outbox_row_from_another_host_when_its_host_died_while_sending()
+    {
+        // given — a host whose billing relay claimed two messages and reserved a send for each. It dies during the
+        // first send, so that lease is renewed no more; the second stands for a send a live host still renews
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var first = _BuildHost(orders, billing, _RelaySoon, setupResources: false);
+        await _InitializeAllOutboxesAsync(first);
+        await _PublishAsync<OrdersOutboxDbContext>(first.Services, "orders-later", delay: TimeSpan.FromDays(1));
+        var orphaned = $"orphaned-{Guid.NewGuid():N}";
+        var inFlight = $"in-flight-{Guid.NewGuid():N}";
+        await _PublishAsync<BillingOutboxDbContext>(first.Services, orphaned);
+        await _PublishAsync<BillingOutboxDbContext>(first.Services, inFlight);
+        var billingOutbox = first.Services.GetRequiredService<MessagingOutboxes>().Secondaries.Single().Storage;
+        await _StartSendingAsync(billingOutbox, orphaned, inFlight);
+        using var host = _BuildHost(orders, billing, _RelaySoon, setupResources: false);
+        var defaultOutbox = host.Services.GetRequiredService<MessagingOutboxes>().Primary!;
+        var ordersBefore = await _ReadPublishedViewsAsync(defaultOutbox);
+
+        // when
+        await _StartAsync(host);
+
+        // then — the other host sends the orphaned message once, from the outbox it was committed to
+        var inbox = host.Services.GetRequiredService<ProbeInbox>();
+        await inbox.WaitAsync(orphaned, _DeliveryTimeout, AbortToken);
+        await _WaitForStatusAsync(billing.ConnectionString, orphaned, "Succeeded");
+        inbox.Count(orphaned).Should().Be(1);
+
+        // and — it leaves the message whose lease still lasts, although that one fell due at the same time
+        inbox.Count(inFlight).Should().Be(0, "its host still holds the lease");
+        var billingRows = await ReadPublishedAsync(billing.ConnectionString);
+        billingRows.Should().HaveCount(2);
+        billingRows.Single(row => row.Contains(inFlight)).StatusName.Should().NotBe("Succeeded");
+        ordersBefore.Should().ContainSingle();
+        (await _ReadPublishedViewsAsync(defaultOutbox)).Should().BeEquivalentTo(ordersBefore);
+        await host.StopAsync(AbortToken);
+    }
+
+    [Fact]
     public async Task should_export_an_outbox_schema_that_creates_its_tables_on_an_empty_database()
     {
         // given — a host with an additional outbox whose database is still empty
@@ -446,7 +522,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         }
     }
 
-    private async Task _PublishAsync<TContext>(IServiceProvider services, string marker, Action? afterPublish = null)
+    private async Task _PublishAsync<TContext>(
+        IServiceProvider services,
+        string marker,
+        Action? afterPublish = null,
+        TimeSpan? delay = null
+    )
         where TContext : DbContext
     {
         await using var scope = services.CreateAsyncScope();
@@ -456,11 +537,66 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
             db,
             async (unit, ct) =>
             {
-                await unit.Outbox.PublishAsync(new OutboxProbe(marker), ct);
+                await unit.Outbox.PublishAsync(new OutboxProbe(marker), new OutboxOptions { Delay = delay }, ct);
                 afterPublish?.Invoke();
             },
             cancellationToken: AbortToken
         );
+    }
+
+    // A committed row falls due for the relay after a second, and the relay polls twice a second.
+    private static void _RelaySoon(MessagingSetupBuilder setup)
+    {
+        setup.Options.RetryPolicy.InitialDispatchGrace = TimeSpan.FromSeconds(1);
+        setup.Options.RetryProcessor.BaseInterval = TimeSpan.FromMilliseconds(500);
+        setup.Options.RetryProcessor.AdaptivePolling = false;
+    }
+
+    /// <summary>
+    /// Claims both rows the way the relay does and reserves a send for each. The orphaned row's last renewal leaves it
+    /// a few seconds of lease, so the test does not wait out the send timeout; the other row's lease outlasts the test.
+    /// </summary>
+    private static async Task _StartSendingAsync(IDataStorage outbox, string orphaned, string inFlight)
+    {
+        var claimed = new List<MediumMessage>();
+        await Eventually.UntilAsync(
+            async token =>
+            {
+                claimed.AddRange(await outbox.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, token));
+                return claimed.Count == 2;
+            },
+            timeout: _DeliveryTimeout,
+            interval: TimeSpan.FromMilliseconds(200),
+            cancellationToken: AbortToken
+        );
+
+        foreach (var marker in new[] { inFlight, orphaned })
+        {
+            var row = claimed.Single(message => message.Content.Contains(marker, StringComparison.Ordinal));
+            row.InlineAttempts++;
+            (await outbox.ReservePublishAttemptAsync(row, originalInlineAttempts: 0, AbortToken)).Should().BeTrue();
+            var lease = string.Equals(marker, inFlight, StringComparison.Ordinal)
+                ? TimeSpan.FromMinutes(10)
+                : TimeSpan.FromSeconds(5);
+            (await outbox.RenewPublishLeaseAsync(row, lease, AbortToken)).Should().BeTrue();
+        }
+    }
+
+    private static async Task<IReadOnlyList<MessageView>> _ReadPublishedViewsAsync(IDataStorage outbox)
+    {
+        var page = await outbox
+            .GetMonitoringApi()
+            .GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    CurrentPage = 0,
+                    PageSize = 100,
+                },
+                AbortToken
+            );
+
+        return page.Items;
     }
 
     private Task _WaitForStatusAsync(string connectionString, string marker, string status) =>
@@ -510,7 +646,16 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
     {
         private readonly ConcurrentDictionary<string, TaskCompletionSource> _received = new(StringComparer.Ordinal);
 
-        public void Record(string marker) => _Get(marker).TrySetResult();
+        private readonly ConcurrentDictionary<string, int> _counts = new(StringComparer.Ordinal);
+
+        public void Record(string marker)
+        {
+            _counts.AddOrUpdate(marker, 1, static (_, count) => count + 1);
+            _Get(marker).TrySetResult();
+        }
+
+        /// <summary>How many times the handler ran for <paramref name="marker"/>.</summary>
+        public int Count(string marker) => _counts.GetValueOrDefault(marker);
 
         public Task WaitAsync(string marker, TimeSpan timeout, CancellationToken cancellationToken) =>
             _Get(marker).Task.WaitAsync(timeout, cancellationToken);

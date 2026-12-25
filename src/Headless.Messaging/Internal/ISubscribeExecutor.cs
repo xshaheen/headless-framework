@@ -108,6 +108,9 @@ internal sealed class SubscribeExecutor(
     // dictionary lookup repeated on every dispatch.
     private readonly MethodMatcherCache _methodMatcherCache = provider.GetRequiredService<MethodMatcherCache>();
 
+    private readonly IConsumerHostOwnership? _hostOwnership = provider.GetService<IConsumerHostOwnership>();
+    private readonly IRuntimeConsumerRegistry? _runtimeConsumers = provider.GetService<IRuntimeConsumerRegistry>();
+
     // Consume retries follow each consumer's failure policy, not RetryPolicyOptions.RetryStrategy: one pipeline with no
     // inline delay serves every consumer, and each execution supplies its consumer's classifier.
     private readonly MessagingConsumeRetryPipeline _retryPipeline = new(timeProvider);
@@ -198,46 +201,10 @@ internal sealed class SubscribeExecutor(
             }
         }
 
-        if (descriptor == null)
+        if (!_TryResolveConsumer(message, ref descriptor, out _))
         {
-            if (!_methodMatcherCache.TryGetStoredMessageExecutor(message, out descriptor))
-            {
-                var safeName = LogSanitizer.Sanitize(message.Origin.Name);
-                var safeConsumer = LogSanitizer.Sanitize(message.Origin.GetConsumerIdentity());
-
-                logger.SubscriberNotFound(safeName, safeConsumer);
-
-                var exception = new SubscriberNotFoundException(
-                    $"Message (Name:{safeName},Consumer:{safeConsumer}) can not be found subscriber."
-                        + $"{Environment.NewLine} Ensure a consumer with this identity is registered for the message."
-                );
-
-                // The consumer this row belongs to is no longer registered, so no attempt can ever succeed: the row is
-                // a terminal failure. The terminal write is CAS-guarded and needs an active lease, which a row handed
-                // over without one does not hold yet; a lost lease means another node owns the row, so stop.
-                if (
-                    message.Lease.State is not RowLeaseState.Active
-                    && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false)
-                )
-                {
-                    return OperateResult.Failed(exception);
-                }
-
-                // No subscriber.invoke span exists on the not-found path (BeforeSubscriberInvoke never ran), so
-                // there is nothing to mark with error status; the failure is surfaced via _SetFailedState below.
-                await _SetFailedState(
-                        message,
-                        exception,
-                        dispatchServices,
-                        new ConsumeRetryBudget(FailurePolicyDefinition.None),
-                        MessagingRetryDecision.Exhausted,
-                        budgetSpent: false,
-                        executionState,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                return OperateResult.Failed(exception);
-            }
+            return await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // The receive path stored the envelope already naming this host; only a row picked up by another host (a
@@ -251,7 +218,7 @@ internal sealed class SubscribeExecutor(
             message.HasUnpersistedOriginChanges = true;
         }
 
-        var budget = new ConsumeRetryBudget(descriptor!.FailurePolicy);
+        var budget = new ConsumeRetryBudget(descriptor.FailurePolicy);
 
         return await _retryPipeline
             .ExecuteAsync(
@@ -269,9 +236,151 @@ internal sealed class SubscribeExecutor(
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Finds the consumer that can run <paramref name="message"/> now, and the handler to run when it is a runtime
+    /// subscription's.
+    /// </summary>
+    /// <remarks>
+    /// A runtime subscription can detach while its delivery waits in a dispatch channel or between two immediate retries.
+    /// Running the descriptor of a detached subscription would fail and spend one of the message's retries, so the row is
+    /// looked up again, as a retry pickup is. The second check covers a cached topology that still holds the detached
+    /// subscription.
+    /// </remarks>
+    private bool _TryResolveConsumer(
+        MediumMessage message,
+        [NotNullWhen(true)] ref ConsumerExecutorDescriptor? descriptor,
+        out IRuntimeMessageHandlerInvoker? runtimeHandler
+    )
+    {
+        if (descriptor is not null && _IsRunnable(descriptor, out runtimeHandler))
+        {
+            return true;
+        }
+
+        runtimeHandler = null;
+
+        return _methodMatcherCache.TryGetStoredMessageExecutor(message, out descriptor)
+            && _IsRunnable(descriptor, out runtimeHandler);
+    }
+
+    private bool _IsRunnable(ConsumerExecutorDescriptor descriptor, out IRuntimeMessageHandlerInvoker? runtimeHandler)
+    {
+        runtimeHandler = null;
+
+        // Every other consumer runs its generated dispatch, which cannot detach.
+        return _runtimeConsumers is null
+            || descriptor is not { Dispatch: null, EveryInstance: false, HandlerId: { Length: > 0 } handlerId }
+            || _runtimeConsumers.TryGetInvoker(
+                descriptor.MessageName,
+                descriptor.SubscriptionName,
+                handlerId,
+                descriptor.Lane,
+                out runtimeHandler
+            );
+    }
+
+    /// <summary>
+    /// Ends a dispatch whose consumer this host cannot run: the row waits for its runtime subscription, or fails for
+    /// good when it may not wait any longer.
+    /// </summary>
+    private async Task<OperateResult> _EndWithoutSubscriptionAsync(
+        MediumMessage message,
+        IServiceProvider dispatchServices,
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
+    )
+    {
+        var safeName = LogSanitizer.Sanitize(message.Origin.Name);
+        var safeConsumer = LogSanitizer.Sanitize(message.Origin.GetConsumerIdentity());
+
+        var exception = new SubscriberNotFoundException(
+            $"Message (Name:{safeName},Consumer:{safeConsumer}) can not be found subscriber."
+                + $"{Environment.NewLine} Ensure a consumer with this identity is registered for the message."
+        );
+
+        // Both writes below are CAS-guarded and need an active lease, which a row handed over without one does not hold
+        // yet; a lost lease means another node owns the row, so stop.
+        if (
+            message.Lease.State is not RowLeaseState.Active
+            && !await _LeaseAsync(message, cancellationToken).ConfigureAwait(false)
+        )
+        {
+            _ReleaseHalfOpenProbe(message);
+            return OperateResult.Failed(exception);
+        }
+
+        if (await _TryWaitForSubscriptionAsync(message, executionState).ConfigureAwait(false))
+        {
+            return OperateResult.Success;
+        }
+
+        // No host that runs this row's consumer took it in time, so the row is a terminal failure. No subscriber.invoke
+        // span exists on this path (BeforeSubscriberInvoke never ran), so there is nothing to mark with error status.
+        var ended = await _SetFailedState(
+                message,
+                exception,
+                dispatchServices,
+                new ConsumeRetryBudget(FailurePolicyDefinition.None),
+                MessagingRetryDecision.Exhausted,
+                budgetSpent: false,
+                executionState,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        // A refused write reports Stop: the row was not this host's to end, so the message did not fail here.
+        if (ended.Outcome is MessagingRetryDecision.Kind.Exhausted)
+        {
+            logger.SubscriberNotFound(safeName, safeConsumer);
+        }
+
+        return OperateResult.Failed(exception);
+    }
+
+    /// <summary>
+    /// Puts back a row whose runtime subscription this host does not run, without spending a retry, so that a host which
+    /// attaches the subscription runs it. Returns <see langword="false"/> when the row must end instead: it waited past
+    /// <see cref="MessagingOptions.MissingSubscriptionTimeout"/>, or it is not a runtime subscription's row.
+    /// </summary>
+    private async Task<bool> _TryWaitForSubscriptionAsync(MediumMessage message, RetryExecutionState? executionState)
+    {
+        // An inbox row belongs to a registered consumer, and the retry pickup handles a missing one as an orphan.
+        if (message.InboxKey is not null || message.Origin.GetConsumerIdentity() is not { } consumerIdentity)
+        {
+            return false;
+        }
+
+        // A host that still runs the identity, for another message, claims this row again at every poll. Moving its due
+        // time by one poll keeps it from filling the claims of other consumers' rows. A host that does not run the
+        // identity leaves the row alone, so the due time stays and keeps measuring the wait.
+        TimeSpan? delay = _hostOwnership?.Runs(consumerIdentity) == false ? null : _options.RetryProcessor.BaseInterval;
+
+        // Not cancellable: a write cut off by shutdown would leave the row leased for the whole dispatch timeout.
+        var waits = await dataStorage
+            .DeferReceivedMissingSubscriptionAsync(
+                message,
+                _options.MissingSubscriptionTimeout,
+                delay,
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+        if (!waits)
+        {
+            return false;
+        }
+
+        executionState?.RecordLeaseTransition(affected: true, keepLease: false);
+        var safeConsumer = LogSanitizer.Sanitize(consumerIdentity);
+        logger.MessageWaitsForSubscription(message.StorageId, safeConsumer);
+        _outcomes.StateObservers.Notify(MessageType.Subscribe, message, status: null, isTerminal: false);
+        _ReleaseHalfOpenProbe(message);
+
+        return true;
+    }
+
     private async Task<MessagingRetryAttempt> _ExecuteWithoutRetryAsync(
         MediumMessage message,
-        ConsumerExecutorDescriptor descriptor,
+        ConsumerExecutorDescriptor selected,
         ConsumeRetryBudget budget,
         IServiceProvider dispatchServices,
         RetryExecutionState? executionState,
@@ -352,12 +461,12 @@ internal sealed class SubscribeExecutor(
             // back for later; its immediate retries land here too and do the same.
             if (
                 executionState is { DefersWhenThrottled: true }
-                && descriptor.RateLimit is { } rateLimit
+                && selected.RateLimit is { } rateLimit
                 && dataStorage is ICircuitRetryDeferralStorage deferralStorage
                 && message.Lease.State is RowLeaseState.Active
             )
             {
-                if (!_rateLimiters.TryAcquire(descriptor))
+                if (!_rateLimiters.TryAcquire(selected))
                 {
                     return await _DeferForRateLimitAsync(message, rateLimit, deferralStorage, executionState)
                         .ConfigureAwait(false);
@@ -365,8 +474,19 @@ internal sealed class SubscribeExecutor(
             }
             else
             {
-                await _WaitForPermitAsync(_rateLimiters, descriptor, message, cancellationToken).ConfigureAwait(false);
+                await _WaitForPermitAsync(_rateLimiters, selected, message, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        // Before the reservation, so an attempt whose subscription detached is not counted. The handler is taken here and
+        // kept, so a subscription that detaches later in this attempt still finishes it, as it does a running handler.
+        ConsumerExecutorDescriptor? descriptor = selected;
+        if (!_TryResolveConsumer(message, ref descriptor, out var runtimeHandler))
+        {
+            return MessagingRetryAttempt.Completed(
+                await _EndWithoutSubscriptionAsync(message, dispatchServices, executionState, cancellationToken)
+                    .ConfigureAwait(false)
+            );
         }
 
         if (needsLease)
@@ -462,6 +582,7 @@ internal sealed class SubscribeExecutor(
                                         _ = await _InvokeConsumerMethodAsync(
                                                 message,
                                                 descriptor,
+                                                runtimeHandler,
                                                 attemptServices,
                                                 unitOfWork,
                                                 resolvedCulture,
@@ -506,6 +627,7 @@ internal sealed class SubscribeExecutor(
                     var pendingReply = await _InvokeConsumerMethodAsync(
                             message,
                             descriptor,
+                            runtimeHandler,
                             services: null,
                             unitOfWork: null,
                             resolvedCulture,
@@ -1081,9 +1203,10 @@ internal sealed class SubscribeExecutor(
 
         // Report the original (inner) exception to the circuit breaker so transient-classification predicates see the
         // real exception type, not the SubscriberExecutionFailedException wrapper.
-        if (decision.IsSilentExpiry)
+        if (decision.IsSilentExpiry || ex is SubscriberNotFoundException)
         {
-            // An expired request is no consumer failure, so it neither counts toward nor holds the circuit.
+            // An expired request is no consumer failure, and a message no handler ran for says nothing about the
+            // consumers that share its identity, so neither counts toward, closes, nor holds the circuit.
             _ReleaseHalfOpenProbe(message);
         }
         else if (circuitBreakerStateManager is not null)
@@ -1169,13 +1292,14 @@ internal sealed class SubscribeExecutor(
     private async Task<PendingReply?> _InvokeConsumerMethodAsync(
         MediumMessage message,
         ConsumerExecutorDescriptor descriptor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
         IServiceProvider? services,
         IUnitOfWork? unitOfWork,
         ResolvedCulture resolvedCulture,
         CancellationToken cancellationToken
     )
     {
-        var consumerContext = new ConsumerContext(descriptor, message, unitOfWork, resolvedCulture);
+        var consumerContext = new ConsumerContext(descriptor, message, unitOfWork, resolvedCulture, runtimeHandler);
         // Resolved only when observed, so an unobserved host never touches the transport registrations here.
         var messagingSystem = _telemetry.IsEnabled ? _MessagingSystem(message.Lane) : null;
         var traceHandle = _TracingBefore(
