@@ -123,6 +123,27 @@ public sealed class RelationalConstraintFaultsTests : TestBase
     }
 
     [Fact]
+    public void should_classify_a_sql_server_message_without_a_name_however_long_it_takes_to_read()
+    {
+        // Each message repeats a part of the server's sentence and never completes it, so a backtracking parser takes
+        // quadratic time and one with a match timeout throws, as it does on a short message when the machine is busy.
+        const int repeats = 20_000;
+        var index = "Cannot insert duplicate key row in object 'dbo.T" + _Repeat("' with unique index 'IX", repeats);
+        var conflict = "The DELETE" + _Repeat(" statement conflicted with the REFERENCE", repeats);
+
+        RelationalFaults
+            .IsUniqueViolation(new SqlException(new SqlError(2601, index)), out var indexName)
+            .Should()
+            .BeTrue();
+        RelationalFaults
+            .IsReferenceViolation(new SqlException(new SqlError(547, conflict)), out var foreignKeyName)
+            .Should()
+            .BeTrue();
+        indexName.Should().BeNull();
+        foreignKeyName.Should().BeNull();
+    }
+
+    [Fact]
     public void should_read_the_foreign_key_from_a_legacy_sql_server_message()
     {
         var exception = new System.Data.SqlClient.SqlException(547, _SqlServerReferenceDelete);
@@ -310,6 +331,8 @@ public sealed class RelationalConstraintFaultsTests : TestBase
             check.Should().Throw<ArgumentNullException>();
         }
     }
+
+    private static string _Repeat(string value, int count) => string.Concat(Enumerable.Repeat(value, count));
 
     private sealed class FakeDbException(string? sqlState = null, int number = 0) : DbException("fake database failure")
     {
