@@ -25,8 +25,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
 
@@ -42,8 +41,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: true,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
 
@@ -69,8 +67,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
 
@@ -88,8 +85,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
 
@@ -122,8 +118,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
         MessagingOperationEvaluator
@@ -138,8 +133,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
         MessagingOperationEvaluator.Evaluate(operationType, _Now, failed).Should().Be(InboxOperationOutcome.NotFound);
@@ -151,8 +145,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 1,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
         MessagingOperationEvaluator.Evaluate(operationType, _Now, retried).Should().Be(InboxOperationOutcome.NotFound);
@@ -164,8 +157,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: _Now.AddMinutes(1),
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: _Now
         );
         MessagingOperationEvaluator
@@ -180,8 +172,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: "v2",
+            StoredVersion: "v2",
             DueAt: _Now
         );
         MessagingOperationEvaluator
@@ -196,8 +187,7 @@ public sealed class ScheduledDeliveryOperationEvaluatorTests : TestBase
             Retries: 0,
             NextRetryAt: null,
             HasLiveLease: false,
-            ConfiguredVersion: _Version,
-            MessageVersion: _Version,
+            StoredVersion: _Version,
             DueAt: null
         );
         MessagingOperationEvaluator.Evaluate(operationType, _Now, nullDue).Should().Be(InboxOperationOutcome.NotFound);

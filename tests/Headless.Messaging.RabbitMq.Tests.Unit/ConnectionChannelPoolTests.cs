@@ -14,8 +14,6 @@ namespace Tests;
 
 public sealed class ConnectionChannelPoolTests : TestBase
 {
-    private readonly IOptions<MessagingOptions> _capOptions = Options.Create(new MessagingOptions { Version = "v1" });
-
     private readonly IOptions<RabbitMqMessagingOptions> _rabbitOptions = Options.Create(
         new RabbitMqMessagingOptions
         {
@@ -48,7 +46,6 @@ public sealed class ConnectionChannelPoolTests : TestBase
         connection.CreateChannelAsync(Arg.Any<CreateChannelOptions?>(), Arg.Any<CancellationToken>()).Returns(channel);
         await using var pool = new ConnectionChannelPool(
             _logger,
-            _capOptions,
             _rabbitOptions,
 #pragma warning disable CA2025 // Rent awaits the completed factory task before the pool owns and disposes the connection.
             _ => Task.FromResult(connection)
@@ -68,36 +65,20 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public void should_initialize_with_correct_host_address()
     {
         // given, When
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
 
         // then
         pool.HostAddress.Should().Be("localhost:5672");
     }
 
     [Fact]
-    public void should_initialize_with_correct_exchange_name_v1()
+    public void should_use_the_configured_exchange_name_without_a_suffix()
     {
-        // given
-        var capOptions = Options.Create(new MessagingOptions { Version = "v1" });
-
         // when
-        using var pool = new ConnectionChannelPool(_logger, capOptions, _rabbitOptions);
+        using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
 
         // then
         pool.Exchange.Should().Be("test.exchange");
-    }
-
-    [Fact]
-    public void should_initialize_with_versioned_exchange_name()
-    {
-        // given
-        var capOptions = Options.Create(new MessagingOptions { Version = "v2" });
-
-        // when
-        using var pool = new ConnectionChannelPool(_logger, capOptions, _rabbitOptions);
-
-        // then
-        pool.Exchange.Should().Be("test.exchange.v2");
     }
 
     [Fact]
@@ -116,7 +97,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         );
 
         // when
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        using var pool = new ConnectionChannelPool(_logger, options);
 
         // then
         pool.HostAddress.Should().Be("rabbit1.local,rabbit2.local:5672");
@@ -145,7 +126,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         );
 
         // when
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        using var pool = new ConnectionChannelPool(_logger, options);
 
         // then
         pool.MaxMessageBodySize.Should().Be(expected);
@@ -163,7 +144,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var connection = Substitute.For<IConnection>();
         connection.IsOpen.Returns(true);
         var activations = 0;
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ =>
         {
             activations++;
 #pragma warning disable CA2025 // False positive: the pool awaits the completed task before it owns and disposes the connection.
@@ -198,7 +179,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var replacement = Substitute.For<IConnection>();
         replacement.IsOpen.Returns(true);
         var connections = new Queue<IConnection>([lost, replacement]);
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions, _ =>
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions, _ =>
             Task.FromResult(connections.Dequeue())
         );
         await pool.GetConnectionAsync(AbortToken);
@@ -225,7 +206,6 @@ public sealed class ConnectionChannelPoolTests : TestBase
         var connections = new Queue<IConnection>([lost, replacement]);
         await using var pool = new ConnectionChannelPool(
             _logger,
-            _capOptions,
             _rabbitOptions,
             _ => Task.FromResult(connections.Dequeue()),
             clock
@@ -256,7 +236,6 @@ public sealed class ConnectionChannelPoolTests : TestBase
         connection.IsOpen.Returns(true);
         await using var pool = new ConnectionChannelPool(
             _logger,
-            _capOptions,
             _rabbitOptions,
 #pragma warning disable CA2025 // False positive: the pool awaits the completed task before it owns and disposes the connection.
             _ => Task.FromResult(connection),
@@ -286,7 +265,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public async Task should_return_channel_to_pool_when_open()
     {
         // given
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(true);
 
@@ -302,7 +281,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public async Task should_dispose_channel_when_closed()
     {
         // given
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(false);
 
@@ -317,7 +296,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public void should_dispose_all_channels_on_pool_dispose()
     {
         // given
-        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var channel1 = Substitute.For<IChannel>();
         var channel2 = Substitute.For<IChannel>();
         channel1.IsOpen.Returns(true);
@@ -349,7 +328,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
             }
         );
 
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        await using var pool = new ConnectionChannelPool(_logger, options);
         var sut = (IConnectionChannelPool)pool;
 
         // when/Then - both should fail but semaphore should be released
@@ -380,7 +359,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
             }
         );
 
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        await using var pool = new ConnectionChannelPool(_logger, options);
         var sut = (IConnectionChannelPool)pool;
 
         // when/Then - should fail but not exhaust semaphore
@@ -409,7 +388,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
             }
         );
 
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        await using var pool = new ConnectionChannelPool(_logger, options);
         var sut = (IConnectionChannelPool)pool;
 
         // when - force multiple exceptions (up to pool size of 15)
@@ -430,7 +409,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         // given - a channel pre-seeded into the pool so interface Rent() can hand it out without a
         // real broker. The interface Rent acquires _poolSemaphore; the interface Return releases it.
         // Each rent/return cycle must be balanced.
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var sut = (IConnectionChannelPool)pool;
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(true);
@@ -472,7 +451,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
                 ChannelPoolSize = 1,
             }
         );
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        await using var pool = new ConnectionChannelPool(_logger, options);
         var sut = (IConnectionChannelPool)pool;
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(true);
@@ -506,7 +485,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
                 ChannelPoolSize = 2,
             }
         );
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        using var pool = new ConnectionChannelPool(_logger, options);
         var channels = Enumerable
             .Range(0, 3)
             .Select(_ =>
@@ -529,7 +508,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public async Task should_complete_async_disposal()
     {
         // given
-        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
 
         // when & then - dispose asynchronously, then verify no exceptions
         await pool.DisposeAsync();
@@ -539,7 +518,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public async Task should_dispose_channels_on_async_disposal()
     {
         // given
-        await using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        await using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var channel1 = Substitute.For<IChannel>();
         var channel2 = Substitute.For<IChannel>();
         channel1.IsOpen.Returns(true);
@@ -560,7 +539,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public void should_not_return_channel_to_pool_when_max_size_exceeded()
     {
         // given
-        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
 
         // Dispose sets _maxSize to 0
         pool.Dispose();
@@ -584,7 +563,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     )
     {
         // given - a publish rented a channel, then the host stopped and disposed the pool while the publish ran
-        var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var sut = (IConnectionChannelPool)pool;
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(true);
@@ -614,7 +593,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
     public void should_not_enqueue_closed_channel_on_return()
     {
         // given
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, _rabbitOptions);
+        using var pool = new ConnectionChannelPool(_logger, _rabbitOptions);
         var channel = Substitute.For<IChannel>();
         channel.IsOpen.Returns(false);
 
@@ -641,7 +620,7 @@ public sealed class ConnectionChannelPoolTests : TestBase
         );
 
         // when
-        using var pool = new ConnectionChannelPool(_logger, _capOptions, options);
+        using var pool = new ConnectionChannelPool(_logger, options);
 
         // then
         pool.Exchange.Should().Be("custom.exchange");

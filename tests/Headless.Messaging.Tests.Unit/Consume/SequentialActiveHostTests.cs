@@ -175,7 +175,10 @@ public sealed class SequentialActiveHostTests : TestBase
         );
         var intake = (await _IntakeLocksAsync(locks)).Should().ContainSingle().Subject;
 
-        // then: the dashboard can name the holder from the lease the lock store reports
+        // then: the released hosts build this exact name, so an old and a new host never both listen
+        intake.Resource.Should().Be($"messaging.sequential-intake-queue-v1-{PipelineOrder.Name}");
+
+        // and: the dashboard can name the holder from the lease the lock store reports
         holder
             .Services.GetRequiredService<SequentialIntakeHolds>()
             .LeaseOf(intake.Resource)

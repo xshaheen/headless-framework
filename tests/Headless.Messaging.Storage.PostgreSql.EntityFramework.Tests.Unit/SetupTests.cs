@@ -37,7 +37,6 @@ public sealed class SetupTests : TestBase
         // when
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v9";
             setup.UseInMemory();
             setup.ConfigureStorage(storage => storage.Schema = "custom_schema");
             setup.UsePostgreSqlEntityFramework<TestMessagingDbContext>();
@@ -50,7 +49,6 @@ public sealed class SetupTests : TestBase
         options.ConnectionString.Should().Contain("Host=localhost");
         options.ConnectionString.Should().Contain("Database=entity");
         provider.GetRequiredService<IOptions<MessagingStorageOptions>>().Value.Schema.Should().Be("custom_schema");
-        _GetInternalString(options, "Version").Should().Be("v9");
     }
 
     [Fact]
@@ -179,15 +177,6 @@ public sealed class SetupTests : TestBase
 
         // then
         options.DataSource.Should().BeSameAs(dataSource);
-    }
-
-    private static string _GetInternalString(object instance, string propertyName)
-    {
-        return (string)
-            instance
-                .GetType()
-                .GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
-                .GetValue(instance)!;
     }
 
     private sealed class TestMessagingDbContext(DbContextOptions<TestMessagingDbContext> options) : DbContext(options);

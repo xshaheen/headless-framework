@@ -147,7 +147,7 @@ public sealed class SqlServerTrimIndexesTests(SqlServerTestFixture fixture) : Te
 
     private RelationalDataStorage _Storage(SqlServerOptions options)
     {
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
+        var messagingOptions = Options.Create(new MessagingOptions());
 
         return new RelationalDataStorage(
             options.ToStorage(),

@@ -372,7 +372,6 @@ public sealed class RabbitMqConsumerClientFactoryTests : TestBase
         );
         await using var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
-            Options.Create(new MessagingOptions { Version = "v1" }),
             rabbitOptions,
             async cancellationToken =>
             {

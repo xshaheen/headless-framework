@@ -47,7 +47,6 @@ public sealed class SqlServerCorrelationUpgradeTests(SqlServerTestFixture fixtur
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.Options.Version = "v1";
             setup.ConfigureStorage(storage => storage.Schema = schema);
             setup.UseSqlServer(fixture.ConnectionString);
         });

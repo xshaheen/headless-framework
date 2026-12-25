@@ -22,7 +22,7 @@ public class DelayedSchedulingBenchmarks
     [IterationSetup]
     public void SetupIteration()
     {
-        var options = Options.Create(new MessagingOptions { Version = "benchmark", SchedulerBatchSize = BatchSize });
+        var options = Options.Create(new MessagingOptions { SchedulerBatchSize = BatchSize });
         var membership = new NullNodeMembership();
         membership.RegisterAsync().AsTask().GetAwaiter().GetResult();
         _storage = new InMemoryDataStorage(

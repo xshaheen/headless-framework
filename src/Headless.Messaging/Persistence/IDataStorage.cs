@@ -505,18 +505,17 @@ public interface IDataStorage
         );
 
     /// <summary>
-    /// Reports whether an earlier unfinished received row of the same messaging version, consumer identity, and
+    /// Reports whether an earlier unfinished received row of the same consumer identity and
     /// <see cref="MediumMessage.SequenceKey"/> stands before <paramref name="message"/>, so a sequential consumer runs
     /// the row only once every earlier row of its key has finished, on whichever node it ran.
     /// </summary>
     /// <remarks>
     /// "Earlier" is admission order, which the store records per row. "Unfinished" is any row that is not terminal:
     /// queued, running, or failed with a retry still due. The lookup is keyed by the row's
-    /// <see cref="MediumMessage.StorageId"/> and reads the version and key the store wrote at admission, so a row
-    /// admitted without a key, or one whose key a terminal write cleared, is never blocked, and rows belonging to
-    /// another messaging version never block each other. The store computes <see cref="SequenceBlock.Wait"/> on its own
-    /// clock so replica clock skew cannot shift the hold. The default returns <see langword="null"/>, which keeps a
-    /// provider that does not implement it at per-node ordering.
+    /// <see cref="MediumMessage.StorageId"/> and reads the key the store wrote at admission, so a row admitted
+    /// without a key, or one whose key a terminal write cleared, is never blocked. The store computes
+    /// <see cref="SequenceBlock.Wait"/> on its own clock so replica clock skew cannot shift the hold. The default
+    /// returns <see langword="null"/>, which keeps a provider that does not implement it at per-node ordering.
     /// </remarks>
     /// <param name="message">The row about to run.</param>
     /// <param name="cancellationToken">The cancellation token.</param>

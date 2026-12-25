@@ -20,7 +20,7 @@ internal sealed partial class RelationalDataStorage
     private string ScheduledEligibility =>
         $"{_terminalGuard} AND {_t.InlineAttempts}=0 AND {_t.Retries}=0 AND {_t.NextRetryAt} IS NULL";
 
-    /// <summary>The scheduled publishes of this service version still waiting for their due time.</summary>
+    /// <summary>The scheduled publishes still waiting for their due time.</summary>
     private string ScheduledPending =>
         $"{_t.Version}=@Version AND {_t.StatusName} IN ('{nameof(StatusName.Delayed)}','{nameof(StatusName.Queued)}') AND {_t.InlineAttempts}=0 AND {_t.Retries}=0 AND {_t.NextRetryAt} IS NULL AND {_t.ExpiresAt} IS NOT NULL AND {_t.IntentType} IN (0, 1)";
 
@@ -464,7 +464,6 @@ internal sealed partial class RelationalDataStorage
                             reader.GetInt32(3),
                             reader.IsDBNull(4) ? null : reader.GetFieldValue<DateTimeOffset>(4),
                             HasLiveLease: false,
-                            Options.Version,
                             reader.GetString(0),
                             reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6)
                         ),

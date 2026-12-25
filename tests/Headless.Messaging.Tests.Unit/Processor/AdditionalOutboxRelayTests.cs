@@ -173,20 +173,40 @@ public sealed class AdditionalOutboxRelayTests : TestBase
     }
 
     [Fact]
-    public void retry_should_give_each_outbox_its_own_publish_lock_and_leave_the_primary_lock_unchanged()
+    public void retry_should_name_each_publish_lock_after_the_database_it_relays()
     {
         var sut = _CreateRetryProcessor(Substitute.For<IDispatcher>());
-        var version = new MessagingOptions().Version;
 
         sut.GetLockResourceForTest(MessageType.Publish, MessageLane.Bus)
             .Should()
-            .Be(MessagingKeys.PublishRetryResource(version, MessageLane.Bus));
+            .Be(MessagingKeys.PublishRetryResource(MessageLane.Bus, MessagingKeys.StorageKey(_primary)));
         sut.GetLockResourceForTest(MessageType.Publish, MessageLane.Bus, outbox: 1)
             .Should()
-            .Be(MessagingKeys.PublishRetryResource(version, MessageLane.Bus, _billing.LockKey));
+            .Be(MessagingKeys.OutboxPublishRetryResource(MessageLane.Bus, MessagingKeys.StorageKey(_billing.Storage)));
         sut.GetLockResourceForTest(MessageType.Publish, MessageLane.Queue, outbox: 1)
             .Should()
             .NotBe(sut.GetLockResourceForTest(MessageType.Publish, MessageLane.Bus, outbox: 1));
+    }
+
+    [Fact]
+    public void retry_should_not_share_a_lock_with_the_service_whose_primary_database_is_the_outbox()
+    {
+        // given: the service that owns the billing database, and this one, which relays an outbox stored there
+        var relay = _CreateRetryProcessor(Substitute.For<IDispatcher>());
+        var owner = new MessageNeedToRetryProcessor(
+            Options.Create(new MessagingOptions()),
+            Options.Create(new RetryProcessorOptions()),
+            NullLogger<MessageNeedToRetryProcessor>.Instance,
+            Substitute.For<IDispatcher>(),
+            Substitute.For<IDistributedLock>(),
+            outboxes: AdditionalOutboxDoubles.CreateOutboxes(_billing.Storage)
+        );
+
+        // then: a relay that holds its lock never stops the owner's own pickup
+        relay
+            .GetLockResourceForTest(MessageType.Publish, MessageLane.Bus, outbox: 1)
+            .Should()
+            .NotBe(owner.GetLockResourceForTest(MessageType.Publish, MessageLane.Bus));
     }
 
     [Fact]

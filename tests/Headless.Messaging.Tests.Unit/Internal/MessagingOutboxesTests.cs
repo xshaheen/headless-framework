@@ -190,17 +190,6 @@ public sealed class MessagingOutboxesTests : TestBase
     }
 
     [Fact]
-    public void should_derive_the_same_lock_key_for_the_same_database_and_a_different_one_for_another()
-    {
-        var billing = AdditionalOutboxDoubles.CreateOutbox("billing");
-        var sameBilling = AdditionalOutboxDoubles.CreateOutbox("billing", dataSource: "DB-HOST:5432");
-        var shipping = AdditionalOutboxDoubles.CreateOutbox("shipping");
-
-        billing.LockKey.Should().Be(sameBilling.LockKey).And.HaveLength(16);
-        billing.LockKey.Should().NotBe(shipping.LockKey);
-    }
-
-    [Fact]
     public void should_fail_messaging_registration_when_an_added_outbox_has_no_storage()
     {
         var services = new ServiceCollection();

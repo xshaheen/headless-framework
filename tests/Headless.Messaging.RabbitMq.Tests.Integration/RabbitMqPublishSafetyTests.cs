@@ -392,11 +392,7 @@ public sealed class RabbitMqPublishSafetyTests(RabbitMqFixture fixture) : TestBa
 
     private static ConnectionChannelPool _CreatePool(RabbitMqMessagingOptions options)
     {
-        return new ConnectionChannelPool(
-            NullLogger<ConnectionChannelPool>.Instance,
-            Options.Create(new MessagingOptions { Version = "v1" }),
-            Options.Create(options)
-        );
+        return new ConnectionChannelPool(NullLogger<ConnectionChannelPool>.Instance, Options.Create(options));
     }
 
     private static TransportMessage _CreateMessage(string name)

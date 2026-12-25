@@ -19,7 +19,7 @@ namespace Tests.Stack;
 /// names that keep it apart from every other run on the same broker and database.
 /// </summary>
 /// <remarks>
-/// Each run gets its own message-name prefix, exchange, and messaging <see cref="MessagingOptions.Version"/>, so its
+/// Each run gets its own message-name prefix, exchange, and messaging schema, all named <see cref="Prefix"/>, so its
 /// queues, rows, retry pickup, and locks never meet an earlier run's leftovers.
 /// </remarks>
 public sealed class ChaosRun : IAsyncDisposable
@@ -55,14 +55,11 @@ public sealed class ChaosRun : IAsyncDisposable
         _logs = logs;
         var id = Guid.NewGuid().ToString("N")[..10];
         Prefix = "c" + id;
-        Version = "c" + id;
         Ledger = new MessageLedger(TimeProvider.System);
         Effects = new WorkEffects(stack, Prefix);
     }
 
     public string Prefix { get; }
-
-    public string Version { get; }
 
     public ChaosSettings Settings { get; }
 
@@ -405,10 +402,10 @@ public sealed class ChaosRun : IAsyncDisposable
                 rabbitMq.ConnectionFactoryOptions = factory => factory.RequestedHeartbeat = TimeSpan.FromSeconds(10);
             });
             _stack.UseStorage(setup, storage);
+            setup.ConfigureStorage(messagingStorage => messagingStorage.Schema = Prefix);
 
             var options = setup.Options;
             options.MessageNamePrefix = Prefix;
-            options.Version = Version;
             options.ConsumerThreadCount = Settings.ClientsPerHost;
             options.RetryBatchSize = Settings.RetryBatchSize;
             options.ShutdownTimeout = Settings.ShutdownTimeout;
@@ -483,7 +480,7 @@ public sealed class ChaosRun : IAsyncDisposable
         {
             setup.UseInMemory();
             _stack.UseStorage(setup, _stack.StorageConnectionString);
-            setup.Options.Version = Version;
+            setup.ConfigureStorage(messagingStorage => messagingStorage.Schema = Prefix);
             setup.Options.MessageNamePrefix = Prefix;
         });
 

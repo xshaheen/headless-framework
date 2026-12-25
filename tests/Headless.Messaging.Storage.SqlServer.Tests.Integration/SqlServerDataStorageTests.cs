@@ -31,9 +31,7 @@ public sealed class SqlServerDataStorageTests(SqlServerTestFixture fixture) : Te
         services.Configure<SqlServerOptions>(x =>
         {
             x.ConnectionString = fixture.ConnectionString;
-            x.Version = "v1"; // Must match MessagingOptions.Version for retry queries
         });
-        services.Configure<MessagingOptions>(x => x.Version = "v1");
         services.AddTestMessagingSchema();
         services.AddSingleton<IMessageSerializer, JsonUtf8Serializer>();
 

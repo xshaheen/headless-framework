@@ -291,7 +291,6 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
         destination ??= $"conf-{Guid.NewGuid():N}";
         group ??= $"group-{Guid.NewGuid():N}";
         var services = new ServiceCollection().BuildServiceProvider();
-        var messagingOptions = Options.Create(new MessagingOptions { Version = "v1" });
         var rabbitOptions = Options.Create(
             new RabbitMqMessagingOptions
             {
@@ -311,11 +310,7 @@ public sealed class RabbitMqFixture : HeadlessRabbitMqFixture, ICollectionFixtur
 
         _Apply(options, rabbitOptions.Value);
 
-        var pool = new ConnectionChannelPool(
-            NullLogger<ConnectionChannelPool>.Instance,
-            messagingOptions,
-            rabbitOptions
-        );
+        var pool = new ConnectionChannelPool(NullLogger<ConnectionChannelPool>.Instance, rabbitOptions);
         var producer = new RabbitMqTransport(NullLogger<RabbitMqTransport>.Instance, pool, lane);
         IConsumerClient? consumer = null;
 

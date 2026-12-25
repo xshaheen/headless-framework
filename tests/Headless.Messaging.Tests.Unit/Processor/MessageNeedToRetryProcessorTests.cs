@@ -448,10 +448,7 @@ public sealed class MessageNeedToRetryProcessorTests : TestBase
             MessageLane lane = MessageLane.Bus
         )
         {
-            var resource =
-                direction == MessageType.Publish
-                    ? MessagingKeys.PublishRetryResource("v1", lane)
-                    : MessagingKeys.ReceiveRetryResource("v1", lane);
+            var resource = Sut.GetLockResourceForTest(direction, lane);
             LockProvider
                 .TryAcquireAsync(resource, Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
                 .Returns(handler);

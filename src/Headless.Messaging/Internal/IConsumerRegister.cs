@@ -1398,11 +1398,7 @@ internal sealed partial class ConsumerRegister(
     )
     {
         var lockProvider = _lockProvider!;
-        var resource = MessagingKeys.SequentialIntakeResource(
-            _options.Version,
-            subscriptionKey.Lane,
-            subscriptionKey.SubscriptionName
-        );
+        var resource = MessagingKeys.SequentialIntakeResource(subscriptionKey.Lane, subscriptionKey.SubscriptionName);
 
         try
         {

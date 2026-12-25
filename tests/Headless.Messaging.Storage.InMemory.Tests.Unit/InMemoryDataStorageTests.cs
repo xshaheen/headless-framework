@@ -112,7 +112,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             Name = "unsupported-lane",
             ConsumerIdentity = published ? null! : "unsupported-lane-consumer",
             StatusName = StatusName.Failed,
-            Version = "v1",
         };
 
         var added = published
@@ -1037,7 +1036,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             Name = $"unknown-lane-{rawLane}",
             ConsumerIdentity = "unknown-lane-consumer",
             StatusName = StatusName.Failed,
-            Version = "v1",
         };
         target.Add(storageId, message);
         return message;
@@ -1132,7 +1130,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         _fakeTimeProvider = new FakeTimeProvider(now);
         var messagingOptions = new MessagingOptions
         {
-            Version = "v1",
             RetryPolicy = { MaxPersistedRetries = 4 },
             FailedMessageRetention = TimeSpan.FromHours(1),
         };

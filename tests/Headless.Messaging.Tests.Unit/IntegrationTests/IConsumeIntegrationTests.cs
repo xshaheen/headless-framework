@@ -18,7 +18,6 @@ public sealed class IConsumeIntegrationTests
         services.AddHeadlessMessaging(messaging =>
         {
             messaging.AddConsumer<OrderPlacedConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
@@ -50,7 +49,6 @@ public sealed class IConsumeIntegrationTests
         {
             messaging.AddConsumer<OrderPlacedConsumer>();
             messaging.AddConsumer<OrderAnalyticsConsumer>();
-            messaging.Options.Version = "v1";
         });
 
         using var provider = services.BuildServiceProvider();
