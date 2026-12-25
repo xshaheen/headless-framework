@@ -494,19 +494,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
+        // Open until the last attempt ends, because the intent restores through its entries.
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
         JobsInsertIntent? intent = null;
-        await using (
-            var dbContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
+        if (dbContext.Database.CreateExecutionStrategy().RetriesOnFailure)
         {
-            if (dbContext.Database.CreateExecutionStrategy().RetriesOnFailure)
-            {
-                intent = JobsInsertIntent.Capture(dbContext, entities);
-            }
-            else if (!needsTransaction)
-            {
-                return await insert(dbContext, cancellationToken).ConfigureAwait(false);
-            }
+            intent = JobsInsertIntent.Capture(dbContext, entities);
+        }
+        else if (!needsTransaction)
+        {
+            return await insert(dbContext, cancellationToken).ConfigureAwait(false);
         }
 
         var isReplay = false;
@@ -518,7 +517,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     if (isReplay)
                     {
-                        intent?.Restore(attempt.DbContext);
+                        intent?.Restore();
                     }
 
                     isReplay = true;

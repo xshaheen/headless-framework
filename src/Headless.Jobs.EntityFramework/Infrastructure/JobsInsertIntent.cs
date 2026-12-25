@@ -11,49 +11,59 @@ namespace Headless.Jobs.Infrastructure;
 /// the caller's instances: a seeded due time, a key the database generated, or what a save interceptor rewrote and
 /// would then rewrite a second time.
 /// </summary>
+/// <remarks>
+/// It reads and writes through the entries of the context it was captured with, which must stay open while attempts
+/// run. An attempt's own context never sees the copy, so a shadow value the caller could not set stays unset there and
+/// EF fills it as on a first insert.
+/// </remarks>
 internal sealed class JobsInsertIntent
 {
-    private readonly Dictionary<object, PropertyValues> _values = [with(ReferenceEqualityComparer.Instance)];
+    private readonly Dictionary<object, (EntityEntry Entry, PropertyValues Values)> _entities =
+    [
+        with(ReferenceEqualityComparer.Instance),
+    ];
 
     private JobsInsertIntent() { }
 
     /// <summary>Copies the values of <paramref name="roots" /> and of every entity they reach.</summary>
-    /// <remarks>
-    /// The entities stay detached, so the copy generates no key and holds no change of its own. An owned entity has no
-    /// entry apart from its owner's, so its values are not copied.
-    /// </remarks>
+    /// <remarks>The entities stay detached, so the copy generates no key and holds no change of its own.</remarks>
     public static JobsInsertIntent Capture(DbContext context, IEnumerable<object> roots)
     {
         var intent = new JobsInsertIntent();
-        var pending = new Stack<object>(roots);
+        var pending = new Stack<EntityEntry>();
 
-        while (pending.TryPop(out var entity))
+        foreach (var root in roots)
         {
-            if (intent._values.ContainsKey(entity))
+            // A model may leave out an optional table, such as compensation descriptors, and the insert then skips it.
+            if (context.Model.FindRuntimeEntityType(root.GetType()) is not null)
+            {
+                pending.Push(context.Entry(root));
+            }
+        }
+
+        while (pending.TryPop(out var entry))
+        {
+            if (!intent._entities.TryAdd(entry.Entity, (entry, _Copy(entry.CurrentValues))))
             {
                 continue;
             }
 
-            var entry = context.Entry(entity);
-            intent._values.Add(entity, _Copy(entry.CurrentValues));
-
+            // Only the navigation knows the entity type of an owned or shared-type target: DbContext.Entry throws on one.
             foreach (var navigation in entry.Navigations)
             {
-                if (navigation.CurrentValue is not { } target || navigation.Metadata.TargetEntityType.IsOwned())
-                {
-                    continue;
-                }
-
-                if (navigation.Metadata.IsCollection)
-                {
-                    foreach (var item in (IEnumerable)target)
-                    {
-                        pending.Push(item);
-                    }
-                }
-                else
+                if (navigation is ReferenceEntry { TargetEntry: { } target })
                 {
                     pending.Push(target);
+                }
+                else if (navigation is CollectionEntry { CurrentValue: IEnumerable items } collection)
+                {
+                    foreach (var item in items)
+                    {
+                        if (collection.FindEntry(item) is { } itemEntry)
+                        {
+                            pending.Push(itemEntry);
+                        }
+                    }
                 }
             }
         }
@@ -62,12 +72,12 @@ internal sealed class JobsInsertIntent
     }
 
     /// <summary>Writes the copied values back to the same instances.</summary>
-    public void Restore(DbContext context)
+    public void Restore()
     {
-        foreach (var (entity, values) in _values)
+        foreach (var (entry, values) in _entities.Values)
         {
-            // Copied again, because the next attempt may change an array in place too.
-            context.Entry(entity).CurrentValues.SetValues(_Copy(values));
+            // Copied again, because the next attempt may change a value in place too.
+            entry.CurrentValues.SetValues(_Copy(values));
         }
     }
 
@@ -77,9 +87,13 @@ internal sealed class JobsInsertIntent
 
         foreach (var property in copy.Properties)
         {
-            if (copy[property] is Array array)
+            var value = copy[property];
+            // The default comparer shares an array instead of copying it.
+            var snapshot = value is Array array ? array.Clone() : property.GetValueComparer().Snapshot(value);
+
+            if (!ReferenceEquals(snapshot, value))
             {
-                copy[property] = array.Clone();
+                copy[property] = snapshot;
             }
         }
 
