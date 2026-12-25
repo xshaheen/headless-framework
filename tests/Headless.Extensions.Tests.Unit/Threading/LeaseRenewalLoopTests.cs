@@ -28,7 +28,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
         _clock.Advance(_Interval - TimeSpan.FromTicks(1));
 
         // when
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.StopAsync().Bounded();
         _clock.Advance(_Interval * 3);
 
         // then
@@ -53,7 +53,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
             await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
         }
 
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.StopAsync().Bounded();
 
         // then
         Volatile.Read(ref _calls).Should().Be(4);
@@ -81,7 +81,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
 
         // when: the second failure leaves none
         _clock.Advance(_Interval);
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.StopAsync().Bounded();
 
         // then
         loop.IsLost.Should().BeTrue();
@@ -98,8 +98,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
 
         // when
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
-        _clock.Advance(_Interval * 3);
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.Completion.Bounded();
 
         // then
         loop.IsLost.Should().BeTrue();
@@ -117,8 +116,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
 
         // when
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
-        _clock.Advance(_Interval * 3);
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.Completion.Bounded();
 
         // then
         Volatile.Read(ref _calls).Should().Be(1);
@@ -127,8 +125,10 @@ public sealed class LeaseRenewalLoopTests : TestBase
         loop.WorkToken.IsCancellationRequested.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_wait_for_the_renewal_in_flight_and_observe_its_answer_when_stopped()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_wait_for_the_renewal_in_flight_and_observe_its_answer_when_stopped(bool leaseLost)
     {
         // given
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -136,7 +136,7 @@ public sealed class LeaseRenewalLoopTests : TestBase
         await using var loop = _Start(token =>
         {
             started.TrySetResult(token);
-            return new ValueTask<LeaseRenewalOutcome>(answer.Task);
+            return new ValueTask<LeaseRenewalOutcome>(answer.Task.Bounded());
         });
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
         var renewalToken = await started.Task.Bounded();
@@ -149,11 +149,102 @@ public sealed class LeaseRenewalLoopTests : TestBase
         renewalToken.IsCancellationRequested.Should().BeFalse("a cancelled renewal may still have committed");
 
         // when
-        answer.SetResult(LeaseRenewalOutcome.Lost);
+        answer.SetResult(leaseLost ? LeaseRenewalOutcome.Lost : LeaseRenewalOutcome.Renewed);
         await stop.Bounded();
 
         // then
+        loop.IsLost.Should().Be(leaseLost);
+        Volatile.Read(ref _calls).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_make_every_caller_wait_for_the_renewal_in_flight_when_stopped_and_disposed_together()
+    {
+        // given
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<LeaseRenewalOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var loop = _Start(_ =>
+        {
+            started.TrySetResult();
+            return new ValueTask<LeaseRenewalOutcome>(answer.Task.Bounded());
+        });
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        await started.Task.Bounded();
+
+        // when
+        Task[] callers = [loop.StopAsync().AsTask(), loop.DisposeAsync().AsTask(), loop.StopAsync().AsTask()];
+
+        // then
+        callers.Should().OnlyContain(caller => !caller.IsCompleted);
+
+        // when
+        answer.SetResult(LeaseRenewalOutcome.Renewed);
+        await Task.WhenAll(callers).Bounded();
+        await loop.StopAsync().Bounded();
+
+        // then
+        loop.IsLost.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_report_the_loss_before_it_cancels_the_work()
+    {
+        // given
+        LeaseRenewalLoop? started = null;
+        (bool IsLost, bool WorkCancelled)? seen = null;
+        await using var loop = _Start(
+            _ => ValueTask.FromResult(LeaseRenewalOutcome.Lost),
+            onLost: _ => seen = (started!.IsLost, started.WorkToken.IsCancellationRequested)
+        );
+        started = loop;
+
+        // when
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        await loop.Completion.Bounded();
+
+        // then
+        seen.Should().Be((true, false));
+        loop.WorkToken.IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_count_the_lease_from_the_start_of_a_slow_renewal()
+    {
+        // given: a first renewal that takes one interval to confirm the lease, then a store that is down
+        await using var loop = _Start(_ =>
+        {
+            if (Volatile.Read(ref _calls) > 1)
+            {
+                throw new TimeoutException("store down");
+            }
+
+            _clock.Advance(_Interval);
+            return ValueTask.FromResult(LeaseRenewalOutcome.Renewed);
+        });
+
+        // when: the next tick is two intervals after the confirmed renewal started, which leaves no room for another
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
+        await loop.Completion.Bounded();
+
+        // then
         loop.IsLost.Should().BeTrue();
+        _failures.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(30)]
+    public void should_reject_an_interval_that_cannot_keep_the_lease(int intervalSeconds)
+    {
+        // when
+        var act = () =>
+            _Start(_ => ValueTask.FromResult(LeaseRenewalOutcome.Renewed), TimeSpan.FromSeconds(intervalSeconds));
+
+        // then
+        act.Should().Throw<ArgumentException>().WithParameterName("interval");
+        _clock.TimersCreated.Should().Be(0);
     }
 
     [Fact]
@@ -169,7 +260,8 @@ public sealed class LeaseRenewalLoopTests : TestBase
             await using var registration = token.Register(() => hung.TrySetCanceled(token));
             started.TrySetResult(token);
 
-            return await hung.Task;
+            // Bounded, because disposing the loop waits for this call: a broken time limit must fail the test, not hang it.
+            return await hung.Task.Bounded();
         });
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
         var renewalToken = await started.Task.Bounded();
@@ -190,12 +282,15 @@ public sealed class LeaseRenewalLoopTests : TestBase
     {
         // given
         using var caller = new CancellationTokenSource();
-        await using var loop = _Start(_ => ValueTask.FromResult(LeaseRenewalOutcome.Renewed), caller.Token);
+        await using var loop = _Start(
+            _ => ValueTask.FromResult(LeaseRenewalOutcome.Renewed),
+            cancellationToken: caller.Token
+        );
 
         // when
         await caller.CancelAsync();
         await _clock.AdvanceOnTimerAsync(_Interval, AbortToken);
-        await loop.StopAsync().AsTask().Bounded();
+        await loop.StopAsync().Bounded();
 
         // then
         loop.WorkToken.IsCancellationRequested.Should().BeTrue();
@@ -205,19 +300,21 @@ public sealed class LeaseRenewalLoopTests : TestBase
 
     private LeaseRenewalLoop _Start(
         Func<CancellationToken, ValueTask<LeaseRenewalOutcome>> renew,
+        TimeSpan? interval = null,
+        Action<Exception?>? onLost = null,
         CancellationToken cancellationToken = default
     )
     {
         return LeaseRenewalLoop.Start(
             _Lease,
-            _Interval,
+            interval ?? _Interval,
             token =>
             {
                 Interlocked.Increment(ref _calls);
                 return renew(token);
             },
             _failures.Enqueue,
-            _losses.Enqueue,
+            onLost ?? _losses.Enqueue,
             _clock,
             _timeoutClock,
             cancellationToken

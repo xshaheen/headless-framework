@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Threading;
 
 /// <summary>
@@ -14,9 +16,10 @@ namespace Headless.Threading;
 /// A renewal that throws or times out says nothing about the lease, only that the store did not answer, so a short
 /// store blip does not abort healthy work. The loop tries again on the next tick while the lease it last confirmed is
 /// still live, and gives up only once that lease could lapse before the next tick. That deadline counts from the moment
-/// the last confirmed renewal started (or the loop started, right after the caller took the lease), which is no later
-/// than the store's own stamp, so the estimate errs on the early side. The renewal must itself be fenced on the
-/// holder's identity, so tolerating a failure never revives a lease another holder took.
+/// the last confirmed renewal started, which is no later than the store's own stamp, so the estimate errs on the early
+/// side. Until a renewal confirms the lease it counts from the loop's start, so start the loop right after taking the
+/// lease. The renewal must itself be fenced on the holder's identity, so tolerating a failure never revives a lease
+/// another holder took.
 /// </para>
 /// <para>
 /// Stopping never cancels a renewal already in flight. A renewal that committed but was cancelled before it returned
@@ -40,10 +43,10 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     private readonly TimeProvider _timeoutClock;
     private readonly CancellationTokenSource _work;
     private readonly CancellationTokenSource _stopping = new();
-    private readonly Task _loop;
+    private readonly Lock _stopGate = new();
+    private Task? _stop;
     private long _lastConfirmedAt;
     private int _lost;
-    private int _stopped;
 
     private LeaseRenewalLoop(
         TimeSpan leaseDuration,
@@ -65,7 +68,7 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         _timeoutClock = timeoutClock;
         _work = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lastConfirmedAt = clock.GetTimestamp();
-        _loop = _RenewLoopAsync();
+        Completion = _RenewLoopAsync();
     }
 
     /// <summary>The work's token: cancelled with the caller's token, and when the lease is lost.</summary>
@@ -74,11 +77,14 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     /// <summary>Whether the lease was lost; the work must then settle nothing under it.</summary>
     public bool IsLost => Volatile.Read(ref _lost) == 1;
 
+    /// <summary>Completes once renewing has ended: stopped, lost, or refused by a store that cannot renew.</summary>
+    public Task Completion { get; }
+
     /// <summary>Starts renewing a lease the caller has just taken. The first renewal runs one interval from now.</summary>
     /// <param name="leaseDuration">How long the lease lasts from each renewal that confirms it.</param>
     /// <param name="interval">
-    /// The time between renewals, and the bound on each renewal call. A third of <paramref name="leaseDuration"/> leaves
-    /// room for one failed renewal.
+    /// The time between renewals, and the bound on each renewal call; shorter than <paramref name="leaseDuration"/>. A
+    /// third of it leaves room for one failed renewal.
     /// </param>
     /// <param name="renew">Renews the lease once. It must honor its token, which ends a call that hangs.</param>
     /// <param name="onRenewalFailed">
@@ -107,6 +113,10 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        // A zero interval would renew in a tight loop, and one as long as the lease would renew it too late.
+        Argument.IsPositive(interval);
+        Argument.IsLessThan(interval, leaseDuration);
+
         return new LeaseRenewalLoop(
             leaseDuration,
             interval,
@@ -122,23 +132,36 @@ internal sealed class LeaseRenewalLoop : IAsyncDisposable
     /// <summary>
     /// Stops renewing and waits for a renewal in flight, so nothing touches the lease after this returns and the caller
     /// can settle or release it. Read <see cref="IsLost"/> afterwards: the renewal in flight may have found the lease
-    /// gone. Safe to call more than once.
+    /// gone. Safe to call more than once, also concurrently. Rethrows what a callback registered on
+    /// <see cref="WorkToken"/> threw when the loss cancelled it.
     /// </summary>
-    public async ValueTask StopAsync()
+    public ValueTask StopAsync()
     {
-        if (Interlocked.Exchange(ref _stopped, 1) == 0)
+        lock (_stopGate)
         {
-            await _stopping.CancelAsync().ConfigureAwait(false);
+            // Shared, so no caller goes on to dispose the token sources while another is still cancelling one.
+            _stop ??= _StopCoreAsync();
+            return new ValueTask(_stop);
         }
-
-        await _loop.ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()
     {
-        await StopAsync().ConfigureAwait(false);
-        _stopping.Dispose();
-        _work.Dispose();
+        try
+        {
+            await StopAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _stopping.Dispose();
+            _work.Dispose();
+        }
+    }
+
+    private async Task _StopCoreAsync()
+    {
+        await _stopping.CancelAsync().ConfigureAwait(false);
+        await Completion.ConfigureAwait(false);
     }
 
     private async Task _RenewLoopAsync()
