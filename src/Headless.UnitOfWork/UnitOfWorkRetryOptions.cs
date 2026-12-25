@@ -36,9 +36,10 @@ public sealed class UnitOfWorkRetryOptions
     /// transient — a dropped connection, a serialization failure (SQLSTATE <c>40001</c>, SQL Server <c>3960</c>),
     /// a deadlock (<c>40P01</c>, SQL Server <c>1205</c>), and on SQL Server the same error-number set EF Core
     /// replays under <c>EnableRetryOnFailure</c>, read across every error the exception carries — and never a
-    /// cancellation or a client-side command timeout, which may have completed on the server. Reuse (or compose)
-    /// this predicate when supplying a <see cref="RetryStrategy" /> so a custom strategy keeps the framework's
-    /// classification; Polly's own default replays every exception that is not a cancellation.
+    /// cancellation. <c>RunAsync</c> never replays a command that ran past its timeout, whatever the predicate says,
+    /// because a replay would hold the caller for the whole timeout again. Reuse (or compose) this predicate when
+    /// supplying a <see cref="RetryStrategy" /> so a custom strategy keeps the framework's classification; Polly's own
+    /// default replays every exception that is not a cancellation.
     /// </summary>
     public static Func<RetryPredicateArguments<object>, ValueTask<bool>> DefaultShouldHandle { get; } =
         static args =>

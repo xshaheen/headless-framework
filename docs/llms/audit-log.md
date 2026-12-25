@@ -532,7 +532,7 @@ EF Core audit storage for any database. On PostgreSQL or SQL Server, use that da
 - `AuditLogEntry` is the mapped entity. `ConfigureHeadlessAuditLog` excludes it from capture. Never call `IsAudited()` on it: audit rows would audit themselves.
 - The key is `(CreatedAt, Id)`, ready for range partitioning. Indexes cover tenant+time, tenant+action+time, tenant+entity+time, tenant+actor+time, tenant+account+time, and correlation id, each ending in `(CreatedAt, Id)`.
 - `IAuditLogEntryEnricher` fills columns you add to the table. See [Adding columns to the audit table](#adding-columns-to-the-audit-table).
-- The retention deletes in a transaction inside the context's execution strategy, so it works with `EnableRetryOnFailure`. A retry runs the whole purge again. This package's retention passes no append-only trigger and throws `NotSupportedException` for `PurgeAuthority.Owner`. The PostgreSQL and SQL Server EF packages replace it.
+- The retention deletes in a transaction inside the context's execution strategy, so it works with `EnableRetryOnFailure`. A retry runs the whole purge again. A delete that runs past the command timeout is not retried: pass a smaller `limit` or raise the timeout. This package's retention passes no append-only trigger and throws `NotSupportedException` for `PurgeAuthority.Owner`. The PostgreSQL and SQL Server EF packages replace it.
 - This package has no migration helper and no `IAuditLogPartitions<TContext>`.
 - At startup, a validator fails when `ConfigureHeadlessAuditLog` was not called, even if `AuditLogEntry` was mapped another way. It also fails when the registration does not match the context's database, and names the one to use.
 - JSON columns are strings by default, portable to every EF database. Set `JsonColumnType = AuditLogJsonColumnType.Jsonb` for native `jsonb` on PostgreSQL.
@@ -689,7 +689,7 @@ EF Core audit storage on PostgreSQL: everything `Headless.AuditLog.Storage.Entit
 
 - `setup.UsePostgreSqlEntityFramework<TContext>()` registers EF storage with a PostgreSQL retention and `IAuditLogPartitions<TContext>`.
 - Migration helpers (namespace `Microsoft.EntityFrameworkCore.Migrations`): `AddHeadlessPostgreSqlAuditLogAppendOnly`, `DropHeadlessPostgreSqlAuditLogAppendOnly`, `AddHeadlessPostgreSqlAuditLogPartitions`, and `DropHeadlessPostgreSqlAuditLogPartitions`. See [Retention and append-only storage](#retention-and-append-only-storage) and [Monthly partitions (PostgreSQL)](#monthly-partitions-postgresql).
-- The retention passes the append-only trigger. With `PurgeAuthority.Owner` it calls the `{table}_purge` function instead.
+- The retention passes the append-only trigger. With `PurgeAuthority.Owner` it calls the `{table}_purge` function instead. `EnableRetryOnFailure` repeats neither a purge nor a partition call that ran past the command timeout.
 - The helpers emit the same SQL as raw PostgreSQL storage. Referencing that package registers nothing. Raw storage is selected only by `UsePostgreSql(...)`.
 
 ### Install
