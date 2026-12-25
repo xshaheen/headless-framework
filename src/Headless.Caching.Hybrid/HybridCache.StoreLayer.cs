@@ -336,7 +336,13 @@ public sealed partial class HybridCache
         var guardedTierIsL1 = expectedL1Stamp is not null;
         DateTime? physicalStamp = null;
 
-        if (guardedTierIsL1 && !await _TryWriteLocalAsync().ConfigureAwait(false))
+        // The caller's token reaches the first tier that is written: once that one holds the value, a caller that
+        // cancels must not keep it from the other tier and the peers. A restamp is the exception. It changes no value
+        // and publishes nothing, and the background refresh ceiling must be able to stop one whose L2 write hangs.
+        var l1TakesNewValue = guardedTierIsL1 && !entry.SkipMemoryCacheWrite && !entry.IsRestamp;
+        var l2Token = l1TakesNewValue ? CancellationToken.None : cancellationToken;
+
+        if (guardedTierIsL1 && !await _TryWriteLocalAsync(cancellationToken).ConfigureAwait(false))
         {
             return false;
         }
@@ -348,7 +354,7 @@ public sealed partial class HybridCache
                 entry,
                 key,
                 expectedL2Stamp,
-                cancellationToken
+                l2Token
             )
             .ConfigureAwait(false);
 
@@ -357,26 +363,19 @@ public sealed partial class HybridCache
             return false;
         }
 
-        if (!guardedTierIsL1 && !await _TryWriteLocalAsync().ConfigureAwait(false))
+        if (!guardedTierIsL1 && !await _TryWriteLocalAsync(CancellationToken.None).ConfigureAwait(false))
         {
             return false;
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(
-                key,
-                entry,
-                skipL2,
-                l2WriteSucceeded,
-                physicalStamp,
-                cancellationToken
-            )
+        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, skipL2, l2WriteSucceeded, physicalStamp)
             .ConfigureAwait(false);
 
         return true;
 
-        async ValueTask<bool> _TryWriteLocalAsync()
+        async ValueTask<bool> _TryWriteLocalAsync(CancellationToken ct)
         {
-            var (committed, stamp) = await _WriteSetEntryToLocalAsync(key, entry, expectedL1Stamp, cancellationToken)
+            var (committed, stamp) = await _WriteSetEntryToLocalAsync(key, entry, expectedL1Stamp, ct)
                 .ConfigureAwait(false);
             physicalStamp = stamp;
 
@@ -501,14 +500,7 @@ public sealed partial class HybridCache
             return;
         }
 
-        await _ApplyL2WriteRecoveryAndPublishAsync(
-                key,
-                entry,
-                skipL2,
-                l2WriteSucceeded,
-                l1PhysicalStamp,
-                CancellationToken.None
-            )
+        await _ApplyL2WriteRecoveryAndPublishAsync(key, entry, skipL2, l2WriteSucceeded, l1PhysicalStamp)
             .ConfigureAwait(false);
     }
 
@@ -516,10 +508,9 @@ public sealed partial class HybridCache
     /// Shared tail of the synchronous (<see cref="_SetEntryCoreAsync{T}"/>) and detached-background
     /// (<see cref="_SetEntryL2TailAsync{T}"/>) write paths once the L2 write outcome is known and L1 is committed:
     /// routes a failed L2 write to the recovery queue (or records success), then publishes the peer invalidation.
-    /// The two callers differ only in the physical stamp source (their own L1 write) and the token (the caller's
-    /// token vs <see cref="CancellationToken.None"/> on the detached path); the divergent condition-failed handling
-    /// stays in each caller. The publish runs <em>after</em> the recovery bookkeeping so a queued publish-recovery
-    /// item cannot be cleared by this write's own L2 success.
+    /// The two callers differ only in the physical stamp source (their own L1 write); the divergent condition-failed
+    /// handling stays in each caller. The publish runs <em>after</em> the recovery bookkeeping so a queued
+    /// publish-recovery item cannot be cleared by this write's own L2 success.
     /// </summary>
     /// <remarks>
     /// Factory value-writes (cold-miss fresh write, soft-timeout background completion, eager refresh, conditional
@@ -534,8 +525,7 @@ public sealed partial class HybridCache
         CacheStoreEntryWrite<T> entry,
         bool skipL2,
         bool l2WriteSucceeded,
-        DateTime? l1PhysicalStamp,
-        CancellationToken cancellationToken
+        DateTime? l1PhysicalStamp
     )
     {
         if (RecoveryQueue is not null && !skipL2)
@@ -559,7 +549,7 @@ public sealed partial class HybridCache
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                    cancellationToken,
+                    CancellationToken.None,
                     queueOnFailure: true
                 )
                 .ConfigureAwait(false);
@@ -669,8 +659,8 @@ public sealed partial class HybridCache
     /// <see cref="_SetEntryCoreAsync{T}"/> and <see cref="_SetEntryL2TailAsync{T}"/>.
     /// <para>
     /// The <paramref name="ct"/> must be <see cref="CancellationToken.None"/> when called from the
-    /// detached background tail (<see cref="_SetEntryL2TailAsync{T}"/>); pass the caller's real token
-    /// from the synchronous path.
+    /// detached background tail (<see cref="_SetEntryL2TailAsync{T}"/>), and on the synchronous path when
+    /// L1 already holds a new value; pass the caller's real token otherwise.
     /// </para>
     /// </remarks>
     private async ValueTask<(bool SkipL2, bool Succeeded, bool ConditionFailed)> _WriteL2EntryAsync<T>(

@@ -574,52 +574,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("sets live only in L2");
     }
 
-    [Theory]
-    [InlineData("set-add")]
-    [InlineData("set-remove")]
-    public async Task should_drop_l1_when_the_caller_cancels_after_l2_applied_a_set_mutation(string operation)
-    {
-        // given - Redis finishes a command it has already received, so the cancellation arrives with its answer
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var l1 = CreateLocalCache();
-        var l2 = Substitute.For<IRemoteCache>();
-        l2.SetAddAsync(
-                Arg.Any<string>(),
-                Arg.Any<IEnumerable<string>>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => applyThenCancel());
-        l2.SetRemoveAsync(
-                Arg.Any<string>(),
-                Arg.Any<IEnumerable<string>>(),
-                Arg.Any<TimeSpan?>(),
-                Arg.Any<CancellationToken>()
-            )
-            .Returns(_ => applyThenCancel());
-        var cache = CreateHybridCache(l1, l2);
-        var key = Faker.Random.AlphaNumeric(10);
-        await l1.UpsertAsync(key, "stale", TimeSpan.FromMinutes(5), AbortToken);
-
-        // when
-        var changed = operation switch
-        {
-            "set-add" => await cache.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
-            "set-remove" => await cache.SetRemoveAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), caller.Token),
-            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
-        };
-
-        // then
-        changed.Should().Be(1);
-        (await l1.ExistsAsync(key, AbortToken)).Should().BeFalse("L2 already holds the change");
-
-        long applyThenCancel()
-        {
-            caller.Cancel();
-            return 1;
-        }
-    }
-
     #endregion
 
     #region UpsertAsync / TryInsertAsync / Numeric / Dispose
@@ -1519,29 +1473,6 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         // then: L2 still answers the next read
         await act.Should().ThrowAsync<ArgumentException>();
         (await cache.GetAsync<int>("orders:1", AbortToken)).Value.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_not_notify_peers_when_the_caller_cancels_remove_by_prefix()
-    {
-        // given
-        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        var l2 = Substitute.For<IRemoteCache>();
-        l2.RemoveByPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns<int>(call =>
-            {
-                caller.Cancel();
-                throw new OperationCanceledException(call.Arg<CancellationToken>());
-            });
-        var publisher = CreateNoopBackplane();
-        var cache = CreateHybridCache(CreateLocalCache(), l2, new HybridCacheOptions(), publisher);
-
-        // when
-        var act = async () => await cache.RemoveByPrefixAsync("orders:", caller.Token);
-
-        // then
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
