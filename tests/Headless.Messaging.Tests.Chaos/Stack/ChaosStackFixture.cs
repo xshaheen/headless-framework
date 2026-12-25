@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Messaging;
 using Headless.Testing.Testcontainers;
@@ -68,6 +69,24 @@ public abstract class ChaosStackFixture : IAsyncLifetime
     /// <summary>Gets the database port the Docker host publishes, which the storage route forwards to.</summary>
     protected abstract int StorageHostPort { get; }
 
+    /// <summary>Gets the container of <see cref="StorageComponent"/>.</summary>
+    protected abstract IContainer StorageContainer { get; }
+
+    /// <summary>Gets the check that starts <see cref="StorageContainer"/> again once a scenario killed it.</summary>
+    protected abstract PublishedPortCheck StoragePortCheck { get; }
+
+    /// <summary>Gets the statement that creates the table <see cref="WorkEffects"/> writes, unless it exists.</summary>
+    public abstract string CreateEffectsTableSql { get; }
+
+    /// <summary>
+    /// Creates an unpooled connection that reaches the database directly on the port it has now, so no read meets a
+    /// connection an earlier server crash left dead.
+    /// </summary>
+    public abstract DbConnection CreateStorageConnection();
+
+    /// <summary>Returns <paramref name="connectionString"/> under an application name, which gives it its own pool.</summary>
+    public abstract string NameApplication(string connectionString, string application);
+
     public abstract void UseStorage(MessagingSetupBuilder setup, string connectionString);
 
     public abstract void UseCoordination(HeadlessCoordinationSetupBuilder setup, string connectionString);
@@ -114,6 +133,19 @@ public abstract class ChaosStackFixture : IAsyncLifetime
         await BrokerProxy.ResetServerAsync(cancellationToken).ConfigureAwait(false);
         _blackholed = false;
     }
+
+    /// <summary>
+    /// Kills the database server and starts it again, and returns how long it was unreachable. Hosts must reach storage
+    /// through <see cref="StorageProxy"/>, because the restarted server has another host port. Their pools keep the dead
+    /// connections, as they would in production.
+    /// </summary>
+    public Task<TimeSpan> CrashStorageAsync() =>
+        DatabaseServerCrash.KillAndRestartAsync(
+            StorageContainer,
+            container => StoragePortCheck.StartAsync(container),
+            () => StorageHostPort,
+            [StorageProxy]
+        );
 
     /// <summary>
     /// Puts both routes back to healthy, whatever an interrupted scenario left behind, and returns once the storage

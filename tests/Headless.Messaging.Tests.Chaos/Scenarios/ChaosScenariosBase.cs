@@ -600,7 +600,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
     {
         // given — the negative control: every fifth send is dropped but reported to the outbox as sent
         const int messages = 20;
-        await using var run = _NewRun();
+        await using var run = _NewRun(settings => settings.RecordEffects = true);
         var dropped = Enumerable.Range(0, messages).Where(index => index % 5 == 0).Select(run.Key).ToList();
         run.Settings.Sabotage.SwallowSends(dropped);
         var host = await run.StartHostAsync(run.Behavior("host-0"), cancellationToken: AbortToken);
@@ -617,14 +617,16 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         // then — the ledger catches exactly the dropped messages as lost
         var verdict = LedgerVerdict.Evaluate(run.Ledger.Snapshot());
         var caught = verdict.ExactlyOnceViolations();
+        var effects = await run.Effects.CountAsync(AbortToken);
 
         _Report(
             "negative control: sends dropped",
             caught.Count > 0 ? [] : ["the ledger missed the dropped sends"],
-            verdict.Describe()
+            $"{effects.Describe()}; {verdict.Describe()}"
         );
         caught.Should().NotBeEmpty("a message the transport never sent is lost");
         verdict.Lost.Should().BeEquivalentTo(dropped);
+        effects.Missing(_AcceptedKeys(run)).Should().BeEquivalentTo(dropped, "a message that never ran left no row");
         verdict.Duplicated.Should().BeEmpty();
     }
 
@@ -633,7 +635,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
     {
         // given — the negative control: every fifth message is sent a second time under an ID the inbox has not seen
         const int messages = 20;
-        await using var run = _NewRun();
+        await using var run = _NewRun(settings => settings.RecordEffects = true);
         var resent = Enumerable.Range(0, messages).Where(index => index % 5 == 0).Select(run.Key).ToList();
         run.Settings.Sabotage.RedeliverUnderNewId(resent);
         var host = await run.StartHostAsync(run.Behavior("host-0"), cancellationToken: AbortToken);
@@ -650,14 +652,16 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         // then — the ledger catches exactly the resent messages as duplicates
         var verdict = LedgerVerdict.Evaluate(run.Ledger.Snapshot());
         var caught = verdict.ExactlyOnceViolations();
+        var effects = await run.Effects.CountAsync(AbortToken);
 
         _Report(
             "negative control: sent again",
             caught.Count > 0 ? [] : ["the ledger missed the duplicate runs"],
-            verdict.Describe()
+            $"{effects.Describe()}; {verdict.Describe()}"
         );
         caught.Should().NotBeEmpty("a message whose handler ran twice is a duplicate");
         verdict.Duplicated.Should().BeEquivalentTo(resent);
+        effects.Repeated.Should().BeEquivalentTo(resent, "a message that ran twice left two rows");
         verdict.Lost.Should().BeEmpty();
     }
 
@@ -675,6 +679,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         {
             settings.BrokerThroughProxy = true;
             settings.StorageThroughProxy = true;
+            settings.RecordEffects = true;
         });
         var live = new ChaosHost[size.Hosts];
 
@@ -699,10 +704,13 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
             _Recovery,
             AbortToken
         );
+        var accepted = _AcceptedKeys(run);
+        await run.Effects.WaitForAsync(accepted, _Recovery, AbortToken);
         await _WatchForLateDuplicatesAsync();
 
         // then
         var verdict = LedgerVerdict.Evaluate(run.Ledger.Snapshot());
+        var effects = await run.Effects.CountAsync(AbortToken);
         var failedRows = await run.CountReceivedAsync(ChaosModule.WorkName, StatusName.Failed, AbortToken);
         var deadLettered = await stack.CountQueuedAsync(run.WorkDeadLetterQueue, AbortToken);
 
@@ -711,6 +719,7 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         [
             .. verdict.AcceptanceViolations(attempted, minimumShare: 0),
             .. verdict.LossViolations(),
+            .. effects.Violations(accepted),
         ];
         _AddIf(violations, !recovered, $"not every accepted message ran within {_Recovery} after the last fault");
         _AddIf(violations, failedRows > 0, $"{failedRows} received row(s) ended Failed");
@@ -719,10 +728,118 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
         _Report(
             "seeded soak",
             violations,
-            $"{plan}; publishes attempted {attempted}, failed rows {failedRows}, dead-lettered {deadLettered}; {verdict.Describe()}"
+            $"{plan}; publishes attempted {attempted}, failed rows {failedRows}, dead-lettered {deadLettered}; {effects.Describe()}; {verdict.Describe()}"
         );
         violations.Should().BeEmpty($"the soak with {plan} must lose nothing; {replay}");
     }
+
+    [Fact]
+    public async Task should_apply_every_message_once_when_the_database_server_is_killed_under_load()
+    {
+        // given — handlers hold their inbox transaction open while they work, and a caller repeats a refused publish
+        var size = Profile.StorageCrash;
+        var seed = ChaosProfile.ResolveSeed(Environment.GetEnvironmentVariable(ChaosProfile.SeedVariable));
+        var replay = $"replay with {ChaosProfile.SeedVariable}={seed.ToString(CultureInfo.InvariantCulture)}";
+        TestContext.Current.TestOutputHelper?.WriteLine($"Database server crashes, seed {seed}; {replay}");
+
+        await using var run = _NewRun(settings =>
+        {
+            settings.StorageThroughProxy = true;
+            settings.RecordEffects = true;
+            settings.RetryRefusedPublishes = true;
+        });
+        var hosts = new List<ChaosHost>();
+
+        for (var i = 0; i < size.Hosts; i++)
+        {
+            hosts.Add(
+                await run.StartHostAsync(
+                    run.Behavior($"host-{i}", TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(400)),
+                    cancellationToken: AbortToken
+                )
+            );
+        }
+
+        // when — the server dies with side effects written and not committed
+        var crashing = _CrashStorageAsync(size, seed, run.Effects, AbortToken);
+        var attempted = await run.PublishAtRateAsync(
+            size.MessagesPerSecond,
+            size.Duration,
+            index => hosts[index % hosts.Count],
+            AbortToken
+        );
+        var crashes = await crashing;
+        var accepted = _AcceptedKeys(run);
+        // The ledger counts a run before its transaction commits, so only the committed rows prove the recovery.
+        await run.Effects.WaitForAsync(accepted, _Recovery, AbortToken);
+        await _WatchForLateDuplicatesAsync();
+
+        // then
+        var verdict = LedgerVerdict.Evaluate(run.Ledger.Snapshot());
+        var effects = await run.Effects.CountAsync(AbortToken);
+        var failedRows = await run.CountReceivedAsync(ChaosModule.WorkName, StatusName.Failed, AbortToken);
+        var deadLettered = await stack.CountQueuedAsync(run.WorkDeadLetterQueue, AbortToken);
+
+        List<string> violations =
+        [
+            .. verdict.AcceptanceViolations(attempted, minimumShare: 1),
+            .. verdict.LossViolations(),
+            .. effects.Violations(accepted),
+        ];
+        _AddIf(
+            violations,
+            crashes.Exists(crash => crash.OpenTransactions == 0),
+            "a crash met no open handler transaction, so it aborted nothing; raise the rate or the work time"
+        );
+        _AddIf(violations, failedRows > 0, $"{failedRows} received row(s) ended Failed");
+        _AddIf(violations, deadLettered > 0, $"{deadLettered} message(s) were dead-lettered by the broker");
+
+        _Report(
+            "database server killed under load",
+            violations,
+            $"seed {seed}, rate {size.MessagesPerSecond}/s for {_Seconds(size.Duration)}, publishes attempted {attempted}, crashes [{string.Join(", ", crashes.Select(crash => $"{crash.OpenTransactions} open transactions, down {_Seconds(crash.Downtime)}"))}], failed rows {failedRows}, dead-lettered {deadLettered}; {effects.Describe()}; {verdict.Describe()}"
+        );
+        violations.Should().BeEmpty(replay);
+    }
+
+    /// <summary>
+    /// Kills the database server <see cref="StorageCrashSize.Crashes"/> times, each at a seeded point of its own equal
+    /// share of the load and at a moment when handlers hold open transactions.
+    /// </summary>
+    private async Task<List<(int OpenTransactions, TimeSpan Downtime)>> _CrashStorageAsync(
+        StorageCrashSize size,
+        int seed,
+        WorkEffects effects,
+        CancellationToken cancellationToken
+    )
+    {
+        var random = new Random(seed);
+        var started = TimeProvider.System.GetTimestamp();
+        var slot = size.Duration / size.Crashes;
+        var crashes = new List<(int, TimeSpan)>();
+
+        for (var i = 0; i < size.Crashes; i++)
+        {
+            var at = (slot * i) + (slot * (0.2 + (0.2 * random.NextDouble())));
+
+            while (
+                TimeProvider.System.GetElapsedTime(started) is var elapsed
+                && (elapsed < at || (effects.Open == 0 && elapsed < slot * (i + 1)))
+            )
+            {
+                // real-wait: the seeded plan places each crash on the real timeline of the load
+                await Task.Delay(TimeSpan.FromMilliseconds(5), cancellationToken);
+            }
+
+            var open = effects.Open;
+            crashes.Add((open, await stack.CrashStorageAsync()));
+        }
+
+        return crashes;
+    }
+
+    private static List<string> _AcceptedKeys(ChaosRun run) =>
+        [.. run.Ledger.Snapshot().Accepted.Select(entry => entry.Key)];
 
     /// <summary>
     /// Keeps watching after the last expected run so a late duplicate still reaches the ledger before the verdict. No
@@ -844,6 +961,9 @@ public abstract class ChaosScenariosBase(ChaosStackFixture stack) : MultiHostGua
                     // real-wait: storage stays cut for the fault's length; the outage duration is the fault under test
                     await Task.Delay(fault.Length, cancellationToken);
                     await stack.StorageProxy.EnableAsync(cancellationToken);
+                    break;
+                case SoakFaultKind.StorageCrash:
+                    await stack.CrashStorageAsync();
                     break;
                 case SoakFaultKind.HostRestart:
                     await live[fault.Host].StopAsync();
