@@ -69,11 +69,11 @@
       },
       "StackExchange.Redis": {
         "type": "Direct",
-        "requested": "[3.5.15, )",
-        "resolved": "3.5.15",
-        "contentHash": "dRvdRzZdmojYFh8rz/A565W+M1UPlLXnmqTW9rmS9ud/Fh3lqzZpydnFZS3Gnod8Af6sOTRhcPyfrN3jxDsN8w==",
+        "requested": "[3.6.0, )",
+        "resolved": "3.6.0",
+        "contentHash": "wq/8v23ec2My8tL9DePEHSXt8/H6yPMAszOwAIx+xPUd9tQ5AOJ4X2+SAy0IdBugIOghNWv1fFrI8DTd6cD78g==",
         "dependencies": {
-          "RESPite": "3.5.15",
+          "RESPite": "3.6.0",
           "System.IO.Hashing": "10.0.16"
         }
       },
@@ -164,8 +164,8 @@
       },
       "RESPite": {
         "type": "Transitive",
-        "resolved": "3.5.15",
-        "contentHash": "1Yn5NF4s+UH3VAqIHCarCxgKFmyFxFMlgKHCFCH+5ekpnQ97Von1RVG2PNeznmefD+mTMwG9keIc+bwl/XeEEw=="
+        "resolved": "3.6.0",
+        "contentHash": "yn9EZ/10lrBOOjLwhwKFSlm1CxHjNhwGSnTk/UyarvY0JL4x863xobl6Cy4ySJejCV9ExA10IWM5e8dPv0choQ=="
       },
       "System.IO.Hashing": {
         "type": "Transitive",
@@ -278,7 +278,7 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.1, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[11.0.1, )",
           "Microsoft.Extensions.Options.DataAnnotations": "[11.0.1, )",
-          "OpenTelemetry.Api": "[1.21.0, )"
+          "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
       "headless.messaging": {
@@ -298,7 +298,7 @@
           "Headless.Sql.Abstractions": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
           "Microsoft.Extensions.Diagnostics": "[11.0.1, )",
-          "OpenTelemetry.Api": "[1.21.0, )",
+          "OpenTelemetry.Api": "[1.22.0, )",
           "Polly.Core": "[8.9.1, )",
           "System.Threading.RateLimiting": "[11.0.1, )"
         }
@@ -361,7 +361,7 @@
           "Headless.Sql.Abstractions": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
           "Nito.AsyncEx": "[5.1.2, )",
-          "OpenTelemetry.Api": "[1.21.0, )"
+          "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
       "headless.sql.abstractions": {
@@ -444,9 +444,9 @@
       },
       "OpenTelemetry.Api": {
         "type": "CentralTransitive",
-        "requested": "[1.21.0, )",
-        "resolved": "1.21.0",
-        "contentHash": "KptD6ThegQORUzwot75zW2AUH6IDyKXH1R2yhovJPYfrzqSgHQidMfVfKLjaYEnJa5ySQgQm0RjuM6X+TCJ9yw=="
+        "requested": "[1.22.0, )",
+        "resolved": "1.22.0",
+        "contentHash": "jwdJu1EkhXpWXtWGrCXR+/pfp0LgmDnuozKYBrf4qzq89ZMTcCLArMRV0AaNipOv418bSJPIxZlN7fNYNSMQVw=="
       },
       "Polly.Core": {
         "type": "CentralTransitive",

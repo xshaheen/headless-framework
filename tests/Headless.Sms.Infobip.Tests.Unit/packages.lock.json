@@ -164,20 +164,21 @@
       },
       "WireMock.Net.Minimal": {
         "type": "Direct",
-        "requested": "[2.36.0, )",
-        "resolved": "2.36.0",
-        "contentHash": "+xHjLhTy7dWkatGfOLegNB1weTCoTvSc+OE9GpyaxO7c4vKma20LJxFIpwuJlTdSefRynSHcZMLe3OweGfU3vg==",
+        "requested": "[2.37.0, )",
+        "resolved": "2.37.0",
+        "contentHash": "ZrnL25XwsWYstBEpEEjf5NuAm3VZmIkIidM9FZvzYkSmvfT0SSA93mNHMy/mnzggyqrb7LzzbnUPEtYEl3cOmQ==",
         "dependencies": {
           "JmesPath.Net": "1.1.0",
-          "Microsoft.IdentityModel.Protocols.OpenIdConnect": "8.23.0",
+          "Microsoft.Bcl.Cryptography": "10.0.16",
+          "Microsoft.IdentityModel.Protocols.OpenIdConnect": "8.25.0",
           "NJsonSchema.Extensions": "0.3.0",
           "NSwag.Core": "14.8.0",
           "Scriban.Signed": "7.6.1",
           "SimMetrics.Net": "1.0.5",
           "TinyMapper.Signed": "4.0.0",
-          "WireMock.Net.OpenApiParser": "2.36.0",
-          "WireMock.Net.Shared": "2.36.0",
-          "WireMock.Org.Abstractions": "2.36.0"
+          "WireMock.Net.OpenApiParser": "2.37.0",
+          "WireMock.Net.Shared": "2.37.0",
+          "WireMock.Org.Abstractions": "2.37.0"
         }
       },
       "xunit.v3.mtp-v2": {
@@ -706,25 +707,25 @@
       },
       "JsonConverter.Abstractions": {
         "type": "Transitive",
-        "resolved": "0.13.0",
-        "contentHash": "Ci3nuKx3GgMDfW9JA4dJpU+hJV5G1ve72mploQP8ivSDpOmo2QbfVAQkxsVzb3UQJCgwxxM6rdE/fPXwM0yj0g=="
+        "resolved": "0.14.0",
+        "contentHash": "Cbx4NsxPeU73H6Dub7osD13Q1fLIbR9YaWI7dOYGiKbiTtWQ51ZuERotrMm7RbuHzZ8yK2f+yFQzIQYyScdPKQ=="
       },
       "JsonConverter.Newtonsoft.Json": {
         "type": "Transitive",
-        "resolved": "0.13.0",
-        "contentHash": "K6doeW12emLiJV4laUf58y3kkjng6/IARRtC7+20qIOBrP1pBxGRsjz2IfxCgSBkTML3q6FWe7O+/UE374lsaA==",
+        "resolved": "0.14.0",
+        "contentHash": "JXFKuNjqROVks5v7d67C6O+0zk8CWO/ghZdXLF7i+5zZ2r6yGEx4vNCgw9L27ASodIXpL7W5yiMtRhKKeTw9gA==",
         "dependencies": {
-          "JsonConverter.Abstractions": "0.13.0",
+          "JsonConverter.Abstractions": "0.14.0",
           "Newtonsoft.Json": "13.0.4",
           "Stef.Validation": "0.1.1"
         }
       },
       "JsonConverter.System.Text.Json": {
         "type": "Transitive",
-        "resolved": "0.13.0",
-        "contentHash": "UtRbkZT16Z0OVZ9n/h60E0GlUDTul/DjpuuajdsCNvefsmTxf6WNB8Cq9Hjwu9pGjfqOaFOmaz8k54DaHBmc0g==",
+        "resolved": "0.14.0",
+        "contentHash": "Rzp+UVc4psgHmWuTVDpPyMkCRGGiAf1rLwGeCmWKiiuvZR48wsh677GBlVrAqHTqzLioErf/anOKNJ9asg2qVg==",
         "dependencies": {
-          "JsonConverter.Abstractions": "0.13.0",
+          "JsonConverter.Abstractions": "0.14.0",
           "Stef.Validation": "0.1.1"
         }
       },
@@ -1022,26 +1023,26 @@
       },
       "WireMock.Net.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.36.0",
-        "contentHash": "gK6hBFk9pK5sEXeWLOVpJ0Ogift0qYHtC4M3anfFvcOTq5psvz2xwExwrvwszHOz9JWiy1RUAxkAQc63gB3Fcg=="
+        "resolved": "2.37.0",
+        "contentHash": "fpdw47OK1r//yVZj/3ojHKulynmhnvDeUlyLrXq0/beyf1AOUZ2xZdo1arXtjuUlM8ikRyPLTCKVjPd9Pqx12Q=="
       },
       "WireMock.Net.OpenApiParser": {
         "type": "Transitive",
-        "resolved": "2.36.0",
-        "contentHash": "prQo/nGJtJ6F1qDFz6FCtyCTwHy/TqB97YlS3b7zpPSvKgO+ZqryavG+j1Vr8tlhGCPReJyMYidnW8TI2uyGZw==",
+        "resolved": "2.37.0",
+        "contentHash": "I3pOab5jF7A/ffhG244ww8weTArfQIHpcxd0/bStOC+/YeiycPt6hOJA3lCyk9S06T0bpV8VsuV8X7SoUx92Pw==",
         "dependencies": {
           "Newtonsoft.Json": "13.0.4",
           "RamlToOpenApiConverter.SourceOnly": "0.50.0",
           "RandomDataGenerator.Net": "1.0.19.1",
           "SharpYaml": "2.1.5",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.36.0"
+          "WireMock.Net.Abstractions": "2.37.0"
         }
       },
       "WireMock.Net.Shared": {
         "type": "Transitive",
-        "resolved": "2.36.0",
-        "contentHash": "x5kCX25gtqu71T0LpEp1m6WN/+427nxQyA2PDESB3vjmLF4J+vTom3HucWhcIzVAje5ZWltZWTS97s7JrvO6eQ==",
+        "resolved": "2.37.0",
+        "contentHash": "+37Cs4xinXe8cV7APOh+Gd+nGvfaM443GHw+VXvtMqU/LuKYcR3Va/Y/N4YyqRRwwbRfn2T6JxF2dx+uZCM4NQ==",
         "dependencies": {
           "AnyOf": "0.5.0.1",
           "Handlebars.Net.Helpers": "2.5.5",
@@ -1051,16 +1052,16 @@
           "Handlebars.Net.Helpers.XPath": "2.5.5",
           "Handlebars.Net.Helpers.Xeger": "2.5.5",
           "Handlebars.Net.Helpers.Xslt": "2.5.5",
-          "JsonConverter.Newtonsoft.Json": "0.13.0",
-          "JsonConverter.System.Text.Json": "0.13.0",
+          "JsonConverter.Newtonsoft.Json": "0.14.0",
+          "JsonConverter.System.Text.Json": "0.14.0",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.36.0"
+          "WireMock.Net.Abstractions": "2.37.0"
         }
       },
       "WireMock.Org.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.36.0",
-        "contentHash": "oCGmh6giQw52B7SB4p6KUodEGfNhyIkc1BZllzYmuE5bQEliFJzCK15gWKdyYekxS4pvmeTJ19mSXfePSHEDmg=="
+        "resolved": "2.37.0",
+        "contentHash": "v8wRL+GNom4J/dD3OTuW4WQ7zuKKab7YYXoIwe7GyV5hLWNdYCe+KqyRq84eupKjeWfBgomoX5tZkM2m4Vy55Q=="
       },
       "XPath2": {
         "type": "Transitive",
@@ -1166,7 +1167,7 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.1, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[11.0.1, )",
           "Microsoft.Extensions.Options.DataAnnotations": "[11.0.1, )",
-          "OpenTelemetry.Api": "[1.21.0, )"
+          "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
       "headless.http.resilience": {
@@ -1227,7 +1228,7 @@
           "Microsoft.Extensions.Http.Resilience": "[11.1.0, )",
           "NJsonSchema": "[11.6.2, )",
           "NSubstitute": "[6.2.0, )",
-          "WireMock.Net.Minimal": "[2.36.0, )"
+          "WireMock.Net.Minimal": "[2.37.0, )"
         }
       },
       "headless.testing": {
@@ -1549,9 +1550,9 @@
       },
       "OpenTelemetry.Api": {
         "type": "CentralTransitive",
-        "requested": "[1.21.0, )",
-        "resolved": "1.21.0",
-        "contentHash": "KptD6ThegQORUzwot75zW2AUH6IDyKXH1R2yhovJPYfrzqSgHQidMfVfKLjaYEnJa5ySQgQm0RjuM6X+TCJ9yw=="
+        "requested": "[1.22.0, )",
+        "resolved": "1.22.0",
+        "contentHash": "jwdJu1EkhXpWXtWGrCXR+/pfp0LgmDnuozKYBrf4qzq89ZMTcCLArMRV0AaNipOv418bSJPIxZlN7fNYNSMQVw=="
       },
       "Polly": {
         "type": "CentralTransitive",

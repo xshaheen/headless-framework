@@ -175,8 +175,8 @@
       },
       "AWSSDK.Core": {
         "type": "Transitive",
-        "resolved": "4.1.100",
-        "contentHash": "wxD2Nvym47/wPcUzMRljyO/N27sJmNU7zJnxRMdFbNLboP8yxbFscFS2J97gabsQNSSHT1Hp8TAT1dCZfF1Syw==",
+        "resolved": "4.1.100.2",
+        "contentHash": "RFr59X/zFZuhAVDdUOY3O/WKTobh0DYDGwm4XTQojYEMbXKkkdAfIWBXYC60TIRsFJp7GS1cLKErPpRwB/86SQ==",
         "dependencies": {
           "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
           "System.IO.Hashing": "11.0.0"
@@ -497,8 +497,8 @@
       "headless.emails.aws": {
         "type": "Project",
         "dependencies": {
-          "AWSSDK.Extensions.NETCore.Setup": "[4.1.100, )",
-          "AWSSDK.SimpleEmailV2": "[4.1.101, )",
+          "AWSSDK.Extensions.NETCore.Setup": "[4.1.100.1, )",
+          "AWSSDK.SimpleEmailV2": "[4.1.101.1, )",
           "Headless.Emails": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hosting": "[1.0.0, )",
@@ -576,7 +576,7 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks": "[11.0.1, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[11.0.1, )",
           "Microsoft.Extensions.Options.DataAnnotations": "[11.0.1, )",
-          "OpenTelemetry.Api": "[1.21.0, )"
+          "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
       "headless.http.resilience": {
@@ -617,20 +617,20 @@
       },
       "AWSSDK.Extensions.NETCore.Setup": {
         "type": "CentralTransitive",
-        "requested": "[4.1.100, )",
-        "resolved": "4.1.100",
-        "contentHash": "do2SuuHrwIvbwBJOktHOjqKIV+Vze9uuWDsP0Q69l2d5FTEg3jWeAyERJfsNLDUK6L8XnYLMm+r6HNS6SxAVGg==",
+        "requested": "[4.1.100.1, )",
+        "resolved": "4.1.100.1",
+        "contentHash": "yt+0rsNDOkWFp0WaI0741mIR1vhZwMlWqAKNXu3AIxDo4dqH6ThOeslXBmZW1JGEUxGNRXRTv6fMrnptOLpRlA==",
         "dependencies": {
-          "AWSSDK.Core": "4.1.100"
+          "AWSSDK.Core": "4.1.100.2"
         }
       },
       "AWSSDK.SimpleEmailV2": {
         "type": "CentralTransitive",
-        "requested": "[4.1.101, )",
-        "resolved": "4.1.101",
-        "contentHash": "m3omBlzEWjRymNho3I7S4fEn1EiszvEBXuqjwTBQ3alR5yHzcbS6KSue4XBqUgMO5jFHF2BGWh/MFyCs47IrOw==",
+        "requested": "[4.1.101.1, )",
+        "resolved": "4.1.101.1",
+        "contentHash": "QbRUcKF3ewYOp1xN6jjYf9Z29ttAVPRK+84hCmdOAqbS9tIXZx83ciUEJ+HIDKxD8SXvFYYUBkNHFs/V5x9tEg==",
         "dependencies": {
-          "AWSSDK.Core": "[4.1.100, 5.0.0)"
+          "AWSSDK.Core": "[4.1.100.2, 5.0.0)"
         }
       },
       "Azure.Communication.Email": {
@@ -824,9 +824,9 @@
       },
       "OpenTelemetry.Api": {
         "type": "CentralTransitive",
-        "requested": "[1.21.0, )",
-        "resolved": "1.21.0",
-        "contentHash": "KptD6ThegQORUzwot75zW2AUH6IDyKXH1R2yhovJPYfrzqSgHQidMfVfKLjaYEnJa5ySQgQm0RjuM6X+TCJ9yw=="
+        "requested": "[1.22.0, )",
+        "resolved": "1.22.0",
+        "contentHash": "jwdJu1EkhXpWXtWGrCXR+/pfp0LgmDnuozKYBrf4qzq89ZMTcCLArMRV0AaNipOv418bSJPIxZlN7fNYNSMQVw=="
       },
       "Polly.Core": {
         "type": "CentralTransitive",
