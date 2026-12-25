@@ -323,13 +323,25 @@ internal sealed class TusS3StateStore(
         // Whatever this request remembered is older than the write, whether or not the write succeeds.
         memo.Remove(_MemoKey(keys, fileId));
 
-        return await _PutAsync(
-                keys.CompletedRecord(fileId),
-                record.ToJson(),
-                PutCondition.Match(etag),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        return await WriteCompletedRecordAsync(keys, fileId, record, etag, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Rewrites a completed upload's record as <see cref="UpdateCompletedRecordAsync"/> does, and leaves the request
+    /// memo alone: a claim's renewals run beside the request, and the memo is not safe for two flows. What the request
+    /// remembers stays right, because it never answers from the claim.
+    /// </summary>
+    /// <returns><inheritdoc cref="UpdateCompletedRecordAsync" path="/returns"/></returns>
+    /// <exception cref="AmazonS3Exception"><inheritdoc cref="UpdateCompletedRecordAsync" path="/exception"/></exception>
+    public Task<string> WriteCompletedRecordAsync(
+        TusS3Keys keys,
+        string fileId,
+        TusS3CompletedRecord record,
+        string etag,
+        CancellationToken cancellationToken
+    )
+    {
+        return _PutAsync(keys.CompletedRecord(fileId), record.ToJson(), PutCondition.Match(etag), cancellationToken);
     }
 
     /// <summary>Writes an empty object at <paramref name="key"/>, replacing any object already there.</summary>

@@ -9,11 +9,11 @@ namespace Headless.Tus;
 
 public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 {
-    // Setting a deadline waits this long, in real time, for a cleanup pass that holds the upload's retention lock
-    // for the few file operations it needs; a pass never holds it across an observer call.
+    // Setting a deadline or changing a claim waits this long, in real time, for whoever holds the upload's retention
+    // lock for the few file operations it needs; a cleanup pass never holds it across an observer call.
     private static readonly TimeSpan _RetentionLockRetryDelay = TimeSpan.FromMilliseconds(20);
 
-    /// <summary>How many times setting a deadline tries the retention lock before it gives up.</summary>
+    /// <summary>How many times setting a deadline or changing a claim tries the retention lock before it gives up.</summary>
     internal int RetentionLockAttempts { get; init; } = 50;
 
     /// <summary>
@@ -25,13 +25,14 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
     /// <param name="cancellationToken">Cancels the write.</param>
     /// <returns>
     /// <see langword="true"/> when the store holds the new value. <see langword="false"/> when the upload does not
-    /// exist, is not finished, or a cleanup pass has already claimed it, so nothing was written.
+    /// exist, is not finished, or its removal is already committed, so nothing was written.
     /// </returns>
     /// <remarks>
-    /// The write and a pass's claim take the same short lock, so one of them decides first: a deadline cleared here
-    /// is never lost to a pass, and once a pass claimed the upload its removal goes ahead.
+    /// The write and a pass's decision to remove the upload take the same short lock, so one of them decides first: a
+    /// deadline cleared here is never lost to a pass, and once a pass decided, its removal goes ahead. A consumer's
+    /// claim stays as it is.
     /// </remarks>
-    /// <exception cref="TimeoutException">Thrown when a cleanup pass kept the upload's retention lock throughout.</exception>
+    /// <exception cref="TimeoutException">Thrown when another call kept the upload's retention lock throughout.</exception>
     public async Task<bool> SetRetentionDeadlineAsync(
         string fileId,
         DateTimeOffset? expiresAt,
@@ -49,11 +50,12 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
             return false;
         }
 
-        var retentionLock = await _AcquireRetentionLockAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var retentionLock = await _AcquireRetentionLockAsync(fileId, "retention deadline", cancellationToken)
+            .ConfigureAwait(false);
 
         try
         {
-            // Checked again under the lock: a pass may have claimed and removed the upload while this call waited.
+            // Checked again under the lock: a pass may have decided on and removed the upload while this call waited.
             if (
                 File.Exists(TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension))
                 || !await store.FileExistAsync(fileId, cancellationToken).ConfigureAwait(false)
@@ -118,9 +120,10 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
     /// <param name="cancellationToken">Stops the search for uploads, and is given to <paramref name="beforeRemove"/>.</param>
     /// <returns>The number of uploads removed.</returns>
     /// <remarks>
-    /// An unfinished upload is checked again under the upload lock and skipped while a request holds it. A finished
-    /// upload is claimed first, so <see cref="SetRetentionDeadlineAsync"/> can no longer keep it, and the observers
-    /// run with no lock held, so they can still read it.
+    /// An unfinished upload is checked again under the upload lock and skipped while a request holds it. The removal of
+    /// a finished upload is committed first, so <see cref="SetRetentionDeadlineAsync"/> can no longer keep it, and the
+    /// observers run with no lock held, so they can still read it. An upload with a live claim is skipped. A removal a
+    /// consumer committed and did not finish is finished here without calling <paramref name="beforeRemove"/>.
     /// </remarks>
     public async Task<int> RemoveExpiredUploadsAsync(
         Func<TusExpiredUpload, CancellationToken, ValueTask> beforeRemove,
@@ -188,13 +191,22 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
         CancellationToken cancellationToken
     )
     {
-        var claim = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension);
+        var removing = TusFileSystemPaths.Sidecar(folder, fileId, TusFileSystemPaths.RemovingExtension);
 
-        // An existing claim is a removal an earlier pass committed to: it crashed or an observer threw.
-        if (
-            !File.Exists(claim) && !await _TryClaimAsync(folder, fileId, claim, cancellationToken).ConfigureAwait(false)
-        )
+        // An existing file is a removal that was committed and not finished: its owner crashed, or an observer threw.
+        var committed = await TusFileSystemPaths.ReadOptionalAsync(removing, cancellationToken).ConfigureAwait(false)
+            ?? await _TryCommitRemovalAsync(folder, fileId, removing, cancellationToken).ConfigureAwait(false);
+
+        if (committed is null)
         {
+            return false;
+        }
+
+        if (committed.Length > 0)
+        {
+            // The upload was consumed, it did not expire: no observer is told, and the pass does not count it.
+            await _DeleteAsync(folder, fileId, CancellationToken.None).ConfigureAwait(false);
+
             return false;
         }
 
@@ -211,11 +223,18 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
         return true;
     }
 
-    /// <summary>Claims a finished upload whose deadline passed, deciding against a concurrent deadline write.</summary>
-    private async Task<bool> _TryClaimAsync(
+    /// <summary>
+    /// Commits the removal of a finished upload whose deadline passed and that no consumer holds, deciding against a
+    /// concurrent deadline write or claim.
+    /// </summary>
+    /// <returns>
+    /// What the <c>{id}.removing</c> file says, which names a consumer that committed the removal first, or
+    /// <see langword="null"/> when the upload stays or is already gone.
+    /// </returns>
+    private async Task<string?> _TryCommitRemovalAsync(
         string folder,
         string fileId,
-        string claim,
+        string removing,
         CancellationToken cancellationToken
     )
     {
@@ -223,15 +242,15 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 
         if (due is null || due > _timeProvider.GetUtcNow())
         {
-            return false;
+            return null;
         }
 
         var retentionLock = await _fileLockProvider.AquireLock(_RetentionLockKey(fileId)).ConfigureAwait(false);
 
-        // Busy: an application is setting the deadline this instant. The next pass decides.
+        // Busy: an application is setting the deadline or changing a claim this instant. The next pass decides.
         if (!await retentionLock.Lock().ConfigureAwait(false))
         {
-            return false;
+            return null;
         }
 
         try
@@ -240,24 +259,35 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
 
             if (due is null || due > _timeProvider.GetUtcNow())
             {
-                return false;
+                return null;
+            }
+
+            if (
+                await _ReadClaimAsync(folder, fileId, cancellationToken).ConfigureAwait(false) is { } claim
+                && claim.ExpiresAt > _timeProvider.GetUtcNow()
+            )
+            {
+                return null;
             }
 
             try
             {
                 await using (
-                    new FileStream(claim, FileMode.CreateNew, FileAccess.Write, FileShare.None).ConfigureAwait(false)
+                    new FileStream(removing, FileMode.CreateNew, FileAccess.Write, FileShare.None).ConfigureAwait(false)
                 )
                 {
-                    // The claim is its existence.
+                    // The commitment is its existence; its being empty says that no observer was told yet.
                 }
             }
-            catch (IOException) when (File.Exists(claim))
+            catch (IOException) when (File.Exists(removing))
             {
-                // Another pass claimed it first; the removal is committed either way.
+                // Another pass or the upload's consumer committed it first; the removal goes ahead either way.
+                return await TusFileSystemPaths.ReadOptionalAsync(removing, cancellationToken).ConfigureAwait(false);
             }
 
-            return true;
+            // Deletes take no lock and remove the data file first. One that began since the deadline was read leaves
+            // nobody to tell, and the next pass clears what is left, this file included.
+            return File.Exists(Path.Combine(folder, fileId)) ? "" : null;
         }
         finally
         {
@@ -313,7 +343,11 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
         }
     }
 
-    private async Task<ITusFileLock> _AcquireRetentionLockAsync(string fileId, CancellationToken cancellationToken)
+    private async Task<ITusFileLock> _AcquireRetentionLockAsync(
+        string fileId,
+        string change,
+        CancellationToken cancellationToken
+    )
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -327,7 +361,7 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
             if (attempt >= RetentionLockAttempts)
             {
                 throw new TimeoutException(
-                    $"The retention deadline of upload '{fileId}' could not be set: a cleanup pass kept its lock."
+                    $"The {change} of upload '{fileId}' could not be changed: another call kept its lock."
                 );
             }
 
@@ -338,18 +372,18 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
     }
 
     /// <summary>
-    /// Finishes the removals a pass committed to and could not complete: tusdotnet deletes an upload's data file
-    /// first, so a delete that stopped after it leaves the claim and some sidecars that no data file leads to.
+    /// Finishes the removals that were committed and not completed: tusdotnet deletes an upload's data file
+    /// first, so a delete that stopped after it leaves the commitment and some sidecars that no data file leads to.
     /// </summary>
     private void _FinishInterruptedRemovals(string folder)
     {
-        foreach (var claim in Directory.EnumerateFiles(folder, "*" + TusFileSystemPaths.RemovingExtension).ToList())
+        foreach (var removing in Directory.EnumerateFiles(folder, "*" + TusFileSystemPaths.RemovingExtension).ToList())
         {
-            var fileId = Path.GetFileNameWithoutExtension(claim);
+            var fileId = Path.GetFileNameWithoutExtension(removing);
 
             if (File.Exists(Path.Combine(folder, fileId)))
             {
-                // The upload is still whole; the claim's own pass, or the next one, removes it the usual way.
+                // The upload is still whole; the pass or consumer that committed to it, or the next pass, removes it the usual way.
                 continue;
             }
 
@@ -357,13 +391,13 @@ public sealed partial class TusFileSystemStore : ITusUploadLifecycleStore
             {
                 foreach (var leftover in Directory.EnumerateFiles(folder, fileId + ".*"))
                 {
-                    if (!string.Equals(leftover, claim, StringComparison.Ordinal))
+                    if (!string.Equals(leftover, removing, StringComparison.Ordinal))
                     {
                         File.Delete(leftover);
                     }
                 }
 
-                File.Delete(claim);
+                File.Delete(removing);
                 _RecordUploadRemoved(folder, fileId);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

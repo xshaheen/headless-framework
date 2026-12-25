@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using tusdotnet.FileLocks;
 using tusdotnet.Interfaces;
+using tusdotnet.Models;
 
 namespace Tests.FileSystem;
 
@@ -159,7 +160,7 @@ public sealed class TusFileSystemStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_refuse_to_keep_an_upload_once_a_pass_claimed_it()
+    public async Task should_refuse_to_keep_an_upload_once_a_pass_is_removing_it()
     {
         // given - a finished upload past its deadline
         var store = _Store();
@@ -174,7 +175,7 @@ public sealed class TusFileSystemStoreTests : TestBase
             AbortToken
         );
 
-        // then - the claim decided first, so the keep is refused and the removal goes ahead
+        // then - the pass decided first, so the keep is refused and the removal goes ahead
         keptDuringRemoval.Should().BeFalse();
         removed.Should().Be(1);
         (await store.FileExistAsync(fileId, AbortToken)).Should().BeFalse();
@@ -206,7 +207,7 @@ public sealed class TusFileSystemStoreTests : TestBase
         await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(-1), AbortToken);
         var offers = 0;
 
-        // when - the first pass claims it and the observer throws
+        // when - the first pass commits to its removal and the observer throws
         var first = await store.RemoveExpiredUploadsAsync(
             (_, _) =>
             {
@@ -240,9 +241,9 @@ public sealed class TusFileSystemStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_finish_a_removal_a_crashed_pass_claimed()
+    public async Task should_finish_a_removal_a_crashed_pass_committed()
     {
-        // given - a finished upload with a far deadline, which a pass claimed before its process died
+        // given - a finished upload with a far deadline, whose removal a pass committed before its process died
         var store = _Store();
         var fileId = await _CreateFinishedAsync(store);
         await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(30), AbortToken);
@@ -370,7 +371,7 @@ public sealed class TusFileSystemStoreTests : TestBase
         // when
         var first = await store.RemoveExpiredUploadsAsync((_, _) => ValueTask.CompletedTask, AbortToken);
 
-        // then - the pass neither claimed nor removed it
+        // then - the pass neither committed to nor removed it
         first.Should().Be(0);
         File.Exists(_Path(fileId + ".removing")).Should().BeFalse();
         (await store.FileExistAsync(fileId, AbortToken)).Should().BeTrue();
@@ -402,10 +403,160 @@ public sealed class TusFileSystemStoreTests : TestBase
         (await store.GetRetentionDeadlineAsync(fileId, AbortToken)).Should().Be(deadline);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_finish_a_consumers_half_done_removal_without_telling_an_observer(bool dataFileWasDeleted)
+    {
+        // given - a consumer whose process died right after its removal was committed, on an upload with a far deadline
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        var token = Guid.NewGuid();
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(30), AbortToken);
+        (await store.TryClaimAsync(fileId, token, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        locks.FailRelease = new IOException("the process died");
+        var remove = () => store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+        await remove.Should().ThrowAsync<IOException>();
+        locks.FailRelease = null;
+
+        if (dataFileWasDeleted)
+        {
+            File.Delete(_Path(fileId));
+        }
+
+        var offers = 0;
+
+        // when - a pass on a restarted store
+        var removed = await _Store()
+            .RemoveExpiredUploadsAsync(
+                (_, _) =>
+                {
+                    offers++;
+
+                    return ValueTask.CompletedTask;
+                },
+                AbortToken
+            );
+
+        // then - the upload was consumed, it did not expire
+        offers.Should().Be(0);
+        removed.Should().Be(0);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_finish_a_half_done_removal_when_its_consumer_repeats_it()
+    {
+        // given - a removal that was committed and stopped before it deleted anything
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        var token = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, token, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        locks.FailRelease = new IOException("the lock service is down");
+        var remove = () => store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+        await remove.Should().ThrowAsync<IOException>();
+        locks.FailRelease = null;
+
+        // when
+        var byAnother = await store.TryRemoveClaimedAsync(fileId, Guid.NewGuid(), AbortToken);
+        var repeated = await store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+
+        // then
+        byAnother.Should().BeFalse();
+        repeated.Should().BeTrue();
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_tell_no_observer_about_an_upload_somebody_removes_while_a_pass_waits(bool isConsumer)
+    {
+        // given - an overdue upload whose claim expired, and a pass that has decided to remove it but not committed
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks);
+        var fileId = await _CreateFinishedAsync(store);
+        var token = Guid.NewGuid();
+        (await store.TryClaimAsync(fileId, token, TimeSpan.FromMinutes(5), AbortToken)).Should().BeTrue();
+        await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddMinutes(1), AbortToken);
+        _clock.Advance(TimeSpan.FromMinutes(6));
+        locks.BeforeFirstLock = async () =>
+        {
+            if (!isConsumer)
+            {
+                // The application's own delete has got as far as the data file, which goes first.
+                File.Delete(_Path(fileId));
+
+                return;
+            }
+
+            // The late consumer's process dies right after its removal was committed.
+            locks.FailRelease = new IOException("the process died");
+            var remove = () => store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+            await remove.Should().ThrowAsync<IOException>();
+            locks.FailRelease = null;
+        };
+        var offers = 0;
+        ValueTask onRemoval(TusExpiredUpload upload, CancellationToken cancellationToken)
+        {
+            offers++;
+
+            return ValueTask.CompletedTask;
+        }
+
+        // when - that pass, and the one after it, which clears what the application's delete left
+        var removed = await store.RemoveExpiredUploadsAsync(onRemoval, AbortToken);
+        removed += await store.RemoveExpiredUploadsAsync(onRemoval, AbortToken);
+
+        // then - the upload was removed by somebody else, it did not expire
+        offers.Should().Be(0);
+        removed.Should().Be(0);
+        Directory.EnumerateFiles(_root.FullName).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_not_reach_outside_its_folder_when_a_removal_names_a_malformed_id()
+    {
+        // given - another folder with a removal this token committed
+        var store = _Store();
+        var token = Guid.NewGuid();
+        var sibling = Directory.CreateDirectory(_Path("sibling"));
+        var name = Guid.NewGuid().ToString("N");
+        var data = Path.Combine(sibling.FullName, name);
+        await File.WriteAllTextAsync(data, "abc", AbortToken);
+        await File.WriteAllTextAsync(data + ".removing", $"consumed {token:N}", AbortToken);
+
+        // when
+        var remove = () => store.TryRemoveClaimedAsync("sibling/" + name, token, AbortToken);
+
+        // then
+        await remove.Should().ThrowAsync<TusStoreException>();
+        File.Exists(data).Should().BeTrue();
+        File.Exists(data + ".removing").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_name_the_claim_when_its_change_cannot_take_the_retention_lock()
+    {
+        // given - a finished upload whose retention lock another call never gives back
+        var locks = new InterposedRetentionLocks();
+        var store = _Store(locks: locks, retentionLockAttempts: 2);
+        var fileId = await _CreateFinishedAsync(store);
+        locks.Held.Add(fileId);
+
+        // when
+        var act = () => store.TryClaimAsync(fileId, Guid.NewGuid(), TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<TimeoutException>().WithMessage("The claim of upload*");
+    }
+
     [Fact]
     public async Task should_finish_a_removal_that_stopped_after_the_data_file_was_deleted()
     {
-        // given - a claimed upload whose data file a stopped delete already removed, leaving its other files
+        // given - an upload being removed whose data file a stopped delete already removed, leaving its other files
         var store = _Store();
         var fileId = await _CreateFinishedAsync(store);
         await store.SetRetentionDeadlineAsync(fileId, _clock.GetUtcNow().AddDays(1), AbortToken);
@@ -433,6 +584,12 @@ public sealed class TusFileSystemStoreTests : TestBase
 
         public Func<Task>? WhileFirstHeld { get; set; }
 
+        /// <summary>Runs once, before the next retention lock is taken.</summary>
+        public Func<Task>? BeforeFirstLock { get; set; }
+
+        /// <summary>Thrown when a retention lock is given back, after everything done under it was stored.</summary>
+        public Exception? FailRelease { get; set; }
+
         public async Task<ITusFileLock> AquireLock(string fileId)
         {
             var inner = await InMemoryFileLockProvider.Instance.AquireLock(fileId);
@@ -459,10 +616,24 @@ public sealed class TusFileSystemStoreTests : TestBase
                     return false;
                 }
 
+                if (owner.BeforeFirstLock is { } beforeLock)
+                {
+                    owner.BeforeFirstLock = null;
+                    await beforeLock();
+                }
+
                 return await inner.Lock();
             }
 
-            public Task ReleaseIfHeld() => inner.ReleaseIfHeld();
+            public async Task ReleaseIfHeld()
+            {
+                await inner.ReleaseIfHeld();
+
+                if (owner.FailRelease is { } failure)
+                {
+                    throw failure;
+                }
+            }
         }
     }
 }
