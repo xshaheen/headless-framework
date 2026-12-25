@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Storage.PostgreSql;
 using Headless.Primitives;
+using Headless.Sql.PostgreSql;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -65,6 +66,50 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         var monitoringApi = storage.GetMonitoringApi();
         (await monitoringApi.GetPublishedSucceededCountAsync(AbortToken)).Should().Be(1);
         (await monitoringApi.GetPublishedFailedCountAsync(AbortToken)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_repeat_a_read_that_ran_past_its_command_timeout(bool count)
+    {
+        // given
+        const string sql = "SELECT 1 FROM pg_sleep(30);";
+        var attempts = 0;
+        var storage = new RelationalMessagingStorage(
+            PostgreSqlDialect.Instance,
+            "PostgreSql",
+            () =>
+            {
+                attempts++;
+                return new NpgsqlConnection(fixture.ConnectionString);
+            },
+            leaseHolderMaxLength: DataStorageConstants.MinimumLeaseHolderMaxLength
+        );
+
+        // when
+        var act = async () =>
+        {
+            if (count)
+            {
+                await storage.CountAsync("messaging.test", sql, timeoutSeconds: 1, bind: null, AbortToken);
+            }
+            else
+            {
+                await storage.ReadAsync(
+                    "messaging.test",
+                    sql,
+                    timeoutSeconds: 1,
+                    bind: null,
+                    static (reader, ct) => reader.ReadAsync(ct),
+                    AbortToken
+                );
+            }
+        };
+
+        // then: a replay would hold the caller, and load the database, for the whole timeout again
+        (await act.Should().ThrowAsync<NpgsqlException>()).Which.InnerException.Should().BeOfType<TimeoutException>();
+        attempts.Should().Be(1);
     }
 
     [Fact]
