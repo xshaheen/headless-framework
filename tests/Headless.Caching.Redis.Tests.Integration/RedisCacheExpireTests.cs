@@ -117,6 +117,25 @@ public sealed class RedisCacheExpireTests(RedisCacheFixture fixture) : RedisCach
     }
 
     [Fact]
+    public async Task should_remove_redis_key_when_expiring_a_set()
+    {
+        // given — a set, which Redis holds as a sorted set that string commands refuse
+        await FlushAsync();
+        var key = Faker.Random.AlphaNumeric(10);
+        var prefix = key + ":";
+        var redisKey = prefix + key;
+        using var cache = CreateCache(prefix);
+        await cache.SetAddAsync(key, ["a", "b"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var expired = await cache.ExpireAsync(key, AbortToken);
+
+        // then — succeeds, and the Redis key is gone outright
+        expired.Should().BeTrue();
+        (await Database.KeyExistsAsync(redisKey)).Should().BeFalse("a set has no reserve, so it is not retained");
+    }
+
+    [Fact]
     public async Task should_return_false_when_expiring_an_absent_key()
     {
         // given
