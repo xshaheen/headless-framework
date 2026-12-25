@@ -512,7 +512,6 @@ internal sealed class RelationalMonitoringApi(
         }
 
         var table = received ? _receivedTable : _publishedTable;
-        var exceptionOrdinal = received ? 18 : 14;
         var sql = $"""
             SELECT {_MessageViewColumns(received)},
                 CASE WHEN {_t.StatusName} = '{nameof(StatusName.Failed)}' THEN {_t.ExceptionInfo} END
@@ -532,7 +531,9 @@ internal sealed class RelationalMonitoringApi(
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         var view = await _ReadMessageViewAsync(reader, received, token).ConfigureAwait(false);
-                        var exceptionInfo = await _StringAsync(reader, exceptionOrdinal, token).ConfigureAwait(false);
+                        // The exception column follows the shared view columns, whose count depends on the direction.
+                        var exceptionInfo = await _StringAsync(reader, reader.FieldCount - 1, token)
+                            .ConfigureAwait(false);
                         views.Add(new StoredMessageView(view, exceptionInfo));
                     }
 

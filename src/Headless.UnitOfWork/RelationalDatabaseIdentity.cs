@@ -32,6 +32,7 @@ public static class RelationalDatabaseIdentity
 
     // Npgsql's key for its host list; its builder resolves the "Server" synonym to it.
     private const string _HostKey = "Host";
+    private const string _PortKey = "Port";
 
     private static readonly string[] _LoopbackAliases = ["localhost", "127.0.0.1", "[::1]", "::1", "(local)", "."];
 
@@ -184,6 +185,16 @@ public static class RelationalDatabaseIdentity
         )
         {
             return sources;
+        }
+
+        // Only the host and the shared port name a data source. The other settings stay out, because some are valid only
+        // beside a host list: Npgsql refuses "Target Session Attributes" on a single host.
+        var hasPort = builder.TryGetValue(_PortKey, out var port);
+        builder.Clear();
+
+        if (hasPort)
+        {
+            builder[_PortKey] = port;
         }
 
         foreach (var host in hosts.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))

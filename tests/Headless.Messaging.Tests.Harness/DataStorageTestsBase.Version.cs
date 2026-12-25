@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Claims;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 
@@ -54,17 +55,27 @@ public abstract partial class DataStorageTestsBase
         var (storage, _) = CreateSchedulingTestStorage(TimeProvider);
         var rows = await _StorePendingRowsAsync(storage);
         var revocable = await _StoreDelayedAsync(storage);
+        var operated = await _StoreDelayedAsync(storage);
+        var operations = storage.GetScheduledDeliveryOperationsApi();
+        var scheduled = new ScheduledDeliveryQuery { StorageIds = [operated] };
+        var expectedDueAt = (await operations.QueryAsync(scheduled, _Operator(), AbortToken))
+            .Items.Single()
+            .ExpectedDueAt;
 
-        foreach (var storageId in rows.All.Append(revocable))
+        foreach (var storageId in rows.All.Append(revocable).Append(operated))
         {
             await SetStoredVersionAsync(storageId, oldVersion, AbortToken);
         }
 
-        // then: nothing takes them
+        // then: nothing takes them, and an operator neither sees nor dispatches one
         (await _PickUpAsync(storage)).Should().NotIntersectWith(rows.All);
         (await ((IMessageRevocationStorage)storage).RevokeAsync(revocable, AbortToken))
             .Should()
             .Be(MessageRevocationResult.NotFound);
+        (await operations.QueryAsync(scheduled, _Operator(), AbortToken)).Items.Should().BeEmpty();
+        (await operations.DispatchNowAsync(_DispatchRequest(operated, expectedDueAt), AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.NotFound);
 
         // when
         await RunVersionUpgradeStatementsAsync(oldVersion, AbortToken);
@@ -73,6 +84,9 @@ public abstract partial class DataStorageTestsBase
         (await ((IMessageRevocationStorage)storage).RevokeAsync(revocable, AbortToken))
             .Should()
             .Be(MessageRevocationResult.Revoked);
+        (await operations.DispatchNowAsync(_DispatchRequest(operated, expectedDueAt), AbortToken))
+            .Outcome.Should()
+            .Be(InboxOperationOutcome.Applied);
         (await _PickUpAsync(storage)).Should().Contain(rows.All);
     }
 
@@ -144,12 +158,23 @@ public abstract partial class DataStorageTestsBase
         return stored.StorageId;
     }
 
-    /// <summary>Takes what every pickup path finds: published retries, received retries, and due delayed rows.</summary>
+    private static OperatorAuthorizationContext _Operator() =>
+        new(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "upgrade-operator")], "test")));
+
+    private static ScheduledDeliveryOperationRequest _DispatchRequest(Guid storageId, DateTimeOffset expectedDueAt) =>
+        new(Guid.NewGuid(), storageId, expectedDueAt, "upgrade", _Operator());
+
+    /// <summary>
+    /// Takes what every pickup path finds: published retries, received retries, and due delayed rows, which the
+    /// scheduler claims and a store without that claim hands to a callback.
+    /// </summary>
     private static async Task<IReadOnlyList<Guid>> _PickUpAsync(IDataStorage storage)
     {
         var published = await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken);
         var received = await storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Bus, null, AbortToken);
-        var delayed = new List<MediumMessage>();
+        var delayed = new List<MediumMessage>(
+            await ((IDelayedMessageClaimStorage)storage).ClaimDelayedMessagesAsync(AbortToken)
+        );
         await storage.ScheduleMessagesOfDelayedAsync(
             (_, messages) =>
             {

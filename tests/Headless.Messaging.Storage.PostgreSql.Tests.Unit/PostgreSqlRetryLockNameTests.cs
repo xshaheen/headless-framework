@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Processor;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Tests;
 
@@ -49,14 +50,60 @@ public sealed class PostgreSqlRetryLockNameTests : TestBase
     public async Task should_use_the_same_retry_locks_whatever_order_a_replica_lists_the_hosts_in()
     {
         await using var first = _Host("Host=pg1,pg2;Database=app", "billing");
-        await using var second = _Host("Host=pg2:5432,pg1;Database=app", "billing");
+        await using var second = _Host("Host=pg2:5432,pg1;Database=app;Target Session Attributes=primary", "billing");
         await using var otherCluster = _Host("Host=pg3,pg4;Database=app", "billing");
 
         _RetryLocks(second).Should().Equal(_RetryLocks(first));
         _RetryLocks(otherCluster).Should().NotIntersectWith(_RetryLocks(first));
     }
 
-    private static ServiceProvider _Host(string connectionString, string schema)
+    [Fact]
+    public async Task should_use_the_same_retry_locks_when_a_replica_passes_a_data_source()
+    {
+        await using var dataSource = new NpgsqlDataSourceBuilder(
+            "Host=pg1,pg2;Database=app;Username=a;Password=p;Target Session Attributes=primary"
+        ).BuildMultiHost();
+        await using var first = _Host("Host=pg1,pg2;Database=app", "billing");
+        await using var second = _Host(
+            setup => setup.UsePostgreSql(options => options.DataSource = dataSource),
+            "billing"
+        );
+
+        _RetryLocks(second).Should().Equal(_RetryLocks(first));
+    }
+
+    [Fact]
+    public async Task should_name_an_additional_outbox_after_its_own_database()
+    {
+        const string outbox = "Host=db;Database=orders;Username=a";
+        await using var owner = _Host(outbox, "billing");
+        await using var relay = _Host(_ConnectionString, "billing", outbox);
+        await using var otherRelay = _Host("Host=db;Database=other;Username=a", "billing", outbox);
+
+        var relayLock = _OutboxLock(relay);
+
+        relayLock.Should().Be(_OutboxLock(otherRelay), "both relays poll the same tables");
+        _RetryLocks(owner).Should().NotContain(relayLock, "a relay must not hold back the service that owns them");
+    }
+
+    private static string _OutboxLock(IServiceProvider host) =>
+        host.GetRequiredService<MessageNeedToRetryProcessor>()
+            .GetLockResourceForTest(MessageType.Publish, MessageLane.Bus, outbox: 1);
+
+    private static ServiceProvider _Host(string connectionString, string schema, string outbox) =>
+        _Host(
+            setup =>
+            {
+                setup.UsePostgreSql(connectionString);
+                setup.AddOutbox("orders").UsePostgreSql(outbox);
+            },
+            schema
+        );
+
+    private static ServiceProvider _Host(string connectionString, string schema) =>
+        _Host(setup => setup.UsePostgreSql(connectionString), schema);
+
+    private static ServiceProvider _Host(Action<MessagingSetupBuilder> useStorage, string schema)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -64,7 +111,7 @@ public sealed class PostgreSqlRetryLockNameTests : TestBase
         {
             setup.UseInMemory();
             setup.ConfigureStorage(storage => storage.Schema = schema);
-            setup.UsePostgreSql(connectionString);
+            useStorage(setup);
         });
 
         return services.BuildServiceProvider();
