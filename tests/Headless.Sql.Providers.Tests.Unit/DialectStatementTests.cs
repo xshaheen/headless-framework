@@ -61,6 +61,10 @@ public sealed class DialectStatementTests : TestBase
         var dialect = SqlServerDialect.Instance;
 
         dialect.Render(_LockedRead(dialect)).Should().Contain("UPDLOCK, HOLDLOCK, ROWLOCK");
+        dialect
+            .Render(_LockedRead(dialect) with { LockAbsentKey = false })
+            .Should()
+            .Contain("WITH (UPDLOCK, ROWLOCK)", "only a row that exists is locked");
         dialect.Render(_Insert(dialect)).Should().Contain("UPDLOCK, HOLDLOCK");
         dialect.Render(_Claim(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");
         dialect.Render(_Delete(dialect)).Should().Contain("READPAST").And.Contain("READCOMMITTEDLOCK");

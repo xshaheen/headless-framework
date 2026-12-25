@@ -20,7 +20,8 @@ namespace Headless.Sql.SqlServer;
 /// <para>
 /// Row locks are <c>UPDLOCK, HOLDLOCK, ROWLOCK</c>: <c>HOLDLOCK</c> keeps the lock to the end of the transaction and,
 /// when the row is absent, locks the key range on the clustered primary key, so two first writers of one key
-/// serialize and an insert never collides. Claims and batch deletes skip locked rows with <c>READPAST</c>, plus
+/// serialize and an insert never collides. A <see cref="SqlLockedRead" /> without <see cref="SqlLockedRead.LockAbsentKey" />
+/// drops <c>HOLDLOCK</c> and so locks only a row that exists. Claims and batch deletes skip locked rows with <c>READPAST</c>, plus
 /// <c>READCOMMITTEDLOCK</c> so they behave the same whether or not the database runs read committed snapshot isolation
 /// (<c>READPAST</c> is refused under a snapshot read, and the hint is the default otherwise).
 /// </para>
@@ -265,9 +266,12 @@ public sealed class SqlServerDialect : ISqlDialect
 
     public string Render(SqlLockedRead statement)
     {
+        // UPDLOCK alone already holds a found row to the end of the transaction; HOLDLOCK adds the absent key's range.
+        var hints = statement.LockAbsentKey ? "UPDLOCK, HOLDLOCK, ROWLOCK" : "UPDLOCK, ROWLOCK";
+
         return $"""
             SELECT {string.Join(", ", statement.Columns)}
-            FROM {statement.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+            FROM {statement.Table} WITH ({hints})
             WHERE {_Key(statement.Key, alias: null)}{_And(statement.KeyPredicate)};
             """;
     }

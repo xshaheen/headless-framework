@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Encryption;
 using Headless.Hosting;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -132,7 +133,7 @@ public static class SetupAuthentication
                 // singleton only while scope validation is on, which is off in production by default.
                 services.TryAddSingleton<IUnitOfWorkSessions>(sp =>
                 {
-                    _RequireSingletonSessionStore(services);
+                    _RequireSingleton<ISessionStore>(services, "unit.Sessions", nameof(ISessionManager));
 
                     return new UnitOfWorkSessionsFeature(
                         sp.GetRequiredService<ISessionStore>(),
@@ -180,6 +181,21 @@ public static class SetupAuthentication
                 }
 
                 services.TryAddScoped<ITotpService, TotpService>();
+                // A factory for the same reason as unit.Sessions above: a scoped custom store or encryptor fails only here.
+                services.TryAddSingleton<IUnitOfWorkTotp>(sp =>
+                {
+                    _RequireSingleton<ITotpStore>(services, "unit.Totp", nameof(ITotpService));
+                    _RequireSingleton<IFieldEncryptor>(services, "unit.Totp", nameof(ITotpService));
+
+                    return new UnitOfWorkTotpFeature(
+                        sp.GetRequiredService<ITotpStore>(),
+                        sp.GetRequiredService<IFieldEncryptor>(),
+                        sp.GetRequiredService<IGuidGenerator>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetRequiredService<IOptionsMonitor<TotpOptions>>()
+                    );
+                });
+                services.AddUnitOfWork();
                 services.TryAddScoped<TotpCredentialVerifier>();
                 services.TryAddScoped<RecoveryCodeCredentialVerifier>();
                 services.TryAddScoped<ICredentialVerifier<TotpCredential>>(static sp =>
@@ -204,19 +220,19 @@ public static class SetupAuthentication
         }
     }
 
-    private static void _RequireSingletonSessionStore(IServiceCollection services)
+    private static void _RequireSingleton<TService>(IServiceCollection services, string accessor, string alternative)
     {
         // The last unkeyed registration is the one the container resolves.
         var lifetime = services
-            .LastOrDefault(static x => !x.IsKeyedService && x.ServiceType == typeof(ISessionStore))
+            .LastOrDefault(static x => !x.IsKeyedService && x.ServiceType == typeof(TService))
             ?.Lifetime;
 
         if (lifetime is { } registered && registered != ServiceLifetime.Singleton)
         {
             throw new InvalidOperationException(
-                $"{nameof(ISessionStore)} is registered as {registered}, but unit.Sessions is shared by every unit of "
-                    + "work, so it needs a singleton store. Register the store as a singleton, or call "
-                    + $"{nameof(ISessionManager)}, which commits on its own."
+                $"{typeof(TService).Name} is registered as {registered}, but {accessor} is shared by every unit of "
+                    + "work, so it needs a singleton. Register the service as a singleton, or call "
+                    + $"{alternative}, which commits on its own."
             );
         }
     }
