@@ -366,7 +366,7 @@ public sealed partial class TusS3Store
 
             // A committed state left behind would report the removed upload as finished until the next pass.
             List<string> workingSet = unfinished is null ? [] : [keys.Info(fileId)];
-            await _DeleteUploadObjectsAsync(keys, fileId, workingSet, CancellationToken.None).ConfigureAwait(false);
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet).ConfigureAwait(false);
             await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
 
             return !record.IsConsumed;

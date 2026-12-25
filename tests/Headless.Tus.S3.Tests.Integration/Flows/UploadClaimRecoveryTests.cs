@@ -168,8 +168,8 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
         // given - an upload whose removal deletes everything except the finished object, which storage refuses
         var fileId = await _CreateFinishedAsync(_Start.AddMinutes(1));
         var objectKey = _raw.Keys.FinishedObject(fileId);
-        _client.Gate.RefuseDeleteOnce(objectKey, (key, cancellationToken) =>
-            _client.S3.DeleteObjectAsync(_options.Bucket, key, cancellationToken)
+        _client.Gate.RefuseDeleteOnce(objectKey, async (key, cancellationToken) =>
+            await _client.S3.DeleteObjectAsync(_options.Bucket, key, cancellationToken)
         );
 
         if (removedBy is "consumer")
@@ -191,6 +191,34 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
         await _RunPassAsync();
 
         // then - neither the object nor the record is left
+        (await _ListKeysAsync()).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task should_leave_nothing_when_the_caller_cancels_a_removal_that_started_deleting(
+        bool isObjectDeleted
+    )
+    {
+        // given - a finished upload no pass would ever remove, whose removal is held at its first delete, or at the
+        // one that follows the finished object's
+        var fileId = await _CreateFinishedAsync(deadline: null);
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _client.Gate.Arm(request =>
+            S3Operation.Of(request) is S3Operation.DeleteObjects
+            || (!isObjectDeleted && S3Operation.Of(request) is S3Operation.DeleteObject)
+        );
+        var removal = _store.DeleteFileAsync(fileId, caller.Token);
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // when - its caller goes away
+        await caller.CancelAsync();
+        _client.Gate.ReleaseOne();
+        await removal;
+
+        // then - no record is left that names content which is gone
         (await _ListKeysAsync()).Should().BeEmpty();
     }
 
