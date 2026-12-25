@@ -1,12 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless;
+using Headless.Caching;
 using Headless.DistributedLocks;
+using Headless.Messaging;
+using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Primitives;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -15,12 +21,42 @@ namespace Tests;
 /// <summary>
 /// <c>unit.Permissions</c> on every raw-ADO permissions provider: a grant, denial, or subject delete commits or rolls
 /// back with the caller's unit, the grant cache keeps its pre-commit value until the unit commits, an observed unit
-/// is not replayable, and a unit on another database is refused before any write.
+/// is not replayable, and a unit on another database is refused before any write. The versioned and lock scenarios also
+/// run on the EF Core store over the same tables: of two saves from one version, one succeeds, whatever the units'
+/// isolation, and only writers of one tenant's one subject wait for each other.
 /// </summary>
 public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : IPermissionsStorageFixture
 {
     private const string _Schema = "permissions_uow";
+    private const string _Permission = "Users.Create";
+    private const string _OtherPermission = "Users.Delete";
+    private static readonly string[] _Group = [_Permission, _OtherPermission];
+
+    private readonly IBus _bus = Substitute.For<IBus>();
+
+    /// <summary>Each store, over an empty group and one with a stored value, at each isolation level.</summary>
+#pragma warning disable CA1000 // False positive: xUnit reads MemberData from a static member, and no caller names this generic type.
+    public static TheoryData<bool, bool, IsolationLevel> EveryStoreGroupAndIsolation
+#pragma warning restore CA1000
+    {
+        get
+        {
+            var data = new TheoryData<bool, bool, IsolationLevel>();
+
+            foreach (var entityFramework in new[] { false, true })
+            {
+                foreach (var stored in new[] { false, true })
+                {
+                    data.Add(entityFramework, stored, IsolationLevel.ReadCommitted);
+                    data.Add(entityFramework, stored, IsolationLevel.RepeatableRead);
+                    data.Add(entityFramework, stored, IsolationLevel.Serializable);
+                }
+            }
+
+            return data;
+        }
+    }
 
     [Fact]
     public async Task should_commit_a_grant_with_the_unit_and_clear_the_warm_cache_only_after_commit()
@@ -408,18 +444,678 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync()).Should().Be(2);
     }
 
-    private async Task<IHost> _StartHostAsync()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_a_versioned_save_with_the_callers_own_writes(bool entityFramework)
     {
-        await fixture.DropSchemaAsync(_Schema, AbortToken);
-        var host = fixture.CreateHost(_Schema, configureServices: services =>
+        // given a group with one stored denial, a warm cache, and a table the caller owns
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        (await _StatusAsync(host)).Should().Be(PermissionGrantStatus.Prohibited);
+        var read = await _ReadGroupAsync(manager);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+        string version;
+
+        // when
+        await using (var transaction = await connection.BeginTransactionAsync(AbortToken))
+        await using (var unit = _Enlist(host, connection, transaction))
         {
-            // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
-            services.AddSingleton(Substitute.For<IDistributedLock>());
-            services.AddPermissionDefinitionProvider<UsersPermissionDefinitionProvider>();
+            await _ExecuteAsync(connection, transaction, $"INSERT INTO {_Schema}.orders (id) VALUES (1)");
+            version = await _SaveAsync(unit, (true, false), read.Version);
+
+            // then nothing shows outside the unit before the commit, and the unit cannot replay without the check
+            unit.IsRetryPrevented.Should().BeTrue();
+            (await _StatusAsync(host)).Should().Be(PermissionGrantStatus.Prohibited);
+            _bus.ReceivedCalls().Should().BeEmpty();
+
+            await transaction.CommitAsync(AbortToken);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // and the commit publishes the grants, the version, the announcement, and the caller's row together
+        var stored = await _ReadGroupAsync(manager);
+        _States(stored).Should().Equal(true, false);
+        stored.Version.Should().Be(version).And.NotBe(read.Version);
+        (await _StatusAsync(host)).Should().Be(PermissionGrantStatus.Granted);
+        _bus.ReceivedCalls().Should().ContainSingle();
+        (await _CountOrdersAsync(connection)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_discard_a_versioned_save_when_the_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        var read = await _ReadGroupAsync(manager);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await _ExecuteAsync(connection, null, $"CREATE TABLE {_Schema}.orders (id int NOT NULL)");
+
+        // when
+        await using (var transaction = await connection.BeginTransactionAsync(AbortToken))
+        await using (var unit = _Enlist(host, connection, transaction))
+        {
+            await _ExecuteAsync(connection, transaction, $"INSERT INTO {_Schema}.orders (id) VALUES (1)");
+            await _SaveAsync(unit, (true, false), read.Version);
+            await transaction.RollbackAsync(AbortToken);
+            await unit.RollbackAsync();
+        }
+
+        // then
+        (await _ReadGroupAsync(manager)).Should().BeEquivalentTo(read);
+        (await _StatusAsync(host)).Should().Be(PermissionGrantStatus.Prohibited);
+        _bus.ReceivedCalls().Should().BeEmpty();
+        (await _CountOrdersAsync(connection)).Should().Be(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryStoreGroupAndIsolation))]
+    public async Task should_let_one_of_two_enlisted_saves_from_the_same_version_succeed(
+        bool entityFramework,
+        bool stored,
+        IsolationLevel isolation
+    )
+    {
+        // given two transactions that both began, and on PostgreSQL took their snapshot, before either saved
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+
+        if (stored)
+        {
+            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        }
+
+        var read = await _ReadGroupAsync(manager);
+        await using var firstConnection = await _OpenAsync(fixture.ConnectionString);
+        await using var secondConnection = await _OpenAsync(fixture.ConnectionString);
+        await using var firstTransaction = await firstConnection.BeginTransactionAsync(isolation, AbortToken);
+        await using var secondTransaction = await secondConnection.BeginTransactionAsync(isolation, AbortToken);
+        await _ExecuteAsync(firstConnection, firstTransaction, "SELECT 1");
+        await _ExecuteAsync(secondConnection, secondTransaction, "SELECT 1");
+        await using var first = _Enlist(host, firstConnection, firstTransaction);
+        await using var second = _Enlist(host, secondConnection, secondTransaction);
+
+        // when each sets a different name and leaves the other empty, so over an empty group they write no common row
+        await _SaveAsync(first, (true, null), read.Version);
+        var losing = saveSecondAsync();
+        await _WaitUntilBlockedAsync(losing);
+        await firstTransaction.CommitAsync(AbortToken);
+        await first.CompleteAsync(AbortToken);
+
+        // then
+        var act = () => losing;
+        (await act.Should().ThrowExactlyAsync<VersionMismatchException>())
+            .Which.Error.Code.Should()
+            .Be("g:permission_version_mismatch");
+        _States(await _ReadGroupAsync(manager)).Should().Equal(true, null);
+
+        // Rolls back as soon as the save fails, as a caller does: on SQL Server the winner's cache refresh reads the group
+        // after its commit, and would wait for the locks a losing unit still held.
+        async Task saveSecondAsync()
+        {
+            try
+            {
+                await _SaveAsync(second, (null, false), read.Version);
+            }
+            finally
+            {
+                await secondTransaction.RollbackAsync(AbortToken);
+                await second.RollbackAsync();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_let_the_waiting_save_succeed_when_the_first_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var read = await _ReadGroupAsync(manager);
+        await using var firstConnection = await _OpenAsync(fixture.ConnectionString);
+        await using var secondConnection = await _OpenAsync(fixture.ConnectionString);
+        await using var first = await _BeginAsync(host, firstConnection);
+        await using var second = await _BeginAsync(host, secondConnection);
+
+        // when
+        await _SaveAsync(first, (true, null), read.Version);
+#pragma warning disable CA2025 // False positive: the save is awaited below, before its unit is disposed.
+        var waiting = _SaveAsync(second, (null, false), read.Version);
+#pragma warning restore CA2025
+        await _WaitUntilBlockedAsync(waiting);
+        await first.RollbackAsync();
+        var version = await waiting;
+        await second.CompleteAsync(AbortToken);
+
+        // then
+        var stored = await _ReadGroupAsync(manager);
+        stored.Version.Should().Be(version);
+        _States(stored).Should().Equal(null, false);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_let_an_enlisted_save_win_over_an_injected_save_from_the_same_version(
+        bool entityFramework,
+        bool stored
+    )
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+
+        if (stored)
+        {
+            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        }
+
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+
+        // when the injected save starts while the unit holds the group
+        await _SaveAsync(unit, (true, null), read.Version);
+        var losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
+        await _WaitUntilBlockedAsync(losing);
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        var act = () => losing;
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        _States(await _ReadGroupAsync(manager)).Should().Equal(true, null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_a_versioned_save_that_waited_for_an_ordinary_write(bool entityFramework)
+    {
+        // given an ordinary write of a name the group had no record for, not committed yet
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await unit.Permissions.GrantToRoleAsync(_Permission, "admin", AbortToken);
+
+        // when a versioned save starts from the version read before it
+        var losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
+        await _WaitUntilBlockedAsync(losing);
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        var act = () => losing;
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        _States(await _ReadGroupAsync(manager)).Should().Equal(true, null);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_fail_a_versioned_save_whose_snapshot_hides_a_newer_write(
+        bool entityFramework,
+        bool scopeWrittenBefore
+    )
+    {
+        // given a transaction whose snapshot was taken before another write committed, so every read it makes still
+        // returns the version the caller holds
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+
+        if (scopeWrittenBefore)
+        {
+            // Cleared again, so only the lock row stays: two writes of one stored grant would conflict without it.
+            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+            await manager.UnsetAsync(_Permission, "Role", "admin", AbortToken);
+        }
+
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await fixture.BeginSnapshotAsync(connection, AbortToken);
+        await using var unit = _Enlist(host, connection, transaction);
+        await host
+            .Services.GetRequiredService<IPermissionGrantRepository>()
+            .GetListEnlistedAsync(unit, "Role", "admin", AbortToken);
+        await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+
+        // when
+        var act = async () => await _SaveAsync(unit, (null, false), read.Version);
+
+        // then
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        await transaction.RollbackAsync(AbortToken);
+        await unit.RollbackAsync();
+        _States(await _ReadGroupAsync(manager)).Should().Equal(true, null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_save_two_groups_of_one_scope_one_after_the_other(bool entityFramework)
+    {
+        // given two groups that share no name
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var create = await readAsync(_Permission);
+        var delete = await readAsync(_OtherPermission);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+
+        // when the second save waits for the first
+        await unit.Permissions.SetVersionedAsync(
+            new Dictionary<string, bool?>(StringComparer.Ordinal) { [_Permission] = true },
+            "Role",
+            "admin",
+            create.Version,
+            AbortToken
+        );
+        var waiting = manager.SetVersionedAsync(
+            new Dictionary<string, bool?>(StringComparer.Ordinal) { [_OtherPermission] = false },
+            "Role",
+            "admin",
+            delete.Version,
+            AbortToken
+        );
+        await _WaitUntilBlockedAsync(waiting);
+        await unit.CompleteAsync(AbortToken);
+        await waiting;
+
+        // then
+        _States(await _ReadGroupAsync(manager)).Should().Equal(true, false);
+
+        Task<VersionedPermissionGrants> readAsync(string name)
+        {
+            return manager.GetVersionedAsync([name], "Role", "admin", AbortToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_never_write_a_row_for_a_name_that_stays_empty(bool entityFramework)
+    {
+        // given a trigger that counts every insert into the grants table
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        await fixture.CreateInsertCommandCounterAsync(_Schema, AbortToken);
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when one save changes nothing and one sets a single name
+        await using (var unit = await _BeginAsync(host, connection))
+        {
+            var version = await _SaveAsync(unit, (null, null), read.Version);
+            await _SaveAsync(unit, (true, null), version);
+            await unit.CompleteAsync(AbortToken);
+        }
+
+        // then
+        (await fixture.ReadInsertCommandCountAsync(_Schema, AbortToken)).Should().Be(1);
+        (await _CountGrantsAsync()).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_make_two_tenants_or_the_host_wait_for_each_other(bool entityFramework)
+    {
+        // given a role name every tenant already uses, because the first write of a new role on SQL Server also waits for
+        // its neighbors, and a unit that holds it for one tenant
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework, tenant);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+
+        foreach (var id in new[] { "tenant-a", "tenant-b", null })
+        {
+            using (tenant.Change(id))
+            {
+                await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+            }
+        }
+
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await _HoldUnchangedAsync(manager, unit, "admin");
+
+        // when another tenant and the host write the same role before the unit ends
+        using (tenant.Change("tenant-b"))
+        {
+            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        }
+
+        using (tenant.Change(null))
+        {
+            await manager.RevokeFromRoleAsync(_Permission, "admin", AbortToken);
+        }
+
+        await unit.CompleteAsync(AbortToken);
+
+        // then each wrote its own grant under its own lock row
+        (await _CountGrantsAsync()).Should().Be(3);
+        (await _CountScopesAsync()).Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_ignore_another_tenants_records_in_a_delete_without_locking_them(bool entityFramework)
+    {
+        // given a unit that holds a role of one tenant
+        var tenant = new TestCurrentTenant { Id = "tenant-a" };
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework, tenant);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var held = _Record("admin", "tenant-a");
+        var neverLocked = _Record("auditor", "tenant-a");
+        var own = _Record("admin", "tenant-b");
+        await repository.InsertAsync(held, AbortToken);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await _HoldUnchangedAsync(host.Services.GetRequiredService<IPermissionManager>(), unit, "admin");
+
+        // when another tenant deletes its own record together with records of the first tenant
+        using (tenant.Change("tenant-b"))
+        {
+            await repository.InsertAsync(own, AbortToken);
+            await repository.DeleteManyAsync([held, neverLocked, own], AbortToken);
+        }
+
+        await unit.CompleteAsync(AbortToken);
+
+        // then only its own record is gone, and the other tenant's untouched role has no lock row
+        (await repository.GetListAsync("Role", "admin", AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(held.Id);
+        (await _CountGrantsAsync()).Should().Be(1);
+        (await _CountScopesAsync()).Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_finish_two_bulk_deletes_that_list_the_same_subjects_in_opposite_orders(
+        bool entityFramework
+    )
+    {
+        // given two deletes of different grants of the same roles, both waiting for a unit that holds the first role
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        string[] roles = ["admin", "auditor", "editor"];
+        var creates = roles.Select(role => _Record(role)).ToArray();
+        var deletes = roles.Select(role => _Record(role, name: _OtherPermission)).Reverse().ToArray();
+        await repository.InsertManyAsync([.. creates, .. deletes], AbortToken);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await unit.Permissions.GrantToRoleAsync("Users.Update", "admin", AbortToken);
+
+        // when
+        var first = repository.DeleteManyAsync(creates, AbortToken);
+        var second = repository.DeleteManyAsync(deletes, AbortToken);
+        await _WaitUntilBlockedAsync(Task.WhenAny(first, second), sessions: 2);
+        await unit.CompleteAsync(AbortToken);
+        await Task.WhenAll(first, second);
+
+        // then neither was a deadlock victim, and only the unit's grant remains
+        (await _CountGrantsAsync()).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_a_versioned_save_that_waited_for_a_delete_by_key_prefix(bool entityFramework)
+    {
+        // given a prefix delete that covers the group's subject, not committed yet
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        await manager.GrantToRoleAsync(_Permission, "admin", AbortToken);
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var unit = await _BeginAsync(host, connection);
+        await unit.Permissions.DeleteByProviderKeyPrefixAsync("Role", "adm", AbortToken);
+
+        // when a versioned save starts from the version read before it
+        var losing = manager.SetVersionedAsync(_Values((true, false)), "Role", "admin", read.Version, AbortToken);
+        await _WaitUntilBlockedAsync(losing);
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        var act = () => losing;
+        await act.Should().ThrowExactlyAsync<VersionMismatchException>();
+        (await _CountGrantsAsync()).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_return_the_checked_version_when_another_write_commits_during_an_unchanged_save(
+        bool entityFramework
+    )
+    {
+        // given an ordinary write that commits right after the save read the group to check its version
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var read = await _ReadGroupAsync(manager);
+        using var probe = new CommandProbe(() => manager.GrantToRoleAsync(_Permission, "admin", AbortToken));
+
+        // when
+        var version = await host
+            .Services.GetRequiredService<IPermissionGrantRepository>()
+            .SaveIfVersionAsync(_Group, "Role", "admin", read.Version, [], [], AbortToken);
+
+        // then the caller does not get the version of values it never saw, so its next save still fails
+        probe.Fired.Should().BeTrue();
+        version.Should().Be(read.Version).And.NotBe((await _ReadGroupAsync(manager)).Version);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_hold_the_scope_of_an_unchanged_enlisted_save_until_the_unit_ends(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        var manager = host.Services.GetRequiredService<IPermissionManager>();
+        var read = await _ReadGroupAsync(manager);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = _Enlist(host, connection, transaction);
+
+        // when a rival saves the same group before the unit that changed nothing ends
+        (await _SaveAsync(unit, (null, null), read.Version)).Should().Be(read.Version);
+        var waiting = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
+        await _WaitUntilBlockedAsync(waiting);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+        await waiting;
+
+        // then a replay cannot skip the check either
+        unit.IsRetryPrevented.Should().BeTrue();
+        _States(await _ReadGroupAsync(manager)).Should().Equal(null, false);
+    }
+
+    /// <summary>
+    /// Waits until the database reports <paramref name="sessions"/> sessions blocked by another one, so a test releases
+    /// the holder only after its rivals wait. It stops early when a rival already finished, which the assertion reports.
+    /// </summary>
+    private async Task _WaitUntilBlockedAsync(Task rival, int sessions = 1)
+    {
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var command = connection.CreateCommand();
+        command.CommandText = fixture.BlockedSessionsSql;
+
+        while (Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture) < sessions)
+        {
+            rival.IsCompleted.Should().BeFalse("the rival must wait for the unit that holds the scope");
+        }
+    }
+
+    /// <summary>
+    /// Holds the role's lock row without writing a grant. SQL Server may scan an almost empty grants table, and would
+    /// then wait on another transaction's uncommitted grant whatever the lock rows say.
+    /// </summary>
+    private async Task _HoldUnchangedAsync(IPermissionManager manager, IUnitOfWork unit, string role)
+    {
+        var group = await manager.GetVersionedAsync([_OtherPermission], "Role", role, AbortToken);
+        await unit.Permissions.SetVersionedAsync(group.Grants, "Role", role, group.Version, AbortToken);
+    }
+
+    private static PermissionGrantRecord _Record(string role, string? tenantId = null, string name = _Permission)
+    {
+        return new PermissionGrantRecord(Guid.NewGuid(), name, "Role", role, isGranted: true, tenantId);
+    }
+
+    private static async Task<PermissionGrantStatus> _StatusAsync(IHost host)
+    {
+        return await host
+            .Services.GetRequiredService<IPermissionGrantStore>()
+            .IsGrantedAsync(_Permission, "Role", "admin", AbortToken);
+    }
+
+    private static IEnumerable<bool?> _States(VersionedPermissionGrants group)
+    {
+        return _Group.Select(name => group.Grants[name]);
+    }
+
+    private Task<long> _CountScopesAsync()
+    {
+        return fixture.CountRowsAsync(_Schema, fixture.ScopesTable(), AbortToken);
+    }
+
+    private static Task<string> _SaveAsync(IUnitOfWork unit, (bool? Create, bool? Delete) values, string version)
+    {
+        return unit.Permissions.SetVersionedAsync(_Values(values), "Role", "admin", version, AbortToken);
+    }
+
+    private static Dictionary<string, bool?> _Values((bool? Create, bool? Delete) values)
+    {
+        return new(StringComparer.Ordinal) { [_Permission] = values.Create, [_OtherPermission] = values.Delete };
+    }
+
+    private static Task<VersionedPermissionGrants> _ReadGroupAsync(IPermissionManager manager)
+    {
+        return manager.GetVersionedAsync(_Group, "Role", "admin", AbortToken);
+    }
+
+    private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)
+    {
+        return fixture.EnlistUnitOfWork(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            transaction
+        );
+    }
+
+#pragma warning disable CA2100 // Test SQL over constants.
+    private static async Task _ExecuteAsync(DbConnection connection, DbTransaction? transaction, string sql)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(AbortToken);
+    }
+
+    private static async Task<int> _CountOrdersAsync(DbConnection connection)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM {_Schema}.orders";
+
+        return Convert.ToInt32(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
+    }
+#pragma warning restore CA2100
+
+    /// <summary>
+    /// Returns a host over the tables <see cref="_StartHostAsync"/> created: the same raw-ADO store, or the EF Core store
+    /// mapped to them.
+    /// </summary>
+    private async Task<IHost> _StartStoreHostAsync(bool entityFramework, ICurrentTenant? tenant = null)
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = EnvironmentNames.Test }
+        );
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
+        builder.Services.AddDbContextFactory<PermissionsDbContext>(options =>
+            fixture.UseEntityFrameworkProvider(options, fixture.ConnectionString)
+        );
+        builder.Services.AddHeadlessPermissions(setup =>
+        {
+            setup.ConfigureStorage(options => options.Schema = _Schema);
+
+            if (entityFramework)
+            {
+                setup.UseEntityFramework<PermissionsDbContext>();
+            }
+            else
+            {
+                fixture.UseStorage(setup, fixture.ConnectionString);
+            }
         });
+        _AddPermissionServices(builder.Services, tenant);
+        builder.Services.AddSingleton(_bus);
+        var host = builder.Build();
         await host.StartAsync(AbortToken);
 
         return host;
+    }
+
+    private sealed class PermissionsDbContext(DbContextOptions<PermissionsDbContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ConfigureHeadlessPermissions(this);
+        }
+    }
+
+    private async Task<IHost> _StartHostAsync()
+    {
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        var host = fixture.CreateHost(_Schema, configureServices: services => _AddPermissionServices(services));
+        await host.StartAsync(AbortToken);
+
+        return host;
+    }
+
+    private static void _AddPermissionServices(IServiceCollection services, ICurrentTenant? tenant = null)
+    {
+        // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
+        services.AddSingleton(Substitute.For<IDistributedLock>());
+        services.AddPermissionDefinitionProvider<UsersPermissionDefinitionProvider>();
+
+        if (tenant is not null)
+        {
+            services.AddSingleton(tenant);
+        }
     }
 
     private async Task<DbConnection> _OpenAsync(string connectionString)
@@ -452,6 +1148,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             var users = context.AddGroup("Users");
             users.AddChild("Users.Create");
             users.AddChild("Users.Delete");
+            users.AddChild("Users.Update");
         }
     }
 }

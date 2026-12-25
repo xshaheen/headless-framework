@@ -17,13 +17,13 @@ public readonly record struct WorkflowDeadlinePeek
     public static WorkflowDeadlinePeek None => default;
 
     /// <summary>The store's UTC instant observed during the peek, or <see langword="null"/> when no read was made.</summary>
-    public DateTime? StoreNow { get; init; }
+    public DateTimeOffset? StoreNow { get; init; }
 
     /// <summary>
     /// The earliest store UTC instant at which an undecided running workflow deadline becomes claimable (accounting
     /// for stored completion retry backoff), or <see langword="null"/> when none is pending.
     /// </summary>
-    public DateTime? NextWakeAt { get; init; }
+    public DateTimeOffset? NextWakeAt { get; init; }
 
     /// <summary>
     /// <see langword="true"/> when at least one running, undecided workflow has passed its deadline on the store

@@ -16,5 +16,5 @@ public static class FrozenNodeClockExtensions
         this IJobsCoordinationFixture fixture,
         TimeSpan skew,
         CancellationToken cancellationToken
-    ) => new(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(cancellationToken)) + skew);
+    ) => new(await fixture.ReadStoreUtcNowAsync(cancellationToken) + skew);
 }

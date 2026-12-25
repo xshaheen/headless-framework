@@ -134,9 +134,10 @@ public interface IPermissionManager
     /// <param name="version">The <see cref="VersionedPermissionGrants.Version"/> the caller read.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
-    /// The check and the write run in one serializable transaction. Of two saves that change the same group from one
-    /// version, at most one succeeds. An unchanged save writes nothing and preserves the token. A successful save
-    /// announces one <see cref="PermissionGrantChangedMessage"/>. The returned token is computed inside the transaction.
+    /// The check and the write run in one transaction that locks the target against every other write to it in the same
+    /// tenant. Of two saves that change the same group from one version, at most one succeeds. An unchanged save writes
+    /// nothing and preserves the token. A successful save announces one <see cref="PermissionGrantChangedMessage"/>. The
+    /// returned token is computed inside the transaction.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="grants"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="grants"/> is empty, or <paramref name="version"/> is empty or white space.</exception>

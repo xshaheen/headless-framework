@@ -1000,7 +1000,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .For<TTimeJob>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
                 .Value(nameof(TimeJobEntity.RetryCount), 0)
-                .Value(nameof(TimeJobEntity.ScheduledAt), now.UtcDateTime)
+                .Value(nameof(TimeJobEntity.ScheduledAt), now)
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
             var released = await FencedRows
                 .ReleaseAsync(
@@ -1115,7 +1115,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     CompensationRound = round,
                     CompensationAttemptTimeoutTicks = descriptor.AttemptTimeoutTicks,
                     Status = JobStatus.Idle,
-                    ScheduledAt = now.UtcDateTime,
+                    ScheduledAt = now,
                     EligibleAt = now,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -1242,7 +1242,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                         .SetProperty(x => x.CancelRequestedAt, (DateTimeOffset?)null)
                                         .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
-                                        .SetProperty(x => x.ScheduledAt, now.UtcDateTime)
+                                        .SetProperty(x => x.ScheduledAt, now)
                                         .SetProperty(x => x.EligibleAt, now)
                                         .SetProperty(x => x.UpdatedAt, now),
                                 ct
@@ -1633,7 +1633,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.Status, JobStatus.Idle)
-                        .SetProperty(x => x.ScheduledAt, now.UtcDateTime)
+                        .SetProperty(x => x.ScheduledAt, now)
                         .SetProperty(x => x.RetryCount, 0)
                         .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
                         .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
@@ -1777,12 +1777,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var dbContext = attempt.DbContext;
                     var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
                     var cutoff = now - dispatchGrace;
-                    var nowUtc = now.UtcDateTime;
 
                     var candidates = await _SelectExpiredDispatchGraceCandidatesAsync(
                             dbContext,
                             cutoff,
-                            nowUtc,
+                            now,
                             maxBatchSize,
                             ct
                         )
@@ -1860,7 +1859,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     new JobAttemptEnd
                                     {
                                         Outcome = JobAttemptOutcome.Failed,
-                                        EndedAt = now.UtcDateTime,
+                                        EndedAt = now,
                                         ExceptionMessage = message,
                                         FailureFingerprint = JobFailureFingerprints.DispatchGraceExpired,
                                     },
@@ -1961,7 +1960,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var activeLiteral = ((short)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
         var revokedLiteral = ((short)RowLeaseState.Revoked).ToString(CultureInfo.InvariantCulture);
         var graceText = dispatchGrace.ToString("c", CultureInfo.InvariantCulture);
-        var nowUtc = now.UtcDateTime;
         var expired = new List<DispatchGraceCandidate>(orderedCandidates.Count);
 
         foreach (var chunk in orderedCandidates.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
@@ -1995,7 +1993,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             var inIds = set.InIds(nameof(TimeJobEntity.Id), chunkIds);
             var cutoffParam = set.Parameter(nameof(TimeJobEntity.EligibleAt), cutoff);
-            var nowUtcParam = set.Parameter(nameof(TimeJobEntity.ScheduledAt), nowUtc);
+            var nowParam = set.Parameter(nameof(TimeJobEntity.ScheduledAt), now);
             var idleParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle);
             var queuedParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Queued);
             var falseParam = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: false);
@@ -2018,7 +2016,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 + $" AND {signalCol} IS NULL"
                 + $" AND {fnCol} <> {completionFnParam}"
                 + $" AND NOT ({lease.State} = {activeLiteral} AND {lease.ExpiresAt} > {SqlDialectTokens.Now})"
-                + $" AND NOT ({retryCol} > 0 AND {scheduledAtCol} IS NOT NULL AND {scheduledAtCol} > {nowUtcParam})";
+                + $" AND NOT ({retryCol} > 0 AND {scheduledAtCol} IS NOT NULL AND {scheduledAtCol} > {nowParam})";
 
             var sql = provider switch
             {
@@ -2103,7 +2101,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var isPg = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
         var falseLiteral = isPg ? "FALSE" : "0";
         var nowExpr = isPg ? "clock_timestamp()" : "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)";
-        var nowUtcExpr = isPg ? "(clock_timestamp() AT TIME ZONE 'UTC')" : "SYSUTCDATETIME()";
         var topClause = isPg ? string.Empty : $"TOP ({maxBatchSize.ToString(CultureInfo.InvariantCulture)}) ";
         var limitClause = isPg ? $"LIMIT {maxBatchSize.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
 
@@ -2121,7 +2118,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
               AND {mapping.Function} <> '{JobContract.WorkflowCompletionFunction}'
               AND {mapping.EligibleAt} <= @cutoff
               AND NOT ({mapping.Lease.State} = {activeLiteral} AND {mapping.Lease.ExpiresAt} > {nowExpr})
-              AND NOT ({retryCountCol} > 0 AND {mapping.ScheduledAt} IS NOT NULL AND {mapping.ScheduledAt} > {nowUtcExpr})
+              AND NOT ({retryCountCol} > 0 AND {mapping.ScheduledAt} IS NOT NULL AND {mapping.ScheduledAt} > {nowExpr})
             ORDER BY {mapping.EligibleAt}, {mapping.Id}
             {limitClause}
             """;
@@ -2130,7 +2127,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static async Task<List<DispatchGraceCandidate>> _SelectExpiredDispatchGraceCandidatesAsync(
         TDbContext dbContext,
         DateTimeOffset cutoff,
-        DateTime nowUtc,
+        DateTimeOffset now,
         int maxBatchSize,
         CancellationToken cancellationToken
     )
@@ -2188,7 +2185,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 && !x.CancelRequested
                 && x.SignalName == null
                 && x.Function != JobContract.WorkflowCompletionFunction
-                && !(x.RetryCount > 0 && x.ScheduledAt != null && x.ScheduledAt > nowUtc)
+                && !(x.RetryCount > 0 && x.ScheduledAt != null && x.ScheduledAt > now)
             )
             .Where(JobsLeaseExpressions.Expand<TTimeJob>(x => !JobsLeaseExpressions.IsLive(x.Lease)))
             .OrderBy(x => x.EligibleAt)

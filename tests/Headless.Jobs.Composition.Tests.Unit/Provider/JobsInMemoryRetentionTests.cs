@@ -106,7 +106,7 @@ public sealed class JobsInMemoryRetentionTests : TestBase
             Id = Guid.NewGuid(),
             Function = "billing.charge",
             Status = JobStatus.Succeeded,
-            ScheduledAt = _Now.UtcDateTime,
+            ScheduledAt = _Now,
             ExecutedAt = _Now,
         };
         await backend.Store.AddTimeJobsAsync([job], AbortToken);
@@ -310,8 +310,8 @@ public sealed class JobsInMemoryRetentionTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "report.build",
                 Expression = "0 0 * * * *",
-                ReconciledThrough = (Now - reconciledThroughAge).UtcDateTime,
-                NextDueAt = Now.UtcDateTime.AddHours(1),
+                ReconciledThrough = Now - reconciledThroughAge,
+                NextDueAt = Now.AddHours(1),
             };
             await Store.InsertCronJobsAsync([cronJob], cancellationToken);
 

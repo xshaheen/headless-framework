@@ -6,7 +6,7 @@ using Headless.Caching;
 using Headless.MultiTenancy;
 using Headless.Permissions;
 using Headless.Testing.Tests;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Tests.Grants;
@@ -35,7 +35,6 @@ public sealed class PermissionGrantStoreTests : TestBase
         _guidGenerator = Substitute.For<IGuidGenerator>();
         _cache = Substitute.For<ICache<PermissionGrantCacheItem>>();
         _currentTenant = Substitute.For<ICurrentTenant>();
-        var logger = Substitute.For<ILogger<PermissionGrantStore>>();
 
         _repository
             .WhenForAnyArgs(x => x.InsertAsync(default!, AbortToken))
@@ -103,7 +102,7 @@ public sealed class PermissionGrantStoreTests : TestBase
             _cache,
             _currentTenant,
             Options.Create(new PermissionManagementOptions()),
-            logger
+            NullLogger<PermissionGrantStore>.Instance
         );
     }
 

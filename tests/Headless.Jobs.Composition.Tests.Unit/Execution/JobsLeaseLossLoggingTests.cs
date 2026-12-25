@@ -14,7 +14,7 @@ namespace Tests.Execution;
 /// </summary>
 public sealed class JobsLeaseLossLoggingTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     // Event IDs are written out here, not read from the code under test, so a renumbering fails.
     private const int _LeaseLostEventId = 3130;

@@ -25,10 +25,10 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 17, 30, 0, TimeSpan.Zero);
 
     // An hourly definition reconciled through 14:00, recovered at 17:30.
-    private static readonly DateTime _Watermark = new(2026, 7, 26, 14, 00, 0, DateTimeKind.Utc);
-    private static readonly DateTime _EarliestMissed = new(2026, 7, 26, 15, 00, 0, DateTimeKind.Utc);
-    private static readonly DateTime _SecondMissed = new(2026, 7, 26, 16, 00, 0, DateTimeKind.Utc);
-    private static readonly DateTime _RecoveredThrough = _Now.UtcDateTime;
+    private static readonly DateTimeOffset _Watermark = new(2026, 7, 26, 14, 00, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _EarliestMissed = new(2026, 7, 26, 15, 00, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _SecondMissed = new(2026, 7, 26, 16, 00, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _RecoveredThrough = _Now;
 
     [Fact]
     public async Task should_materialize_exactly_one_run_reporting_the_earliest_missed_instant()
@@ -272,7 +272,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
     public async Task should_preserve_an_unexamined_idle_n_plus_one_until_the_next_saturated_page()
     {
         var (provider, definition) = await _SetupAsync();
-        var nPlusOne = new DateTime(2026, 7, 26, 17, 0, 0, DateTimeKind.Utc);
+        var nPlusOne = new DateTimeOffset(2026, 7, 26, 17, 0, 0, TimeSpan.Zero);
         var idleNPlusOne = _Occurrence(definition.Id, nPlusOne, JobStatus.Idle);
         await provider.InsertCronJobOccurrencesAsync(
             [
@@ -351,7 +351,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
     private static CronRecoveryRequest _Request(
         FakeCronJob definition,
         MissedRunPolicy policy = MissedRunPolicy.Coalesce,
-        DateTime[]? missedInstants = null
+        DateTimeOffset[]? missedInstants = null
     ) =>
         new()
         {
@@ -375,7 +375,7 @@ public sealed class CronRecoveryPolicyProviderTests : TestBase
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         Guid definitionId,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         JobStatus status,
         string? owner = null
     ) =>

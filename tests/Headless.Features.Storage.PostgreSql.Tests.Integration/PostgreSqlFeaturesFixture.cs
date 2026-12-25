@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Features;
 using Headless.Hosting;
@@ -109,6 +110,9 @@ public sealed class PostgreSqlFeaturesFixture
         await CreateDatabaseAsync(DerivedDatabaseName("other"), CancellationToken.None);
     }
 
+    public string BlockedSessionsSql =>
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+
     public DbConnection CreateConnection(string connectionString)
     {
         return new NpgsqlConnection(connectionString);
@@ -121,6 +125,26 @@ public sealed class PostgreSqlFeaturesFixture
     )
     {
         return factory.BeginAsync((NpgsqlConnection)connection, cancellationToken);
+    }
+
+    public async Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        return await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+    }
+
+    public IEnumerable<string> CountValueWritesSql(string schema, string counterTable)
+    {
+        return
+        [
+            $"""
+            CREATE FUNCTION {schema}.count_value_writes() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN INSERT INTO {counterTable} VALUES (1); RETURN NULL; END $$
+            """,
+            $"""
+            CREATE TRIGGER count_value_writes AFTER INSERT OR UPDATE OR DELETE ON {schema}.feature_values
+            FOR EACH ROW EXECUTE FUNCTION {schema}.count_value_writes()
+            """,
+        ];
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

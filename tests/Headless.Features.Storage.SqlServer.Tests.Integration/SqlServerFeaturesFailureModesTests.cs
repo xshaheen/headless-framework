@@ -49,12 +49,12 @@ public sealed class SqlServerFeaturesFailureModesTests(SqlServerFeaturesFixture 
             await Task.WhenAll(startTasks);
 
             // then — every host started, so each verified its schema; exactly one of each table exists, and the
-            // full 6-index complement is present (regression guard: a CATCH that swallows a real
+            // full 7-index complement is present (regression guard: a CATCH that swallows a real
             // CREATE INDEX failure would otherwise pass the table-count assertion silently).
             (await _CountTablesAsync("features_sql_concurrent", "FeatureValues")).Should().Be(1);
             (await _CountTablesAsync("features_sql_concurrent", "FeatureDefinitions")).Should().Be(1);
             (await _CountTablesAsync("features_sql_concurrent", "FeatureGroupDefinitions")).Should().Be(1);
-            (await _CountIndexesAsync("features_sql_concurrent")).Should().Be(6);
+            (await _CountIndexesAsync("features_sql_concurrent")).Should().Be(7);
         }
         finally
         {

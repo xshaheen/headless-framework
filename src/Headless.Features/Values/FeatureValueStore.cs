@@ -15,7 +15,7 @@ namespace Headless.Features;
 /// (populating all values for the provider in one shot) and delegates persistence to
 /// <see cref="IFeatureValueRecordRepository"/>.
 /// </summary>
-public sealed class FeatureValueStore(
+internal sealed class FeatureValueStore(
     IFeatureDefinitionManager featureDefinitionManager,
     IFeatureValueRecordRepository repository,
     IGuidGenerator guidGenerator,
@@ -522,8 +522,8 @@ public sealed class FeatureValueStore(
             .GetListAsync(names, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        // Checked here too, so a stale write fails before it opens a serializable transaction.
-        _EnsureVersion(FeatureValueVersion.Compute(providerName, providerKey, names, existingRecords));
+        // Checked here too, so a stale write fails before it opens a transaction.
+        _EnsureVersion(FeatureValueVersion.Compute(providerName, providerKey, names, existingRecords), expectedVersion);
 
         var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
 
@@ -546,13 +546,13 @@ public sealed class FeatureValueStore(
             .ConfigureAwait(false);
 
         return committedVersion;
+    }
 
-        void _EnsureVersion(string currentVersion)
+    private static void _EnsureVersion(string currentVersion, string expectedVersion)
+    {
+        if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
         {
-            if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
-            {
-                throw new DBConcurrencyException("The feature values changed after the version was read.");
-            }
+            throw new DBConcurrencyException("The feature values changed after the version was read.");
         }
     }
 
@@ -654,6 +654,78 @@ public sealed class FeatureValueStore(
             providerKey,
             logger
         );
+    }
+
+    /// <inheritdoc/>
+    public async Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNull(providerName);
+        Argument.IsNotNull(expectedVersion);
+        _EnsureKey(providerName, providerKey);
+        _EnsureNames(values.Keys);
+
+        var names = values.Keys.ToHashSet(StringComparer.Ordinal);
+        string version;
+
+        try
+        {
+            // One attempt, like SetAllEnlistedAsync.
+            var existingRecords = await _repository
+                .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The repository checks the version again once it holds the group, but it cannot tell which rows the
+            // changes were planned from. Rows that differ here and are restored before the hold would pass that later
+            // check with a plan that no longer writes the requested values.
+            _EnsureVersion(
+                FeatureValueVersion.Compute(providerName, providerKey, names, existingRecords),
+                expectedVersion
+            );
+
+            var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
+
+            version = await _repository
+                .SaveIfVersionEnlistedAsync(
+                    unitOfWork,
+                    names,
+                    providerName,
+                    providerKey,
+                    expectedVersion,
+                    changes.Inserted,
+                    changes.Updated,
+                    changes.Deleted,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+            when (!cancellationToken.IsCancellationRequested && RelationalFaults.IsConcurrencyConflict(exception))
+        {
+            // The failed statement may have ended the unit's transaction, so nothing can be read again to tell whether
+            // the version changed. The caller reads the group again either way.
+            throw new DBConcurrencyException("The feature values changed after the version was read.", exception);
+        }
+
+        FeatureValueCacheInvalidation.SyncAfterCommit(
+            unitOfWork,
+            cache,
+            _repository,
+            [.. names],
+            providerName,
+            providerKey,
+            logger
+        );
+
+        return version;
     }
 
     /// <inheritdoc/>
@@ -972,8 +1044,8 @@ public sealed class FeatureValueStore(
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// </para>
 /// <para>
-/// Core store members are required on every implementation; optional versioned and enlisted (<c>*EnlistedAsync</c>)
-/// members default to throwing <see cref="NotSupportedException" />.
+/// Core store members and <see cref="SetAllVersionedEnlistedAsync" /> are required on every implementation; the other
+/// versioned and enlisted (<c>*EnlistedAsync</c>) members default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </remarks>
 public interface IFeatureValueStore
@@ -1211,6 +1283,33 @@ public interface IFeatureValueStore
     {
         throw _NotEnlistable();
     }
+
+    /// <summary>
+    /// Writes the same changes as <see cref="SetAllEnlistedAsync"/>, but only while the group of the dictionary's names
+    /// still has <paramref name="expectedVersion"/>, and keeps other writers off the group until the unit ends.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="values">The values keyed by feature name; a <see langword="null"/> value removes the stored entry.</param>
+    /// <param name="providerName">The provider name.</param>
+    /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
+    /// <param name="expectedVersion">The version <see cref="GetAllVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">The abort token.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="values"/> is empty.</exception>
+    /// <exception cref="DBConcurrencyException">
+    /// The group changed after <paramref name="expectedVersion"/> was read, or the write lost to a concurrent one. The
+    /// unit can only be rolled back.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This store or its repository cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    );
 
     private static NotSupportedException _NotEnlistable()
     {

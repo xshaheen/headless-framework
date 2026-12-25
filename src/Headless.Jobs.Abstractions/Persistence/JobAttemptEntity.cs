@@ -37,10 +37,10 @@ public abstract class JobAttemptEntity
     /// When the executor invoked the handler (UTC), or <see langword="null"/> when the attempt's open was lost and the
     /// writer that closed it did not know.
     /// </summary>
-    public DateTime? StartedAt { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
 
     /// <summary>When the attempt ended (UTC); <see langword="null"/> while it runs.</summary>
-    public DateTime? EndedAt { get; set; }
+    public DateTimeOffset? EndedAt { get; set; }
 
     /// <summary>How the attempt ended; <see langword="null"/> while it runs.</summary>
     public JobAttemptOutcome? Outcome { get; set; }

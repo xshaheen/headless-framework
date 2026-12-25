@@ -153,7 +153,7 @@ public class JobContext
     /// The time this job was scheduled to run (UTC). For time jobs this equals the row's
     /// <c>ScheduledAt</c>; for cron occurrences it equals the occurrence's <c>ScheduledAt</c>.
     /// </summary>
-    public DateTime ScheduledFor { get; internal set; }
+    public DateTimeOffset ScheduledFor { get; internal set; }
 
     /// <summary>
     /// For a run materialized by misfire recovery, the first unaccounted-for missed UTC instant it stands in for;
@@ -170,7 +170,7 @@ public class JobContext
     /// watermark.
     /// </para>
     /// </remarks>
-    public DateTime? RecoveredFrom { get; internal set; }
+    public DateTimeOffset? RecoveredFrom { get; internal set; }
 
     /// <summary>Whether this run was materialized by misfire recovery rather than dispatched normally.</summary>
     public bool IsRecoveryRun => RecoveredFrom is not null;

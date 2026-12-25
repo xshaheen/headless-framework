@@ -28,7 +28,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
     public async Task stalled_retry_reclaim_increments_the_persisted_retry_count_for_time_jobs()
     {
         var (provider, _) = _Create();
-        var job = _TimeJob(JobStatus.InProgress, _NodeA, lockedUntil: _Now.UtcDateTime.AddMinutes(-1));
+        var job = _TimeJob(JobStatus.InProgress, _NodeA, lockedUntil: _Now.AddMinutes(-1));
         job.RetryCount = 1;
         await provider.AddTimeJobsAsync([job], AbortToken);
 
@@ -44,7 +44,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
     public async Task stalled_retry_reclaim_increments_the_persisted_retry_count_for_cron_occurrences()
     {
         var (provider, _) = _Create();
-        var occurrence = _Occurrence(JobStatus.InProgress, _NodeA, lockedUntil: _Now.UtcDateTime.AddMinutes(-1));
+        var occurrence = _Occurrence(JobStatus.InProgress, _NodeA, lockedUntil: _Now.AddMinutes(-1));
         occurrence.RetryCount = 1;
         await provider.InsertCronJobsAsync(
             [
@@ -72,12 +72,8 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
     public async Task dead_node_release_consumes_budget_only_for_started_rows()
     {
         var (provider, _) = _Create();
-        var queuedNeverStarted = _TimeJob(JobStatus.Queued, _NodeA, lockedUntil: _Now.UtcDateTime.AddMinutes(5));
-        var interruptedInProgress = _TimeJob(
-            JobStatus.InProgress,
-            _NodeA,
-            lockedUntil: _Now.UtcDateTime.AddMinutes(-1)
-        );
+        var queuedNeverStarted = _TimeJob(JobStatus.Queued, _NodeA, lockedUntil: _Now.AddMinutes(5));
+        var interruptedInProgress = _TimeJob(JobStatus.InProgress, _NodeA, lockedUntil: _Now.AddMinutes(-1));
         interruptedInProgress.RetryCount = 1;
         await provider.AddTimeJobsAsync([queuedNeverStarted, interruptedInProgress], AbortToken);
 
@@ -103,7 +99,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
         return (new JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob>(sp), time);
     }
 
-    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTime? lockedUntil)
+    private static FakeTimeJob _TimeJob(JobStatus status, string? owner, DateTimeOffset? lockedUntil)
     {
         return new FakeTimeJob
         {
@@ -112,14 +108,14 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         JobStatus status,
         string? owner,
-        DateTime lockedUntil
+        DateTimeOffset lockedUntil
     )
     {
         return new CronJobOccurrenceEntity<FakeCronJob>
@@ -128,7 +124,7 @@ public sealed class CrashRetryBudgetProviderTests : TestBase
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
             CronJobId = Guid.NewGuid(),
             CronJob = new FakeCronJob { Function = "fn", Expression = "* * * * *" },
         };

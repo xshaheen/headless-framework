@@ -249,25 +249,19 @@ internal sealed class EfPermissionGrantRepository<TContext>(
             .ConfigureAwait(false);
     }
 
-    public async Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
+    public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
     {
-        await dbFactory
-            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, [permissionGrant], remove: false, ct), cancellationToken)
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([permissionGrant], []).ConfigureAwait(false);
+        return _SaveAsync([permissionGrant], [], cancellationToken);
     }
 
-    public async Task InsertManyAsync(
+    public Task InsertManyAsync(
         IEnumerable<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken = default
     )
     {
         var grants = permissionGrants as IReadOnlyCollection<PermissionGrantRecord> ?? [.. permissionGrants];
 
-        await dbFactory
-            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, grants, remove: false, ct), cancellationToken)
-            .ConfigureAwait(false);
-        await _WriteCacheAsync(grants, []).ConfigureAwait(false);
+        return _SaveAsync(grants, [], cancellationToken);
     }
 
     /// <summary>Deletes the grant record when it belongs to the current tenant; another tenant's record is left alone.</summary>
@@ -279,60 +273,45 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     /// <summary>
     /// Deletes the supplied grant records that belong to the current tenant; another tenant's records are left alone.
     /// </summary>
-    public async Task DeleteManyAsync(
+    public Task DeleteManyAsync(
         IReadOnlyCollection<PermissionGrantRecord> permissionGrants,
         CancellationToken cancellationToken = default
     )
     {
-        var owned = _OwnedByCurrentTenant(permissionGrants);
-
-        if (owned.Count == 0)
-        {
-            return;
-        }
-
-        await dbFactory
-            .SaveStoreChangesAsync((db, ct) => _WriteAsync(db, owned, remove: true, ct), cancellationToken)
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([], owned).ConfigureAwait(false);
+        return _SaveAsync([], _OwnedByCurrentTenant(permissionGrants), cancellationToken);
     }
 
     /// <summary>
-    /// Deletes the supplied records that belong to the current tenant and inserts the new ones in one
-    /// <c>SaveChanges</c>, so both commit or neither does.
+    /// Deletes the supplied records that belong to the current tenant and inserts the new ones in one transaction, so
+    /// both commit or neither does.
     /// </summary>
-    public async Task SaveAsync(
+    public Task SaveAsync(
         IReadOnlyCollection<PermissionGrantRecord> inserted,
         IReadOnlyCollection<PermissionGrantRecord> deleted,
         CancellationToken cancellationToken = default
     )
     {
-        var owned = _OwnedByCurrentTenant(deleted);
+        return _SaveAsync(inserted, _OwnedByCurrentTenant(deleted), cancellationToken);
+    }
 
-        if (inserted.Count == 0 && owned.Count == 0)
+    private async Task _SaveAsync(
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        if (inserted.Count == 0 && deleted.Count == 0)
         {
             return;
         }
 
         await dbFactory
-            .SaveStoreChangesAsync(
-                async (db, ct) =>
-                {
-                    using (_BeginHostWrite([.. inserted, .. owned]))
-                    {
-                        var set = db.Set<PermissionGrantRecord>();
-                        set.RemoveRange(owned);
-                        set.AddRange(inserted);
-
-                        // One SaveChanges runs every statement in the transaction EF opens for it, and EF orders a delete before
-                        // an insert that reuses its unique key, so a failing insert rolls the delete back.
-                        return await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                    }
-                },
+            .WriteInTransactionAsync(
+                async (db, ct) => await _WriteAsync(db, inserted, deleted, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
-        await _WriteCacheAsync(inserted, owned).ConfigureAwait(false);
+        await _WriteCacheAsync(inserted, deleted).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -365,47 +344,25 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                                 try
                                 {
                                     await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                                    // Not a snapshot level: the scope row makes a competing save wait, and at read
+                                    // committed the waiting save then reads what the other one committed.
                                     await using var transaction = await db
-                                        .Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
+                                        .Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                                         .ConfigureAwait(false);
-                                    var query = _Grants(db)
-                                        .Where(s =>
-                                            names.Contains(s.Name)
-                                            && s.ProviderName == providerName
-                                            && s.ProviderKey == providerKey
-                                        );
-                                    var current = await query.ToListAsync(ct).ConfigureAwait(false);
-                                    var version = PermissionGrantVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        currentTenant.Id,
-                                        names,
-                                        current
-                                    );
-                                    if (!string.Equals(version, expectedVersion, StringComparison.Ordinal))
-                                    {
-                                        throw new DBConcurrencyException(_VersionConflictMessage);
-                                    }
 
-                                    using (_BeginHostWrite([.. inserted, .. owned]))
-                                    {
-                                        var set = db.Set<PermissionGrantRecord>();
-                                        set.RemoveRange(owned);
-                                        set.AddRange(inserted);
-                                        if (inserted.Count != 0 || owned.Count != 0)
-                                        {
-                                            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                                        }
-                                    }
-
-                                    // Read the resulting rows before commit, not through a later GET that could observe another save.
-                                    var result = PermissionGrantVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        currentTenant.Id,
-                                        names,
-                                        await query.ToListAsync(ct).ConfigureAwait(false)
-                                    );
+                                    // An unchanged save writes nothing, so it does not hold the scope either.
+                                    var result = await _SaveGroupAsync(
+                                            db,
+                                            names,
+                                            providerName,
+                                            providerKey,
+                                            expectedVersion,
+                                            inserted,
+                                            owned,
+                                            holdScope: inserted.Count != 0 || owned.Count != 0,
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
                                     attempt.BeginCommit(result);
                                     await transaction.CommitAsync(ct).ConfigureAwait(false);
                                     return (Version: result, Error: (ExceptionDispatchInfo?)null);
@@ -564,7 +521,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 {
                     _PreventRetryWhenObserved(unitOfWork);
 
-                    return _WriteAsync(db, grants, remove: false, ct);
+                    return _WriteAsync(db, grants, [], ct);
                 },
                 cancellationToken
             )
@@ -596,13 +553,63 @@ internal sealed class EfPermissionGrantRepository<TContext>(
                 {
                     _PreventRetryWhenObserved(unitOfWork);
 
-                    return _WriteAsync(db, owned, remove: true, ct);
+                    return _WriteAsync(db, [], owned, ct);
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
         _WriteCacheAfterCommit(unitOfWork, [], owned);
+    }
+
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        IReadOnlyCollection<PermissionGrantRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+        var owned = _OwnedByCurrentTenant(deleted);
+
+        var version = await EntityFrameworkEnlistment
+            .RunAsync(
+                dbFactory,
+                unitOfWork,
+                _Owner,
+                _Operation,
+                (db, ct) =>
+                {
+                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    _PreventRetryWhenObserved(unitOfWork);
+
+                    // Held even when nothing changes, because the unit's other writes rely on the version until it
+                    // commits.
+                    return _SaveGroupAsync(
+                        db,
+                        names,
+                        providerName,
+                        providerKey,
+                        expectedVersion,
+                        inserted,
+                        owned,
+                        holdScope: true,
+                        ct
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _WriteCacheAfterCommit(unitOfWork, inserted, owned);
+
+        return version;
     }
 
     // The enlisted context is not the owner's, so an observed unit's owner (the EF save pipeline) cannot restore this
@@ -705,29 +712,108 @@ internal sealed class EfPermissionGrantRepository<TContext>(
         return [.. permissionGrants.Where(x => string.Equals(x.TenantId, tenantId, StringComparison.Ordinal))];
     }
 
-    /// <summary>Tracks and saves the records, inside the host-write bypass when they are host records.</summary>
+    /// <summary>Holds the scopes of the records, then writes them.</summary>
     private async Task<int> _WriteAsync(
         TContext db,
-        IReadOnlyCollection<PermissionGrantRecord> grants,
-        bool remove,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        IReadOnlyCollection<PermissionGrantRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        // First, because a write that skips it can change a group a versioned save has already checked. The tenant is
+        // the record's own, so a host write holds the host's row.
+        var scopes = inserted.Concat(deleted).Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
+        await EfScopeHold.TakeAsync<PermissionGrantScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+
+        return await _SaveChangesAsync(db, inserted, deleted, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Tracks and saves the records, inside the host-write bypass when they are host records.</summary>
+    private async Task<int> _SaveChangesAsync(
+        TContext db,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        IReadOnlyCollection<PermissionGrantRecord> deleted,
         CancellationToken cancellationToken
     )
     {
         // The bypass opens before tracking: a HeadlessDbContext checks an added tenant-owned entry's tenant when the
         // entry is tracked, not only when it is saved.
-        using (_BeginHostWrite(grants))
+        using (_BeginHostWrite([.. inserted, .. deleted]))
         {
-            if (remove)
-            {
-                db.Set<PermissionGrantRecord>().RemoveRange(grants);
-            }
-            else
-            {
-                db.Set<PermissionGrantRecord>().AddRange(grants);
-            }
+            // EF orders a delete before an insert that reuses its unique key.
+            var set = db.Set<PermissionGrantRecord>();
+            set.RemoveRange(deleted);
+            set.AddRange(inserted);
 
             return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
+    /// transaction, whatever its isolation level.
+    /// </summary>
+    private async Task<string> _SaveGroupAsync(
+        TContext db,
+        IReadOnlyCollection<string> names,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<PermissionGrantRecord> inserted,
+        List<PermissionGrantRecord> deleted,
+        bool holdScope,
+        CancellationToken cancellationToken
+    )
+    {
+        var tenantId = currentTenant.Id;
+        var group = _Grants(db)
+            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey);
+
+        if (holdScope)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await EfScopeHold
+                .TakeAsync<PermissionGrantScope>(
+                    db,
+                    [
+                        [tenantId, providerName, providerKey],
+                    ],
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var current = await group.ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                PermissionGrantVersion.Compute(providerName, providerKey, tenantId, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        if (inserted.Count == 0 && deleted.Count == 0)
+        {
+            // The check proved the version. A second read could see another save's commit and return a version whose values
+            // the caller never saw.
+            return expectedVersion;
+        }
+
+        await _SaveChangesAsync(db, inserted, deleted, cancellationToken).ConfigureAwait(false);
+
+        // Read the resulting rows inside the transaction, not through a later GET that could observe another save.
+        return PermissionGrantVersion.Compute(
+            providerName,
+            providerKey,
+            tenantId,
+            names,
+            await group.ToListAsync(cancellationToken).ConfigureAwait(false)
+        );
     }
 
     /// <summary>

@@ -43,6 +43,14 @@ public static class HeadlessPermissionsModelBuilderExtensions
                 modelBuilder.Entity<PermissionGrantRecord>().Property(x => x.ProviderKey),
                 provider
             );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGrantScope>().Property(x => x.TenantId),
+                provider
+            );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<PermissionGrantScope>().Property(x => x.ProviderKey),
+                provider
+            );
 
             return modelBuilder;
         }
@@ -62,8 +70,10 @@ public static class HeadlessPermissionsModelBuilderExtensions
         /// <c>HeadlessStorageNaming.ForProvider(Database.ProviderName)</c> to derive it.
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance for chaining.</returns>
-        /// <remarks>On SQL Server, explicitly map <see cref="PermissionGrantRecord.TenantId"/> and
-        /// <see cref="PermissionGrantRecord.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using this overload.</remarks>
+        /// <remarks>On SQL Server, explicitly map <see cref="PermissionGrantRecord.TenantId"/>,
+        /// <see cref="PermissionGrantRecord.ProviderKey"/>, <see cref="PermissionGrantScope.TenantId"/>, and
+        /// <see cref="PermissionGrantScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using
+        /// this overload.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
         public ModelBuilder ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)
         {
@@ -71,6 +81,7 @@ public static class HeadlessPermissionsModelBuilderExtensions
             Argument.IsNotNull(options);
 
             modelBuilder.ApplyConfiguration(new PermissionGrantRecordConfiguration(options, style));
+            modelBuilder.ApplyConfiguration(new PermissionGrantScopeConfiguration(options, style));
             modelBuilder.ApplyConfiguration(new PermissionGroupDefinitionRecordConfiguration(options, style));
             modelBuilder.ApplyConfiguration(new PermissionDefinitionRecordConfiguration(options, style));
 

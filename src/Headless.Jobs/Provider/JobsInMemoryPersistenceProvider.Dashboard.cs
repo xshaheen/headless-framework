@@ -208,7 +208,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<JobRequeueOutcome> RequeueTimeJobIfUnchangedAsync(
         Guid jobId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken = default
     )
@@ -218,7 +218,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<JobRequeueOutcome> RequeueCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         string? traceParent,
         CancellationToken cancellationToken = default
     )
@@ -228,7 +228,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<bool> RemoveTimeJobIfUnchangedAsync(
         Guid jobId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -280,7 +280,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<bool> RemoveCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -383,18 +383,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<JobRunWindowFigures> CountJobRunWindowAsync(
         JobRunKind kind,
-        DateTime from,
-        DateTime to,
+        DateTimeOffset from,
+        DateTimeOffset to,
         TimeSpan lateAfter,
         CancellationToken cancellationToken = default
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var lower = new DateTimeOffset(DateTime.SpecifyKind(from, DateTimeKind.Utc));
-        var upper = new DateTimeOffset(DateTime.SpecifyKind(to, DateTimeKind.Utc));
         var runs = _RunsOf(kind, new JobRunQuery()).ToArray();
-        var finished = runs.Where(run => run.ExecutedAt >= lower && run.ExecutedAt < upper).ToArray();
+        var finished = runs.Where(run => run.ExecutedAt >= from && run.ExecutedAt < to).ToArray();
         var late = 0;
 
         foreach (var run in runs)
@@ -606,7 +604,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private static bool _MatchesCommon(
         string function,
         JobStatus status,
-        DateTime? scheduledAt,
+        DateTimeOffset? scheduledAt,
         string? correlationId,
         string? failureFingerprint,
         JobRunQuery query
@@ -657,7 +655,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             : DateTimeOffset.MinValue;
     }
 
-    private DateTime? _FirstAttemptStart(JobRunKind kind, Guid runId)
+    private DateTimeOffset? _FirstAttemptStart(JobRunKind kind, Guid runId)
     {
         lock (_attemptsLock)
         {
@@ -761,7 +759,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     public Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken = default
     )
     {
@@ -769,7 +767,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(boundaries);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var edges = boundaries.Select(static edge => DateTime.SpecifyKind(edge, DateTimeKind.Utc)).ToArray();
+        var edges = boundaries.ToArray();
         var counts = new Dictionary<JobStatus, int>[edges.Length - 1];
 
         for (var index = 0; index < counts.Length; index++)
@@ -786,7 +784,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             // BinarySearch returns the edge's index on a hit, else the complement of the next edge's index; either
             // way the bucket is the last edge at or before the scheduled time.
-            var found = Array.BinarySearch(edges, DateTime.SpecifyKind(at, DateTimeKind.Utc));
+            var found = Array.BinarySearch(edges, at);
             var bucket = found >= 0 ? found : ~found - 1;
             counts[bucket][run.Status] = counts[bucket].GetValueOrDefault(run.Status) + 1;
         }

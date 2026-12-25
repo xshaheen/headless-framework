@@ -16,8 +16,11 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle style, string? contractCollation = null)
-    : IEntityTypeConfiguration<TCronJob>
+public sealed class CronJobConfigurations<TCronJob>(
+    string schema,
+    StorageNamingStyle style,
+    string? contractCollation = null
+) : IEntityTypeConfiguration<TCronJob>
     where TCronJob : CronJobEntity, new()
 {
     public void Configure(EntityTypeBuilder<TCronJob> builder)
@@ -26,11 +29,7 @@ public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle s
         // write audit rows for every claim, heartbeat, and sweep.
         builder.ExcludeFromAudit();
 
-        // SQL Server materializes datetime2 with DateTimeKind.Unspecified, so the watermark and projection need the
-        // same normalization the occurrence timestamps use — their UTC contract must not depend on the host's Kind
-        // defaults.
-        var utcDateTimeConverter = new NormalizeDateTimeValueConverter();
-        var nullableUtcDateTimeConverter = new NullableNormalizeDateTimeValueConverter();
+        var instantConverter = new JobsInstantConverter();
 
         builder
             .Property(x => x.Function)
@@ -82,11 +81,11 @@ public class CronJobConfigurations<TCronJob>(string schema, StorageNamingStyle s
 
         builder.Property(e => e.EvaluationFingerprint).HasMaxLength(128);
         builder.Property(e => e.FingerprintFailureCount).HasDefaultValue(0);
-        builder.Property(e => e.FingerprintRetryAfter).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(e => e.FingerprintRetryAfter).HasConversion(instantConverter);
 
-        builder.Property(e => e.ReconciledThrough).HasConversion(utcDateTimeConverter);
+        builder.Property(e => e.ReconciledThrough).HasConversion(instantConverter);
 
-        builder.Property(e => e.NextDueAt).HasConversion(utcDateTimeConverter);
+        builder.Property(e => e.NextDueAt).HasConversion(instantConverter);
 
         // The scheduler selects due definitions by this column instead of evaluating every expression on every
         // node, so it carries the dispatch hot path and is indexed alongside the pause flag it is always filtered

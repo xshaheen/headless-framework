@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Data.Common;
 using Headless.Hosting;
 using Headless.Settings;
@@ -28,14 +29,15 @@ public sealed class SqlServerSettingsFixture
     {
         await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(cancellationToken);
-        // The table types go before the schema: SQL Server refuses to drop a schema that still owns objects. The schema
+        // Every table goes before the schema: SQL Server refuses to drop a schema that still owns objects. The schema
         // runner's history goes too: the runner trusts it, so a history that outlived the tables would stop them being
         // recreated.
         await using var command = new SqlCommand(
             $"""
-            IF OBJECT_ID(N'{schema}.SettingValues', N'U') IS NOT NULL DROP TABLE [{schema}].[SettingValues];
-            IF OBJECT_ID(N'{schema}.SettingDefinitions', N'U') IS NOT NULL DROP TABLE [{schema}].[SettingDefinitions];
-            IF OBJECT_ID(N'{schema}.headless_schema_history', N'U') IS NOT NULL DROP TABLE [{schema}].[headless_schema_history];
+            DECLARE @drop nvarchar(max) = N'';
+            SELECT @drop += N'DROP TABLE [{schema}].' + QUOTENAME(name) + N';'
+            FROM sys.tables WHERE schema_id = SCHEMA_ID(N'{schema}');
+            EXEC sp_executesql @drop;
             IF EXISTS (SELECT * FROM sys.schemas WHERE name = N'{schema}') EXEC(N'DROP SCHEMA [{schema}]');
             """,
             connection
@@ -119,6 +121,9 @@ public sealed class SqlServerSettingsFixture
     public string OtherDatabaseConnectionString =>
         new SqlConnectionStringBuilder(ConnectionString) { InitialCatalog = "tempdb" }.ConnectionString;
 
+    public string BlockedSessionsSql =>
+        "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE database_id = DB_ID() AND blocking_session_id <> 0";
+
     public DbConnection CreateConnection(string connectionString)
     {
         return new SqlConnection(connectionString);
@@ -131,6 +136,28 @@ public sealed class SqlServerSettingsFixture
     )
     {
         return factory.BeginAsync((SqlConnection)connection, cancellationToken);
+    }
+
+    public async Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "IF DB_ID() > 4 ALTER DATABASE CURRENT SET ALLOW_SNAPSHOT_ISOLATION ON";
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return await connection.BeginTransactionAsync(IsolationLevel.Snapshot, cancellationToken);
+    }
+
+    public IEnumerable<string> CountValueWritesSql(string schema, string counterTable)
+    {
+        return
+        [
+            $"""
+            CREATE TRIGGER {schema}.CountValueWrites ON {schema}.SettingValues AFTER INSERT, UPDATE, DELETE AS
+            INSERT INTO {counterTable} SELECT 1 FROM inserted UNION ALL SELECT 1 FROM deleted
+            """,
+        ];
     }
 
     public IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction)

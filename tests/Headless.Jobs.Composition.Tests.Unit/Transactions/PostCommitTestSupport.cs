@@ -20,6 +20,32 @@ internal sealed record TestPostCommitSignal(string Scope, Func<DateTimeOffset, C
     }
 }
 
+/// <summary>A post-commit signal that can share a store pass, whose pass and side effect the test supplies.</summary>
+internal sealed record SharedTestPostCommitSignal(
+    string Scope,
+    int Rows,
+    Func<IReadOnlyList<string>, Action<Guid>, CancellationToken, Task> Pass,
+    Func<SharedTestPostCommitSignal, CancellationToken, Task> SideEffect
+) : JobsPostCommitSignal(Scope)
+{
+    public override int SharedRows => Rows;
+
+    public override Task RunSharedPassAsync(
+        IReadOnlyList<JobsPostCommitSignal> signals,
+        DateTimeOffset now,
+        Action<Guid> started,
+        CancellationToken cancellationToken
+    )
+    {
+        return Pass([.. signals.Select(signal => signal.JobScope)], started, cancellationToken);
+    }
+
+    public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        return SideEffect(this, cancellationToken);
+    }
+}
+
 /// <summary>
 /// Records LoggerMessage-emitted entries so a test can assert on a warning without a logging mock, and lets a test
 /// await the entry a background worker will write.

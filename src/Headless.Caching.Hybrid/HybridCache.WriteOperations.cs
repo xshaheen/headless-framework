@@ -7,6 +7,10 @@ namespace Headless.Caching;
 
 public sealed partial class HybridCache
 {
+    // A value write honors the caller's token until L2 has answered. From then on L2 holds the change, and this node
+    // and the peers must stop serving what it replaced, so the L1 step and the publish run under CancellationToken.None
+    // and the caller gets the normal result. Tag, clear, and flush change L2 last, so they keep the token to the end.
+
     #region ICache - Update Operations
 
     /// <inheritdoc />
@@ -89,25 +93,26 @@ public sealed partial class HybridCache
 
             if (queueScalarRecovery)
             {
-                var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, cancellationToken)
+                var recovery = await _WriteLocalScalarAsync(key, value, localExpiration, CancellationToken.None)
                     .ConfigureAwait(false);
-                await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery, cancellationToken)
-                    .ConfigureAwait(false);
+                await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery).ConfigureAwait(false);
             }
             else
             {
-                await _L1For(key).UpsertAsync(key, value, localExpiration, cancellationToken).ConfigureAwait(false);
+                await _L1For(key)
+                    .UpsertAsync(key, value, localExpiration, CancellationToken.None)
+                    .ConfigureAwait(false);
             }
         }
         else
         {
             // Remove from local cache when upsert fails
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+            await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
         }
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken,
+                CancellationToken.None,
                 queueOnFailure: true
             )
             .ConfigureAwait(false);
@@ -135,8 +140,7 @@ public sealed partial class HybridCache
     {
         if (!_IsDistributedCacheCircuitClosed())
         {
-            await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery, CancellationToken.None)
-                .ConfigureAwait(false);
+            await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery).ConfigureAwait(false);
         }
         else
         {
@@ -151,8 +155,7 @@ public sealed partial class HybridCache
                 _OpenDistributedCacheCircuit(exception, key);
                 _logger.LogFailedToWriteToL2Cache(exception, key);
 
-                await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery, CancellationToken.None)
-                    .ConfigureAwait(false);
+                await _QueueScalarUpsertRecoveryAsync(key, value, expiration, recovery).ConfigureAwait(false);
 
                 // Auto-recovery off: best-effort, swallow. The caller already returned success (fire-and-forget).
             }
@@ -271,7 +274,9 @@ public sealed partial class HybridCache
             var snapshot = new Dictionary<string, T>(value, StringComparer.Ordinal);
             var keys = snapshot.Keys.ToArray();
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1ForAll().UpsertAllAsync(snapshot, localExpiration, cancellationToken).ConfigureAwait(false);
+            // L1 checks the token between entries. Stopping there would leave this node with entries that never reach
+            // L2, because the L2 write below would not start.
+            await _L1ForAll().UpsertAllAsync(snapshot, localExpiration, CancellationToken.None).ConfigureAwait(false);
 
             _RunDetached(() => _BackgroundBulkUpsertAsync(snapshot, keys, expiration), keys.Length > 0 ? keys[0] : "");
 
@@ -313,17 +318,17 @@ public sealed partial class HybridCache
         if (setCount == value.Count)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1ForAll().UpsertAllAsync(value, localExpiration, cancellationToken).ConfigureAwait(false);
+            await _L1ForAll().UpsertAllAsync(value, localExpiration, CancellationToken.None).ConfigureAwait(false);
         }
         else
         {
             // Remove all keys from local cache when set fails or partially succeeds
-            await _L1ForAll().RemoveAllAsync(value.Keys, cancellationToken).ConfigureAwait(false);
+            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
         }
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] },
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -385,13 +390,13 @@ public sealed partial class HybridCache
         if (added)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1For(key).UpsertAsync(key, value, localExpiration, cancellationToken).ConfigureAwait(false);
+            await _L1For(key).UpsertAsync(key, value, localExpiration, CancellationToken.None).ConfigureAwait(false);
 
             // An absent L2 entry does not prove every peer's L1 is empty: L2 can lose the key to eviction, a manual
             // delete, or a logical clear while a peer still serves its local copy, so peers drop it like any write.
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -438,24 +443,35 @@ public sealed partial class HybridCache
             _logger.LogFailedBulkL2CacheOperation(exception, value.Count);
             return 0;
         }
+        catch (Exception exception) when (FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        {
+            // L2 inserts in more than one step, so it may have stored some of the keys before the caller cancelled.
+            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
+            await _PublishUnfinishedBulkAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] }
+                )
+                .ConfigureAwait(false);
+
+            throw;
+        }
 
         if (insertedCount == value.Count)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1ForAll().UpsertAllAsync(value, localExpiration, cancellationToken).ConfigureAwait(false);
+            await _L1ForAll().UpsertAllAsync(value, localExpiration, CancellationToken.None).ConfigureAwait(false);
         }
         else if (insertedCount > 0)
         {
             // Partial insert: the aggregate count does not identify which subset won in L2, so drop all keys from
             // L1 to avoid serving a rejected value for an existing key or a stale copy for an inserted key.
-            await _L1ForAll().RemoveAllAsync(value.Keys, cancellationToken).ConfigureAwait(false);
+            await _L1ForAll().RemoveAllAsync(value.Keys, CancellationToken.None).ConfigureAwait(false);
         }
 
         if (insertedCount > 0)
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Keys = [.. value.Keys] },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -501,24 +517,24 @@ public sealed partial class HybridCache
         {
             _OpenDistributedCacheCircuit(exception, key);
             _logger.LogFailedToWriteToL2Cache(exception, key);
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+            await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
             return false;
         }
 
         if (replaced)
         {
             var localExpiration = _GetLocalExpiration(expiration);
-            await _L1For(key).UpsertAsync(key, value, localExpiration, cancellationToken).ConfigureAwait(false);
+            await _L1For(key).UpsertAsync(key, value, localExpiration, CancellationToken.None).ConfigureAwait(false);
         }
         else
         {
             // Remove from local cache when replace fails
-            await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+            await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
         }
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -562,7 +578,7 @@ public sealed partial class HybridCache
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -761,11 +777,11 @@ public sealed partial class HybridCache
         // so writing each result would let the earlier total (5) land after the later one (6) and stay in L1; the
         // result also carries no TTL, so an increment with no expiration would give L1 a lifetime L2 does not have.
         // The next read fills L1 from L2, which holds the latest total and its real expiry.
-        await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         await _PublishInvalidationAsync(
                 new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
 
@@ -903,14 +919,14 @@ public sealed partial class HybridCache
             removed = true;
         }
 
-        await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if the key actually existed and was removed
         if (removed)
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                    cancellationToken,
+                    CancellationToken.None,
                     queueOnFailure: true
                 )
                 .ConfigureAwait(false);
@@ -961,7 +977,7 @@ public sealed partial class HybridCache
         }
 
         // Logically expire the local copy too: a peer's reserve is preserved, and so is ours.
-        await _L1For(key).ExpireAsync(key, cancellationToken).ConfigureAwait(false);
+        await _L1For(key).ExpireAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if the key actually existed; the Expire flag tells receivers to logically
         // expire their L1 copy (preserving its fail-safe reserve) rather than remove it.
@@ -974,7 +990,7 @@ public sealed partial class HybridCache
                         Key = key,
                         Expire = true,
                     },
-                    cancellationToken,
+                    CancellationToken.None,
                     queueOnFailure: true
                 )
                 .ConfigureAwait(false);
@@ -1006,14 +1022,14 @@ public sealed partial class HybridCache
             .ConfigureAwait(false);
 
         // Always remove from local cache unconditionally (local cache might have stale value)
-        await _L1For(key).RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+        await _L1For(key).RemoveAsync(key, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if the key was actually removed from distributed cache
         if (removed)
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
 
@@ -1041,23 +1057,27 @@ public sealed partial class HybridCache
         {
             removed = await l2Cache.RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        catch (Exception exception)
         {
-            // Bulk ops are not captured by auto-recovery in v1 (issue #440); surface the L2 failure for
-            // observability. Clean up L1 first so this node is not left with stale entries, then rethrow so
-            // the caller is not told the bulk remove succeeded.
-            if (items.Length > 0)
+            // A caller that cancels says nothing about the health of L2.
+            if (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
             {
-                _OpenDistributedCacheCircuit(exception, items[0]);
+                if (items.Length > 0)
+                {
+                    _OpenDistributedCacheCircuit(exception, items[0]);
+                }
+
+                _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
             }
 
-            _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
-            // A caller that cancels now must neither leave stale entries here or on the peers nor hide the L2 failure.
+            // Bulk ops are not captured by auto-recovery in v1 (issue #440), and L2 may have removed some of the keys
+            // before it stopped. Drop them all here and on the peers, then rethrow so the caller is not told the bulk
+            // remove succeeded.
             await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
 
             if (items.Length > 0)
             {
-                await _PublishFailedRemovalAsync(
+                await _PublishUnfinishedBulkAsync(
                         new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items }
                     )
                     .ConfigureAwait(false);
@@ -1066,14 +1086,14 @@ public sealed partial class HybridCache
             throw;
         }
 
-        await _L1ForAll().RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
+        await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if keys were actually removed
         if (removed > 0)
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -1084,19 +1104,20 @@ public sealed partial class HybridCache
     }
 
     /// <summary>
-    /// Tells the peers to drop what a failed bulk or prefix removal covered: L2 may have removed some of it first, and
-    /// the peers still hold those entries in L1. Never throws, so the caller rethrows the L2 failure itself.
+    /// Tells the peers to drop what a bulk operation covered that L2 did not finish, because it failed or because its
+    /// caller cancelled: L2 may have changed some of it first, and the peers still hold those entries in L1. Never
+    /// throws, so the caller rethrows what stopped L2.
     /// </summary>
-    private async ValueTask _PublishFailedRemovalAsync(CacheInvalidationMessage message)
+    private async ValueTask _PublishUnfinishedBulkAsync(CacheInvalidationMessage message)
     {
         try
         {
             await _PublishInvalidationAsync(message, CancellationToken.None).ConfigureAwait(false);
         }
-#pragma warning disable CA1031, ERP022 // The publish logs its own failure, and the L2 failure is the one the caller must see.
+#pragma warning disable CA1031, ERP022 // The publish logs its own failure, and what stopped L2 is what the caller must see.
         catch (Exception)
         {
-            // The caller rethrows the L2 failure.
+            // The caller rethrows what stopped L2.
         }
 #pragma warning restore CA1031, ERP022
     }
@@ -1114,27 +1135,33 @@ public sealed partial class HybridCache
         {
             removed = await l2Cache.RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+        catch (Exception exception)
         {
-            // Handled as in RemoveAllAsync: the sweep is never queued for recovery, and L2 may have removed some keys
-            // before it failed, so this node and the peers drop every matching entry before the caller sees the failure.
-            _OpenDistributedCacheCircuit(exception, prefix);
-            _logger.LogFailedToWriteToL2Cache(exception, prefix);
+            if (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
+            {
+                _OpenDistributedCacheCircuit(exception, prefix);
+                _logger.LogFailedToWriteToL2Cache(exception, prefix);
+            }
+
+            // Handled as in RemoveAllAsync: the sweep is never queued for recovery, and L2 removes the keys in batches,
+            // so this node and the peers drop every matching entry before the caller sees what stopped it.
             await _L1ForAll().RemoveByPrefixAsync(prefix, CancellationToken.None).ConfigureAwait(false);
-            await _PublishFailedRemovalAsync(new CacheInvalidationMessage { InstanceId = _instanceId, Prefix = prefix })
+            await _PublishUnfinishedBulkAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Prefix = prefix }
+                )
                 .ConfigureAwait(false);
 
             throw;
         }
 
-        await _L1ForAll().RemoveByPrefixAsync(prefix, cancellationToken).ConfigureAwait(false);
+        await _L1ForAll().RemoveByPrefixAsync(prefix, CancellationToken.None).ConfigureAwait(false);
 
         // Only notify other nodes if keys were actually removed
         if (removed > 0)
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Prefix = prefix },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }
@@ -1360,7 +1387,7 @@ public sealed partial class HybridCache
         {
             await _PublishInvalidationAsync(
                     new CacheInvalidationMessage { InstanceId = _instanceId, Key = key },
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
         }

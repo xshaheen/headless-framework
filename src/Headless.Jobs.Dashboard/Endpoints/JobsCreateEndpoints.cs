@@ -281,16 +281,10 @@ internal sealed class JobsCreateEndpoints(
     }
 
     // A time without an offset is a wall-clock time in the zone the form names; one with Z or an offset is an instant.
-    private static DateTime _ToUtc(DateTime value, TimeZoneInfo zone) =>
-        value.Kind switch
-        {
-            DateTimeKind.Unspecified => DateTime.SpecifyKind(
-                TimeZoneInfo.ConvertTimeToUtc(value, zone),
-                DateTimeKind.Utc
-            ),
-            DateTimeKind.Local => value.ToUniversalTime(),
-            _ => value,
-        };
+    private static DateTimeOffset _ToUtc(DateTime value, TimeZoneInfo zone) =>
+        value.Kind == DateTimeKind.Unspecified
+            ? new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(value, zone), TimeSpan.Zero)
+            : new DateTimeOffset(value.ToUniversalTime(), TimeSpan.Zero);
 
     private static string? _Json(JsonElement? request) =>
         request is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } value ? value.GetRawText() : null;
@@ -327,5 +321,5 @@ internal sealed class JobsCreateEndpoints(
             : exception.Message;
     }
 
-    private DateTime _Now() => _timeProvider.GetUtcNow().UtcDateTime;
+    private DateTimeOffset _Now() => _timeProvider.GetUtcNow();
 }

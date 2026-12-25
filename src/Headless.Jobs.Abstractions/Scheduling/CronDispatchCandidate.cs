@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
+
 namespace Headless.Jobs;
 
 /// <summary>
@@ -27,10 +29,10 @@ public sealed record CronDispatchCandidate
     public required long ScheduleRevision { get; init; }
 
     /// <summary>The watermark (UTC) the advance must be fenced on.</summary>
-    public required DateTime ReconciledThrough { get; init; }
+    public required DateTimeOffset ReconciledThrough { get; init; }
 
     /// <summary>The projected UTC instant of the first occurrence after the watermark — the indexed dispatch key.</summary>
-    public required DateTime NextDueAt { get; init; }
+    public required DateTimeOffset NextDueAt { get; init; }
 
     /// <summary>Maximum retry attempts, carried onto materialized occurrences.</summary>
     public required int Retries { get; init; }
@@ -61,7 +63,7 @@ public sealed record CronDispatchCandidate
     public int FingerprintFailureCount { get; init; }
 
     /// <summary>UTC retry boundary, on the provider's clock, for a previously deferred definition.</summary>
-    public DateTime? FingerprintRetryAfter { get; init; }
+    public DateTimeOffset? FingerprintRetryAfter { get; init; }
 }
 
 /// <summary>
@@ -82,7 +84,8 @@ public sealed record CronDispatchCandidate
 /// <param name="NextDueAt">Projection (UTC) of the last examined candidate.</param>
 /// <param name="CronJobId">Identifier of the last examined candidate, breaking ties at the same projection.</param>
 [PublicAPI]
-public readonly record struct CronDispatchCandidateCursor(DateTime NextDueAt, Guid CronJobId);
+[StructLayout(LayoutKind.Auto)]
+public readonly record struct CronDispatchCandidateCursor(DateTimeOffset NextDueAt, Guid CronJobId);
 
 /// <summary>
 /// The earliest cron definitions by projection, together with the instant the STORE evaluated them against.
@@ -101,5 +104,5 @@ public sealed record CronDispatchCandidates
     public required IReadOnlyList<CronDispatchCandidate> Candidates { get; init; }
 
     /// <summary>The store's UTC instant at the moment the candidates were read.</summary>
-    public required DateTime StoreNow { get; init; }
+    public required DateTimeOffset StoreNow { get; init; }
 }

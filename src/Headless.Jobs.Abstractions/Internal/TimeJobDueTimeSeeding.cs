@@ -5,7 +5,11 @@ namespace Headless.Jobs.Internal;
 /// <summary>Applies a <see cref="TimeJobDueTimeSeeder"/> to the rows of one write, shared by every built-in store.</summary>
 internal static class TimeJobDueTimeSeeding
 {
-    public static void Apply<TTimeJob>(IEnumerable<TTimeJob> roots, TimeJobDueTimeSeeder seeder, DateTime storeNow)
+    public static void Apply<TTimeJob>(
+        IEnumerable<TTimeJob> roots,
+        TimeJobDueTimeSeeder seeder,
+        DateTimeOffset storeNow
+    )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
     {
         var pending = new Stack<TTimeJob>(roots);

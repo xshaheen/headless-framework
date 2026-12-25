@@ -21,7 +21,7 @@ namespace Tests;
 /// </summary>
 public sealed class ChainDrainReleaseTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _RootFunction = "chain.drain.root";
     private const string _ChildFunction = "chain.drain.child";
 

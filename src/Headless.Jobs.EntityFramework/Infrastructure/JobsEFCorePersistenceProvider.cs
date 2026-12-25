@@ -123,7 +123,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // The STATEMENT clock, read inside the caller's transaction: that transaction may have opened long before this
         // write, and a run-now job anchored at its start would be stamped earlier than it was written.
         var storeNow = seeder is null
-            ? (DateTime?)null
+            ? (DateTimeOffset?)null
             : await _ResolveDueTimesAsync(dbContext, jobs, seeder, cancellationToken).ConfigureAwait(false);
 
         await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, cancellationToken).ConfigureAwait(false);
@@ -173,13 +173,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     // Stamps each definition with the position the seeder derives from the store's anchor and reports the earliest one
     // written, so the caller arms its scheduler restart from persisted state instead of a node-clock projection.
-    private static DateTime? _ApplySchedulePositionSeed(
+    private static DateTimeOffset? _ApplySchedulePositionSeed(
         TCronJob[] jobs,
         CronSchedulePositionSeeder seeder,
-        DateTime storeNow
+        DateTimeOffset storeNow
     )
     {
-        DateTime? earliestNextDueAt = null;
+        DateTimeOffset? earliestNextDueAt = null;
 
         foreach (var job in jobs)
         {
@@ -340,7 +340,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 return
                 [
                     .. statusRows
-                        .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                        .OrderByDescending(x => x.LastSeen ?? DateTimeOffset.MinValue)
                         .Select(x => (x.Status, x.Count)),
                 ];
             },
@@ -356,17 +356,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
         // a predicate, and keeps the range sargable against a scheduled-time index.
-        var exclusiveEnd = endDate.AddDays(1);
+        var start = JobsStoreClock.AsInstant(startDate);
+        var exclusiveEnd = JobsStoreClock.AsInstant(endDate.AddDays(1));
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
             {
                 var timeJobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
 
-                var aggregateRows = await timeJobs
+                var scheduled = timeJobs
                     .Where(x => x.ParentId == null)
-                    .Where(x => x.ScheduledAt != null && x.ScheduledAt >= startDate && x.ScheduledAt < exclusiveEnd)
-                    .GroupBy(x => new { x.ScheduledAt!.Value.Date, x.Status })
+                    .Where(x => x.ScheduledAt != null && x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
+                    .Select(x => new ScheduledRun { ScheduledAt = x.ScheduledAt!.Value, Status = x.Status });
+
+                var aggregateRows = await _WithUtcDay(dbContext, scheduled)
+                    .GroupBy(x => new { x.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -376,10 +380,39 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
-                return aggregateRows.ConvertAll(x => (x.Date, x.Status, x.Count));
+                return aggregateRows.ConvertAll(x => (_AsUtc(x.Date), x.Status, x.Count));
             },
             cancellationToken
         );
+    }
+
+    /// <summary>
+    /// Adds the UTC day of each run. The columns hold UTC, so the date of the stored value is that day. On SQLite the
+    /// converted column is a <see cref="DateTime"/>, the only type whose date SQLite translates; the other providers
+    /// translate the date of the instant and reject the cast.
+    /// </summary>
+    private static IQueryable<ScheduledRunDay> _WithUtcDay(TDbContext dbContext, IQueryable<ScheduledRun> runs)
+    {
+        return _IsSqlite(dbContext)
+            ? runs.Select(x => new ScheduledRunDay { Date = ((DateTime)(object)x.ScheduledAt).Date, Status = x.Status })
+            : runs.Select(x => new ScheduledRunDay { Date = x.ScheduledAt.Date, Status = x.Status });
+    }
+
+    // A date the database computed carries no kind on SQL Server and SQLite.
+    private static DateTime _AsUtc(DateTime day) => DateTime.SpecifyKind(day, DateTimeKind.Utc);
+
+    private sealed class ScheduledRun
+    {
+        public required DateTimeOffset ScheduledAt { get; init; }
+
+        public required JobStatus Status { get; init; }
+    }
+
+    private sealed class ScheduledRunDay
+    {
+        public required DateTime Date { get; init; }
+
+        public required JobStatus Status { get; init; }
     }
 
     public Task<IList<(string OwnerId, int Count)>> GetTimeJobLockedOwnerCountsAsync(
@@ -406,7 +439,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 return
                 [
                     .. ownerRows
-                        .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                        .OrderByDescending(x => x.LastSeen ?? DateTimeOffset.MinValue)
                         .Select(x => (OwnerId: x.Key, x.Count)),
                 ];
             },
@@ -453,7 +486,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     // The clock is read inside the retried operation so a retry re-anchors the due times at the
                     // attempt that actually writes them, rather than at a failed earlier one.
                     var storeNow = seeder is null
-                        ? (DateTime?)null
+                        ? (DateTimeOffset?)null
                         : await _ResolveDueTimesAsync(dbContext, jobs, seeder, ct).ConfigureAwait(false);
 
                     await dbContext.Set<TTimeJob>().AddRangeAsync(jobs, ct).ConfigureAwait(false);
@@ -536,7 +569,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    private async Task<DateTime> _ResolveDueTimesAsync(
+    private async Task<DateTimeOffset> _ResolveDueTimesAsync(
         TDbContext dbContext,
         IEnumerable<TTimeJob> roots,
         TimeJobDueTimeSeeder seeder,
@@ -551,10 +584,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     // The host clock is acceptable for a backend without a registered statement clock: an embedded store (such as
     // SQLite) runs in the host process, so the host clock is the store clock.
-    private async Task<DateTime> _GetStoreUtcNowAsync(DbContext dbContext, CancellationToken cancellationToken)
+    private async Task<DateTimeOffset> _GetStoreUtcNowAsync(DbContext dbContext, CancellationToken cancellationToken)
     {
         return await JobsStoreClock.TryGetStatementUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false)
-            ?? TimeProvider.GetUtcNow().UtcDateTime;
+            ?? TimeProvider.GetUtcNow();
     }
 
     public async Task<int> UpdateTimeJobsAsync(TTimeJob[] timeJobs, CancellationToken cancellationToken = default)
@@ -803,10 +836,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var jobs = context.Set<TTimeJob>();
-        var storeNow = new DateTimeOffset(
-            await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false),
-            TimeSpan.Zero
-        );
+        var storeNow = await JobsStoreClock.GetStatementUtcNowAsync(context, cancellationToken).ConfigureAwait(false);
 
         // Read before the release clears it: a pre-claimed root's loaded children carry this owner.
         var ownersBeforeEdit = await jobs.AsNoTracking()
@@ -1030,15 +1060,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<bool> RemoveTimeJobIfUnchangedAsync(
         Guid jobId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
-        var marker = DateTime.SpecifyKind(expectedChangedAt, DateTimeKind.Utc);
-
         return await _RemoveTimeJobsAsync(
                     [jobId],
-                    x => x.Id == jobId && x.ChangedAt == marker && x.Status != JobStatus.InProgress,
+                    x => x.Id == jobId && x.ChangedAt == expectedChangedAt && x.Status != JobStatus.InProgress,
                     cancellationToken
                 )
                 .ConfigureAwait(false) > 0;
@@ -1065,12 +1093,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public async Task<bool> RemoveCronJobOccurrenceIfUnchangedAsync(
         Guid occurrenceId,
-        DateTime expectedChangedAt,
+        DateTimeOffset expectedChangedAt,
         CancellationToken cancellationToken = default
     )
     {
-        var marker = DateTime.SpecifyKind(expectedChangedAt, DateTimeKind.Utc);
-
         if (!JobValuesMapped())
         {
             return await ExecuteWriteWithDeadlockRetryAsync(
@@ -1078,7 +1104,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             dbContext
                                 .Set<CronJobOccurrenceEntity<TCronJob>>()
                                 .Where(x =>
-                                    x.Id == occurrenceId && x.ChangedAt == marker && x.Status != JobStatus.InProgress
+                                    x.Id == occurrenceId
+                                    && x.ChangedAt == expectedChangedAt
+                                    && x.Status != JobStatus.InProgress
                                 )
                                 .ExecuteDeleteAsync(ct),
                         cancellationToken
@@ -1091,7 +1119,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     var deleted = await attempt
                         .DbContext.Set<CronJobOccurrenceEntity<TCronJob>>()
-                        .Where(x => x.Id == occurrenceId && x.ChangedAt == marker && x.Status != JobStatus.InProgress)
+                        .Where(x =>
+                            x.Id == occurrenceId && x.ChangedAt == expectedChangedAt && x.Status != JobStatus.InProgress
+                        )
                         .ExecuteDeleteAsync(ct)
                         .ConfigureAwait(false);
 
@@ -1606,7 +1636,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     public async Task<TCronJob?> ResumeCronJobAsync(
         Guid cronJobId,
         long expectedScheduleRevision,
-        Func<DateTime, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
+        Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?> nextOccurrenceFactory,
         DateTimeOffset auditAt,
         CancellationToken cancellationToken = default
     )
@@ -1648,7 +1678,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .Select(x => x.ReconciledThrough)
                         .SingleAsync(cancellationToken)
                         .ConfigureAwait(false);
-                    scheduleAnchor = DateTime.SpecifyKind(scheduleAnchor, DateTimeKind.Utc);
                     var nextOccurrence = nextOccurrenceFactory(scheduleAnchor);
                     if (nextOccurrence is null || nextOccurrence.CronJobId != cronJobId)
                     {
@@ -1877,7 +1906,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .Select(x => x.ReconciledThrough)
                                 .SingleAsync(cancellationToken)
                                 .ConfigureAwait(false);
-                            scheduleAnchor = DateTime.SpecifyKind(scheduleAnchor, DateTimeKind.Utc);
                             replacement = update.NextOccurrenceFactory!(scheduleAnchor);
                             if (replacement is null || replacement.CronJobId != current.Id)
                             {
@@ -2366,19 +2394,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             {
                 var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
 
-                var occurrenceDates = await occurrences
+                var scheduled = occurrences
                     .Where(x => x.CronJobId == cronJobId)
-                    .Select(x => x.ScheduledAt.Date)
+                    .Select(x => new ScheduledRun { ScheduledAt = x.ScheduledAt, Status = x.Status });
+
+                var occurrenceDates = await _WithUtcDay(dbContext, scheduled)
+                    .Select(x => x.Date)
                     .Distinct()
                     .ToArrayAsync(ct)
                     .ConfigureAwait(false);
-                var range = CronOccurrenceGraphRangeSelector.Select(occurrenceDates, today);
-                var exclusiveEnd = range.EndDate.AddDays(1);
+                var range = CronOccurrenceGraphRangeSelector.Select(occurrenceDates.Select(_AsUtc), today);
+                var start = JobsStoreClock.AsInstant(range.StartDate);
+                var exclusiveEnd = JobsStoreClock.AsInstant(range.EndDate.AddDays(1));
 
-                var aggregateRows = await occurrences
-                    .Where(x => x.CronJobId == cronJobId)
-                    .Where(x => x.ScheduledAt >= range.StartDate && x.ScheduledAt < exclusiveEnd)
-                    .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
+                var aggregateRows = await _WithUtcDay(
+                        dbContext,
+                        scheduled.Where(x => x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
+                    )
+                    .GroupBy(x => new { x.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -2390,7 +2423,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 var counts = aggregateRows.Select(x => new CronOccurrenceStatusCount
                 {
-                    Date = x.Date,
+                    Date = _AsUtc(x.Date),
                     Status = x.Status,
                     Count = x.Count,
                 });
@@ -2457,7 +2490,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         // Half-open bound is the exact translation of the inclusive .Date window the dashboard used to pass as
         // a predicate, and keeps the range sargable against a scheduled-time index.
-        var exclusiveEnd = endDate.AddDays(1);
+        var start = JobsStoreClock.AsInstant(startDate);
+        var exclusiveEnd = JobsStoreClock.AsInstant(endDate.AddDays(1));
 
         return ExecuteReadWithDeadlockRetryAsync<IList<(DateTime Date, JobStatus Status, int Count)>>(
             async (dbContext, ct) =>
@@ -2468,9 +2502,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     occurrences = occurrences.Where(x => x.CronJobId == definitionId);
                 }
 
-                var aggregateRows = await occurrences
-                    .Where(x => x.ScheduledAt >= startDate && x.ScheduledAt < exclusiveEnd)
-                    .GroupBy(x => new { x.ScheduledAt.Date, x.Status })
+                var scheduled = occurrences
+                    .Where(x => x.ScheduledAt >= start && x.ScheduledAt < exclusiveEnd)
+                    .Select(x => new ScheduledRun { ScheduledAt = x.ScheduledAt, Status = x.Status });
+
+                var aggregateRows = await _WithUtcDay(dbContext, scheduled)
+                    .GroupBy(x => new { x.Date, x.Status })
                     .Select(group => new
                     {
                         group.Key.Date,
@@ -2480,7 +2517,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
-                return aggregateRows.ConvertAll(x => (x.Date, x.Status, x.Count));
+                return aggregateRows.ConvertAll(x => (_AsUtc(x.Date), x.Status, x.Count));
             },
             cancellationToken
         );
@@ -2550,7 +2587,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return _InsertCronJobOccurrencesAsync(cronJobOccurrences, stampRunNow: false, cancellationToken);
     }
 
-    public async Task<DateTime> InsertRunNowCronJobOccurrenceAsync(
+    public async Task<DateTimeOffset> InsertRunNowCronJobOccurrenceAsync(
         CronJobOccurrenceEntity<TCronJob> occurrence,
         CancellationToken cancellationToken = default
     )
@@ -2606,7 +2643,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .ToDictionaryAsync(x => x.Id, ct)
                                 .ConfigureAwait(false);
                     // Read inside the retried attempt so a retry stamps the instant of the write that lands.
-                    DateTime? storeNow = stampRunNow
+                    DateTimeOffset? storeNow = stampRunNow
                         ? await _GetStoreUtcNowAsync(context, ct).ConfigureAwait(false)
                         : null;
                     foreach (var occurrence in candidates)
@@ -2754,7 +2791,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var grantedIds = granted.Select(x => x.Id).ToArray();
 
         // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
-        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again, and
+        // the caller's cancellation is ignored, because a caller that gets the rows can hand them back.
         return await JobsClaimRetry
             .RunAsync(
                 JobsClaimRetry.LoadImmediateCronOccurrences,
@@ -2776,7 +2814,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 },
                 TimeProvider,
                 Logger,
-                cancellationToken
+                CancellationToken.None
             )
             .ConfigureAwait(false);
     }

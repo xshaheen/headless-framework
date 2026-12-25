@@ -88,6 +88,10 @@ public static class SetupSettingsEntityFramework
                 .IsValidCrossProviderIdentifier()
                 .FitsDerivedPostgreSqlNames(SettingsStorageNames.DefinitionsIndexes)
                 .When(x => x.SettingDefinitionsTableName is not null);
+            RuleFor(x => x.SettingValueScopesTableName)
+                .IsValidCrossProviderIdentifier()
+                .FitsDerivedPostgreSqlNames()
+                .When(x => x.SettingValueScopesTableName is not null);
             this.AddColumnLengthRules();
         }
     }

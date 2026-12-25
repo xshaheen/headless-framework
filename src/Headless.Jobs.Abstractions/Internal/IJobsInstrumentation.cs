@@ -48,8 +48,8 @@ internal interface IJobsInstrumentation
         MissedRunPolicy policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedAt,
-        DateTime latestMissedAt,
+        DateTimeOffset earliestMissedAt,
+        DateTimeOffset latestMissedAt,
         int skippedOccurrenceCount
     );
 
@@ -68,7 +68,7 @@ internal interface IJobsInstrumentation
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         bool isRecoveryRun
     );
 
@@ -94,9 +94,9 @@ internal interface IJobsInstrumentation
         string functionName,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThrough,
-        DateTime previousNextDueAt,
-        DateTime rebasedNextDueAt
+        DateTimeOffset reconciledThrough,
+        DateTimeOffset previousNextDueAt,
+        DateTimeOffset rebasedNextDueAt
     );
 
     void LogRequestDeserializationFailure(

@@ -577,7 +577,7 @@ public static class JobsDecisionScenarios
             ParentId = level1B,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime.AddHours(2),
+            ScheduledAt = now.AddHours(2),
             RunCondition = RunCondition.OnSuccess,
         };
         var row1A = new TimeJobEntity
@@ -598,7 +598,7 @@ public static class JobsDecisionScenarios
             ParentId = rootId,
             Function = DecisionTestModule.FunctionName,
             Status = JobStatus.Idle,
-            ScheduledAt = now.UtcDateTime.AddHours(1),
+            ScheduledAt = now.AddHours(1),
             RunCondition = RunCondition.OnSuccess,
             Children = [row2B],
         };
@@ -745,7 +745,7 @@ public static class JobsDecisionScenarios
                     ParentId = skippedParentId,
                     Function = DecisionTestModule.FunctionName,
                     Status = JobStatus.Idle,
-                    ScheduledAt = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.AddHours(1),
                     RunCondition = null,
                 },
                 new TimeJobEntity
@@ -754,7 +754,7 @@ public static class JobsDecisionScenarios
                     ParentId = skippedParentId,
                     Function = DecisionTestModule.FunctionName,
                     Status = JobStatus.Idle,
-                    ScheduledAt = now.UtcDateTime.AddHours(1),
+                    ScheduledAt = now.AddHours(1),
                     RunCondition = RunCondition.InProgress,
                 },
                 new TimeJobEntity

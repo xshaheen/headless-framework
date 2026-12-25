@@ -138,54 +138,24 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
     }
 
     /// <inheritdoc/>
-    public async Task InsertAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
+    public Task InsertAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<FeatureValueRecord>().Add(featureValue);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([featureValue], []).ConfigureAwait(false);
+        return SaveAsync([featureValue], [], [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task UpdateAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
+    public Task UpdateAsync(FeatureValueRecord featureValue, CancellationToken cancellationToken = default)
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<FeatureValueRecord>().Update(featureValue);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([featureValue], []).ConfigureAwait(false);
+        return SaveAsync([], [featureValue], [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task DeleteAsync(
+    public Task DeleteAsync(
         IReadOnlyCollection<FeatureValueRecord> featureValues,
         CancellationToken cancellationToken = default
     )
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<FeatureValueRecord>().RemoveRange(featureValues);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([], featureValues).ConfigureAwait(false);
+        return SaveAsync([], [], featureValues, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -202,18 +172,8 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
         }
 
         await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    var set = db.Set<FeatureValueRecord>();
-                    set.AddRange(inserted);
-                    set.UpdateRange(updated);
-                    set.RemoveRange(deleted);
-
-                    // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
-                    // the whole batch.
-                    return db.SaveChangesAsync(ct);
-                },
+            .WriteInTransactionAsync(
+                async (db, ct) => await _WriteAsync(db, inserted, updated, deleted, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -251,44 +211,26 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                                 try
                                 {
                                     await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                                    // Not a snapshot level: the scope row makes a competing save wait, and at read
+                                    // committed the waiting save then reads what the other one committed.
                                     await using var transaction = await db
-                                        .Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
+                                        .Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                                         .ConfigureAwait(false);
-                                    var query = db.Set<FeatureValueRecord>()
-                                        .AsNoTracking()
-                                        .Where(s =>
-                                            names.Contains(s.Name)
-                                            && s.ProviderName == providerName
-                                            && s.ProviderKey == providerKey
-                                        );
-                                    var current = await query.ToListAsync(ct).ConfigureAwait(false);
-                                    var version = FeatureValueVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        names,
-                                        current
-                                    );
-                                    if (!string.Equals(version, expectedVersion, StringComparison.Ordinal))
-                                    {
-                                        throw new DBConcurrencyException(_VersionConflictMessage);
-                                    }
 
-                                    var set = db.Set<FeatureValueRecord>();
-                                    set.AddRange(inserted);
-                                    set.UpdateRange(updated);
-                                    set.RemoveRange(deleted);
-                                    if (inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0)
-                                    {
-                                        await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                                    }
-
-                                    // Read the resulting rows before commit, not through a later GET that could observe another save.
-                                    var result = FeatureValueVersion.Compute(
-                                        providerName,
-                                        providerKey,
-                                        names,
-                                        await query.ToListAsync(ct).ConfigureAwait(false)
-                                    );
+                                    // An unchanged save writes nothing, so it does not hold the scope either.
+                                    var result = await _SaveGroupAsync(
+                                            db,
+                                            names,
+                                            providerName,
+                                            providerKey,
+                                            expectedVersion,
+                                            inserted,
+                                            updated,
+                                            deleted,
+                                            holdScope: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
+                                            ct
+                                        )
+                                        .ConfigureAwait(false);
                                     attempt.BeginCommit(result);
                                     await transaction.CommitAsync(ct).ConfigureAwait(false);
                                     return (Version: result, Error: (ExceptionDispatchInfo?)null);
@@ -400,28 +342,168 @@ internal sealed class EfFeatureValueRecordRepository<TContext>(
                         unitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
-                    var set = db.Set<FeatureValueRecord>();
-                    set.AddRange(inserted);
-                    set.UpdateRange(updated);
-                    set.RemoveRange(deleted);
-
-                    return db.SaveChangesAsync(ct);
+                    return _WriteAsync(db, inserted, updated, deleted, ct);
                 },
                 cancellationToken
             )
             .ConfigureAwait(false);
 
+        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+    }
+
+    public async Task<string> SaveIfVersionEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNullOrEmpty(names);
+        Argument.IsNotNull(expectedVersion);
+
+        var version = await EntityFrameworkEnlistment
+            .RunAsync(
+                dbFactory,
+                unitOfWork,
+                _Owner,
+                _Operation,
+                (db, ct) =>
+                {
+                    // Even an unchanged save: a replay that does not run the caller's code again would skip the
+                    // version check.
+                    if (unitOfWork.Resource is { IsOwned: false })
+                    {
+                        unitOfWork.PreventRetry(_ReplayPreventedReason);
+                    }
+
+                    // Held even when nothing changes, because the unit's other writes rely on the version until it
+                    // commits.
+                    return _SaveGroupAsync(
+                        db,
+                        names,
+                        providerName,
+                        providerKey,
+                        expectedVersion,
+                        inserted,
+                        updated,
+                        deleted,
+                        holdScope: true,
+                        ct
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        _SyncCacheAfterCommit(unitOfWork, inserted.Concat(updated).Concat(deleted));
+
+        return version;
+    }
+
+    /// <summary>Holds the scopes of the records, then writes them.</summary>
+    private static async Task<int> _WriteAsync(
+        TContext db,
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        // First, because a write that skips it can change a group a versioned save has already checked.
+        var scopes = inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
+        await EfScopeHold.TakeAsync<FeatureValueScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+
+        var set = db.Set<FeatureValueRecord>();
+        set.AddRange(inserted);
+        set.UpdateRange(updated);
+        set.RemoveRange(deleted);
+
+        return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Checks the group's version, writes the changes, and returns the version they leave. With
+    /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
+    /// transaction, whatever its isolation level.
+    /// </summary>
+    private static async Task<string> _SaveGroupAsync(
+        TContext db,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        IReadOnlyCollection<FeatureValueRecord> inserted,
+        IReadOnlyCollection<FeatureValueRecord> updated,
+        IReadOnlyCollection<FeatureValueRecord> deleted,
+        bool holdScope,
+        CancellationToken cancellationToken
+    )
+    {
+        var set = db.Set<FeatureValueRecord>();
+        var group = set.AsNoTracking()
+            .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey);
+
+        if (holdScope)
+        {
+            // Before the read, so at read committed the read sees what the transaction it waited for committed.
+            await EfScopeHold
+                .TakeAsync<FeatureValueScope>(
+                    db,
+                    [
+                        [providerName, providerKey],
+                    ],
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var current = await group.ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        if (
+            !string.Equals(
+                FeatureValueVersion.Compute(providerName, providerKey, names, current),
+                expectedVersion,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            throw new DBConcurrencyException(_VersionConflictMessage);
+        }
+
+        if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
+        {
+            // The check proved the version. A second read could see another save's commit and return a version whose values
+            // the caller never saw.
+            return expectedVersion;
+        }
+
+        set.AddRange(inserted);
+        set.UpdateRange(updated);
+        set.RemoveRange(deleted);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // Read the resulting rows inside the transaction, not through a later GET that could observe another save.
+        return FeatureValueVersion.Compute(
+            providerName,
+            providerKey,
+            names,
+            await group.ToListAsync(cancellationToken).ConfigureAwait(false)
+        );
+    }
+
+    private void _SyncCacheAfterCommit(IUnitOfWork unitOfWork, IEnumerable<FeatureValueRecord> records)
+    {
         if (!WritesCache)
         {
             return;
         }
 
-        foreach (
-            var scope in inserted
-                .Concat(updated)
-                .Concat(deleted)
-                .GroupBy(record => (record.ProviderName, record.ProviderKey))
-        )
+        foreach (var scope in records.GroupBy(record => (record.ProviderName, record.ProviderKey)))
         {
             FeatureValueCacheInvalidation.SyncAfterCommit(
                 unitOfWork,

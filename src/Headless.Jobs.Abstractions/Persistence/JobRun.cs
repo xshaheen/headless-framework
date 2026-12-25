@@ -58,10 +58,10 @@ public sealed record JobRunQuery
     /// Gets the inclusive lower bound of the scheduled time (UTC). A run without a scheduled time, a chain member
     /// waiting on its parent, is outside every bounded range.
     /// </summary>
-    public DateTime? ScheduledFrom { get; init; }
+    public DateTimeOffset? ScheduledFrom { get; init; }
 
     /// <summary>Gets the exclusive upper bound of the scheduled time (UTC).</summary>
-    public DateTime? ScheduledBefore { get; init; }
+    public DateTimeOffset? ScheduledBefore { get; init; }
 
     /// <summary>Gets the correlation id every run read must carry, compared ordinally.</summary>
     public string? CorrelationId { get; init; }
@@ -128,13 +128,13 @@ public sealed record JobRunSummary
     /// <summary>
     /// Gets when the run is due (UTC), or <see langword="null"/> for a chain member waiting on its parent.
     /// </summary>
-    public DateTime? ScheduledAt { get; init; }
+    public DateTimeOffset? ScheduledAt { get; init; }
 
     /// <summary>Gets when the run was created.</summary>
     public DateTimeOffset CreatedAt { get; init; }
 
     /// <summary>Gets the run's change marker, <see cref="BaseJobEntity.ChangedAt"/>.</summary>
-    public DateTime ChangedAt { get; init; }
+    public DateTimeOffset ChangedAt { get; init; }
 
     /// <summary>Gets when the run's last execution ended, or <see langword="null"/>.</summary>
     public DateTimeOffset? ExecutedAt { get; init; }
@@ -277,7 +277,7 @@ public sealed record JobCorrelatedRun
     /// Gets when the run is due (UTC), or <see langword="null"/> for a chain member waiting on its parent. A run that
     /// has not run yet is placed by this time.
     /// </summary>
-    public DateTime? ScheduledAt { get; init; }
+    public DateTimeOffset? ScheduledAt { get; init; }
 
     /// <summary>Gets when the run's last execution ended, or <see langword="null"/> when it has not run.</summary>
     public DateTimeOffset? ExecutedAt { get; init; }
@@ -300,13 +300,13 @@ public sealed record JobCorrelatedRun
 /// <param name="Id">The run's identifier.</param>
 [PublicAPI]
 [StructLayout(LayoutKind.Auto)]
-public readonly record struct JobRunPosition(DateTime ScheduledAt, string Function, JobStatus Status, Guid Id)
+public readonly record struct JobRunPosition(DateTimeOffset ScheduledAt, string Function, JobStatus Status, Guid Id)
 {
     /// <summary>
     /// The sort key of a run without a scheduled time: after every scheduled run. A fixed date rather than
-    /// <see cref="DateTime.MaxValue"/>, which some stores map to infinity or cannot store.
+    /// <see cref="DateTimeOffset.MaxValue"/>, which some stores map to infinity or cannot store.
     /// </summary>
-    public static readonly DateTime Unscheduled = new(9999, 12, 31, 0, 0, 0, DateTimeKind.Utc);
+    public static readonly DateTimeOffset Unscheduled = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>Returns the position of <paramref name="run"/>.</summary>
     /// <exception cref="ArgumentNullException"><paramref name="run"/> is <see langword="null"/>.</exception>
@@ -504,8 +504,8 @@ public sealed record JobRunCursor
                 )
                 : null
         );
-        add(query.ScheduledFrom?.Ticks.ToString(CultureInfo.InvariantCulture));
-        add(query.ScheduledBefore?.Ticks.ToString(CultureInfo.InvariantCulture));
+        add(query.ScheduledFrom?.UtcTicks.ToString(CultureInfo.InvariantCulture));
+        add(query.ScheduledBefore?.UtcTicks.ToString(CultureInfo.InvariantCulture));
         add(query.CorrelationId);
         add(query.CronJobId?.ToString("N"));
         add(query.FailureFingerprint);
@@ -537,7 +537,7 @@ public sealed record JobRunCursor
         return position is { } value
             ? string.Join(
                 _PositionSeparator,
-                value.ScheduledAt.Ticks.ToString(CultureInfo.InvariantCulture),
+                value.ScheduledAt.UtcTicks.ToString(CultureInfo.InvariantCulture),
                 value.Id.ToString("N"),
                 ((int)value.Status).ToString(CultureInfo.InvariantCulture),
                 Base64Url.EncodeToString(Encoding.UTF8.GetBytes(value.Function))
@@ -559,7 +559,7 @@ public sealed record JobRunCursor
         if (
             parts is not { Length: 4 }
             || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
-            || ticks > DateTime.MaxValue.Ticks
+            || ticks > DateTimeOffset.MaxValue.UtcTicks
             || !Guid.TryParseExact(parts[1], "N", out var id)
             || !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var status)
             || !Enum.IsDefined((JobStatus)status)
@@ -569,7 +569,7 @@ public sealed record JobRunCursor
             return false;
         }
 
-        position = new JobRunPosition(new DateTime(ticks, DateTimeKind.Utc), function, (JobStatus)status, id);
+        position = new JobRunPosition(new DateTimeOffset(ticks, TimeSpan.Zero), function, (JobStatus)status, id);
 
         return true;
     }

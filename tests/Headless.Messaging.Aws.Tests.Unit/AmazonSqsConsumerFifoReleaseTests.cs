@@ -75,15 +75,18 @@ public sealed class AmazonSqsConsumerFifoReleaseTests : TestBase
         await beatInFlight.Task.Bounded();
 
         // when: shutdown stops receiving, so the waiting group gives its messages back behind the held gate and gives up
-        // after 5 s; then the 7 s budget runs out on the handler that never finishes
+        // after 5 s; then SQS answers the beat, and the 7 s budget runs out on the handler that never finishes. The
+        // answer comes before the budget runs out, because closing waits for no call SQS still holds.
         var groupReleaseArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(7));
         var clientClosed = _ClientClosed();
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(7), AbortToken).AsTask();
         await groupReleaseArmed.Bounded();
         await drainArmed.Bounded();
-        _time.Advance(TimeSpan.FromSeconds(7));
+        _time.Advance(TimeSpan.FromSeconds(5));
         finishBeat.TrySetResult(new ChangeMessageVisibilityBatchResponse());
+        await _WaitForBeatAsync();
+        _time.Advance(TimeSpan.FromSeconds(2));
         await shutdown.Bounded();
         await clientClosed.Bounded();
 

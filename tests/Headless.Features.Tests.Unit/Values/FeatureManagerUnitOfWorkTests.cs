@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless;
 using Headless.Context;
 using Headless.Features;
@@ -89,6 +90,96 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
                 Arg.Is<PublishOptions>(static options => options.IsSystemMessage),
                 CancellationToken.None
             );
+    }
+
+    [Fact]
+    public async Task should_save_a_versioned_group_through_the_unit_and_announce_only_after_commit()
+    {
+        // given
+        _Define("Reports");
+        _writer
+            .SetAllVersionedEnlistedAsync(
+                _unit,
+                Arg.Is<IReadOnlyList<KeyValuePair<FeatureDefinition, string?>>>(x => x.Single().Value == "true"),
+                "tenant-a",
+                "v1",
+                AbortToken
+            )
+            .Returns("v2");
+
+        // when
+        var version = await _sut.SetVersionedAsync(
+            _unit,
+            _Values("Reports", "true"),
+            _Writer,
+            "tenant-a",
+            "v1",
+            AbortToken
+        );
+
+        // then
+        version.Should().Be("v2");
+        await _writer
+            .DidNotReceiveWithAnyArgs()
+            .SetAllVersionedAsync(default!, default, default!, cancellationToken: AbortToken);
+        await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+        await _CommitAsync();
+        await _bus.ReceivedWithAnyArgs(1).PublishAsync(default(FeatureChangedMessage), null, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_reject_a_stale_versioned_save_in_a_unit_and_register_no_announcement()
+    {
+        // given
+        _Define("Reports");
+        _writer
+            .SetAllVersionedEnlistedAsync(default!, default!, default, default!, AbortToken)
+            .ReturnsForAnyArgs(Task.FromException<string>(new DBConcurrencyException("changed")));
+
+        // when
+        var act = () =>
+            _sut.SetVersionedAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", "stale", AbortToken);
+
+        // then
+        (await act.Should().ThrowExactlyAsync<VersionMismatchException>())
+            .Which.Error.Code.Should()
+            .Be(FeatureErrors.Codes.FeatureVersionMismatch);
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_versioned_save_through_a_provider_name_that_is_not_unique()
+    {
+        // given two writers under one name: a version covers one store, never several
+        _Define("Reports");
+        var second = Substitute.For<IEnlistableFeatureValueProvider>();
+        second.Name.Returns(_Writer);
+        _valueProviderManager.ValueProviders.Returns([_writer, second]);
+
+        // when
+        var act = () =>
+            _sut.SetVersionedAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", "v1", AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage($"*'{_Writer}'*exactly one*");
+        await _writer
+            .DidNotReceiveWithAnyArgs()
+            .SetAllVersionedEnlistedAsync(default!, default!, default, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_versioned_save_without_names_or_a_version()
+    {
+        // when
+        var noNames = () =>
+            _sut.SetVersionedAsync(_unit, new Dictionary<string, string?>(), _Writer, "t", "v", AbortToken);
+        var noVersion = () =>
+            _sut.SetVersionedAsync(_unit, _Values("Reports", "true"), _Writer, "tenant-a", " ", AbortToken);
+
+        // then
+        await noNames.Should().ThrowAsync<ArgumentException>();
+        await noVersion.Should().ThrowAsync<ArgumentException>();
+        _afterCommit.Should().BeEmpty();
     }
 
     [Fact]

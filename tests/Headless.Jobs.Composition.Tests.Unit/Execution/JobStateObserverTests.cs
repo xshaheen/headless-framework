@@ -237,7 +237,7 @@ public sealed class JobStateObserverTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = functionName,
-            ScheduledAt = time.GetUtcNow().UtcDateTime,
+            ScheduledAt = time.GetUtcNow(),
             Retries = 1,
             RetryDelays = [TimeSpan.Zero],
         };

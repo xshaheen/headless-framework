@@ -17,10 +17,4 @@ public static class FixedInstants
 
     /// <summary>Not due, or still live.</summary>
     public static readonly DateTimeOffset FarFuture = new(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-    /// <summary><see cref="LongPast"/> as a UTC <see cref="DateTime"/>.</summary>
-    public static DateTime LongPastUtc => LongPast.UtcDateTime;
-
-    /// <summary><see cref="FarFuture"/> as a UTC <see cref="DateTime"/>.</summary>
-    public static DateTime FarFutureUtc => FarFuture.UtcDateTime;
 }

@@ -523,9 +523,9 @@ public sealed class JobsModuleApiTests : TestBase
         await using var host = await _StartAsync();
         await host.Store.AddTimeJobsAsync(
             [
-                _Scheduled(JobStatus.Succeeded, new DateTime(2026, 4, 23, 21, 30, 0, DateTimeKind.Utc)),
-                _Scheduled(JobStatus.Failed, new DateTime(2026, 4, 23, 22, 0, 0, DateTimeKind.Utc)),
-                _Scheduled(JobStatus.Succeeded, new DateTime(2026, 4, 24, 20, 59, 0, DateTimeKind.Utc)),
+                _Scheduled(JobStatus.Succeeded, new DateTimeOffset(2026, 4, 23, 21, 30, 0, TimeSpan.Zero)),
+                _Scheduled(JobStatus.Failed, new DateTimeOffset(2026, 4, 23, 22, 0, 0, TimeSpan.Zero)),
+                _Scheduled(JobStatus.Succeeded, new DateTimeOffset(2026, 4, 24, 20, 59, 0, TimeSpan.Zero)),
             ],
             AbortToken
         );
@@ -538,14 +538,14 @@ public sealed class JobsModuleApiTests : TestBase
         days.Select(static day => day.GetProperty("date").GetString())
             .Should()
             .Equal("2026-04-23", "2026-04-24", "2026-04-25");
-        days.Select(static day => day.GetProperty("start").GetDateTime())
+        days.Select(static day => day.GetProperty("start").GetDateTimeOffset())
             .Should()
             .Equal(
-                new DateTime(2026, 4, 22, 22, 0, 0, DateTimeKind.Utc),
-                new DateTime(2026, 4, 23, 22, 0, 0, DateTimeKind.Utc),
-                new DateTime(2026, 4, 24, 21, 0, 0, DateTimeKind.Utc)
+                new DateTimeOffset(2026, 4, 22, 22, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 4, 23, 22, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 4, 24, 21, 0, 0, TimeSpan.Zero)
             );
-        (days[1].GetProperty("end").GetDateTime() - days[1].GetProperty("start").GetDateTime())
+        (days[1].GetProperty("end").GetDateTimeOffset() - days[1].GetProperty("start").GetDateTimeOffset())
             .Should()
             .Be(TimeSpan.FromHours(23));
         _Count(days[0], JobStatus.Succeeded).Should().Be(1);
@@ -563,7 +563,7 @@ public sealed class JobsModuleApiTests : TestBase
         // given: Cairo moves from +03:00 back to +02:00 at 21:00Z on 29 October 2026.
         await using var host = await _StartAsync();
         await host.Store.AddTimeJobsAsync(
-            [_Scheduled(JobStatus.Succeeded, new DateTime(2026, 10, 29, 21, 30, 0, DateTimeKind.Utc))],
+            [_Scheduled(JobStatus.Succeeded, new DateTimeOffset(2026, 10, 29, 21, 30, 0, TimeSpan.Zero))],
             AbortToken
         );
 
@@ -573,8 +573,12 @@ public sealed class JobsModuleApiTests : TestBase
         // then
         var days = body.GetProperty("days").EnumerateArray().ToArray();
         days.Should().HaveCount(2);
-        days[0].GetProperty("start").GetDateTime().Should().Be(new DateTime(2026, 10, 28, 21, 0, 0, DateTimeKind.Utc));
-        (days[0].GetProperty("end").GetDateTime() - days[0].GetProperty("start").GetDateTime())
+        days[0]
+            .GetProperty("start")
+            .GetDateTimeOffset()
+            .Should()
+            .Be(new DateTimeOffset(2026, 10, 28, 21, 0, 0, TimeSpan.Zero));
+        (days[0].GetProperty("end").GetDateTimeOffset() - days[0].GetProperty("start").GetDateTimeOffset())
             .Should()
             .Be(TimeSpan.FromHours(25));
         _Count(days[0], JobStatus.Succeeded).Should().Be(1, "23:30 local on the repeated hour is still 29 October");
@@ -586,7 +590,7 @@ public sealed class JobsModuleApiTests : TestBase
     {
         // given
         await using var host = await _StartAsync();
-        var tomorrow = _time.GetUtcNow().UtcDateTime.Date.AddDays(1);
+        var tomorrow = new DateTimeOffset(_time.GetUtcNow().UtcDateTime.Date, TimeSpan.Zero).AddDays(1);
         await host.Store.AddTimeJobsAsync(
             [
                 _Scheduled(JobStatus.Idle, tomorrow.AddHours(9)),
@@ -787,7 +791,7 @@ public sealed class JobsModuleApiTests : TestBase
                 WorkflowId = rootId,
                 Function = JobsModuleNode.Charge,
                 Status = JobStatus.Idle,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 Children =
@@ -916,14 +920,14 @@ public sealed class JobsModuleApiTests : TestBase
             CronJobId = cronJob.Id,
             Function = cronJob.Function,
             Status = status,
-            ScheduledAt = scheduledAt.UtcDateTime,
+            ScheduledAt = scheduledAt,
             ExecutedAt = executedAt,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             CreatedAt = scheduledAt.AddMinutes(-1),
             UpdatedAt = executedAt ?? scheduledAt.AddMinutes(-1),
         };
 
-    private TimeJobEntity _Scheduled(JobStatus status, DateTime scheduledAt)
+    private TimeJobEntity _Scheduled(JobStatus status, DateTimeOffset scheduledAt)
     {
         var finished = status is JobStatus.Succeeded or JobStatus.Failed;
 
@@ -933,7 +937,7 @@ public sealed class JobsModuleApiTests : TestBase
             Function = JobsModuleNode.Charge,
             Status = status,
             ScheduledAt = scheduledAt,
-            ExecutedAt = finished ? new DateTimeOffset(scheduledAt) : null,
+            ExecutedAt = finished ? scheduledAt : null,
             ExceptionMessage = status == JobStatus.Failed ? "boom" : null,
             CreatedAt = _time.GetUtcNow().AddDays(-300),
             UpdatedAt = _time.GetUtcNow().AddDays(-300),
@@ -942,7 +946,7 @@ public sealed class JobsModuleApiTests : TestBase
 
     private TimeJobEntity _Running(string owner)
     {
-        var job = _Scheduled(JobStatus.InProgress, _time.GetUtcNow().UtcDateTime.AddMinutes(-1));
+        var job = _Scheduled(JobStatus.InProgress, _time.GetUtcNow().AddMinutes(-1));
         job.Lease = TestLeases.Held(owner, _time.GetUtcNow().AddMinutes(5));
 
         return job;

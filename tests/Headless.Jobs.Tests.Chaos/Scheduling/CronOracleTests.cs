@@ -7,7 +7,7 @@ namespace Tests.Scheduling;
 /// <summary>The cron oracles must catch each fault they exist for: a duplicated, a missing, and a stray run.</summary>
 public sealed class CronOracleTests : TestBase
 {
-    private static readonly DateTime _T0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan _Cadence = TimeSpan.FromSeconds(5);
 
     [Fact]
@@ -196,13 +196,14 @@ public sealed class CronOracleTests : TestBase
         FireListOracle.Compare("t", _Expected(golden), fires, allowRecoveryRuns: true).Should().BeEmpty();
     }
 
-    private static bool _OnSchedule(DateTime instant) => instant.Ticks % _Cadence.Ticks == 0;
+    private static bool _OnSchedule(DateTimeOffset instant) => instant.UtcTicks % _Cadence.Ticks == 0;
 
-    private static List<DateTime> _Owed(int count) => [.. Enumerable.Range(1, count).Select(i => _T0 + (_Cadence * i))];
+    private static List<DateTimeOffset> _Owed(int count) =>
+        [.. Enumerable.Range(1, count).Select(i => _T0 + (_Cadence * i))];
 
-    private static Dictionary<string, IReadOnlyList<DateTime>> _Expected(List<DateTime> golden) =>
+    private static Dictionary<string, IReadOnlyList<DateTimeOffset>> _Expected(List<DateTimeOffset> golden) =>
         new(StringComparer.Ordinal) { ["f"] = golden };
 
-    private static List<CronFire> _Fires(IEnumerable<DateTime> instants) =>
+    private static List<CronFire> _Fires(IEnumerable<DateTimeOffset> instants) =>
         [.. instants.Select(x => new CronFire("f", x, "local"))];
 }

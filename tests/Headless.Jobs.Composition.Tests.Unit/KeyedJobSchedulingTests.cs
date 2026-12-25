@@ -116,7 +116,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
     {
         var one = JobsKeyedSchedulingScenarios.Candidate();
         var two = JobsKeyedSchedulingScenarios.Candidate();
-        two.ScheduledAt = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).UtcDateTime.AddTicks(9);
+        two.ScheduledAt = new DateTimeOffset(2030, 1, 1, 5, 30, 0, TimeSpan.FromMinutes(330)).AddTicks(9);
         two.RetryDelays = [];
         two.TenantId = "other-tenant";
         two.CorrelationId = "other-root";
@@ -142,6 +142,22 @@ public sealed class KeyedJobSchedulingTests : TestBase
             .NotBe(JobIntentFingerprint.Compute(two, JobIntentFingerprint.Algorithm));
         var unknown = () => JobIntentFingerprint.Compute(one, "v99");
         unknown.Should().Throw<NotSupportedException>();
+    }
+
+    [Fact]
+    public void fingerprint_of_a_time_with_an_offset_and_a_fraction_matches_the_stored_ones()
+    {
+        // given: 09:00:00.1234567 at +02:00
+        var job = JobsKeyedSchedulingScenarios.Candidate();
+        job.ScheduledAt = new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2)).AddTicks(1_234_567);
+
+        // when
+        JobIntentFingerprint.Normalize(job);
+        var fingerprint = JobIntentFingerprint.Compute(job, JobIntentFingerprint.Algorithm);
+
+        // then: the value rows already hold for this instant, computed when the time was a UTC DateTime
+        job.ScheduledAt.Value.UtcTicks.Should().Be(639_351_612_001_234_560);
+        fingerprint.Should().Be("c10067cf294e06e07ba9425ce0dffe8c93ba1ad05301152d7c10fb1ae6e43bec");
     }
 
     [Theory]
@@ -245,7 +261,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             .Be(JobScheduleDisposition.StaleGeneration);
         var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var persisted = await store.GetTimeJobByIdAsync(replaced.RunId!.Value, AbortToken);
-        persisted!.ScheduledAt!.Value.Ticks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
+        persisted!.ScheduledAt!.Value.UtcTicks.Should().Be(due.AddMinutes(1).UtcTicks / 10 * 10);
         var dto = JobsKeyedSchedulingScenarios.Candidate([9]);
         dto.Id = persisted.Id;
         var manager = provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
@@ -327,7 +343,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
             var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var persisted = await store.GetTimeJobByIdAsync(created.RunId!.Value, AbortToken);
             persisted!.Retries.Should().Be(2);
-            persisted.ScheduledAt.Should().Be(due.AddMinutes(1).AddTicks(1).UtcDateTime);
+            persisted.ScheduledAt.Should().Be(due.AddMinutes(1).AddTicks(1));
             (await scheduler.ScheduleKeyedAsync<DeadlineJob>(key, due, cancellationToken: AbortToken))
                 .Disposition.Should()
                 .Be(JobScheduleDisposition.Existing);
@@ -391,7 +407,7 @@ public sealed class KeyedJobSchedulingTests : TestBase
                 Id = Guid.NewGuid(),
                 Function = "deadline",
                 ContractVersion = "1",
-                ScheduledAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                ScheduledAt = new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 Request = [1, 2, 3],
             });
 

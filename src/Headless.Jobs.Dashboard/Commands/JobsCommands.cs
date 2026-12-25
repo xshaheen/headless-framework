@@ -438,7 +438,7 @@ internal sealed class JobsCommands(
         {
             Kind = kind,
             Query = filter.ToQuery(),
-            HighWaterMark = DateTime.SpecifyKind(highWater ?? DateTime.MinValue, DateTimeKind.Utc),
+            HighWaterMark = highWater ?? DateTimeOffset.MinValue,
             ConfirmedAt = _timeProvider.GetUtcNow(),
         };
 
@@ -873,7 +873,7 @@ internal sealed class JobsCommands(
 
         var expression = _Text(request.Arguments, ExpressionArgument) ?? string.Empty;
         var zone = _Text(request.Arguments, TimeZoneArgument);
-        var preview = _reader.Preview(expression, zone, _timeProvider.GetUtcNow().UtcDateTime, count: 1);
+        var preview = _reader.Preview(expression, zone, _timeProvider.GetUtcNow(), count: 1);
 
         if (!preview.IsValid)
         {
@@ -1328,10 +1328,10 @@ internal sealed class JobsCommands(
     }
 
     // The shell accepted only ISO 8601 text with an offset, so the instant is unambiguous.
-    private static DateTime? _Instant(IReadOnlyDictionary<string, JsonElement> arguments, string name)
+    private static DateTimeOffset? _Instant(IReadOnlyDictionary<string, JsonElement> arguments, string name)
     {
         return arguments.TryGetValue(name, out var value) && value.TryGetDateTimeOffset(out var instant)
-            ? instant.UtcDateTime
+            ? instant.ToUniversalTime()
             : null;
     }
 
@@ -1383,12 +1383,12 @@ internal sealed class JobsCommands(
     // The mark carries both freezes: Requeue and Delete stop at the marker, Cancel at the confirm time.
     private static string _FormatMark(JobOperationScope scope)
     {
-        return scope.HighWaterMark.Ticks.ToString(CultureInfo.InvariantCulture)
+        return scope.HighWaterMark.UtcTicks.ToString(CultureInfo.InvariantCulture)
             + _MarkSeparator
             + scope.ConfirmedAt.UtcTicks.ToString(CultureInfo.InvariantCulture);
     }
 
-    private static (DateTime HighWater, DateTimeOffset ConfirmedAt) _ParseMark(string mark)
+    private static (DateTimeOffset HighWater, DateTimeOffset ConfirmedAt) _ParseMark(string mark)
     {
         var parts = mark.Split(_MarkSeparator);
 
@@ -1396,11 +1396,11 @@ internal sealed class JobsCommands(
             parts.Length == 2
             && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var highWater)
             && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var confirmedAt)
-            && highWater <= DateTime.MaxValue.Ticks
-            && confirmedAt <= DateTime.MaxValue.Ticks
+            && highWater <= DateTimeOffset.MaxValue.UtcTicks
+            && confirmedAt <= DateTimeOffset.MaxValue.UtcTicks
         )
         {
-            return (new DateTime(highWater, DateTimeKind.Utc), new DateTimeOffset(confirmedAt, TimeSpan.Zero));
+            return (new DateTimeOffset(highWater, TimeSpan.Zero), new DateTimeOffset(confirmedAt, TimeSpan.Zero));
         }
 
         throw new ArgumentException($"'{mark}' is not a Jobs Operation mark.", nameof(mark));

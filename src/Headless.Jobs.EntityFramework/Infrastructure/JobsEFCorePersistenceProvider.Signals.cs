@@ -1240,11 +1240,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 if (
                     strandedDeadline is { } strandedDue
                     && (
-                        (narrowKey.PayloadDigest is null && narrowNow.UtcDateTime >= strandedDue)
+                        (narrowKey.PayloadDigest is null && narrowNow >= strandedDue)
                         || (
                             narrowKey.PayloadDigest is not null
                             && narrowKey.ReceivedAt is { } heldAt
-                            && heldAt.UtcDateTime >= strandedDue
+                            && heldAt >= strandedDue
                         )
                     )
                 )
@@ -1349,7 +1349,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return new JobSignalSendResult
                     {
                         Outcome = JobSignalOutcome.Closed,
-                        EarliestWakeAt = now.UtcDateTime,
+                        EarliestWakeAt = now,
                         ChangedJobIds = expiredChanged,
                     };
                 }
@@ -1366,11 +1366,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (
                         strandedInfo is { } info
                         && (
-                            (keyRow.PayloadDigest is null && now.UtcDateTime >= info.DueAt)
+                            (keyRow.PayloadDigest is null && now >= info.DueAt)
                             || (
                                 keyRow.PayloadDigest is not null
                                 && keyRow.ReceivedAt is { } heldAt
-                                && heldAt.UtcDateTime >= info.DueAt
+                                && heldAt >= info.DueAt
                             )
                         )
                     )
@@ -1430,7 +1430,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return new JobSignalSendResult
                     {
                         Outcome = JobSignalOutcome.Closed,
-                        EarliestWakeAt = now.UtcDateTime,
+                        EarliestWakeAt = now,
                         ChangedJobIds = cancelChanged,
                     };
                 }
@@ -1444,7 +1444,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         waitJob.ScheduledAt
                     )
                         is { } due
-                    && now.UtcDateTime >= due
+                    && now >= due
                 )
                 {
                     var timedOutChanged = new List<Guid>();
@@ -1572,7 +1572,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return new JobSignalSendResult { Outcome = JobSignalOutcome.Stored };
     }
 
-    private static async Task<DateTime?> _TryGetStrandedWaitDeadlineAsync(
+    private static async Task<DateTimeOffset?> _TryGetStrandedWaitDeadlineAsync(
         TDbContext dbContext,
         Guid waitJobId,
         CancellationToken cancellationToken
@@ -1630,10 +1630,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        return JobContract.SafeAddUtc(parentExecutedAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+        return JobContract.SafeAddOffsetStrict(parentExecutedAt, TimeSpan.FromTicks(timeoutTicks));
     }
 
-    private static async Task<(DateTimeOffset ParentExecutedAt, DateTime DueAt)?> _TryGetStrandedWaitParentInfoAsync(
+    private static async Task<(
+        DateTimeOffset ParentExecutedAt,
+        DateTimeOffset DueAt
+    )?> _TryGetStrandedWaitParentInfoAsync(
         TDbContext dbContext,
         LockedTimeJob waitJob,
         CancellationToken cancellationToken
@@ -1671,10 +1674,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        return (
-            parentExecutedAt,
-            JobContract.SafeAddUtc(parentExecutedAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks))
-        );
+        return (parentExecutedAt, JobContract.SafeAddOffsetStrict(parentExecutedAt, TimeSpan.FromTicks(timeoutTicks)));
     }
 
     #endregion
@@ -1836,7 +1836,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return new WorkflowWaitTimeoutResult
             {
                 Outcome = WorkflowWaitTimeoutOutcome.Cancelled,
-                EarliestWakeAt = now.UtcDateTime,
+                EarliestWakeAt = now,
             };
         }
 
@@ -1851,7 +1851,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var releaseSet = JobsRowSet
                 .For<TTimeJob>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
-                .Value(nameof(TimeJobEntity.ScheduledAt), (DateTime?)null)
+                .Value(nameof(TimeJobEntity.ScheduledAt), (DateTimeOffset?)null)
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
             var released = await FencedRows
                 .ReleaseAsync(table, connection, transaction, addressed, releaseSet.ToWrite(), cancellationToken)
@@ -1865,7 +1865,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (
             JobContract.AuthoritativeWaitDeadline(waitJob.WaitArmedAt, waitJob.WaitTimeoutTicks, waitJob.ScheduledAt)
                 is { } due
-            && now.UtcDateTime < due
+            && now < due
         )
         {
             var releaseSet = JobsRowSet
@@ -2183,7 +2183,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     // Arms one or more matching idle unarmed wait rows and closes any deferred closing-skipped or cancelled wait
     // keys in ONE single ordinal-ordered Level 4 lock pass inside an existing transaction.
-    protected override async Task<DateTime?> ArmMatchingWaitsInTransactionAsync(
+    protected override async Task<DateTimeOffset?> ArmMatchingWaitsInTransactionAsync(
         TDbContext dbContext,
         Guid[] waitIds,
         IReadOnlyCollection<Guid>? additionalClosingSkippedIds,
@@ -2266,7 +2266,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        DateTime? earliest = null;
+        DateTimeOffset? earliest = null;
         var discarded = new List<DiscardedWaitEarlyReply>();
 
         if (waitIds.Length > 0 && lockedMembers.Count > 0)
@@ -2568,7 +2568,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    private async Task<DateTime?> _ArmWaitInTxAsync(
+    private async Task<DateTimeOffset?> _ArmWaitInTxAsync(
         TDbContext dbContext,
         LockedTimeJob waitJob,
         DateTimeOffset parentTerminalAt,
@@ -2614,11 +2614,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                return now.UtcDateTime;
+                return now;
             }
         }
 
-        var dueAt = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+        var dueAt = JobContract.SafeAddOffsetStrict(parentTerminalAt, TimeSpan.FromTicks(timeoutTicks));
 
         if (keyRow.PayloadDigest is not null && keyRow.PendingPayload is not null)
         {
@@ -2626,7 +2626,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             {
                 // Arbitrate against the immutable parent-based deadline: an on-time held reply survives delayed
                 // recovery, while a reply received at or after dueAt must time out instead of being delivered.
-                if (keyRow.ReceivedAt is { } receivedAt && receivedAt.UtcDateTime >= dueAt)
+                if (keyRow.ReceivedAt is { } receivedAt && receivedAt >= dueAt)
                 {
                     waitJob.WaitArmedAt = parentTerminalAt;
                     waitJob.ScheduledAt = dueAt;
@@ -2682,7 +2682,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         // If recovery runs after the immutable deadline with no valid on-time held reply, settle timeout immediately.
-        if (now.UtcDateTime >= dueAt)
+        if (now >= dueAt)
         {
             waitJob.WaitArmedAt = parentTerminalAt;
             waitJob.ScheduledAt = dueAt;
@@ -2740,7 +2740,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return dueAt;
     }
 
-    private async Task<DateTime?> _ConsumeWaitSignalInTxAsync(
+    private async Task<DateTimeOffset?> _ConsumeWaitSignalInTxAsync(
         TDbContext dbContext,
         LockedTimeJob waitJob,
         JobSignalKeyEntity keyRow,
@@ -2826,7 +2826,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         waitJob.WaitArmedAt = armedAt;
         changedIds?.Add(waitJob.Id);
 
-        DateTime? earliestWake = null;
+        DateTimeOffset? earliestWake = null;
         var hasReleasedRunnable = false;
         var onSuccessChildren = new List<LockedTimeJob>();
         var catchRoots = new List<Guid>();
@@ -2924,16 +2924,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             await BringFutureWorkflowCompletionForwardAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
             await _ReleaseReadyWorkflowCompletionInTxAsync(dbContext, wfId, now, cancellationToken)
                 .ConfigureAwait(false);
-            if (earliestWake is null || now.UtcDateTime < earliestWake)
+            if (earliestWake is null || now < earliestWake)
             {
-                earliestWake = now.UtcDateTime;
+                earliestWake = now;
             }
         }
 
         return earliestWake;
     }
 
-    private static async Task<DateTime?> _TimeoutArmedWaitInTxAsync(
+    private static async Task<DateTimeOffset?> _TimeoutArmedWaitInTxAsync(
         TDbContext dbContext,
         LockedTimeJob waitJob,
         JobSignalKeyEntity keyRow,
@@ -2976,7 +2976,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         waitJob.Status = JobStatus.Failed;
         changedIds?.Add(waitJob.Id);
 
-        DateTime? earliestWake = null;
+        DateTimeOffset? earliestWake = null;
         var hasReleasedCatch = false;
         var catchChildren = new List<LockedTimeJob>();
         var untakenRoots = new List<Guid>();
@@ -3031,16 +3031,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             await BringFutureWorkflowCompletionForwardAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
             await _ReleaseReadyWorkflowCompletionInTxAsync(dbContext, wfId, now, cancellationToken)
                 .ConfigureAwait(false);
-            if (earliestWake is null || now.UtcDateTime < earliestWake)
+            if (earliestWake is null || now < earliestWake)
             {
-                earliestWake = now.UtcDateTime;
+                earliestWake = now;
             }
         }
 
         return earliestWake;
     }
 
-    private static async Task<DateTime> _ReleaseWaitSuccessorsInTxAsync(
+    private static async Task<DateTimeOffset> _ReleaseWaitSuccessorsInTxAsync(
         TDbContext dbContext,
         List<LockedTimeJob> children,
         DateTimeOffset now,
@@ -3048,27 +3048,26 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        var nowUtc = now.UtcDateTime;
         var immediateIds = new List<Guid>(children.Count);
         var futureIds = new List<Guid>();
-        var earliestWake = DateTime.MaxValue;
+        var earliestWake = DateTimeOffset.MaxValue;
 
         foreach (var child in children)
         {
-            var targetDue = child.ScheduledAt is { } existing && existing > nowUtc ? existing : nowUtc;
+            var targetDue = child.ScheduledAt is { } existing && existing > now ? existing : now;
             if (targetDue < earliestWake)
             {
                 earliestWake = targetDue;
             }
 
-            if (child.ScheduledAt is { } existingFuture && existingFuture > nowUtc)
+            if (child.ScheduledAt is { } existingFuture && existingFuture > now)
             {
                 futureIds.Add(child.Id);
             }
             else
             {
                 immediateIds.Add(child.Id);
-                child.ScheduledAt = nowUtc;
+                child.ScheduledAt = now;
             }
 
             changedIds?.Add(child.Id);
@@ -3083,7 +3082,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     setters =>
                         setters
                             .SetChangedAt()
-                            .SetProperty(x => x.ScheduledAt, nowUtc)
+                            .SetProperty(x => x.ScheduledAt, now)
                             .SetProperty(
                                 x => x.EligibleAt,
                                 x =>
@@ -3103,7 +3102,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         foreach (var child in children.Where(c => futureIds.Contains(c.Id)))
         {
-            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(child.ScheduledAt!.Value, DateTimeKind.Utc));
+            var eligibleAt = child.ScheduledAt!.Value;
             if (eligibleAt < now)
             {
                 eligibleAt = now;
@@ -3133,7 +3132,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        return earliestWake == DateTime.MaxValue ? nowUtc : earliestWake;
+        return earliestWake == DateTimeOffset.MaxValue ? now : earliestWake;
     }
 
     private static async Task _SkipSubtreeFromLockedMembersAsync(
@@ -3223,7 +3222,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 setters =>
                     setters
                         .SetChangedAt()
-                        .SetProperty(x => x.ScheduledAt, now.UtcDateTime)
+                        .SetProperty(x => x.ScheduledAt, now)
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, now),
                 cancellationToken
@@ -4068,9 +4067,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var decisionPath = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false)
                 ? null
                 : reader.GetString(6);
-            DateTime? scheduledAt = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
-                ? null
-                : DateTime.SpecifyKind(reader.GetDateTime(7), DateTimeKind.Utc);
+            // SQLite keeps this column as UTC text without an offset, whose zone the driver takes from an app-wide switch.
+            DateTimeOffset? scheduledAt =
+                await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null
+                : string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
+                    ? JobsStoreClock.AsInstant(reader.GetDateTime(7))
+                : await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false);
             var cancelRequested = reader.GetBoolean(8);
             var sigName = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
                 ? null
@@ -4692,7 +4694,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         public JobStatus Status { get; set; }
         public RunCondition? RunCondition { get; init; }
         public string? DecisionPath { get; init; }
-        public DateTime? ScheduledAt { get; set; }
+        public DateTimeOffset? ScheduledAt { get; set; }
         public bool CancelRequested { get; init; }
         public string? SignalName { get; init; }
         public string? SignalVersion { get; init; }

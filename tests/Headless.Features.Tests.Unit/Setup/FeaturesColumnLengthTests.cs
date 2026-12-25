@@ -70,6 +70,8 @@ public sealed class FeaturesColumnLengthTests : TestBase
         _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.Value)).Should().Be(201);
         _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.ProviderName)).Should().Be(202);
         _MaxLength<FeatureValueRecord>(context, nameof(FeatureValueRecord.ProviderKey)).Should().Be(203);
+        _MaxLength<FeatureValueScope>(context, nameof(FeatureValueScope.ProviderName)).Should().Be(202);
+        _MaxLength<FeatureValueScope>(context, nameof(FeatureValueScope.ProviderKey)).Should().Be(203);
         _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.Name)).Should().Be(204);
         _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.ParentName)).Should().Be(204);
         _MaxLength<FeatureDefinitionRecord>(context, nameof(FeatureDefinitionRecord.DisplayName)).Should().Be(205);

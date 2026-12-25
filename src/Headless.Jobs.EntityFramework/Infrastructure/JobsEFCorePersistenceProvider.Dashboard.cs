@@ -464,16 +464,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<JobRunWindowFigures> CountJobRunWindowAsync(
         JobRunKind kind,
-        DateTime from,
-        DateTime to,
+        DateTimeOffset from,
+        DateTimeOffset to,
         TimeSpan lateAfter,
         CancellationToken cancellationToken = default
     )
     {
-        var lowerUtc = DateTime.SpecifyKind(from, DateTimeKind.Utc);
-        var upperUtc = DateTime.SpecifyKind(to, DateTimeKind.Utc);
-        var lower = new DateTimeOffset(lowerUtc);
-        var upper = new DateTimeOffset(upperUtc);
+        // PostgreSQL accepts only offset zero, and ExecutedAt has no converter to supply it.
+        from = from.ToUniversalTime();
+        to = to.ToUniversalTime();
         var lateSeconds = lateAfter.TotalSeconds;
 
         return ExecuteReadWithDeadlockRetryAsync(
@@ -482,7 +481,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 if (kind == JobRunKind.TimeJob)
                 {
                     var jobs = dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob();
-                    var finished = jobs.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
+                    var finished = jobs.Where(x => x.ExecutedAt >= from && x.ExecutedAt < to);
                     var succeeded = await finished
                         .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
                         .ConfigureAwait(false);
@@ -500,8 +499,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             })
                             .CountAsync(
                                 run =>
-                                    run.Started >= lowerUtc
-                                    && run.Started < upperUtc
+                                    run.Started >= from
+                                    && run.Started < to
                                     && run.Started > run.Due.AddSeconds(lateSeconds),
                                 ct
                             )
@@ -512,7 +511,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 }
 
                 var occurrences = dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking();
-                var finishedOccurrences = occurrences.Where(x => x.ExecutedAt >= lower && x.ExecutedAt < upper);
+                var finishedOccurrences = occurrences.Where(x => x.ExecutedAt >= from && x.ExecutedAt < to);
                 var occurrencesSucceeded = await finishedOccurrences
                     .CountAsync(x => x.Status == JobStatus.Succeeded || x.Status == JobStatus.DueDone, ct)
                     .ConfigureAwait(false);
@@ -532,8 +531,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         })
                         .CountAsync(
                             run =>
-                                run.Started >= lowerUtc
-                                && run.Started < upperUtc
+                                run.Started >= from
+                                && run.Started < to
                                 && run.Started > run.Due.AddSeconds(lateSeconds),
                             ct
                         )
@@ -662,14 +661,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.ScheduledFrom is { } from)
         {
-            var bound = DateTime.SpecifyKind(from, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ScheduledAt >= bound);
+            rows = rows.Where(x => x.ScheduledAt >= from);
         }
 
         if (query.ScheduledBefore is { } before)
         {
-            var bound = DateTime.SpecifyKind(before, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ScheduledAt < bound);
+            rows = rows.Where(x => x.ScheduledAt < before);
         }
 
         if (query.CorrelationId is { } correlationId)
@@ -741,14 +738,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (query.ScheduledFrom is { } from)
         {
-            var bound = DateTime.SpecifyKind(from, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ScheduledAt >= bound);
+            rows = rows.Where(x => x.ScheduledAt >= from);
         }
 
         if (query.ScheduledBefore is { } before)
         {
-            var bound = DateTime.SpecifyKind(before, DateTimeKind.Utc);
-            rows = rows.Where(x => x.ScheduledAt < bound);
+            rows = rows.Where(x => x.ScheduledAt < before);
         }
 
         if (query.CorrelationId is { } correlationId)
@@ -782,7 +777,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static IQueryable<TTimeJob> _TimeJobScope(TDbContext dbContext, JobOperationScope scope)
     {
         var rows = _TimeJobRuns(dbContext, scope.Query);
-        var highWater = DateTime.SpecifyKind(scope.HighWaterMark, DateTimeKind.Utc);
+        var highWater = scope.HighWaterMark;
         var confirmedAt = scope.ConfirmedAt;
 
         return scope.Kind switch
@@ -843,7 +838,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var rows = _OccurrenceRuns(dbContext, scope.Query);
-        var highWater = DateTime.SpecifyKind(scope.HighWaterMark, DateTimeKind.Utc);
+        var highWater = scope.HighWaterMark;
 
         return scope.Kind switch
         {
@@ -870,7 +865,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         IQueryable<TRow> rows,
         JobRunQuery query,
         JobRunPosition? after,
-        Expression<Func<TRow, DateTime>> scheduledAt,
+        Expression<Func<TRow, DateTimeOffset>> scheduledAt,
         Expression<Func<TRow, string>> function,
         Expression<Func<TRow, JobStatus>> status,
         Expression<Func<TRow, Guid>> id
@@ -891,7 +886,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             var value = query.SortBy switch
             {
-                JobRunSortKey.ScheduledAt => _Parameter(DateTime.SpecifyKind(position.ScheduledAt, DateTimeKind.Utc)),
+                JobRunSortKey.ScheduledAt => _Parameter(position.ScheduledAt),
                 JobRunSortKey.Function => _Parameter(position.Function),
                 _ => _Parameter((int)position.Status),
             };
@@ -907,7 +902,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             JobRunSortKey.Function => _Order(rows, Expression.Lambda<Func<TRow, string>>(key, row), id, descending),
             JobRunSortKey.Status => _Order(rows, Expression.Lambda<Func<TRow, int>>(key, row), id, descending),
-            _ => _Order(rows, Expression.Lambda<Func<TRow, DateTime>>(key, row), id, descending),
+            _ => _Order(rows, Expression.Lambda<Func<TRow, DateTimeOffset>>(key, row), id, descending),
         };
     }
 
@@ -1053,14 +1048,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     public Task<IReadOnlyList<JobRunBucket>> CountJobRunBucketRowsAsync(
         JobRunKind kind,
         JobRunQuery query,
-        IReadOnlyList<DateTime> boundaries,
+        IReadOnlyList<DateTimeOffset> boundaries,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(query);
         Argument.IsNotNull(boundaries);
 
-        var edges = boundaries.Select(static edge => DateTime.SpecifyKind(edge, DateTimeKind.Utc)).ToArray();
+        var edges = boundaries.ToArray();
 
         return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobRunBucket>>(
             async (dbContext, ct) =>
@@ -1079,7 +1074,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .ConfigureAwait(false)
                         : await _CountBucketsAsync(
                                 _OccurrenceRuns(dbContext, query),
-                                static x => (DateTime?)x.ScheduledAt,
+                                static x => (DateTimeOffset?)x.ScheduledAt,
                                 static x => x.Status,
                                 static x => x.CorrelationId,
                                 query.CorrelationId,
@@ -1155,11 +1150,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     // store groups by the projected column instead of repeating the parameterized expression in GROUP BY.
     private static async Task<BucketCount[]> _CountBucketsAsync<TRow>(
         IQueryable<TRow> rows,
-        Expression<Func<TRow, DateTime?>> scheduledAt,
+        Expression<Func<TRow, DateTimeOffset?>> scheduledAt,
         Expression<Func<TRow, JobStatus>> status,
         Expression<Func<TRow, string?>> correlationId,
         string? exactCorrelationId,
-        DateTime[] edges,
+        DateTimeOffset[] edges,
         CancellationToken cancellationToken
     )
     {
@@ -1167,8 +1162,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var at = _Rebind(scheduledAt, row);
         var inRange = Expression.Lambda<Func<TRow, bool>>(
             Expression.AndAlso(
-                Expression.GreaterThanOrEqual(at, _Parameter<DateTime?>(edges[0])),
-                Expression.LessThan(at, _Parameter<DateTime?>(edges[^1]))
+                Expression.GreaterThanOrEqual(at, _Parameter<DateTimeOffset?>(edges[0])),
+                Expression.LessThan(at, _Parameter<DateTimeOffset?>(edges[^1]))
             ),
             row
         );
@@ -1178,7 +1173,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         for (var index = edges.Length - 2; index >= 1; index--)
         {
             bucket = Expression.Condition(
-                Expression.LessThan(at, _Parameter<DateTime?>(edges[index])),
+                Expression.LessThan(at, _Parameter<DateTimeOffset?>(edges[index])),
                 Expression.Constant(index - 1),
                 bucket
             );
@@ -1272,7 +1267,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         public Guid Id { get; init; }
 
-        public DateTime ChangedAt { get; init; }
+        public DateTimeOffset ChangedAt { get; init; }
 
         public string? CorrelationId { get; init; }
 

@@ -287,8 +287,8 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         );
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [initial], ct);
 
-        var reconciledAt = new DateTime(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
-        var nextDue = new DateTime(2026, 11, 5, 12, 5, 0, DateTimeKind.Utc);
+        var reconciledAt = new DateTimeOffset(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
+        var nextDue = new DateTimeOffset(2026, 11, 5, 12, 5, 0, TimeSpan.Zero);
         var seeded = await _EditAndReloadAsync(
             persistence,
             initial.Id,
@@ -346,7 +346,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            FixedInstants.FarFutureUtc,
+            FixedInstants.FarFuture,
             ct
         );
 

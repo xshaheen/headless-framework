@@ -18,9 +18,20 @@ internal interface IJobsDispatcher
     /// Submits the acquired job contexts to the Jobs thread pool for concurrent execution.
     /// </summary>
     /// <param name="contexts">The acquired job contexts to dispatch.</param>
+    /// <param name="admitted">
+    /// Called for each context, in order, as soon as the pool took it, so a caller that stops waiting still knows what
+    /// was started; <see langword="null" /> when the caller has no use for it.
+    /// </param>
     /// <param name="cancellationToken">
     /// Bounds only the wait for pool capacity. A context the pool does not admit, because this token fired, the pool is
     /// frozen, or a long-running admission was refused or dropped, is handed back uncharged and due instead of running.
     /// </param>
-    Task DispatchAsync(JobExecutionState[] contexts, CancellationToken cancellationToken = default);
+    /// <remarks>
+    /// Every context is either taken by the pool or handed back when the returned task ends, also when it faults.
+    /// </remarks>
+    Task DispatchAsync(
+        JobExecutionState[] contexts,
+        Action<JobExecutionState>? admitted,
+        CancellationToken cancellationToken = default
+    );
 }

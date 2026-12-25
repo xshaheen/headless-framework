@@ -28,7 +28,7 @@ public sealed class CronControlProviderTests : TestBase
     {
         var provider = _Create();
         var definition = _Definition(isPaused: false, revision: 4);
-        var lockedUntil = _Now.UtcDateTime.AddMinutes(5);
+        var lockedUntil = _Now.AddMinutes(5);
         var idle = _Occurrence(definition.Id, JobStatus.Idle, _Owner, lockedUntil);
         var queued = _Occurrence(definition.Id, JobStatus.Queued, _Owner, lockedUntil);
         var inProgress = _Occurrence(definition.Id, JobStatus.InProgress, _Owner, lockedUntil);
@@ -58,7 +58,7 @@ public sealed class CronControlProviderTests : TestBase
         running.Status.Should().Be(JobStatus.InProgress);
         running.ExecutedAt.Should().BeNull();
         running.Lease.Holder.Should().Be(_Owner);
-        running.Lease.ExpiresAt.Should().Be(new DateTimeOffset(lockedUntil));
+        running.Lease.ExpiresAt.Should().Be(lockedUntil);
     }
 
     [Fact]
@@ -67,9 +67,9 @@ public sealed class CronControlProviderTests : TestBase
         var provider = _Create();
         var definition = _Definition(isPaused: true, revision: 7);
         definition.FingerprintFailureCount = 3;
-        definition.FingerprintRetryAfter = _Now.UtcDateTime.AddHours(1);
+        definition.FingerprintRetryAfter = _Now.AddHours(1);
         await provider.InsertCronJobsAsync([definition], AbortToken);
-        var scheduledAt = _Now.UtcDateTime.AddMinutes(15);
+        var scheduledAt = _Now.AddMinutes(15);
 
         var attempts = await Task.WhenAll(
             Enumerable
@@ -103,14 +103,11 @@ public sealed class CronControlProviderTests : TestBase
         var stale = _Dispatch(definition, revision: 2);
 
         var staleResult = await provider
-            .QueueCronJobOccurrencesAsync((_Now.UtcDateTime.AddMinutes(1), [stale]), AbortToken)
+            .QueueCronJobOccurrencesAsync((_Now.AddMinutes(1), [stale]), AbortToken)
             .ToArrayAsync(AbortToken);
         await provider.PauseCronJobAsync(definition.Id, _Now, AbortToken);
         var pausedResult = await provider
-            .QueueCronJobOccurrencesAsync(
-                (_Now.UtcDateTime.AddMinutes(2), [_Dispatch(definition, revision: 4)]),
-                AbortToken
-            )
+            .QueueCronJobOccurrencesAsync((_Now.AddMinutes(2), [_Dispatch(definition, revision: 4)]), AbortToken)
             .ToArrayAsync(AbortToken);
 
         staleResult.Should().BeEmpty();
@@ -125,7 +122,7 @@ public sealed class CronControlProviderTests : TestBase
         var definition = _Definition(isPaused: false, revision: 3);
         await provider.InsertCronJobsAsync([definition], AbortToken);
         var dispatch = _Dispatch(definition, revision: 3);
-        var scheduledAt = _Now.UtcDateTime.AddMinutes(1);
+        var scheduledAt = _Now.AddMinutes(1);
 
         var attempts = await Task.WhenAll(
             Enumerable
@@ -152,10 +149,10 @@ public sealed class CronControlProviderTests : TestBase
         seeded.Id = JobsSeedId.ForCronSeed(JobsSeedId.DefaultOwner, "seeded");
         seeded.Function = "seeded";
         seeded.InitIdentifier = JobsSeedId.CronSeedMarker(JobsSeedId.DefaultOwner, "seeded");
-        seeded.ReconciledThrough = _Now.UtcDateTime.AddMinutes(-5);
-        seeded.NextDueAt = new DateTime(_Now.Year + 1, 1, 1, 3, 0, 0, DateTimeKind.Utc);
+        seeded.ReconciledThrough = _Now.AddMinutes(-5);
+        seeded.NextDueAt = new DateTimeOffset(_Now.Year + 1, 1, 1, 3, 0, 0, TimeSpan.Zero);
         seeded.FingerprintFailureCount = 2;
-        seeded.FingerprintRetryAfter = _Now.UtcDateTime.AddHours(1);
+        seeded.FingerprintRetryAfter = _Now.AddHours(1);
         await provider.InsertCronJobsAsync([seeded], AbortToken);
 
         await _MigrateSeedAsync(provider, "0 */5 * * * *");
@@ -175,7 +172,7 @@ public sealed class CronControlProviderTests : TestBase
         var provider = _Create();
         await _MigrateSeedAsync(provider, "0 */5 * * * *");
         var definition = (await provider.GetAllCronJobExpressionsAsync(AbortToken)).Single();
-        var pending = _Occurrence(definition.Id, JobStatus.Queued, _Owner, _Now.UtcDateTime.AddMinutes(5));
+        var pending = _Occurrence(definition.Id, JobStatus.Queued, _Owner, _Now.AddMinutes(5));
         await provider.InsertCronJobOccurrencesAsync([pending], AbortToken);
 
         await _MigrateSeedAsync(provider, "0 */10 * * * *");
@@ -195,7 +192,7 @@ public sealed class CronControlProviderTests : TestBase
     {
         var provider = _Create();
         var definition = _Definition(isPaused: false, revision: 2);
-        var existing = _Occurrence(definition.Id, JobStatus.Queued, _Owner, _Now.UtcDateTime.AddMinutes(5));
+        var existing = _Occurrence(definition.Id, JobStatus.Queued, _Owner, _Now.AddMinutes(5));
         await provider.InsertCronJobsAsync([definition], AbortToken);
         await provider.InsertCronJobOccurrencesAsync([existing], AbortToken);
 
@@ -227,7 +224,7 @@ public sealed class CronControlProviderTests : TestBase
             JobStatus.Idle,
             owner: null,
             lockedUntil: null,
-            _Now.UtcDateTime.AddMinutes(10)
+            _Now.AddMinutes(10)
         );
         var scheduleResult = await provider.UpdateCronJobsAtomicallyAsync(
             [new CronJobAtomicUpdate<FakeCronJob>(scheduleEdit, ExpectedScheduleRevision: 2, _ => replacement)],
@@ -261,8 +258,8 @@ public sealed class CronControlProviderTests : TestBase
         await provider.InsertCronJobOccurrencesAsync(
             [
                 _Occurrence(first.Id, JobStatus.Idle, owner: null, lockedUntil: null),
-                _Occurrence(first.Id, JobStatus.Queued, _Owner, _Now.UtcDateTime.AddMinutes(5)),
-                _Occurrence(second.Id, JobStatus.Queued, _Owner, _Now.UtcDateTime.AddMinutes(5)),
+                _Occurrence(first.Id, JobStatus.Queued, _Owner, _Now.AddMinutes(5)),
+                _Occurrence(second.Id, JobStatus.Queued, _Owner, _Now.AddMinutes(5)),
             ],
             AbortToken
         );
@@ -353,8 +350,8 @@ public sealed class CronControlProviderTests : TestBase
         Guid definitionId,
         JobStatus status,
         string? owner,
-        DateTime? lockedUntil,
-        DateTime? scheduledAt = null
+        DateTimeOffset? lockedUntil,
+        DateTimeOffset? scheduledAt = null
     ) =>
         new()
         {
@@ -362,7 +359,7 @@ public sealed class CronControlProviderTests : TestBase
             CronJobId = definitionId,
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
-            ScheduledAt = scheduledAt ?? _Now.UtcDateTime.AddMinutes(1),
+            ScheduledAt = scheduledAt ?? _Now.AddMinutes(1),
             CreatedAt = _Now.AddMinutes(-5),
             UpdatedAt = _Now.AddMinutes(-2),
         };

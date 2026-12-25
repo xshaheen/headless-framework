@@ -100,14 +100,14 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
 
         // A finished parent and its due timed child: the child is a fallback candidate only through the gate.
         // Any instant before the statement's clock makes the child due; the plan does not depend on which.
-        var past = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var past = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var parent = new TimeJobEntity
         {
             Id = Guid.NewGuid(),
             Function = "claim-index",
             Status = JobStatus.Succeeded,
-            CreatedAt = new DateTimeOffset(past),
-            UpdatedAt = new DateTimeOffset(past),
+            CreatedAt = past,
+            UpdatedAt = past,
         };
         var child = new TimeJobEntity
         {
@@ -117,8 +117,8 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             ScheduledAt = past,
             ParentId = parent.Id,
             RunCondition = RunCondition.OnSuccess,
-            CreatedAt = new DateTimeOffset(past),
-            UpdatedAt = new DateTimeOffset(past),
+            CreatedAt = past,
+            UpdatedAt = past,
         };
         db.Set<TimeJobEntity>().AddRange(parent, child);
         await db.SaveChangesAsync(ct);
@@ -311,7 +311,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     Status = i % 3 == 0 ? JobWorkflowStatus.Running : JobWorkflowStatus.Succeeded,
                     CreatedAt = past.AddMinutes(i),
                     PurgeAfter = null,
-                    ChangedAt = past.UtcDateTime,
+                    ChangedAt = past,
                 }
             );
         }
@@ -330,7 +330,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     CreatedAt = past.AddSeconds(i),
                     CompletedAt = past.AddSeconds(i),
                     PurgeAfter = past.AddHours(1).AddSeconds(i),
-                    ChangedAt = past.UtcDateTime,
+                    ChangedAt = past,
                 }
             );
         }
@@ -435,7 +435,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                         Id = Guid.NewGuid(),
                         Function = "retention-index",
                         Status = JobStatus.Succeeded,
-                        ScheduledAt = past.UtcDateTime,
+                        ScheduledAt = past,
                         ExecutedAt = past.AddMinutes(i),
                         CreatedAt = past,
                         UpdatedAt = past,
@@ -500,7 +500,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     // returns the last-run index's name.
     protected async Task<string> SeedOccurrenceHistoryAsync(StartedJobsHost host, CancellationToken ct)
     {
-        var past = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var past = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         List<Guid> cronJobs = [];
         for (var i = 0; i < _CronJobs; i++)
         {
@@ -523,9 +523,9 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                     Function = "last-run-index",
                     Status = finished ? JobStatus.Succeeded : JobStatus.Idle,
                     ScheduledAt = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
-                    ExecutedAt = finished ? new DateTimeOffset(past) : null,
-                    CreatedAt = new DateTimeOffset(past),
-                    UpdatedAt = new DateTimeOffset(past),
+                    ExecutedAt = finished ? past : null,
+                    CreatedAt = past,
+                    UpdatedAt = past,
                 };
                 db.Set<CronJobOccurrenceEntity<CronJobEntity>>().Add(occurrence);
                 if (finished)
@@ -573,14 +573,14 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         // second of rows and reaches back only one, and a busy machine can take over a minute to seed this history.
         var now = await fixture.ReadStoreUtcNowAsync(ct);
         var past = now.AddHours(-1);
-        var dueSecond = new DateTime(
+        var dueSecond = new DateTimeOffset(
             now.Year,
             now.Month,
             now.Day,
             now.Hour,
             now.Minute,
             now.Second,
-            DateTimeKind.Utc
+            TimeSpan.Zero
         ).AddHours(1);
         var finished = job(JobStatus.Succeeded, past);
         db.Set<TimeJobEntity>().Add(finished);
@@ -604,15 +604,15 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             )
             .GetDatabaseName()!;
 
-        TimeJobEntity job(JobStatus status, DateTime scheduledAt) =>
+        TimeJobEntity job(JobStatus status, DateTimeOffset scheduledAt) =>
             new()
             {
                 Id = Guid.NewGuid(),
                 Function = "claim-index",
                 Status = status,
                 ScheduledAt = scheduledAt,
-                CreatedAt = new DateTimeOffset(past),
-                UpdatedAt = new DateTimeOffset(past),
+                CreatedAt = past,
+                UpdatedAt = past,
             };
     }
 

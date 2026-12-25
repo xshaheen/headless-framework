@@ -96,9 +96,9 @@ public sealed class CronScheduleCacheDstTests : TestBase
             .Be(verdicts, "the verdict is cached per transition, not recomputed per call");
     }
 
-    public static TheoryData<DateTime> CairoOverlapCursors()
+    public static TheoryData<DateTimeOffset> CairoOverlapCursors()
     {
-        var cursors = new TheoryData<DateTime>();
+        var cursors = new TheoryData<DateTimeOffset>();
 
         for (
             var cursor = _Utc(2026, 10, 29, 19, 40);
@@ -114,14 +114,14 @@ public sealed class CronScheduleCacheDstTests : TestBase
 
     [Theory]
     [MemberData(nameof(CairoOverlapCursors))]
-    public void should_return_the_next_member_of_the_overlap_list_from_any_cursor(DateTime cursor)
+    public void should_return_the_next_member_of_the_overlap_list_from_any_cursor(DateTimeOffset cursor)
     {
         var expected = _Every(_Utc(2026, 10, 29, 19, 0), _Utc(2026, 10, 29, 23, 0), _Quarter).First(x => x > cursor);
 
         var next = _Cairo().GetNextOccurrenceOrDefault("0 */15 * * * *", cursor);
 
         next.Should().Be(expected);
-        next!.Value.Kind.Should().Be(DateTimeKind.Utc);
+        next!.Value.Offset.Should().Be(TimeSpan.Zero);
     }
 
     [Fact]
@@ -304,7 +304,7 @@ public sealed class CronScheduleCacheDstTests : TestBase
     [Fact]
     public void should_return_null_without_overflow_for_a_cursor_near_the_end_of_time()
     {
-        var cursor = DateTime.SpecifyKind(DateTime.MaxValue.AddSeconds(-1), DateTimeKind.Utc);
+        var cursor = DateTimeOffset.MaxValue.AddSeconds(-1);
 
         _Cairo().GetNextOccurrenceOrDefault("0 */15 * * * *", cursor).Should().BeNull();
     }
@@ -377,9 +377,14 @@ public sealed class CronScheduleCacheDstTests : TestBase
     /// Every instant the schedule fires in [<paramref name="firstUtc"/>, <paramref name="lastUtc"/>], walked the way the
     /// scheduler walks it: each lookup starts at the previous result. Asserts each result is strictly after its cursor.
     /// </summary>
-    private static List<DateTime> _Walk(CronScheduleCache cache, string expression, DateTime firstUtc, DateTime lastUtc)
+    private static List<DateTimeOffset> _Walk(
+        CronScheduleCache cache,
+        string expression,
+        DateTimeOffset firstUtc,
+        DateTimeOffset lastUtc
+    )
     {
-        var fired = new List<DateTime>();
+        var fired = new List<DateTimeOffset>();
         var cursor = firstUtc.AddTicks(-1);
 
         while (cache.GetNextOccurrenceOrDefault(expression, cursor) is { } next && next <= lastUtc)
@@ -392,9 +397,9 @@ public sealed class CronScheduleCacheDstTests : TestBase
         return fired;
     }
 
-    private static List<DateTime> _Every(DateTime firstUtc, DateTime lastUtc, TimeSpan step)
+    private static List<DateTimeOffset> _Every(DateTimeOffset firstUtc, DateTimeOffset lastUtc, TimeSpan step)
     {
-        var instants = new List<DateTime>();
+        var instants = new List<DateTimeOffset>();
 
         for (var instant = firstUtc; instant <= lastUtc; instant += step)
         {
@@ -404,14 +409,14 @@ public sealed class CronScheduleCacheDstTests : TestBase
         return instants;
     }
 
-    private static DateTime _Utc(int year, int month, int day, int hour, int minute)
+    private static DateTimeOffset _Utc(int year, int month, int day, int hour, int minute)
     {
-        return new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Utc);
+        return new DateTimeOffset(year, month, day, hour, minute, 0, TimeSpan.Zero);
     }
 
     private static CronScheduleCache _RealZone(
         string id,
-        DateTime transitionUtc,
+        DateTimeOffset transitionUtc,
         TimeSpan offsetBefore,
         TimeSpan offsetAfter
     )

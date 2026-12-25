@@ -35,7 +35,7 @@ The mechanisms combine freely, except that sliding expiration excludes both fail
 - Set a finite `BackgroundFactoryCeiling` whenever fail-safe is on together with a finite `FactorySoftTimeout`. That combination detaches the factory, and options validation throws when the ceiling is left infinite.
 - Do not capture request-scoped disposables in a factory that can run in the background (soft timeout or eager refresh). The background run can outlive the request. Create a fresh scope inside the factory when it needs scoped services.
 - Do not combine `SlidingExpiration` with `IsFailSafeEnabled`, or `SlidingExpiration` with `EagerRefreshThreshold`. Options validation rejects both.
-- Caller cancellation never serves stale. When the token passed to `GetOrAddAsync` is cancelled, the `OperationCanceledException` propagates and fail-safe does not activate. An `OperationCanceledException` from any other token, such as a downstream HTTP timeout, counts as a factory failure and does activate fail-safe.
+- Caller cancellation never serves stale. When the token passed to `GetOrAddAsync` is cancelled before the new value is stored, the `OperationCanceledException` propagates and fail-safe does not activate. An `OperationCanceledException` from any other token, such as a downstream HTTP timeout, counts as a factory failure and does activate fail-safe.
 - Same-key re-entrant calls (the factory calling `GetOrAddAsync` for its own key) are supported only with fail-safe, a stale reserve, and a finite `FactorySoftTimeout`. Otherwise they can deadlock.
 
 ## Expiration timeline

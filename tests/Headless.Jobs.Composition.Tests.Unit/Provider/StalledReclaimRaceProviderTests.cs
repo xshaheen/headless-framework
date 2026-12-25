@@ -78,7 +78,7 @@ public sealed class StalledReclaimRaceProviderTests : TestBase
             Status = JobStatus.InProgress,
             Lease = TestLeases.Held(_NodeA, _Now.AddMinutes(-1)),
             OnNodeDeath = NodeDeathPolicy.Retry,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-2),
+            ScheduledAt = _Now.AddMinutes(-2),
         };
     }
 

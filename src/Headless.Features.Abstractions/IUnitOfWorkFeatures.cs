@@ -40,6 +40,46 @@ public interface IUnitOfWorkFeatures : IUnitOfWorkFeature
     );
 
     /// <summary>
+    /// Saves a group of features read with <see cref="IFeatureManager.GetVersionedAsync" /> inside
+    /// <paramref name="unitOfWork" />'s transaction, only while the group still has that version.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
+    /// <param name="values">
+    /// The new values keyed by feature name, for exactly the names the version was read for. A <see langword="null" />
+    /// value clears that feature.
+    /// </param>
+    /// <param name="providerName">The value provider name.</param>
+    /// <param name="providerKey">The provider-specific key, as passed to <see cref="IFeatureManager.GetVersionedAsync" />.</param>
+    /// <param name="expectedVersion">The <see cref="VersionedFeatureValues.Version" /> the caller read.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The group's version after the write. It is current only once the unit commits.</returns>
+    /// <remarks>
+    /// The save works at any isolation level. No other transaction can change the group until the unit ends, so of two
+    /// saves from one version, the second waits for the first and then fails, unless the first rolled back or changed
+    /// nothing. The save is not retried.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">A required argument is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="values" /> is empty, or <paramref name="expectedVersion" /> is empty or white space.</exception>
+    /// <exception cref="Headless.Primitives.VersionMismatchException">
+    /// The group changed after <paramref name="expectedVersion" /> was read, or the save lost to a concurrent write. Roll
+    /// the unit back: the database may already have ended its transaction.
+    /// </exception>
+    /// <exception cref="Headless.Primitives.ConflictException">A feature is not defined, or the provider is not registered or is read-only.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
+    /// <exception cref="NotSupportedException">
+    /// The provider or the configured storage cannot write a versioned group inside a unit of work, or more than one
+    /// provider is registered under the name.
+    /// </exception>
+    Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Deletes every value stored for one provider scope inside <paramref name="unitOfWork" />'s transaction.
     /// </summary>
     /// <param name="unitOfWork">The unit whose transaction holds the delete.</param>

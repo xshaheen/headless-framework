@@ -17,7 +17,7 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public class CronJobOccurrenceConfigurations<TCronJob>(
+public sealed class CronJobOccurrenceConfigurations<TCronJob>(
     string schema,
     StorageNamingStyle style,
     string? contractCollation = null
@@ -30,8 +30,7 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         // write audit rows for every claim, heartbeat, and sweep.
         builder.ExcludeFromAudit();
 
-        var utcDateTimeConverter = new NormalizeDateTimeValueConverter();
-        var nullableUtcDateTimeConverter = new NullableNormalizeDateTimeValueConverter();
+        var instantConverter = new JobsInstantConverter();
 
         builder
             .Property(x => x.Function)
@@ -64,9 +63,9 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         // The lease is a fenced row; see TimeJobConfigurations.
         builder.HasRowLease(x => x.Lease, JobsStorageNaming.LeaseColumns(style));
 
-        builder.Property(x => x.ScheduledAt).HasConversion(utcDateTimeConverter);
+        builder.Property(x => x.ScheduledAt).HasConversion(instantConverter);
 
-        builder.Property(x => x.RecoveredFrom).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.RecoveredFrom).HasConversion(instantConverter);
 
         // Persist enums by name (not ordinal) — see TimeJobConfigurations.
         builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);

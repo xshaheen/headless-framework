@@ -16,7 +16,11 @@ internal sealed class JobsDispatcher(
 {
     public bool IsEnabled => true;
 
-    public async Task DispatchAsync(JobExecutionState[]? contexts, CancellationToken cancellationToken = default)
+    public async Task DispatchAsync(
+        JobExecutionState[]? contexts,
+        Action<JobExecutionState>? admitted,
+        CancellationToken cancellationToken = default
+    )
     {
         if (contexts == null || contexts.Length == 0)
         {
@@ -32,10 +36,10 @@ internal sealed class JobsDispatcher(
         for (var i = 0; i < contexts.Length; i++)
         {
             var context = contexts[i];
-            var semaphore = concurrencyGate.GetSemaphoreOrNull(context.FunctionName, context.CachedMaxConcurrency);
 
             try
             {
+                var semaphore = concurrencyGate.GetSemaphoreOrNull(context.FunctionName, context.CachedMaxConcurrency);
                 await taskScheduler
                     .QueueAsync(
                         JobsAdmissionWorkItem.Create(
@@ -68,6 +72,14 @@ internal sealed class JobsDispatcher(
                 await _ReleaseUnadmittedClaimsAsync(contexts[i..]).ConfigureAwait(false);
                 return;
             }
+            catch (Exception)
+            {
+                // Nothing else will dispatch the rows behind the one that faulted, and their leases outlast the fault.
+                await _ReleaseUnadmittedClaimsAsync(contexts[i..]).ConfigureAwait(false);
+                throw;
+            }
+
+            admitted?.Invoke(context);
         }
     }
 

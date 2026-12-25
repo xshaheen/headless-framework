@@ -42,7 +42,11 @@ public interface IHybridCacheBackplane
     /// skips all three.
     /// </remarks>
     /// <param name="message">The invalidation, already stamped with its origin instance, cache name, and timestamp.</param>
-    /// <param name="cancellationToken">The cache caller's token.</param>
+    /// <param name="cancellationToken">
+    /// A token to monitor for cancellation requests. A write that already changed L2 passes
+    /// <see cref="CancellationToken.None"/>, because stopping there would leave the peers with the old value, so the
+    /// transport must bound the send with a timeout of its own.
+    /// </param>
     /// <returns>A <see cref="ValueTask"/> that completes when the transport accepted the message.</returns>
     ValueTask PublishAsync(CacheInvalidationMessage message, CancellationToken cancellationToken);
 }

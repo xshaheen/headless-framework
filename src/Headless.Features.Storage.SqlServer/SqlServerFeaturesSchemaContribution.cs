@@ -12,6 +12,7 @@ internal static class SqlServerFeaturesSchemaContribution
 {
     public const string StepVersion = "1";
     private const string _OrdinalScopeStepVersion = "2";
+    private const string _ScopesStepVersion = "3";
 
     private static readonly RelationalFeaturesTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -108,12 +109,29 @@ internal static class SqlServerFeaturesSchemaContribution
             """
         );
 
+        // One lock row per scope: every write to a scope's values updates it first. The key columns match the values
+        // table's, so two keys that select the same values share one row, and a null key is stored as an empty string.
+        // Nonclustered, because a clustered key stops at 900 bytes and the values table's indexes allow 1,700.
+        var scopesSql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            IF OBJECT_ID(N'{schema}.{tables.ScopesName}', N'U') IS NULL
+                CREATE TABLE {tables.Scopes} (
+                    [ProviderName] nvarchar({lengths.FeatureValuesProviderNameMaxLength}) NOT NULL,
+                    [ProviderKey] nvarchar({lengths.FeatureValuesProviderKeyMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                    [Revision] bigint NOT NULL,
+                    CONSTRAINT [PK_{tables.ScopesName}] PRIMARY KEY NONCLUSTERED ([ProviderName] ASC, [ProviderKey] ASC)
+                );
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Features",
                 (valuesName, _Defaults.ValuesName),
                 (definitionsName, _Defaults.DefinitionsName),
-                (groupsName, _Defaults.GroupsName)
+                (groupsName, _Defaults.GroupsName),
+                (tables.ScopesName, _Defaults.ScopesName)
             ),
             dialect: SqlServerSchemaDialect.Instance,
             createConnection: () => SqlServerDialect.Instance.CreateConnection(options.ConnectionString),
@@ -126,6 +144,7 @@ internal static class SqlServerFeaturesSchemaContribution
                     "Compare feature value scope keys ordinally.",
                     ordinalScopeSql
                 ),
+                new SchemaStep(_ScopesStepVersion, "Create the feature value scope lock table.", scopesSql),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:
@@ -133,6 +152,7 @@ internal static class SqlServerFeaturesSchemaContribution
                 SchemaObject.Table(groupsName),
                 SchemaObject.Table(definitionsName),
                 SchemaObject.Table(valuesName),
+                SchemaObject.Table(tables.ScopesName),
             ]
         );
     }

@@ -44,7 +44,7 @@ public abstract class JobsInProcessRetryConformanceTests<TFixture>(TFixture fixt
                     {
                         Id = id,
                         Function = AlwaysFailingJobsModule.FunctionName,
-                        ScheduledAt = FixedInstants.LongPastUtc,
+                        ScheduledAt = FixedInstants.LongPast,
                         Retries = 2,
                         RetryDelays = [TimeSpan.Zero],
                         OnNodeDeath = NodeDeathPolicy.Retry,

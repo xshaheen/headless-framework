@@ -143,7 +143,7 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 {
     public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
-        var message = new InvoiceRunDue(new DateTimeOffset(context.ScheduledFor, TimeSpan.Zero));
+        var message = new InvoiceRunDue(context.ScheduledFor);
 
         // context.Id is the occurrence's row id: every attempt of this occurrence publishes under one message id.
         await bus.PublishAsync(
@@ -233,7 +233,7 @@ public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancel
     await ProcessSinceAsync(context.ScheduledFor, cancellationToken);
 }
 
-private static Task ProcessSinceAsync(DateTime sinceUtc, CancellationToken cancellationToken) =>
+private static Task ProcessSinceAsync(DateTimeOffset since, CancellationToken cancellationToken) =>
     Task.CompletedTask; // the job's own catch-up work
 ```
 

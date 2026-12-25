@@ -227,7 +227,7 @@ public sealed class JobSchedulerTests : TestBase
         captured.Should().NotBeNull();
         captured.Function.Should().Be("requestless");
         captured.Request.Should().BeNull();
-        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt);
     }
 
     [Fact]
@@ -240,7 +240,7 @@ public sealed class JobSchedulerTests : TestBase
 
         var captured = harness.CapturedTimeJob;
         captured.Should().NotBeNull();
-        captured.ScheduledAt.Should().Be(scheduledAt.UtcDateTime);
+        captured.ScheduledAt.Should().Be(scheduledAt);
         captured.Description.Should().BeNull();
         captured.Retries.Should().Be(0);
         captured.RetryDelays.Should().BeNull();

@@ -9,7 +9,7 @@ namespace Tests.Transactions;
 
 public sealed class UnitOfWorkJobsAccessorTests : TestBase
 {
-    private static readonly DateTime _NotDueAt = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _NotDueAt = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task should_bind_the_enlisted_receivers_to_the_unit_when_jobs_is_registered()

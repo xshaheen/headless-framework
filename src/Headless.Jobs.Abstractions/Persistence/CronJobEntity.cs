@@ -41,7 +41,7 @@ public class CronJobEntity : BaseJobEntity
     /// for</i> rather than what was promised, so a skip advances it without anything firing and it stays true when
     /// a rule change invalidates any derived prediction. Written and compared using the store's clock.
     /// </summary>
-    public virtual DateTime ReconciledThrough { get; set; }
+    public virtual DateTimeOffset ReconciledThrough { get; set; }
 
     /// <summary>
     /// UTC instant of the first occurrence after <see cref="ReconciledThrough"/>. This is the indexed dispatch
@@ -52,11 +52,11 @@ public class CronJobEntity : BaseJobEntity
     /// Two values are reserved sentinels rather than real occurrence instants. <see langword="default"/> means the
     /// position has not been initialized yet — a definition created by a path
     /// that did not set it; the scheduler initializes it from the store's instant on the next wake rather than from
-    /// occurrence history, so no backlog is replayed. <see cref="DateTime.MaxValue"/> means the schedule has no
+    /// occurrence history, so no backlog is replayed. <see cref="DateTimeOffset.MaxValue"/> means the schedule has no
     /// further occurrence (an exhausted or unparseable expression) and parks the definition beyond any wake instead
     /// of leaving it permanently due.
     /// </remarks>
-    public virtual DateTime NextDueAt { get; set; }
+    public virtual DateTimeOffset NextDueAt { get; set; }
 
     /// <summary>
     /// Opaque fingerprint of the rules used to derive <see cref="NextDueAt"/> — cron-library semantics, timezone
@@ -76,7 +76,7 @@ public class CronJobEntity : BaseJobEntity
     public virtual int FingerprintFailureCount { get; set; }
 
     /// <summary>UTC instant, on the provider's clock, before which the fingerprint sweep must not retry this definition.</summary>
-    public virtual DateTime? FingerprintRetryAfter { get; set; }
+    public virtual DateTimeOffset? FingerprintRetryAfter { get; set; }
 
     /// <summary>
     /// Seconds of lateness tolerated before a single pending occurrence counts as a misfire. Resolved once at

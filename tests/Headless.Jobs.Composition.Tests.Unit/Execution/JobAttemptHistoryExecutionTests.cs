@@ -46,7 +46,7 @@ public sealed class JobAttemptHistoryExecutionTests : TestBase
         {
             Id = Guid.NewGuid(),
             Function = _Function,
-            ScheduledAt = time.GetUtcNow().UtcDateTime,
+            ScheduledAt = time.GetUtcNow(),
             Retries = 2,
             RetryDelays = [TimeSpan.Zero],
         };

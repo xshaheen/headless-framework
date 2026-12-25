@@ -18,7 +18,7 @@ namespace Tests;
 
 public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOptionsBuilder> configureStore) : TestBase
 {
-    private static readonly DateTime _BaseTime = new(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _BaseTime = new(2035, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     public virtual async Task bulk_reads_definitions_once_after_ordered_locks()
     {

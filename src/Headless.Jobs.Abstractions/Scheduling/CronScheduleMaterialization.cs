@@ -20,7 +20,7 @@ public sealed record CronScheduleMaterialization
     public required CronScheduleAdvance Advance { get; init; }
 
     /// <summary>The exact scheduled UTC instant whose durable occurrence is being accounted for.</summary>
-    public required DateTime ScheduledAt { get; init; }
+    public required DateTimeOffset ScheduledAt { get; init; }
 }
 
 /// <summary>Outcome of an atomic cron schedule-position and occurrence transition.</summary>

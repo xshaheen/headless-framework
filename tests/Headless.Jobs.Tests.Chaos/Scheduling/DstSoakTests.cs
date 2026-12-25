@@ -90,7 +90,7 @@ public sealed class DstSoakTests : TestBase
         zone.GetUtcOffset(transition.TransitionUtc.AddSeconds(-1)).Should().Be(transition.OffsetBefore, because);
         zone.GetUtcOffset(transition.TransitionUtc).Should().Be(transition.OffsetAfter, because);
 
-        var clock = new FakeTimeProvider(new DateTimeOffset(transition.WindowStart.AddSeconds(-30)));
+        var clock = new FakeTimeProvider(transition.WindowStart.AddSeconds(-30));
         var log = new CronFireLog();
         using var host = _BuildHost(clock, log);
         await host.StartAsync(ct);
@@ -100,8 +100,10 @@ public sealed class DstSoakTests : TestBase
             await _WaitForActivationAsync(host, ct);
             var manager = host.Services.GetRequiredService<ICronJobManager<CronJobEntity>>();
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var expected = new Dictionary<string, IReadOnlyList<DateTime>>(StringComparer.Ordinal);
-            var definitions = transition.Definitions.Select(x => (x.Expression, (IReadOnlyList<DateTime>?)x.Golden));
+            var expected = new Dictionary<string, IReadOnlyList<DateTimeOffset>>(StringComparer.Ordinal);
+            var definitions = transition.Definitions.Select(x =>
+                (x.Expression, (IReadOnlyList<DateTimeOffset>?)x.Golden)
+            );
 
             if (sabotage is not null)
             {
@@ -137,7 +139,7 @@ public sealed class DstSoakTests : TestBase
 
             for (var target = transition.WindowStart; target <= transition.WindowEnd; target += _Step)
             {
-                clock.SetUtcNow(new DateTimeOffset(target));
+                clock.SetUtcNow(target);
                 steps++;
 
                 if (await _SettleAsync(clock, store, ids, target, ct) is { } stuck)
@@ -175,7 +177,7 @@ public sealed class DstSoakTests : TestBase
         FakeTimeProvider clock,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         List<Guid> ids,
-        DateTime target,
+        DateTimeOffset target,
         CancellationToken ct
     )
     {
@@ -428,9 +430,9 @@ public sealed class DstSoakTests : TestBase
         );
     }
 
-    private static List<DateTime> _Every(DateTime first, DateTime last, TimeSpan step)
+    private static List<DateTimeOffset> _Every(DateTimeOffset first, DateTimeOffset last, TimeSpan step)
     {
-        List<DateTime> instants = [];
+        List<DateTimeOffset> instants = [];
 
         for (var instant = first; instant <= last; instant += step)
         {
@@ -440,21 +442,21 @@ public sealed class DstSoakTests : TestBase
         return instants;
     }
 
-    private static DateTime _Utc(int year, int month, int day, int hour, int minute) =>
-        new(year, month, day, hour, minute, 0, DateTimeKind.Utc);
+    private static DateTimeOffset _Utc(int year, int month, int day, int hour, int minute) =>
+        new(year, month, day, hour, minute, 0, TimeSpan.Zero);
 
     #endregion
 
-    private sealed record GoldenDefinition(string Expression, IReadOnlyList<DateTime> Golden);
+    private sealed record GoldenDefinition(string Expression, IReadOnlyList<DateTimeOffset> Golden);
 
     private sealed record DstTransition(
         string Name,
         string ZoneId,
-        DateTime TransitionUtc,
+        DateTimeOffset TransitionUtc,
         TimeSpan OffsetBefore,
         TimeSpan OffsetAfter,
-        DateTime WindowStart,
-        DateTime WindowEnd,
+        DateTimeOffset WindowStart,
+        DateTimeOffset WindowEnd,
         IReadOnlyList<GoldenDefinition> Definitions
     );
 

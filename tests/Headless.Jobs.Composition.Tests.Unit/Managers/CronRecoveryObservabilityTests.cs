@@ -24,13 +24,13 @@ public sealed class CronRecoveryObservabilityTests : TestBase
 
     public sealed class FakeCronJob : CronJobEntity;
 
-    private static readonly DateTime _Now = new(2026, 07, 26, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 07, 26, 12, 00, 00, TimeSpan.Zero);
 
     private sealed record RecoveryOutcome(
         MissedRunPolicy Policy,
         int MissedCount,
         bool CountIsLowerBound,
-        DateTime EarliestMissedAt,
+        DateTimeOffset EarliestMissedAt,
         int SkippedOccurrenceCount
     );
 
@@ -131,8 +131,8 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             MissedRunPolicy policy,
             int missedCount,
             bool countIsLowerBound,
-            DateTime earliestMissedAt,
-            DateTime latestMissedAt,
+            DateTimeOffset earliestMissedAt,
+            DateTimeOffset latestMissedAt,
             int skippedOccurrenceCount
         ) =>
             outcomes.Add(
@@ -144,16 +144,16 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             string functionName,
             string? previousFingerprint,
             string currentFingerprint,
-            DateTime reconciledThrough,
-            DateTime previousNextDueAt,
-            DateTime rebasedNextDueAt
+            DateTimeOffset reconciledThrough,
+            DateTimeOffset previousNextDueAt,
+            DateTimeOffset rebasedNextDueAt
         ) => rebases.Add(cronJobId);
 
         public void LogCronOccurrenceSkippedForOverlap(
             Guid cronJobId,
             string functionName,
             Guid occurrenceId,
-            DateTime scheduledAt,
+            DateTimeOffset scheduledAt,
             bool isRecoveryRun
         ) { }
 
@@ -191,7 +191,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
     {
         var outcomes = new List<RecoveryOutcome>();
         var rebases = new List<Guid>();
-        var time = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var time = new FakeTimeProvider(_Now);
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(time);
         services.AddHeadlessGuidGenerator();
@@ -228,7 +228,7 @@ public sealed class CronRecoveryObservabilityTests : TestBase
             NextDueAt = _Now.AddHours(-3),
             OnMissedRun = policy,
             MissedRunGraceSeconds = 60,
-            CreatedAt = new DateTimeOffset(_Now.AddDays(-1), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_Now.AddHours(-4), TimeSpan.Zero),
+            CreatedAt = _Now.AddDays(-1),
+            UpdatedAt = _Now.AddHours(-4),
         };
 }

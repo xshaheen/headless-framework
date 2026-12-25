@@ -12,7 +12,7 @@ using Microsoft.Extensions.Options;
 namespace Headless.Settings;
 
 /// <summary>Default <see cref="ISettingValueStore"/> implementation that reads from and writes to the repository, with read-through caching via <see cref="ICache{T}"/>.</summary>
-public sealed class SettingValueStore(
+internal sealed class SettingValueStore(
     ISettingValueRecordRepository valueRepository,
     ISettingDefinitionManager definitionManager,
     IGuidGenerator guidGenerator,
@@ -584,7 +584,7 @@ public sealed class SettingValueStore(
             .GetListAsync(names, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        // Checked here too, so a stale write fails before it opens a serializable transaction.
+        // Checked here too, so a stale write fails before it opens a transaction.
         _EnsureVersion(SettingValueVersion.Compute(providerName, providerKey, names, existingRecords), expectedVersion);
 
         var changes = _PlanChanges(values, existingRecords, providerName, providerKey);
@@ -1094,8 +1094,8 @@ public sealed class SettingValueStore(
 /// character (PostgreSQL cannot store it), or an unpaired UTF-16 surrogate (SqlClient rewrites it to U+FFFD, merging
 /// distinct keys). See <c>Argument.IsPortableKey</c>.
 /// <para>
-/// Core store members are required on every implementation; optional versioned and enlisted (<c>*EnlistedAsync</c>)
-/// members default to throwing <see cref="NotSupportedException" />.
+/// Core store members and <see cref="SetAllVersionedEnlistedAsync" /> are required on every implementation; the other
+/// versioned and enlisted (<c>*EnlistedAsync</c>) members default to throwing <see cref="NotSupportedException" />.
 /// </para>
 /// </remarks>
 public interface ISettingValueStore
@@ -1370,10 +1370,7 @@ public interface ISettingValueStore
         string? providerKey,
         string expectedVersion,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     private static NotSupportedException _NotEnlistable()
     {

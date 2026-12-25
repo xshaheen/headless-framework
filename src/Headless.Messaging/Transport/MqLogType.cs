@@ -104,7 +104,7 @@ public enum MqLogType
 /// Contains event arguments for message broker log events.
 /// These events are used to notify subscribers about broker health, connectivity, and operational status.
 /// </summary>
-public class LogMessageEventArgs : EventArgs
+public sealed class LogMessageEventArgs : EventArgs
 {
     /// <summary>
     /// Gets or sets the reason or detailed description of the log event.

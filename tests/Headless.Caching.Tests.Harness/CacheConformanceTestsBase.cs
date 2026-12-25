@@ -1531,6 +1531,9 @@ public abstract class CacheConformanceTestsBase : TestBase
         (await cache.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
         (await cache.ExistsAsync(counterKey, AbortToken)).Should().BeFalse();
         (await cache.GetAllAsync<long>([counterKey], AbortToken))[counterKey].HasValue.Should().BeFalse();
+        (await cache.ExistsAsync(setKey, AbortToken)).Should().BeFalse();
+        (await cache.GetExpirationAsync(setKey, AbortToken)).Should().BeNull();
+        (await cache.ExpireAsync(setKey, AbortToken)).Should().BeFalse();
 
         var set = await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken);
         var counter = await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken);
@@ -1680,6 +1683,59 @@ public abstract class CacheConformanceTestsBase : TestBase
 
         all.HasValue.Should().BeTrue();
         all.Value.Should().BeEquivalentTo(members);
+    }
+
+    [Fact]
+    public virtual async Task should_report_a_set_with_the_expiration_of_its_longest_lived_member()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.SetAddAsync(key, new[] { "longer" }, TimeSpan.FromMinutes(10), AbortToken);
+        await cache.SetAddAsync(key, new[] { "shorter" }, TimeSpan.FromMinutes(5), AbortToken);
+
+        var exists = await cache.ExistsAsync(key, AbortToken);
+        var expiration = await cache.GetExpirationAsync(key, AbortToken);
+        await cache.SetRemoveAsync(key, new[] { "longer" }, expiration: null, AbortToken);
+        var remaining = await cache.GetExpirationAsync(key, AbortToken);
+
+        exists.Should().BeTrue();
+        expiration.Should().BeGreaterThan(TimeSpan.FromMinutes(9)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(10));
+        remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(4)).And.BeLessThanOrEqualTo(TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public virtual async Task should_report_no_expiration_for_a_set_with_a_member_that_never_expires()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.SetAddAsync(key, new[] { "permanent" }, expiration: null, AbortToken);
+        await cache.SetAddAsync(key, new[] { "expiring" }, TimeSpan.FromMinutes(5), AbortToken);
+
+        var exists = await cache.ExistsAsync(key, AbortToken);
+        var expiration = await cache.GetExpirationAsync(key, AbortToken);
+
+        exists.Should().BeTrue();
+        expiration.Should().BeNull();
+    }
+
+    [Fact]
+    public virtual async Task should_remove_a_set_when_expiring_its_key()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.SetAddAsync(key, new[] { "a", "b" }, TimeSpan.FromMinutes(5), AbortToken);
+
+        // A set has no fail-safe reserve to keep, so expiring it leaves nothing for the second call to find.
+        var expired = await cache.ExpireAsync(key, AbortToken);
+        var expiredAgain = await cache.ExpireAsync(key, AbortToken);
+
+        expired.Should().BeTrue();
+        expiredAgain.Should().BeFalse();
+        (await cache.GetAllSetMembersAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        (await cache.ExistsAsync(key, AbortToken)).Should().BeFalse();
     }
 
     [Fact]

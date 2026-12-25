@@ -200,9 +200,10 @@ public interface IFeatureManager
     /// <param name="version">The <see cref="VersionedFeatureValues.Version"/> the caller read.</param>
     /// <param name="cancellationToken">The abort token.</param>
     /// <remarks>
-    /// The check and the write run in one serializable transaction. Of two saves that change the same group from one
-    /// version, at most one succeeds. An unchanged save writes nothing and preserves the token. A successful save
-    /// announces one <see cref="FeatureChangedMessage"/>. The returned token is computed inside the transaction.
+    /// The check and the write run in one transaction that locks the provider and key against every other write. Of two
+    /// saves that change the same group from one version, at most one succeeds. An unchanged save writes nothing and
+    /// preserves the token. A successful save announces one <see cref="FeatureChangedMessage"/>. The returned token is
+    /// computed inside the transaction.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="values"/> is empty, or <paramref name="version"/> is empty or white space.</exception>

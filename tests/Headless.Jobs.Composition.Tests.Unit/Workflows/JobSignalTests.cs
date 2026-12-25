@@ -247,7 +247,7 @@ public sealed class JobSignalTests : TestBase
         try
         {
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
+            var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
 
             // 1. Direct store validation rejects malformed wait entity (missing signal metadata).
             var malformedWfId = Guid.NewGuid();
@@ -373,7 +373,7 @@ public sealed class JobSignalTests : TestBase
             );
             var controlId = await scheduler.ScheduleAsync(
                 new SignalStepArgs(zsCorr, "control"),
-                new DateTimeOffset(futureWait.ScheduledAt!.Value, TimeSpan.Zero),
+                futureWait.ScheduledAt!.Value,
                 AbortToken
             );
             var controlRow = (await store.GetTimeJobByIdAsync(controlId, AbortToken))!;
@@ -387,9 +387,7 @@ public sealed class JobSignalTests : TestBase
 
             // 4. Subtree lease walk stops at wait on InMemory.
             var corr = Guid.NewGuid().ToString("N");
-            var b = JobWorkflow
-                .Named("mem-walk")
-                .Start(new SignalStepArgs(corr, "start"), new DateTimeOffset(now.AddSeconds(-5), TimeSpan.Zero));
+            var b = JobWorkflow.Named("mem-walk").Start(new SignalStepArgs(corr, "start"), now.AddSeconds(-5));
             b.Root.Named("start")
                 .WaitFor(_Payment, $"mem-walk-{corr}", TimeSpan.FromMinutes(5))
                 .Named("wait")
@@ -836,7 +834,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = wfId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
                 Children =
@@ -890,7 +888,7 @@ public sealed class JobSignalTests : TestBase
                 WorkflowId = wfNoWaitId,
                 Function = SignalTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ScheduledAt = now.UtcDateTime,
+                ScheduledAt = now,
                 CreatedAt = now,
                 UpdatedAt = now,
             },
@@ -950,7 +948,7 @@ public sealed class JobSignalTests : TestBase
             {
                 if (Interlocked.Increment(ref callCount) == 1)
                 {
-                    var now = clock.GetUtcNow().UtcDateTime;
+                    var now = clock.GetUtcNow();
                     var item = new JobExecutionState
                     {
                         JobId = parkedJobId,

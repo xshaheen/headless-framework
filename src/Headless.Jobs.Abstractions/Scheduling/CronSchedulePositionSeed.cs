@@ -15,10 +15,10 @@ namespace Headless.Jobs;
 public readonly record struct CronSchedulePositionSeed
 {
     /// <summary>The watermark: the UTC instant through which the schedule is reconciled at creation.</summary>
-    public required DateTime ReconciledThrough { get; init; }
+    public required DateTimeOffset ReconciledThrough { get; init; }
 
     /// <summary>The first occurrence (UTC) after <see cref="ReconciledThrough"/> — the indexed dispatch key.</summary>
-    public required DateTime NextDueAt { get; init; }
+    public required DateTimeOffset NextDueAt { get; init; }
 
     /// <summary>Fingerprint of the rules the position was derived under.</summary>
     public string? EvaluationFingerprint { get; init; }
@@ -36,7 +36,7 @@ public readonly record struct CronSchedulePositionSeed
 /// <param name="definition">The definition being inserted.</param>
 /// <param name="storeNow">The store's UTC instant, read inside the inserting transaction.</param>
 [PublicAPI]
-public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntity definition, DateTime storeNow);
+public delegate CronSchedulePositionSeed CronSchedulePositionSeeder(CronJobEntity definition, DateTimeOffset storeNow);
 
 /// <summary>
 /// What a seeded insert actually persisted: the store anchor it used and the earliest position it wrote.
@@ -55,7 +55,7 @@ public sealed record CronSchedulePositionSeedResult
     /// <summary>
     /// The store's UTC instant the seed was anchored on, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public required DateTime? StoreNow { get; init; }
+    public required DateTimeOffset? StoreNow { get; init; }
 
     /// <summary>Rows written.</summary>
     public required int AffectedRows { get; init; }
@@ -64,5 +64,5 @@ public sealed record CronSchedulePositionSeedResult
     /// The earliest <see cref="CronSchedulePositionSeed.NextDueAt"/> persisted by this insert (UTC), in the
     /// STORE's clock domain, or <see langword="null"/> when nothing was inserted.
     /// </summary>
-    public DateTime? EarliestNextDueAt { get; init; }
+    public DateTimeOffset? EarliestNextDueAt { get; init; }
 }

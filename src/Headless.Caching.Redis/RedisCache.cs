@@ -1528,9 +1528,18 @@ public sealed class RedisCache(
         // logical-expiry rule the read methods use. Lease read (#580): only the header is inspected, so the
         // value bytes never become a per-call heap allocation.
         var redisKey = _GetKey(key);
-        var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
-        var exists = await _LeaseIsLogicallyPresentAsync(redisKey, lease, cacheOptions.ReadMode, cancellationToken)
-            .ConfigureAwait(false);
+        bool exists;
+
+        try
+        {
+            var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+            exists = await _LeaseIsLogicallyPresentAsync(redisKey, lease, cacheOptions.ReadMode, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+        {
+            exists = await _SetHasLiveMemberAsync(redisKey, cancellationToken).ConfigureAwait(false);
+        }
 
         CachingMetrics.RecordRequest(
             _cacheName,
@@ -1643,8 +1652,20 @@ public sealed class RedisCache(
         // #11: cache prefixed key to avoid repeated _GetKey allocations (called up to 3x previously)
         var prefixedKey = _GetKey(key);
 
-        // Lease read (#580): only frame metadata is inspected, so the value bytes stay pooled.
-        var lease = await _database.StringGetLeaseAsync(prefixedKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        Lease<byte>? lease;
+
+        try
+        {
+            // Lease read (#580): only frame metadata is inspected, so the value bytes stay pooled.
+            lease = await _database.StringGetLeaseAsync(prefixedKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+        {
+            // The set-add script keeps the server TTL at the expiration of the longest-lived member.
+            return await _SetHasLiveMemberAsync(prefixedKey, cancellationToken).ConfigureAwait(false)
+                ? await _database.KeyTimeToLiveAsync(prefixedKey).ConfigureAwait(false)
+                : null;
+        }
 
         if (lease is null)
         {
@@ -1858,17 +1879,41 @@ public sealed class RedisCache(
         CancellationToken cancellationToken
     )
     {
-        var redisKey = (RedisKey)_GetKey(key);
+        var set = await _ReadLiveSetMembersAsync(_GetKey(key), skip, take, cancellationToken).ConfigureAwait(false);
+
+        return _RedisValuesToCacheValue<T>(set);
+    }
+
+    private async ValueTask<bool> _SetHasLiveMemberAsync(RedisKey redisKey, CancellationToken cancellationToken)
+    {
+        var members = await _ReadLiveSetMembersAsync(redisKey, skip: 0, take: 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        return members.Length > 0;
+    }
+
+    private async ValueTask<RedisValue[]> _ReadLiveSetMembersAsync(
+        RedisKey redisKey,
+        long skip,
+        long take,
+        CancellationToken cancellationToken
+    )
+    {
         var generation = await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
         var generationKey = _NativeGenerationKey(redisKey, generation);
 
         // Members expire by Redis's clock (the set-add script scores and prunes them with TIME), so the live-member
         // cutoff is computed there too rather than from the app clock.
-        var set = await SetGetLiveMembersScriptDefinition
+        return await SetGetLiveMembersScriptDefinition
             .EvaluateAsync(_database, redisKey, generationKey, skip, take, generation)
             .ConfigureAwait(false);
+    }
 
-        return _RedisValuesToCacheValue<T>(set);
+    // Sets are stored as sorted sets, so a string read of their key answers WRONGTYPE. Acting on that answer keeps an
+    // ordinary key at one round trip, which asking for the type first would double.
+    private static bool _KeyHoldsSet(RedisServerException exception)
+    {
+        return exception.Kind is RedisErrorKind.WrongType;
     }
 
     #endregion
@@ -1897,7 +1942,18 @@ public sealed class RedisCache(
         cancellationToken.ThrowIfCancellationRequested();
 
         var redisKey = _GetKey(key);
-        var redisValue = await _database.StringGetAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        RedisValue redisValue;
+
+        try
+        {
+            redisValue = await _database.StringGetAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+        {
+            // A set carries no fail-safe reserve, so expiring it removes it, as for the raw values below.
+            return await _SetHasLiveMemberAsync(redisKey, cancellationToken).ConfigureAwait(false)
+                && await _DeleteNativeAwareKeysAsync([redisKey]).ConfigureAwait(false) != 0;
+        }
 
         if (!redisValue.HasValue)
         {

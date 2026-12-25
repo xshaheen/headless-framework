@@ -17,7 +17,7 @@ namespace Tests.Execution;
 /// </summary>
 public sealed class JoinDecisionTests : TestBase
 {
-    private static readonly DateTime _Now = new(2026, 06, 17, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 06, 17, 12, 00, 00, TimeSpan.Zero);
 
     [Fact]
     public async Task join_goes_back_to_wait_without_running_while_a_branch_is_pending()
@@ -205,7 +205,7 @@ public sealed class JoinDecisionTests : TestBase
         var registry = JobFunctionRegistryBuilder.Build([], [], []);
         var handler = new JobsExecutionTaskHandler(
             services.BuildServiceProvider(),
-            new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)),
+            new FakeTimeProvider(_Now),
             Substitute.For<IJobsInstrumentation>(),
             manager,
             registry,

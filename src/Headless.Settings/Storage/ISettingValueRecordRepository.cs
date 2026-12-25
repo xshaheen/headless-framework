@@ -6,12 +6,11 @@ namespace Headless.Settings;
 
 /// <summary>Persistence contract for <see cref="SettingValueRecord"/> aggregates.</summary>
 /// <remarks>
-/// New members arrive as default interface members, so a third-party implementation keeps compiling.
 /// <see cref="SaveIfVersionAsync"/> defaults to throwing <see cref="NotSupportedException" />, so a versioned write
-/// through a repository that cannot check the version is refused, never silently unversioned. The enlisted
-/// members (<c>*EnlistedAsync</c>) run inside a caller's <see cref="IUnitOfWork" /> and default to throwing
-/// <see cref="NotSupportedException" />; an implementation that cannot join a unit leaves them, and <c>unit.Settings</c>
-/// then refuses before any write.
+/// through a repository that cannot check the version is refused, never silently unversioned. The enlisted members
+/// (<c>*EnlistedAsync</c>) run inside a caller's <see cref="IUnitOfWork" />. Every implementation supplies
+/// <see cref="SaveIfVersionEnlistedAsync"/>; the others default to throwing <see cref="NotSupportedException" />, and
+/// <c>unit.Settings</c> then refuses before any write.
 /// </remarks>
 public interface ISettingValueRecordRepository
 {
@@ -115,10 +114,10 @@ public interface ISettingValueRecordRepository
     /// <remarks>
     /// Read the group's records inside the transaction, compute <see cref="SettingValueVersion.Compute"/> over them, and
     /// throw <see cref="System.Data.DBConcurrencyException"/> before writing anything when it differs. The transaction
-    /// must also keep a concurrent writer from inserting one of the absent names between that read and the commit
-    /// (the built-in stores run it at <see cref="System.Data.IsolationLevel.Serializable"/> and hold the group as
-    /// <see cref="SaveIfVersionEnlistedAsync"/> does, so the two kinds of save conflict). Compute the returned
-    /// version from the resulting rows inside that transaction. An unchanged save must issue no data writes.
+    /// must also keep every other writer, ordinary and versioned, from changing a stored or an absent name of the group
+    /// between that read and the commit (the built-in stores lock the scope's row in the scope table before they read,
+    /// as every other write to the scope does). Compute the returned version from the resulting rows inside that
+    /// transaction. An unchanged save must write no setting value.
     /// </remarks>
     /// <param name="names">The names of the group the version covers.</param>
     /// <param name="providerName">The name of the value provider.</param>
@@ -217,7 +216,7 @@ public interface ISettingValueRecordRepository
     /// <remarks>
     /// The caller chose the transaction's isolation level, so do not rely on it. Before the version check, keep every
     /// other transaction from changing a stored or an absent name of the group until the unit ends (the built-in stores
-    /// lock the stored rows and take the unique-index entries of the absent names). Read the group's records inside the
+    /// lock the scope's row in the scope table, as every other write to the scope does). Read the group's records inside the
     /// transaction, compute <see cref="SettingValueVersion.Compute"/> over them, and throw
     /// <see cref="System.Data.DBConcurrencyException"/> before changing a value when it differs. Never commit, roll
     /// back, or retry: the unit's owner decides its outcome.
@@ -245,10 +244,7 @@ public interface ISettingValueRecordRepository
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
         CancellationToken cancellationToken
-    )
-    {
-        throw _NotEnlistable();
-    }
+    );
 
     private static NotSupportedException _NotEnlistable()
     {

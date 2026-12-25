@@ -34,7 +34,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
         var policies = services.GetRequiredService<JobSchedulingPolicies>();
         var scheduleCache = services.GetRequiredService<CronScheduleCache>();
         var configuration = services.GetService<IConfiguration>();
-        var utcNow = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var utcNow = (services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var duplicates = new HashSet<string>(StringComparer.Ordinal);
         var errors = new List<string>();
@@ -96,7 +96,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
         RecurringJobDeclaration declaration,
         CronScheduleCache scheduleCache,
         IConfiguration? configuration,
-        DateTime utcNow
+        DateTimeOffset utcNow
     )
     {
         var timeZoneId = declaration.Options?.TimeZoneId;
@@ -113,7 +113,7 @@ internal sealed class JobsSeedDeclarationStartupValidator(IServiceProvider servi
             return $"Recurring job declaration '{declaration.Key}' reads its cron from configuration key '{expression.Trim('%')}', which is not set.";
         }
 
-        DateTime? next;
+        DateTimeOffset? next;
 
         try
         {

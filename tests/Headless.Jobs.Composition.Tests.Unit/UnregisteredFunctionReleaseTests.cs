@@ -13,7 +13,7 @@ namespace Tests;
 
 public sealed class UnregisteredFunctionReleaseTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task releases_the_row_when_the_function_is_not_registered_on_this_node()

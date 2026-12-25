@@ -50,7 +50,7 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
     private async Task<RowIds> _AddRowsAsync(IServiceProvider services, TimeSpan[]? delays)
     {
         var ids = new RowIds(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-        var now = new DateTimeOffset(FixedInstants.LongPastUtc, TimeSpan.Zero);
+        var now = FixedInstants.LongPast;
 
         await using var db = await _CreateContextAsync(services);
         db.Add(
@@ -58,7 +58,7 @@ public abstract class JobsRetryDelayConformanceTests<TFixture>(TFixture fixture)
             {
                 Id = ids.TimeJob,
                 Function = AlwaysFailingJobsModule.FunctionName,
-                ScheduledAt = FixedInstants.LongPastUtc,
+                ScheduledAt = FixedInstants.LongPast,
                 RetryDelays = delays,
                 CreatedAt = now,
                 UpdatedAt = now,

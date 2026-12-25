@@ -89,8 +89,8 @@ internal static class JobsAttemptModelConfiguration
                 .HasName(HeadlessStorageNaming.PrimaryKeyName(style, table));
             entity.Property(attempt => attempt.Number).ValueGeneratedNever();
 
-            entity.Property(attempt => attempt.StartedAt).HasConversion(new NullableNormalizeDateTimeValueConverter());
-            entity.Property(attempt => attempt.EndedAt).HasConversion(new NullableNormalizeDateTimeValueConverter());
+            entity.Property(attempt => attempt.StartedAt).HasConversion(new JobsInstantConverter());
+            entity.Property(attempt => attempt.EndedAt).HasConversion(new JobsInstantConverter());
 
             entity.Property(attempt => attempt.Outcome).HasConversion<string>().HasMaxLength(32);
             entity.Property(attempt => attempt.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);

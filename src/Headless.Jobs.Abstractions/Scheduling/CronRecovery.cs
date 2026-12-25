@@ -14,14 +14,14 @@ public sealed record CronRecoveryRequest
     public required Guid CronJobId { get; init; }
 
     /// <summary>The exact durable watermark (UTC) the caller observed. Also the exclusive lower bound of the missed window.</summary>
-    public required DateTime ObservedReconciledThrough { get; init; }
+    public required DateTimeOffset ObservedReconciledThrough { get; init; }
 
     /// <summary>
     /// The exact durable projection (<see cref="CronJobEntity.NextDueAt"/>, UTC) the caller observed. Recovery is rejected
     /// if it no longer matches, so a backlog evaluated under rules a concurrent rebase already replaced is never
     /// resolved.
     /// </summary>
-    public required DateTime ObservedNextDueAt { get; init; }
+    public required DateTimeOffset ObservedNextDueAt { get; init; }
 
     /// <summary>The exact durable schedule revision the caller observed.</summary>
     public required long ExpectedScheduleRevision { get; init; }
@@ -30,10 +30,10 @@ public sealed record CronRecoveryRequest
     /// The recovery instant — the store's UTC instant recovery ran at. Becomes the new watermark and the inclusive upper
     /// bound of the missed window, so the backlog it resolved is never reconsidered.
     /// </summary>
-    public required DateTime RecoveredThrough { get; init; }
+    public required DateTimeOffset RecoveredThrough { get; init; }
 
     /// <summary>The projection (UTC) to persist: the first occurrence after <see cref="RecoveredThrough"/>.</summary>
-    public required DateTime NextDueAt { get; init; }
+    public required DateTimeOffset NextDueAt { get; init; }
 
     /// <summary>
     /// Fingerprint of the rules the backlog and the new projection were evaluated under, persisted with the position
@@ -45,10 +45,10 @@ public sealed record CronRecoveryRequest
     /// Last schedule instant (UTC) actually examined by a saturated bounded evaluation. Used only when coalesce found every
     /// examined instant already accounted for, so recovery can persist prefix progress without skipping unseen work.
     /// </summary>
-    public required DateTime BoundedProgressThrough { get; init; }
+    public required DateTimeOffset BoundedProgressThrough { get; init; }
 
     /// <summary>Projection (UTC) immediately after <see cref="BoundedProgressThrough"/>.</summary>
-    public required DateTime NextDueAfterBoundedProgress { get; init; }
+    public required DateTimeOffset NextDueAfterBoundedProgress { get; init; }
 
     /// <summary>Whether more elapsed schedule instants existed beyond the bounded evaluation page.</summary>
     public required bool EvaluationSaturated { get; init; }
@@ -61,7 +61,7 @@ public sealed record CronRecoveryRequest
     /// recovery stamp, and exact even when the backlog count saturated, because it is the first instant the walk
     /// visits.
     /// </summary>
-    public required DateTime EarliestMissedAt { get; init; }
+    public required DateTimeOffset EarliestMissedAt { get; init; }
 
     /// <summary>
     /// Every missed UTC instant the evaluation walk visited, in schedule order — the first element is
@@ -70,7 +70,7 @@ public sealed record CronRecoveryRequest
     /// already-occupied instant while still owing the backlog a run when later instants were genuinely missed.
     /// Transient input only — never persisted.
     /// </summary>
-    public required IReadOnlyList<DateTime> MissedInstants { get; init; }
+    public required IReadOnlyList<DateTimeOffset> MissedInstants { get; init; }
 
     /// <summary>Identifier to use when the coalesced run has to be created rather than repurposed.</summary>
     public required Guid CoalescedOccurrenceId { get; init; }
@@ -108,8 +108,8 @@ public sealed record CronRecoveryResult<TCronJob>
     public CronJobOccurrenceEntity<TCronJob>? OverlapSkippedRun { get; init; }
 
     /// <summary>The persisted watermark (UTC) after recovery.</summary>
-    public required DateTime ReconciledThrough { get; init; }
+    public required DateTimeOffset ReconciledThrough { get; init; }
 
     /// <summary>The persisted projection (UTC) after recovery.</summary>
-    public required DateTime NextDueAt { get; init; }
+    public required DateTimeOffset NextDueAt { get; init; }
 }

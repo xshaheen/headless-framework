@@ -203,7 +203,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     var frontierSet = new HashSet<Guid>(plan.FrontierRootIds);
                     var selectedSet = new HashSet<Guid>(plan.SelectedIds);
-                    var nowUtc = now.UtcDateTime;
 
                     var frontierIds = new List<Guid>(plan.FrontierRootIds.Count);
                     var futureAuthoredIds = new List<Guid>();
@@ -225,7 +224,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
                         else if (member.AuthoredScheduledAt is { } authored)
                         {
-                            if (authored > nowUtc)
+                            if (authored > now)
                             {
                                 futureAuthoredIds.Add(id);
                             }
@@ -456,7 +455,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var jobs = dbContext.Set<TTimeJob>();
-        var nowUtc = now.UtcDateTime;
 
         foreach (var chunk in ids.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
@@ -469,7 +467,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ExecuteUpdateAsync(
                             setters =>
                                 _SetRetryBaseFields(setters, now, eligibleAt)
-                                    .SetProperty(x => x.ScheduledAt, (DateTime?)nowUtc),
+                                    .SetProperty(x => x.ScheduledAt, (DateTimeOffset?)now),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -491,7 +489,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ExecuteUpdateAsync(
                             setters =>
                                 _SetRetryBaseFields(setters, now, eligibleAt)
-                                    .SetProperty(x => x.ScheduledAt, (DateTime?)null),
+                                    .SetProperty(x => x.ScheduledAt, (DateTimeOffset?)null),
                             cancellationToken
                         )
                         .ConfigureAwait(false);
@@ -639,9 +637,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             DateTimeOffset? waitArmedAt = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
                 ? null
                 : await reader.GetFieldValueAsync<DateTimeOffset>(9, cancellationToken).ConfigureAwait(false);
-            DateTime? authoredScheduledAt = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false)
+            DateTimeOffset? authoredScheduledAt = await reader
+                .IsDBNullAsync(10, cancellationToken)
+                .ConfigureAwait(false)
                 ? null
-                : DateTime.SpecifyKind(reader.GetDateTime(10), DateTimeKind.Utc);
+                : await reader.GetFieldValueAsync<DateTimeOffset>(10, cancellationToken).ConfigureAwait(false);
             Guid? compensationForStepId = await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false)
                 ? null
                 : reader.GetGuid(11);
@@ -924,7 +924,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string? FailureFingerprint,
         string Function,
         DateTimeOffset? WaitArmedAt,
-        DateTime? AuthoredScheduledAt,
+        DateTimeOffset? AuthoredScheduledAt,
         Guid? CompensationForStepId,
         RowLeaseState LeaseState,
         DateTimeOffset? LeaseExpiresAt

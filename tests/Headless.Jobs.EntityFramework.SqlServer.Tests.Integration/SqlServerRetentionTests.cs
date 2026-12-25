@@ -44,7 +44,7 @@ public sealed class SqlServerRetentionTests(SqlServerJobsCoordinationFixture fix
                         CreatedAt = now.AddHours(-3),
                         CompletedAt = now.AddHours(-3),
                         PurgeAfter = now.AddHours(-2),
-                        ChangedAt = now.UtcDateTime,
+                        ChangedAt = now,
                     },
                     new JobWorkflowInstanceEntity
                     {
@@ -56,7 +56,7 @@ public sealed class SqlServerRetentionTests(SqlServerJobsCoordinationFixture fix
                         CreatedAt = now.AddHours(-2),
                         CompletedAt = now.AddHours(-2),
                         PurgeAfter = now.AddHours(-1),
-                        ChangedAt = now.UtcDateTime,
+                        ChangedAt = now,
                     }
                 );
             await db.SaveChangesAsync(AbortToken);

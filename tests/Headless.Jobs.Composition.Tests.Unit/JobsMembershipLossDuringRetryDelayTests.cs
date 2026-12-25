@@ -103,6 +103,58 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
     }
 
     [Fact]
+    public async Task should_release_nothing_when_a_poll_fails_before_it_claimed_anything()
+    {
+        // given: the empty form of the release takes back every row this node holds, among them the one an enqueue has
+        // just claimed for immediate dispatch
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .GetNextJobs(Arg.Any<CancellationToken>())
+            .Returns(
+                Task.FromException<(JobsWakeSchedule, JobExecutionState[])>(
+                    new InvalidOperationException("deadlock victim")
+                )
+            );
+        await using var fixture = new SchedulerFixture(manager);
+
+        // when: the error delay is armed only after the failed poll was cleaned up
+        await fixture.Service.StartAsync(AbortToken);
+        await fixture.Clock.WaitForTimerAsync(_ErrorDelay, AbortToken);
+
+        // then
+        await manager.DidNotReceiveWithAnyArgs().ReleaseAcquiredResources(default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_release_only_the_claims_of_a_pass_that_fails_after_its_poll()
+    {
+        // given: the pass fails while it still holds the run its poll claimed
+        var claimed = new JobExecutionState { FunctionName = "membership-probe" };
+        var manager = Substitute.For<IInternalJobManager>();
+        manager.GetNextJobs(Arg.Any<CancellationToken>()).Returns(_Idle([claimed]));
+        await using var fixture = new SchedulerFixture(manager);
+        fixture.ExecutionContext.NotifyCoreAction = (_, type) =>
+        {
+            if (type == CoreNotifyActionType.NotifyNextOccurence)
+            {
+                throw new InvalidOperationException("notification failed");
+            }
+        };
+
+        // when: the error delay is armed only after the failed pass was cleaned up
+        await fixture.Service.StartAsync(AbortToken);
+        await fixture.Clock.WaitForTimerAsync(_ErrorDelay, AbortToken);
+
+        // then
+        await manager
+            .Received(1)
+            .ReleaseAcquiredResources(
+                Arg.Is<JobExecutionState[]>(x => x.Length == 1 && ReferenceEquals(x[0], claimed)),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
     public async Task should_stop_only_the_fallback_when_membership_is_lost_during_the_error_delay()
     {
         var fallbackPeriod = TimeSpan.FromSeconds(7);
@@ -332,7 +384,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
             _serviceProvider = _ServiceProvider(Manager);
             _taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
             Service = new JobsSchedulerBackgroundService(
-                new JobsExecutionContext(),
+                ExecutionContext,
                 JobFunctionRegistryBuilder.Build([], [], []),
                 _Handler(_serviceProvider, Manager),
                 _taskScheduler,
@@ -348,6 +400,8 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
 
         public TimerSignalingFakeTimeProvider Clock { get; } =
             new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
+        public JobsExecutionContext ExecutionContext { get; } = new();
 
         public CancellationTokenSource MembershipLost { get; } = new();
 

@@ -7,7 +7,7 @@ namespace Headless.Jobs;
 /// manage occurrences. Carries only the fields the scheduler loop needs, without loading the full entity graph.
 /// </summary>
 [PublicAPI]
-public class JobManagerDispatchContext(Guid id)
+public sealed class JobManagerDispatchContext(Guid id)
 {
     /// <summary>Identifier of the cron job definition.</summary>
     public Guid Id { get; set; } = id;
@@ -45,7 +45,7 @@ public class JobManagerDispatchContext(Guid id)
 
 /// <summary>Minimal projection of the most recent upcoming occurrence for a cron job definition.</summary>
 [PublicAPI]
-public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
+public sealed class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
 {
     /// <summary>Identifier of the upcoming occurrence row.</summary>
     public Guid Id { get; set; } = id;
@@ -62,5 +62,5 @@ public class NextCronOccurrence(Guid id, DateTimeOffset createdAt)
     /// row. Without it the stamp survives the store but is dropped on the way to execution, which silently demotes a
     /// coalesced run to an ordinary one — the same shape as a dropped retry counter.
     /// </remarks>
-    public DateTime? RecoveredFrom { get; set; }
+    public DateTimeOffset? RecoveredFrom { get; set; }
 }

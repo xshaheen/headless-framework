@@ -45,6 +45,14 @@ public sealed class PermissionsStorageOptions
     public string? PermissionGroupDefinitionsTableName { get; set; }
 
     /// <summary>
+    /// Table name for the lock rows, one for each tenant and target a grant was written to. Default:
+    /// <see langword="null"/>, which uses the database's conventional name: <c>permission_grant_scopes</c> on
+    /// PostgreSQL, <c>PermissionGrantScopes</c> elsewhere. A configured name is used verbatim. Its key columns take the
+    /// lengths of the grants table's <c>TenantId</c>, <c>ProviderName</c>, and <c>ProviderKey</c> columns.
+    /// </summary>
+    public string? PermissionGrantScopesTableName { get; set; }
+
+    /// <summary>
     /// Maximum length of the grants table's <c>Name</c> column. Default:
     /// <see cref="PermissionGrantRecordConstants.NameMaxLength"/> (128).
     /// </summary>
@@ -56,21 +64,21 @@ public sealed class PermissionsStorageOptions
     public int PermissionGrantsNameMaxLength { get; set; } = PermissionGrantRecordConstants.NameMaxLength;
 
     /// <summary>
-    /// Maximum length of the grants table's <c>ProviderName</c> column. Default:
+    /// Maximum length of the <c>ProviderName</c> column in the grants and scopes tables. Default:
     /// <see cref="PermissionGrantRecordConstants.ProviderNameMaxLength"/> (64).
     /// </summary>
     public int PermissionGrantsProviderNameMaxLength { get; set; } =
         PermissionGrantRecordConstants.ProviderNameMaxLength;
 
     /// <summary>
-    /// Maximum length of the grants table's <c>ProviderKey</c> column, the subject a grant applies to. Default:
+    /// Maximum length of the <c>ProviderKey</c> column in the grants and scopes tables, the subject a grant applies to. Default:
     /// <see cref="PermissionGrantRecordConstants.ProviderKeyMaxLength"/> (64). Raise it when the application's
     /// provider keys are longer, such as a key composed of two identifiers.
     /// </summary>
     public int PermissionGrantsProviderKeyMaxLength { get; set; } = PermissionGrantRecordConstants.ProviderKeyMaxLength;
 
     /// <summary>
-    /// Maximum length of the grants table's <c>TenantId</c> column. Default:
+    /// Maximum length of the <c>TenantId</c> column in the grants and scopes tables. Default:
     /// <see cref="PermissionGrantRecordConstants.TenantIdMaxLength"/> (41).
     /// </summary>
     public int PermissionGrantsTenantIdMaxLength { get; set; } = PermissionGrantRecordConstants.TenantIdMaxLength;
@@ -131,6 +139,14 @@ public sealed class PermissionsStorageOptions
     public string ResolvePermissionGroupDefinitionsTableName(StorageNamingStyle style)
     {
         return HeadlessStorageNaming.Resolve(PermissionGroupDefinitionsTableName, style, "PermissionGroupDefinitions");
+    }
+
+    /// <summary>Returns the permission grant scopes table name to use on a database with <paramref name="style"/>.</summary>
+    /// <param name="style">The naming style of the target database.</param>
+    /// <returns>The configured name, or the conventional default for <paramref name="style"/>.</returns>
+    public string ResolvePermissionGrantScopesTableName(StorageNamingStyle style)
+    {
+        return HeadlessStorageNaming.Resolve(PermissionGrantScopesTableName, style, "PermissionGrantScopes");
     }
 }
 

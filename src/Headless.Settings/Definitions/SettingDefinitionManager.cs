@@ -9,7 +9,7 @@ namespace Headless.Settings;
 /// from the static store first, falling back to the dynamic store. When listing all definitions,
 /// static entries take precedence over dynamic ones with the same name.
 /// </summary>
-public sealed class SettingDefinitionManager(
+internal sealed class SettingDefinitionManager(
     IStaticSettingDefinitionStore staticStore,
     IDynamicSettingDefinitionStore dynamicStore
 ) : ISettingDefinitionManager

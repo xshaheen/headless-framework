@@ -26,7 +26,7 @@ public sealed class JobsLeaseSqlTests : TestBase
         );
 
     [Fact]
-    public void sql_server_writes_a_datetime2_change_marker_and_uses_output() =>
+    public void sql_server_writes_a_datetimeoffset_change_marker_and_uses_output() =>
         _AssertLeaseSql(
             SqlServerDialect.Instance,
             db => db.UseSqlServer("Server=localhost;Database=model_only"),

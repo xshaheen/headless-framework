@@ -809,7 +809,7 @@ internal sealed class JobsModuleApi(
         return local is not null ? JobsForwarding.NodeIdOf(local.Identity) : string.Empty;
     }
 
-    private DateTime _Now() => _timeProvider.GetUtcNow().UtcDateTime;
+    private DateTimeOffset _Now() => _timeProvider.GetUtcNow();
 
     private async Task<Results<JsonHttpResult<JobsDailySeries>, ValidationProblem>> _DailySeriesAsync(
         string? kind,
@@ -874,7 +874,7 @@ internal sealed class JobsModuleApi(
         }
 
         var days = Enumerable.Range(0, last.DayNumber - first.DayNumber + 1).Select(first.AddDays).ToArray();
-        DateTime[] edges =
+        DateTimeOffset[] edges =
         [
             .. days.Select(day => _DayStartUtc(day, timeZone)),
             _DayStartUtc(last.AddDays(1), timeZone),
@@ -923,7 +923,7 @@ internal sealed class JobsModuleApi(
     /// gap, and the earlier instant where midnight repeats. So each day starts once and a short or long day keeps its
     /// true length.
     /// </summary>
-    private static DateTime _DayStartUtc(DateOnly day, TimeZoneInfo zone)
+    private static DateTimeOffset _DayStartUtc(DateOnly day, TimeZoneInfo zone)
     {
         var local = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
 
@@ -935,9 +935,9 @@ internal sealed class JobsModuleApi(
 
         if (zone.IsAmbiguousTime(local))
         {
-            return DateTime.SpecifyKind(local - zone.GetAmbiguousTimeOffsets(local).Max(), DateTimeKind.Utc);
+            return new DateTimeOffset(local - zone.GetAmbiguousTimeOffsets(local).Max(), TimeSpan.Zero);
         }
 
-        return DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(local, zone), DateTimeKind.Utc);
+        return new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(local, zone), TimeSpan.Zero);
     }
 }

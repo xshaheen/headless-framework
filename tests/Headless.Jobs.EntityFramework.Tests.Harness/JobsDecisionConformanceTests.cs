@@ -108,7 +108,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
     {
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("dec-sql-gate", ct);
-        var pastDue = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime.AddMinutes(-5);
+        var pastDue = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddMinutes(-5);
 
         JobStatus[] statuses =
         [
@@ -187,7 +187,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
     {
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("dec-ef-cas", ct);
-        var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
+        var now = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
 
         var parentId = Guid.NewGuid();
         var matchingChildId = Guid.NewGuid();
@@ -392,7 +392,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                 WorkflowId = jobId,
                 Function = DecisionTestModule.FunctionName,
                 Status = JobStatus.Idle,
-                ScheduledAt = now.UtcDateTime.AddSeconds(-1),
+                ScheduledAt = now.AddSeconds(-1),
                 DeclaredDecisionPaths = ["approve"],
             },
             new TimeJobEntity

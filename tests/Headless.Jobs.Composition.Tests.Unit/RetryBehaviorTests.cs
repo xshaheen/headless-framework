@@ -15,7 +15,7 @@ namespace Tests;
 
 public sealed class RetryBehaviorTests : TestBase
 {
-    private static readonly DateTime _BaseUtc = new(2026, 7, 17, 10, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _BaseUtc = new(2026, 7, 17, 10, 0, 0, TimeSpan.Zero);
     private static readonly JobFunctionRegistry _EmptyRegistry = JobFunctionRegistryBuilder.Build([], [], []);
     private readonly List<ServiceProvider> _serviceProviders = [];
 
@@ -1604,7 +1604,7 @@ public sealed class RetryBehaviorTests : TestBase
         }
     }
 
-    private sealed record Attempt(DateTime Timestamp, int RetryCount);
+    private sealed record Attempt(DateTimeOffset Timestamp, int RetryCount);
 
     private sealed record Fixture(
         JobsExecutionTaskHandler Handler,
@@ -1714,7 +1714,7 @@ public sealed class RetryBehaviorTests : TestBase
                 ?? (
                     (_, tctx, _) =>
                     {
-                        attempts.Add(new Attempt(effectiveTimeProvider.GetUtcNow().UtcDateTime, tctx.RetryCount));
+                        attempts.Add(new Attempt(effectiveTimeProvider.GetUtcNow(), tctx.RetryCount));
 
                         if (succeedOnRetryCount.HasValue && tctx.RetryCount >= succeedOnRetryCount.Value)
                         {

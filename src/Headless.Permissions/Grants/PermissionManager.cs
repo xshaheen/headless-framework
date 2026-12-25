@@ -19,7 +19,7 @@ namespace Headless.Permissions;
 /// from any provider overrides all grants; the default is deny. Also backs <c>unit.Permissions</c>
 /// (<see cref="IUnitOfWorkPermissions"/>), whose writes run inside the caller's unit of work.
 /// </summary>
-public sealed class PermissionManager(
+internal sealed class PermissionManager(
     IPermissionDefinitionManager definitionManager,
     IPermissionGrantProviderManager grantProviderManager,
     IPermissionGrantStore grantStore,
@@ -356,6 +356,51 @@ public sealed class PermissionManager(
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. definedPermissions.Select(x => x.Name)], providerName, providerKey);
+    }
+
+    /// <inheritdoc/>
+    public async Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, bool?> grants,
+        string providerName,
+        string providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(grants);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
+
+        var (provider, permissions) = await _ResolveAsync([.. grants.Keys], providerName, cancellationToken)
+            .ConfigureAwait(false);
+
+        var enlistable = _Enlistable(provider);
+
+        var writes = permissions.ConvertAll(permission => new KeyValuePair<PermissionDefinition, bool?>(
+            permission,
+            grants[permission.Name]
+        ));
+
+        string version;
+
+        try
+        {
+            version = await enlistable
+                .SetVersionedEnlistedAsync(unitOfWork, writes, providerKey, expectedVersion, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (DBConcurrencyException exception)
+        {
+            throw new VersionMismatchException(
+                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                innerException: exception
+            );
+        }
+
+        _PublishChangedAfterCommit(unitOfWork, [.. grants.Keys], providerName, providerKey);
+
+        return version;
     }
 
     /// <inheritdoc/>

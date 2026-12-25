@@ -43,8 +43,8 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         MissedRunPolicy policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedAt,
-        DateTime latestMissedAt,
+        DateTimeOffset earliestMissedAt,
+        DateTimeOffset latestMissedAt,
         int skippedOccurrenceCount
     )
     {
@@ -64,7 +64,7 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         Guid cronJobId,
         string functionName,
         Guid occurrenceId,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         bool isRecoveryRun
     )
     {
@@ -76,9 +76,9 @@ internal abstract class JobsBaseLoggerInstrumentation(ILogger logger, IJobsOwner
         string functionName,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThrough,
-        DateTime previousNextDueAt,
-        DateTime rebasedNextDueAt
+        DateTimeOffset reconciledThrough,
+        DateTimeOffset previousNextDueAt,
+        DateTimeOffset rebasedNextDueAt
     )
     {
         logger.CronFingerprintRebased(
@@ -166,8 +166,8 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         string policy,
         int missedCount,
         bool countIsLowerBound,
-        DateTime earliestMissedAt,
-        DateTime latestMissedAt,
+        DateTimeOffset earliestMissedAt,
+        DateTimeOffset latestMissedAt,
         int skippedOccurrenceCount
     );
 
@@ -182,7 +182,7 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         Guid cronJobId,
         string function,
         Guid occurrenceId,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         bool isRecoveryRun
     );
 
@@ -200,9 +200,9 @@ internal static partial class JobsBaseLoggerInstrumentationLog
         string function,
         string? previousFingerprint,
         string currentFingerprint,
-        DateTime reconciledThrough,
-        DateTime previousNextDueAt,
-        DateTime rebasedNextDueAt
+        DateTimeOffset reconciledThrough,
+        DateTimeOffset previousNextDueAt,
+        DateTimeOffset rebasedNextDueAt
     );
 
     [LoggerMessage(

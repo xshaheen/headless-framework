@@ -88,9 +88,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     /// This node's best estimate of the store's clock: the node clock shifted by the offset observed on the last poll.
     /// Both clocks advance at the same rate between polls, so the estimate stays as good as that observation.
     /// </summary>
-    private DateTime _StoreUtcNow()
+    private DateTimeOffset _StoreUtcNow()
     {
-        return _timeProvider.GetUtcNow().UtcDateTime.AddTicks(Interlocked.Read(ref _storeClockOffsetTicks));
+        return _timeProvider.GetUtcNow().AddTicks(Interlocked.Read(ref _storeClockOffsetTicks));
     }
 
     public JobsSchedulerBackgroundService(
@@ -327,8 +327,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         {
             // Shutdown drain (StopAsync freezes the pool, then waits for running tasks while this loop is still
             // alive) or manual-start freeze: the pool accepts no admissions, so claiming or queuing would only
-            // throw into the fault path — which releases every Queued row this owner holds, un-claiming the very
-            // backlog the drain is waiting beside, once per second for the whole drain window. Mirror the
+            // throw into the fault path once per second for the whole drain window. Mirror the
             // fallback service's guard instead: release this wake's parked claims explicitly and idle until the
             // loop token fires or the pool resumes. A released row's former owner fails the ownership predicate
             // on the Queued→InProgress transition, so a racing admission drops it rather than double-running.
@@ -406,7 +405,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
             // Read before the poll, so a slow poll makes the store clock estimate run ahead instead of behind. Ahead
             // costs a spare poll or fallback pass; behind would make due work look like future work.
-            var pollStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
+            var pollStartedAt = _timeProvider.GetUtcNow();
             var (wake, functions) = await _internalJobsManager.GetNextJobs(cancellationToken).ConfigureAwait(false);
 
             _executionContext.SetFunctions(functions, _functionRegistry);
@@ -522,7 +521,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     // The scheduling clock's timestamp at which the store clock reads dueAt. A day either way is as far as the loop
     // ever sleeps or needs to know, and the clamp keeps a far due time from overflowing the timestamp.
-    private long _ToTimestamp(DateTime dueAt)
+    private long _ToTimestamp(DateTimeOffset dueAt)
     {
         var untilDue = Math.Clamp((dueAt - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
 
@@ -536,12 +535,14 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             _executionContext.NotifyCoreAction(ex.ToString(), CoreNotifyActionType.NotifyHostExceptionMessage);
         }
 
-        // The claimed-but-undispatched rows live in the execution context, exactly as in the two cancellation arms
-        // above. Passing [] here released nothing at all (ReleaseAcquiredResources skips both provider calls for an
-        // empty non-null array), so every claim held at the time of an unexpected failure stayed leased until it
-        // lapsed. Rows abandoned mid-claim-enumeration are released by the manager at the source instead — they never
-        // reach an execution context.
-        await _TryReleaseClaimsAsync().ConfigureAwait(false);
+        // Explicit ids only, as in the two cancellation arms above: the empty form releases every Queued row this owner
+        // holds. A poll that fails before it claimed anything would then take back the rows an enqueue has just claimed
+        // for immediate dispatch, and once they are past the peek's look-back only the fallback sweep can run them. The
+        // manager releases what a failed poll had claimed itself, because those rows never reach an execution context.
+        if (_executionContext.Functions.Length != 0)
+        {
+            await _TryReleaseClaimsAsync().ConfigureAwait(false);
+        }
     }
 
     // Runs from the loop's exception handlers, where a throw would fault ExecuteAsync and stop the host: the store that
@@ -561,7 +562,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
     }
 
-    public void RestartIfNeeded(DateTime? dueAtStore)
+    public void RestartIfNeeded(DateTimeOffset? dueAtStore)
     {
         if (!dueAtStore.HasValue)
         {

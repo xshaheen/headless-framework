@@ -21,7 +21,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobRunOwnershipTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _Function = "ownership.job";
     private const string _ChildFunction = "ownership.job.child";
 

@@ -107,7 +107,7 @@ internal sealed class JobsRowSet
         return Expression(propertyName, Parameter(propertyName, value));
     }
 
-    /// <summary>Assigns the database clock's current instant to a <see cref="DateTime"/> property.</summary>
+    /// <summary>Assigns the database clock's current instant to a <see cref="DateTimeOffset"/> property.</summary>
     /// <remarks>
     /// The clock is read per statement, so a write that runs inside a transaction still stamps its own instant, and
     /// the instant is taken on the database, so a skewed node clock cannot move it.
@@ -117,7 +117,7 @@ internal sealed class JobsRowSet
         return Expression(propertyName, DatabaseNowSql(propertyName));
     }
 
-    /// <summary>Assigns the database clock's current instant plus <paramref name="offset"/> to a <see cref="DateTime"/> property.</summary>
+    /// <summary>Assigns the database clock's current instant plus <paramref name="offset"/> to a <see cref="DateTimeOffset"/> property.</summary>
     /// <remarks>The due time is taken on the database, so a skewed node clock cannot move it.</remarks>
     public JobsRowSet DatabaseNowPlus(string propertyName, TimeSpan offset)
     {
@@ -136,8 +136,8 @@ internal sealed class JobsRowSet
 
         if (_provider is JobsSqlDialects.Sqlite)
         {
-            // EF Core's SQLite provider stores a DateTime as trimmed text, an unconverted DateTimeOffset with explicit
-            // +00:00 offset, and converted workflow DateTimeOffset columns as UTC ticks (INTEGER).
+            // On SQLite an unconverted DateTimeOffset is text with an explicit +00:00 offset, a column mapped with
+            // JobsSqliteInstantConverter is trimmed text without one, and the workflow timestamps are UTC ticks (INTEGER).
             var modifier =
                 milliseconds == 0
                     ? string.Empty
@@ -154,7 +154,7 @@ internal sealed class JobsRowSet
                 return $"((CAST((julianday('now'{modifier}) - 2440587.5) * 86400000 AS INTEGER) * 10000) + 621355968000000000)";
             }
 
-            return isDateTimeOffset
+            return isDateTimeOffset && providerClrType != typeof(DateTime)
                 ? $"(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}) || '000+00:00')"
                 : $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
         }
@@ -257,8 +257,8 @@ internal sealed class JobsRowSet
             return $"{column} = {now}";
         }
 
-        // datetime2 counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.
-        return $"{column} = CASE WHEN DATEADD(nanosecond, 100, {column}) > CAST({now} AS datetime2(7)) "
-            + $"THEN DATEADD(nanosecond, 100, {column}) ELSE CAST({now} AS datetime2(7)) END";
+        // datetimeoffset counts 100-nanosecond ticks. A CASE rather than GREATEST, which needs SQL Server 2022.
+        return $"{column} = CASE WHEN DATEADD(nanosecond, 100, {column}) > {now} "
+            + $"THEN DATEADD(nanosecond, 100, {column}) ELSE {now} END";
     }
 }

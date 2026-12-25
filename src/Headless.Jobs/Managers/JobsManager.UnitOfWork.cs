@@ -213,8 +213,45 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         Guid? WorkflowInstanceId = null
     ) : JobsPostCommitSignal(Inner.JobScope)
     {
+        // Only plain time-job writes share a pass: every other kind also does work the pass does not know.
+        public override int SharedRows =>
+            WorkflowInstanceId is null && Inner is TimeJobsCommittedSignal ? Ids.Length : 0;
+
+        public override async Task RunSharedPassAsync(
+            IReadOnlyList<JobsPostCommitSignal> signals,
+            DateTimeOffset now,
+            Action<Guid> started,
+            CancellationToken cancellationToken
+        )
+        {
+            var writes = signals.Cast<ChangeMarkerRestampSignal>().ToArray();
+            var committed = writes.Select(write => (TimeJobsCommittedSignal)write.Inner).ToArray();
+
+            await Writer
+                .RestampChangesAsync(Kind, [.. writes.SelectMany(write => write.Ids)], cancellationToken)
+                .ConfigureAwait(false);
+
+            await committed[0]
+                .Manager._StartDueTogetherAsync(
+                    committed.SelectMany(write => write.Jobs),
+                    now,
+                    started,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
         public override async Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
+            // The pass re-stamps every row it covers before it starts the first job.
+            if (StartedTogether is not null)
+            {
+                Inner.StartedTogether = StartedTogether;
+                await Inner.RunAsync(now, cancellationToken).ConfigureAwait(false);
+
+                return;
+            }
+
             ExceptionDispatchInfo? restampFailure = null;
 
             try
@@ -243,21 +280,12 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     // The due decision runs when the worker picks the signal up, not at enqueue: a commit can land long after the
     // write, and a job that became due meanwhile must be acquired now rather than scheduled. A relative root is judged
     // by the monotonic time elapsed since its write returned, an absolute one against the worker's clock.
-    private sealed record TimeJobCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, TimeJobDue Due)
-        : JobsPostCommitSignal(Due.Id.ToString())
+    private sealed record TimeJobsCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, TimeJobDue[] Jobs)
+        : JobsPostCommitSignal(Jobs is [var single] ? single.Id.ToString() : $"time batch ({Jobs.Length})")
     {
         public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
-            return Manager._RunTimeJobSideEffectsAsync(Due, now.UtcDateTime, cancellationToken);
-        }
-    }
-
-    private sealed record TimeJobsBatchCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, TimeJobDue[] Jobs)
-        : JobsPostCommitSignal($"time batch ({Jobs.Length})")
-    {
-        public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
-        {
-            return Manager._RunTimeJobsBatchSideEffectsAsync(Jobs, now.UtcDateTime, cancellationToken);
+            return Manager._RunTimeJobSideEffectsAsync(Jobs, now, cancellationToken, StartedTogether);
         }
     }
 
@@ -265,7 +293,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         JobsManager<TTimeJob, TCronJob> Manager,
         ICoordinatedJobWriter<TTimeJob, TCronJob> Writer,
         TCronJob[] Entities,
-        DateTime? PersistedEarliestNextDueAt,
+        DateTimeOffset? PersistedEarliestNextDueAt,
         string Scope
     ) : JobsPostCommitSignal(Scope)
     {
@@ -288,7 +316,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     private async Task _RunCommittedCronJobsSideEffectsAsync(
         ICoordinatedJobWriter<TTimeJob, TCronJob> writer,
         TCronJob[] entities,
-        DateTime? persistedEarliestNextDueAt,
+        DateTimeOffset? persistedEarliestNextDueAt,
         string jobScope,
         CancellationToken cancellationToken
     )

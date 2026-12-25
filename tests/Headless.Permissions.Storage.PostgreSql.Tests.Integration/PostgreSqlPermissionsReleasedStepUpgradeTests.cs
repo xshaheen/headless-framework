@@ -20,6 +20,7 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
     private const string _IndexesStep = "2";
     private const string _TenantProviderIndexStep = "3";
     private const string _AdvisoryMetadataStep = "4";
+    private const string _ScopesStep = "5";
 
     [Theory]
     [InlineData("0.64.0")]
@@ -33,8 +34,8 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
         var current = provider.GetRequiredService<SchemaContribution>();
         var shipped = _Shipped(current, release);
         string[] expectedMissing = string.Equals(release, "0.69.0", StringComparison.Ordinal)
-            ? [_AdvisoryMetadataStep]
-            : [_TenantProviderIndexStep, _AdvisoryMetadataStep];
+            ? [_AdvisoryMetadataStep, _ScopesStep]
+            : [_TenantProviderIndexStep, _AdvisoryMetadataStep, _ScopesStep];
 
         try
         {
@@ -99,13 +100,13 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
         return services.BuildServiceProvider();
     }
 
-    // The contribution as the release built it: 0.69.0 omits only step 4; 0.64.0 and 0.65.0 omit steps 3 and 4, and
+    // The contribution as the release built it: 0.69.0 omits steps 4 and 5; 0.64.0 and 0.65.0 omit steps 3 to 5, and
     // 0.65.0 shipped step 2 with the tenant-led provider index in place of the 0.64.0 one.
     private static SchemaContribution _Shipped(SchemaContribution current, string release)
     {
         HashSet<string> omitted = string.Equals(release, "0.69.0", StringComparison.Ordinal)
-            ? [with(StringComparer.Ordinal), _AdvisoryMetadataStep]
-            : [with(StringComparer.Ordinal), _TenantProviderIndexStep, _AdvisoryMetadataStep];
+            ? [with(StringComparer.Ordinal), _AdvisoryMetadataStep, _ScopesStep]
+            : [with(StringComparer.Ordinal), _TenantProviderIndexStep, _AdvisoryMetadataStep, _ScopesStep];
 
         var steps = current.Steps.Where(s => !omitted.Contains(s.Version)).ToList();
 

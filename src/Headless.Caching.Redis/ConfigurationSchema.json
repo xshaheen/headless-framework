@@ -28,8 +28,7 @@
             "Duration": {
               "type": "string",
               "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-              "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
-              "default": "00:00:00"
+              "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing."
             },
             "EagerRefreshThreshold": {
               "type": [
@@ -213,8 +212,7 @@
                     "Duration": {
                       "type": "string",
                       "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
-                      "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
-                      "default": "00:00:00"
+                      "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing."
                     },
                     "EagerRefreshThreshold": {
                       "type": [

@@ -63,6 +63,8 @@ public sealed class SettingsColumnLengthTests : TestBase
         _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.Value)).Should().Be(201);
         _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.ProviderName)).Should().Be(202);
         _MaxLength<SettingValueRecord>(context, nameof(SettingValueRecord.ProviderKey)).Should().Be(203);
+        _MaxLength<SettingValueScope>(context, nameof(SettingValueScope.ProviderName)).Should().Be(202);
+        _MaxLength<SettingValueScope>(context, nameof(SettingValueScope.ProviderKey)).Should().Be(203);
         _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.Name)).Should().Be(204);
         _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.DisplayName)).Should().Be(205);
         _MaxLength<SettingDefinitionRecord>(context, nameof(SettingDefinitionRecord.Description)).Should().Be(206);

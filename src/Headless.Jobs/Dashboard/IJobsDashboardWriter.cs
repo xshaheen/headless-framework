@@ -19,7 +19,7 @@ internal interface IJobsDashboardWriter
     Task<JobRequeueOutcome> RequeueAsync(
         JobRunKind kind,
         Guid id,
-        DateTime? expectedChangedAt,
+        DateTimeOffset? expectedChangedAt,
         CancellationToken cancellationToken
     );
 
@@ -27,7 +27,12 @@ internal interface IJobsDashboardWriter
     Task<bool> CancelAsync(Guid id, CancellationToken cancellationToken);
 
     /// <summary>Deletes a run that is not running, only while its change marker equals <paramref name="expectedChangedAt"/>.</summary>
-    Task<bool> DeleteAsync(JobRunKind kind, Guid id, DateTime expectedChangedAt, CancellationToken cancellationToken);
+    Task<bool> DeleteAsync(
+        JobRunKind kind,
+        Guid id,
+        DateTimeOffset expectedChangedAt,
+        CancellationToken cancellationToken
+    );
 
     /// <summary>
     /// Edits an idle or queued time job through the time job manager; a field the edit leaves unset keeps its stored
@@ -41,7 +46,7 @@ internal interface IJobsDashboardWriter
     /// description, and tenant, with no business key, due at <paramref name="scheduledAt"/> or now.
     /// </summary>
     /// <returns>The new job's id, or <see langword="null"/> when the source no longer exists.</returns>
-    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTime? scheduledAt, CancellationToken cancellationToken);
+    Task<Guid?> DuplicateTimeJobAsync(Guid id, DateTimeOffset? scheduledAt, CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes a running time job whose cancel was requested, only while it is still running with the request
@@ -109,7 +114,7 @@ internal sealed record JobsDashboardTimeJobDraft
     public required string Function { get; init; }
 
     /// <summary>The due time (UTC), or <see langword="null"/> to run now, or after its parent for a chain step.</summary>
-    public DateTime? ScheduledAt { get; init; }
+    public DateTimeOffset? ScheduledAt { get; init; }
 
     public string? RequestJson { get; init; }
 
@@ -147,7 +152,7 @@ internal sealed record JobsDashboardCronJobDraft
 internal sealed record JobsDashboardTimeJobEdit
 {
     /// <summary>The new due time (UTC).</summary>
-    public DateTime? ScheduledAt { get; init; }
+    public DateTimeOffset? ScheduledAt { get; init; }
 
     /// <summary>Whether <see cref="RequestJson"/> replaces the stored request, so an empty one clears it.</summary>
     public bool ReplacesRequest { get; init; }

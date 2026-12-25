@@ -26,18 +26,18 @@ public sealed class JobsChangeSourceTests : TestBase
         var missingCron = Guid.NewGuid();
 
         var now = _time.GetUtcNow();
-        var startCursor = JobChangeCursor.StartAt(now.UtcDateTime.AddSeconds(-10));
-        var nextCursor = JobChangeCursor.StartAt(now.UtcDateTime);
+        var startCursor = JobChangeCursor.StartAt(now.AddSeconds(-10));
+        var nextCursor = JobChangeCursor.StartAt(now);
 
-        var t1 = now.UtcDateTime.AddTicks(101);
-        var t2 = now.UtcDateTime.AddTicks(102);
-        var t3 = now.UtcDateTime.AddTicks(103);
-        var t4 = now.UtcDateTime.AddTicks(104);
-        var t5 = now.UtcDateTime.AddTicks(105);
-        var t6 = now.UtcDateTime.AddTicks(106);
-        var t7 = now.UtcDateTime.AddTicks(107);
-        var t8 = now.UtcDateTime.AddTicks(108);
-        var t9 = now.UtcDateTime.AddTicks(109);
+        var t1 = now.AddTicks(101);
+        var t2 = now.AddTicks(102);
+        var t3 = now.AddTicks(103);
+        var t4 = now.AddTicks(104);
+        var t5 = now.AddTicks(105);
+        var t6 = now.AddTicks(106);
+        var t7 = now.AddTicks(107);
+        var t8 = now.AddTicks(108);
+        var t9 = now.AddTicks(109);
 
         var reader = Substitute.For<IJobsDashboardReader>();
         reader
@@ -149,7 +149,7 @@ public sealed class JobsChangeSourceTests : TestBase
             );
 
         reader
-            .Preview(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<DateTime>(), 1)
+            .Preview(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<DateTimeOffset>(), 1)
             .Returns(new CronSchedulePreview([], "Every minute", ValidationMessage: null));
 
         var source = new JobsChangeSource("jobs", reader, _time, pageSize: 50, overlapWindow: TimeSpan.FromSeconds(5));
@@ -190,11 +190,11 @@ public sealed class JobsChangeSourceTests : TestBase
 
         // Deleted rows emit no projection and keep the change's version.
         batch.Changes[3].Projection.Should().BeNull();
-        batch.Changes[3].Version.Should().Be(t4.Ticks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[3].Version.Should().Be(t4.UtcTicks.ToString(CultureInfo.InvariantCulture));
         batch.Changes[5].Projection.Should().BeNull();
-        batch.Changes[5].Version.Should().Be(t6.Ticks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[5].Version.Should().Be(t6.UtcTicks.ToString(CultureInfo.InvariantCulture));
         batch.Changes[7].Projection.Should().BeNull();
-        batch.Changes[7].Version.Should().Be(t8.Ticks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[7].Version.Should().Be(t8.UtcTicks.ToString(CultureInfo.InvariantCulture));
 
         // Existing rows carry their projections.
         batch.Changes[0].Projection.Should().NotBeNull();
@@ -205,7 +205,7 @@ public sealed class JobsChangeSourceTests : TestBase
     [Fact]
     public async Task should_skip_all_read_back_queries_when_change_page_is_empty()
     {
-        var startCursor = JobChangeCursor.StartAt(_time.GetUtcNow().UtcDateTime);
+        var startCursor = JobChangeCursor.StartAt(_time.GetUtcNow());
         var reader = Substitute.For<IJobsDashboardReader>();
         reader
             .ReadChangesAsync(startCursor, 50, TimeSpan.FromSeconds(5), AbortToken)
@@ -227,7 +227,7 @@ public sealed class JobsChangeSourceTests : TestBase
     public async Task should_skip_unused_kind_lookups_when_page_contains_only_time_jobs()
     {
         var now = _time.GetUtcNow();
-        var startCursor = JobChangeCursor.StartAt(now.UtcDateTime.AddSeconds(-10));
+        var startCursor = JobChangeCursor.StartAt(now.AddSeconds(-10));
         var jobId = Guid.NewGuid();
         var reader = Substitute.For<IJobsDashboardReader>();
         reader
@@ -241,7 +241,7 @@ public sealed class JobsChangeSourceTests : TestBase
                         {
                             Kind = JobChangeKind.TimeJob,
                             Id = jobId,
-                            ChangedAt = now.UtcDateTime,
+                            ChangedAt = now,
                         },
                     ],
                     Cursor = startCursor,
@@ -269,7 +269,7 @@ public sealed class JobsChangeSourceTests : TestBase
     public async Task should_emit_workflow_changes_on_revision_scale_so_local_repairs_are_not_dropped_after_polling()
     {
         var now = _time.GetUtcNow();
-        var startCursor = JobChangeCursor.StartAt(now.UtcDateTime.AddSeconds(-10));
+        var startCursor = JobChangeCursor.StartAt(now.AddSeconds(-10));
         var workflowId = Guid.NewGuid();
         var reader = Substitute.For<IJobsDashboardReader>();
         reader
@@ -283,7 +283,7 @@ public sealed class JobsChangeSourceTests : TestBase
                         {
                             Kind = JobChangeKind.Workflow,
                             Id = workflowId,
-                            ChangedAt = now.UtcDateTime,
+                            ChangedAt = now,
                         },
                     ],
                     Cursor = startCursor,
@@ -371,7 +371,7 @@ public sealed class JobsChangeSourceTests : TestBase
             Function = function,
             Status = JobStatus.Succeeded,
             CreatedAt = now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
 
     private static CronJobEntity _CronJob(Guid id, string function, DateTimeOffset now) =>
@@ -382,6 +382,6 @@ public sealed class JobsChangeSourceTests : TestBase
             Expression = "* * * * *",
             CreatedAt = now,
             UpdatedAt = now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
 }

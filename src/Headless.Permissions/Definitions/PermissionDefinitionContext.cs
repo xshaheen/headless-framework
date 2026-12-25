@@ -9,7 +9,7 @@ namespace Headless.Permissions;
 /// (both static provider bootstrapping and dynamic in-memory cache rebuilds). Groups are keyed by name using
 /// ordinal comparison.
 /// </summary>
-public sealed class PermissionDefinitionContext : IPermissionDefinitionContext
+internal sealed class PermissionDefinitionContext : IPermissionDefinitionContext
 {
     /// <summary>All permission groups registered in this context, keyed by group name (ordinal).</summary>
     public Dictionary<string, PermissionGroupDefinition> Groups { get; } = [with(StringComparer.Ordinal)];

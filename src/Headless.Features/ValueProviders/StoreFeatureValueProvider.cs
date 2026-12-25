@@ -217,6 +217,29 @@ public abstract class StoreFeatureValueProvider(IFeatureValueStore store) : IEnl
             .ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
+    public virtual async Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    )
+    {
+        var valuesByName = new Dictionary<string, string?>(values.Count, StringComparer.Ordinal);
+
+        foreach (var (feature, value) in values)
+        {
+            valuesByName[feature.Name] = value;
+        }
+
+        var pk = await NormalizeProviderKeyAsync(providerKey, cancellationToken).ConfigureAwait(false);
+
+        return await Store
+            .SetAllVersionedEnlistedAsync(unitOfWork, valuesByName, Name, pk, expectedVersion, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>The key the default reads use for <paramref name="providerKey"/>.</summary>
     internal ValueTask<string?> ResolveProviderKeyAsync(string? providerKey, CancellationToken cancellationToken)
     {

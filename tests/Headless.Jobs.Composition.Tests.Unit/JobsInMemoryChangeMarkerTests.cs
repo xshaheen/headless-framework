@@ -111,7 +111,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
             Id = Guid.NewGuid(),
             CronJobId = definition.Id,
             Status = JobStatus.Idle,
-            ScheduledAt = _Now.UtcDateTime.AddMinutes(-1),
+            ScheduledAt = _Now.AddMinutes(-1),
         };
         (await store.InsertCronJobOccurrencesAsync([occurrence], AbortToken)).Should().Be(1);
         var inserted = (await _MarkersAsync(store, JobChangeKind.CronJobOccurrence))[occurrence.Id];
@@ -136,7 +136,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         var job = _TimeJob();
         await store.AddTimeJobsAsync([job], AbortToken);
         (await store.AcquireImmediateTimeJobsAsync([job.Id], AbortToken)).Should().ContainSingle();
-        var markers = new List<DateTime> { (await _MarkersAsync(store, JobChangeKind.TimeJob))[job.Id] };
+        var markers = new List<DateTimeOffset> { (await _MarkersAsync(store, JobChangeKind.TimeJob))[job.Id] };
 
         // The clock never moves between these writes.
         for (var i = 1; i <= 3; i++)
@@ -199,14 +199,35 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
     }
 
     [Fact]
+    public void cursor_text_names_the_instant_whatever_offset_its_times_carry()
+    {
+        // given: 07:00:00.1234567 UTC, written at +02:00
+        var due = new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2)).AddTicks(1_234_567);
+        var position = new JobChangePosition(due, Guid.Parse("11111111-1111-1111-1111-111111111111"));
+
+        // when
+        var cursor = JobChangeCursor
+            .StartAt(due)
+            .NextPass(due.AddSeconds(5), TimeSpan.FromSeconds(1))
+            .WithPosition(JobChangeKind.TimeJob, position);
+
+        // then: the text a cursor for this instant had when its times were UTC DateTimes
+        cursor
+            .ToString()
+            .Should()
+            .Be("v1:639351611991234567:639351612051234567:639351612001234567_11111111111111111111111111111111:-:-:-");
+        JobChangeCursor.StartAt(null).ToString().Should().Be("v1:0:0:-:-:-:-");
+    }
+
+    [Fact]
     public void cursor_round_trips_through_its_string_form()
     {
         var cursor = new JobChangeCursor
         {
-            PassAfter = _Now.UtcDateTime.AddMinutes(-1),
-            PassThrough = _Now.UtcDateTime,
-            TimeJobs = new JobChangePosition(_Now.UtcDateTime.AddSeconds(-5), Guid.NewGuid()),
-            CronJobOccurrences = new JobChangePosition(_Now.UtcDateTime.AddSeconds(-2), Guid.NewGuid()),
+            PassAfter = _Now.AddMinutes(-1),
+            PassThrough = _Now,
+            TimeJobs = new JobChangePosition(_Now.AddSeconds(-5), Guid.NewGuid()),
+            CronJobOccurrences = new JobChangePosition(_Now.AddSeconds(-2), Guid.NewGuid()),
         };
 
         JobChangeCursor.TryParse(cursor.ToString(), out var parsed).Should().BeTrue();
@@ -230,15 +251,15 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
         );
     }
 
-    private static async Task<Dictionary<Guid, DateTime>> _MarkersAsync(
+    private static async Task<Dictionary<Guid, DateTimeOffset>> _MarkersAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         JobChangeKind kind
     )
     {
         var rows = await store.ReadChangedRowsAsync(
             kind,
-            DateTime.MinValue,
-            DateTime.MaxValue,
+            DateTimeOffset.MinValue,
+            DateTimeOffset.MaxValue,
             resumeAfter: null,
             maxCount: 10_000,
             AbortToken
@@ -251,7 +272,7 @@ public sealed class JobsInMemoryChangeMarkerTests : TestBase
     {
         var job = _UntimedJob();
         // Due now, so the immediate claim the tests take is allowed: the store only claims a job that is due.
-        job.ScheduledAt = _Now.UtcDateTime;
+        job.ScheduledAt = _Now;
 
         return job;
     }

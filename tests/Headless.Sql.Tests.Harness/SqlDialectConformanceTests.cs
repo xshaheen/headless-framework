@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers;
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Headless.Primitives;
@@ -103,6 +104,23 @@ public abstract class SqlDialectConformanceTests : TestBase
         outcomes.Count(o => o.Outcome == SqlUpsertOutcome.Inserted).Should().Be(1);
         outcomes.Count(o => o.Outcome == SqlUpsertOutcome.Updated).Should().Be(racers - 1);
         (await _ReadValueAsync(table, "hot")).Should().Be(racers);
+    }
+
+    [Fact]
+    public virtual async Task should_hold_a_scope_by_counting_its_revision_up()
+    {
+        var table = await _CreateTableAsync();
+
+        for (var i = 0; i < 2; i++)
+        {
+            await using var connection = await _OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+            await HoldAsync(connection, transaction, table, "scope", null, "");
+            await transaction.CommitAsync(AbortToken);
+        }
+
+        (await _ReadValueAsync(table, "scope")).Should().Be(2);
+        (await _ReadValueAsync(table, "")).Should().Be(2, "a null and an empty key are one scope, held once a call");
     }
 
     [Fact]
@@ -915,6 +933,71 @@ public abstract class SqlDialectConformanceTests : TestBase
         Dialect.AddParameter(command, "k", SqlColumnType.KeyText(64), key);
 
         (await command.ExecuteNonQueryAsync(cancellationToken)).Should().Be(1);
+    }
+
+    protected Task HoldAsync(DbConnection connection, DbTransaction transaction, string table, params string?[] scopes)
+    {
+        return SqlScopeHold.TakeAsync(
+            Dialect,
+            connection,
+            transaction,
+            table,
+            [(_Column("Key"), 64)],
+            _Column("Value"),
+            scopes.Select(static scope => new[] { scope }),
+            commandTimeoutSeconds: 15,
+            AbortToken
+        );
+    }
+
+    /// <summary>
+    /// Holds a scope from a transaction whose snapshot is older than the scope's last hold, and returns the fault the
+    /// hold ends in.
+    /// </summary>
+    protected async Task<Exception?> HoldFromStaleSnapshotAsync(IsolationLevel isolation, bool rowIsOlder)
+    {
+        var table = await _CreateTableAsync();
+
+        if (rowIsOlder)
+        {
+            await holdAndCommitAsync();
+        }
+
+        await using var connection = await _OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync(isolation, AbortToken);
+
+        // The first read fixes the snapshot.
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = $"SELECT COUNT(*) FROM {table}";
+            await command.ExecuteScalarAsync(AbortToken);
+        }
+
+        await holdAndCommitAsync();
+
+        try
+        {
+            await HoldAsync(connection, transaction, table, "scope");
+
+            return null;
+        }
+        catch (DBConcurrencyException exception)
+        {
+            return exception;
+        }
+        catch (DbException exception)
+        {
+            return exception;
+        }
+
+        async Task holdAndCommitAsync()
+        {
+            await using var other = await _OpenAsync();
+            await using var otherTransaction = await other.BeginTransactionAsync(AbortToken);
+            await HoldAsync(other, otherTransaction, table, "scope");
+            await otherTransaction.CommitAsync(AbortToken);
+        }
     }
 
     private async Task<SqlUpserted<long>> _UpsertAsync(string table, string key, long increment, long? guardBelow)

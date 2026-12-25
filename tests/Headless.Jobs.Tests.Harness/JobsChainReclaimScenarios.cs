@@ -499,7 +499,7 @@ public static class JobsChainReclaimScenarios
         {
             // given: a succeeded parent and its long-overdue child, released by one pass and seen by the scheduler
             var child = _NewJob("chain-repeat-child", RunCondition.OnSuccess);
-            child.ScheduledAt = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            child.ScheduledAt = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
             var parent = _NewJob("chain-repeat-parent", runCondition: null, child);
             parent.Status = JobStatus.Succeeded;
             await store.AddTimeJobsAsync([parent], cancellationToken);

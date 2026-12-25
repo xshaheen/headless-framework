@@ -359,7 +359,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (job.Status == JobStatus.Idle && job.ScheduledAt is { } due)
             {
-                _Consider(ref earliest, new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc)), now);
+                _Consider(ref earliest, due, now);
             }
 
             if (job.Status == JobStatus.Idle && job.IncompatibleBackoffUntil is { } backoffUntil)
@@ -394,11 +394,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             if (occurrence.Status == JobStatus.Idle)
             {
-                _Consider(
-                    ref earliest,
-                    new DateTimeOffset(DateTime.SpecifyKind(occurrence.ScheduledAt, DateTimeKind.Utc)),
-                    now
-                );
+                _Consider(ref earliest, occurrence.ScheduledAt, now);
             }
 
             if (
@@ -413,13 +409,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         foreach (var cron in _cronJobs.Values)
         {
-            if (_IsCronDispatchSelectable(cron) && cron.NextDueAt < DateTime.MaxValue)
+            if (_IsCronDispatchSelectable(cron) && cron.NextDueAt < DateTimeOffset.MaxValue)
             {
-                _Consider(
-                    ref earliest,
-                    new DateTimeOffset(DateTime.SpecifyKind(cron.NextDueAt, DateTimeKind.Utc)),
-                    now
-                );
+                _Consider(ref earliest, cron.NextDueAt, now);
             }
         }
 

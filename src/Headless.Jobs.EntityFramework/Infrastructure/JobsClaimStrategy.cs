@@ -58,7 +58,7 @@ internal interface IJobsClaimStrategy<TTimeJob, TCronJob>
     IAsyncEnumerable<TimeJobEntity> ClaimTimedOutTimeJobsAsync(CancellationToken cancellationToken);
 
     IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         CancellationToken cancellationToken
     );
 
@@ -108,7 +108,7 @@ internal sealed partial class CompatibleJobsClaimStrategy<TDbContext, TTimeJob, 
     }
 
     public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
@@ -283,9 +283,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         var storeNow = await JobsStoreClock
             .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
             .ConfigureAwait(false)
-            is { } dbUtcNow
-            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
-            : timeProvider.GetUtcNow();
+            ?? timeProvider.GetUtcNow();
 
         // Claimed and yielded ONE root at a time on purpose: a consumer that stops enumerating (cancellation, host
         // stop) must leave the remaining candidates unclaimed for the next sweep rather than stranding rows it will
@@ -310,7 +308,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                                 x.Function == JobContract.WorkflowWaitFunction
                                     ? x.ScheduledAt != null && x.ScheduledAt <= DateTime.UtcNow
                                     : x.ScheduledAt == null
-                                        || x.ScheduledAt <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+                                        || x.ScheduledAt
+                                            <= (DateTimeOffset)DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
@@ -368,9 +367,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         var storeNow = await JobsStoreClock
             .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
             .ConfigureAwait(false)
-            is { } dbUtcNow
-            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
-            : timeProvider.GetUtcNow();
+            ?? timeProvider.GetUtcNow();
 
         // Flat root load + in-memory rebuild of the non-timed subtree to MaxChainDepth (replaces a fixed-depth
         // nested projection).
@@ -386,7 +383,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         .WhereNotIncompatibleBackedOff(storeNow)
                         .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
                         .WhereCanFallbackClaimUsingDatabaseClock()
-                        .Where(x => x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
+                        .Where(x => x.ScheduledAt <= (DateTimeOffset)DateTime.UtcNow.AddSeconds(-1))
                         // The fallback selects timed rows directly (ScheduledAt != null), so a timed descendant is
                         // gated here too — claimable only once its parent reached its matching terminal state.
                         .WhereClaimableUnderParentTerminalGate(context)
@@ -437,7 +434,9 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         // An exact token, plus the peek's due-time test on the database clock: a root rescheduled after
                         // the peek, even by a writer whose clock stamped an equal or earlier UpdatedAt, must not run early.
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
-                            .Where(x => x.ScheduledAt != null && x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
+                            .Where(x =>
+                                x.ScheduledAt != null && x.ScheduledAt <= (DateTimeOffset)DateTime.UtcNow.AddSeconds(-1)
+                            )
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
                             .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
@@ -496,7 +495,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         .Where(x => !x.CronJob.IsPaused)
                         .WhereRunnable(_runFilter)
                         .WhereCanFallbackClaimUsingDatabaseClock()
-                        .Where(x => x.ScheduledAt <= DateTime.UtcNow.AddSeconds(-1))
+                        .Where(x => x.ScheduledAt <= (DateTimeOffset)DateTime.UtcNow.AddSeconds(-1))
                         .OrderBy(x => x.ScheduledAt)
                         .ThenBy(x => x.Id)
                         .Take(JobsClaimStrategyDefaults.MaxClaimBatchSize)
@@ -563,7 +562,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     }
 
     public async IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> ClaimCronJobOccurrencesAsync(
-        (DateTime Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
+        (DateTimeOffset Key, JobManagerDispatchContext[] Items) cronJobOccurrences,
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {

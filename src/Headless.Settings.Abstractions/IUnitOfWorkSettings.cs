@@ -77,12 +77,7 @@ public interface IUnitOfWorkSettings : IUnitOfWorkFeature
         string? providerKey,
         string expectedVersion,
         CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException(
-            $"'{GetType().Name}' cannot write a versioned group inside a unit of work. Implement SetVersionedAsync."
-        );
-    }
+    );
 
     /// <summary>
     /// Deletes every value stored for one provider scope inside <paramref name="unitOfWork" />'s transaction.

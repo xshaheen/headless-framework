@@ -54,6 +54,19 @@ END $EF$;
 DO $EF$
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
+    CREATE TABLE headless.permission_grant_scopes (
+        tenant_id character varying(41) NOT NULL,
+        provider_name character varying(64) NOT NULL,
+        provider_key character varying(64) NOT NULL,
+        revision bigint NOT NULL,
+        CONSTRAINT pk_permission_grant_scopes PRIMARY KEY (tenant_id, provider_name, provider_key)
+    );
+    END IF;
+END $EF$;
+
+DO $EF$
+BEGIN
+    IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "MigrationId" = '20260929000000_InitialMigration') THEN
     CREATE TABLE headless.permission_group_definitions (
         id uuid NOT NULL,
         name character varying(128) NOT NULL,

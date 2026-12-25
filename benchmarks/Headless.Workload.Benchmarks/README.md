@@ -7,6 +7,9 @@ handler, on tables that already hold finished rows:
 - `Message`: the same save, so it includes that cost, plus a message published in the unit, relayed, consumed through the transactional inbox, and
   marked finished on both sides. The transport is in memory, so the figures are the storage's.
 - `Job`: a one-off job enqueued on its own, claimed, run, and marked finished.
+- `JobInUnit`: the same save, so it includes that cost, plus a job enqueued in the unit, claimed after the commit, run,
+  and marked finished. One worker per host claims after the commits of every caller, so compare several
+  `--concurrency` values: a single caller never shows how they share it.
 
 ```bash
 make bench BENCH_AREA=Workload

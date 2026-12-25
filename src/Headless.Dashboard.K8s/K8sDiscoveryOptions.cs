@@ -11,7 +11,7 @@ namespace Headless.Dashboard.K8s;
 /// client connects to the cluster.
 /// </summary>
 [ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(K8sClientConfig)])]
-public class K8sDiscoveryOptions
+public sealed class K8sDiscoveryOptions
 {
     /// <summary>The canonical configuration section path for Kubernetes discovery options (<c>Headless:Dashboard:K8s</c>).</summary>
     public const string SectionPath = "Headless:Dashboard:K8s";

@@ -36,9 +36,7 @@ public abstract class SqlServerWorkflowRetryConformanceTestsBase<TFixture>(TFixt
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var provider = (JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>)store;
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
-        var now = new DateTimeOffset(
-            DateTime.SpecifyKind((await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value, DateTimeKind.Utc)
-        );
+        var now = (await store.GetNextWorkflowDeadlineAsync(ct)).StoreNow!.Value;
 
         // Guarantee childAId sorts strictly before childBId in SQL Server's uniqueidentifier order (byte 10 is most
         // significant) so the skip UPDATE processes workflow A first, captures its statement snapshot, and then blocks

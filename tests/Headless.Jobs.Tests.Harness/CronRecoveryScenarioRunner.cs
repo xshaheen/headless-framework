@@ -16,7 +16,7 @@ namespace Tests;
 public static class CronRecoveryScenarioRunner
 {
     /// <summary>
-    /// PostgreSQL materializes <c>DateTime</c> at microsecond granularity while SQL Server keeps ticks, so an exact
+    /// PostgreSQL materializes <c>DateTimeOffset</c> at microsecond granularity while SQL Server keeps ticks, so an exact
     /// comparison would pass on one backend and fail on the other for a reason unrelated to the decision.
     /// </summary>
     private static readonly TimeSpan _InstantTolerance = TimeSpan.FromMicroseconds(1);
@@ -178,7 +178,7 @@ public static class CronRecoveryScenarioRunner
     }
 
     /// <summary>The scenario grid: instant <c>i</c> is the definition's first missed instant plus <c>i</c> hours.</summary>
-    private static DateTime _Instant(ICronRecoveryScenarioWorld world, int index)
+    private static DateTimeOffset _Instant(ICronRecoveryScenarioWorld world, int index)
     {
         return world.FirstInstant.AddHours(index);
     }

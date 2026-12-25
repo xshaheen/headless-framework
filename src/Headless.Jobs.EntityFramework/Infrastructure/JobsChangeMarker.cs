@@ -16,7 +16,7 @@ internal static class JobsChangeMarker
     /// never evaluated in process.
     /// </summary>
     /// <exception cref="InvalidOperationException">Always, when called outside a query.</exception>
-    public static DateTime Next(DateTime previous)
+    public static DateTimeOffset Next(DateTimeOffset previous)
     {
         throw new InvalidOperationException(
             $"{nameof(JobsChangeMarker)}.{nameof(Next)} is translated by the database and cannot run in process "

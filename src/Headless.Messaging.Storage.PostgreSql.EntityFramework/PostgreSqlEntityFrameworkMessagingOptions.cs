@@ -5,7 +5,7 @@ using Headless.Messaging.Persistence;
 namespace Headless.Messaging.Storage.PostgreSql.EntityFramework;
 
 [PublicAPI]
-public class PostgreSqlEntityFrameworkMessagingOptions
+public sealed class PostgreSqlEntityFrameworkMessagingOptions
 {
     /// <summary>
     /// Gets or sets the width of the lease holder column, in characters. Default is

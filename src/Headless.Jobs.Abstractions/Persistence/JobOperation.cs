@@ -50,7 +50,7 @@ public sealed record JobOperationScope
     /// <summary>
     /// Gets the store's latest change marker when the Operation was confirmed, the requeue and delete freeze.
     /// </summary>
-    public required DateTime HighWaterMark { get; init; }
+    public required DateTimeOffset HighWaterMark { get; init; }
 
     /// <summary>Gets when the Operation was confirmed, the cancel freeze, compared with each run's creation time.</summary>
     public required DateTimeOffset ConfirmedAt { get; init; }
@@ -62,7 +62,7 @@ public sealed record JobOperationScope
 /// <param name="ChangedAt">The run's change marker when the scope read returned it.</param>
 [PublicAPI]
 [StructLayout(LayoutKind.Auto)]
-public readonly record struct JobOperationTarget(JobRunKind Kind, Guid Id, DateTime ChangedAt);
+public readonly record struct JobOperationTarget(JobRunKind Kind, Guid Id, DateTimeOffset ChangedAt);
 
 /// <summary>
 /// Where an Operation's scope read resumes: time jobs first, then cron occurrences, each in identifier order.

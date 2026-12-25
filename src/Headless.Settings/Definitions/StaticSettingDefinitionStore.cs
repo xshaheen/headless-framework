@@ -15,7 +15,7 @@ namespace Headless.Settings;
 /// provider to define them; providers are invoked in the order declared in
 /// <see cref="SettingManagementProvidersOptions.DefinitionProviders"/>.
 /// </remarks>
-public sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionStore
+internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionStore
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly SettingManagementProvidersOptions _options;

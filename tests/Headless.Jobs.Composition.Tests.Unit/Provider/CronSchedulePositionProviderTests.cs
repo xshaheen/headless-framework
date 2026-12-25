@@ -30,8 +30,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
 
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 7, 26, 9, 0, 0, TimeSpan.Zero);
-    private static readonly DateTime _Watermark = _Now.UtcDateTime.AddMinutes(-5);
-    private static readonly DateTime _Projection = _Now.UtcDateTime.AddMinutes(-1);
+    private static readonly DateTimeOffset _Watermark = _Now.AddMinutes(-5);
+    private static readonly DateTimeOffset _Projection = _Now.AddMinutes(-1);
 
     [Fact]
     public async Task should_persist_the_new_position_and_return_committed_values_when_the_fence_holds()
@@ -47,7 +47,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         result.Should().NotBeNull();
         result!.ReconciledThrough.Should().Be(_Projection);
         result.NextDueAt.Should().Be(newProjection);
-        result.StoreNow.Should().Be(_Now.UtcDateTime);
+        result.StoreNow.Should().Be(_Now);
         var stored = await provider.GetCronJobByIdAsync(definition.Id, AbortToken);
         stored!.ReconciledThrough.Should().Be(_Projection);
         stored.NextDueAt.Should().Be(newProjection);
@@ -109,7 +109,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
     public async Task should_reject_the_advance_when_the_projection_is_not_yet_due()
     {
         var provider = _Create();
-        var futureProjection = _Now.UtcDateTime.AddMinutes(30);
+        var futureProjection = _Now.AddMinutes(30);
         var definition = _Definition();
         definition.NextDueAt = futureProjection;
         await provider.InsertCronJobsAsync([definition], AbortToken);
@@ -219,7 +219,7 @@ public sealed class CronSchedulePositionProviderTests : TestBase
         var provider = _Create();
         var stale = _Definition(revision: 7);
         var future = _Definition();
-        future.NextDueAt = _Now.UtcDateTime.AddMinutes(30);
+        future.NextDueAt = _Now.AddMinutes(30);
         await provider.InsertCronJobsAsync([stale, future], AbortToken);
 
         var staleResult = await provider.MaterializeCronScheduleOccurrenceAsync(
@@ -400,8 +400,8 @@ public sealed class CronSchedulePositionProviderTests : TestBase
 
     private static CronScheduleAdvance _Advance(
         FakeCronJob definition,
-        DateTime reconciledThrough,
-        DateTime nextDueAt
+        DateTimeOffset reconciledThrough,
+        DateTimeOffset nextDueAt
     ) =>
         new()
         {

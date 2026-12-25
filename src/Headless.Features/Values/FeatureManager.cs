@@ -20,7 +20,7 @@ namespace Headless.Features;
 /// mutate feature values. Also backs <c>unit.Features</c> (<see cref="IUnitOfWorkFeatures"/>), whose writes run inside
 /// the caller's unit of work.
 /// </summary>
-public sealed class FeatureManager(
+internal sealed class FeatureManager(
     IFeatureDefinitionManager definitionManager,
     IFeatureValueStore valueStore,
     IFeatureValueProviderManager valueProviderManager,
@@ -548,6 +548,23 @@ public sealed class FeatureManager(
         return _SetCoreAsync(unitOfWork, values, providerName, providerKey, expectedVersion: null, cancellationToken);
     }
 
+    /// <inheritdoc/>
+    public Task<string> SetVersionedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyDictionary<string, string?> values,
+        string providerName,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNullOrEmpty(values);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
+
+        return _SetCoreAsync(unitOfWork, values, providerName, providerKey, expectedVersion, cancellationToken);
+    }
+
     /// <summary>
     /// Validates every feature and the provider, and writes the values as given through each provider registered under
     /// <paramref name="providerName"/>. With a unit, the writes run inside its transaction and the change is announced
@@ -603,9 +620,19 @@ public sealed class FeatureManager(
             {
                 try
                 {
-                    committedVersion = await provider
-                        .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
-                        .ConfigureAwait(false);
+                    committedVersion = unitOfWork is null
+                        ? await provider
+                            .SetAllVersionedAsync(writes, providerKey, expectedVersion, cancellationToken)
+                            .ConfigureAwait(false)
+                        : await _Enlistable(provider)
+                            .SetAllVersionedEnlistedAsync(
+                                unitOfWork,
+                                writes,
+                                providerKey,
+                                expectedVersion,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                 }
                 catch (DBConcurrencyException exception)
                 {

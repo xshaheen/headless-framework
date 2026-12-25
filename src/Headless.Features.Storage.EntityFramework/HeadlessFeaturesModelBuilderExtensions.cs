@@ -39,6 +39,10 @@ public static class HeadlessFeaturesModelBuilderExtensions
                 modelBuilder.Entity<FeatureValueRecord>().Property(x => x.ProviderKey),
                 provider
             );
+            SqlServerScopeCollation.Configure(
+                modelBuilder.Entity<FeatureValueScope>().Property(x => x.ProviderKey),
+                provider
+            );
 
             return modelBuilder;
         }
@@ -52,8 +56,9 @@ public static class HeadlessFeaturesModelBuilderExtensions
         /// <c>HeadlessStorageNaming.ForProvider(Database.ProviderName)</c> to derive it.
         /// </param>
         /// <returns>The same <see cref="ModelBuilder"/> instance for chaining.</returns>
-        /// <remarks>On SQL Server, explicitly map <see cref="FeatureValueRecord.ProviderKey"/> with the
-        /// <c>Latin1_General_100_BIN2</c> collation when using this overload.</remarks>
+        /// <remarks>On SQL Server, explicitly map <see cref="FeatureValueRecord.ProviderKey"/> and
+        /// <see cref="FeatureValueScope.ProviderKey"/> with the <c>Latin1_General_100_BIN2</c> collation when using this
+        /// overload.</remarks>
         /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
         public ModelBuilder ConfigureHeadlessFeatures(FeaturesStorageOptions options, StorageNamingStyle style)
         {
@@ -61,6 +66,7 @@ public static class HeadlessFeaturesModelBuilderExtensions
             Argument.IsNotNull(options);
 
             modelBuilder.ApplyConfiguration(new FeatureValueRecordConfiguration(options, style));
+            modelBuilder.ApplyConfiguration(new FeatureValueScopeConfiguration(options, style));
             modelBuilder.ApplyConfiguration(new FeatureDefinitionRecordConfiguration(options, style));
             modelBuilder.ApplyConfiguration(new FeatureGroupDefinitionRecordConfiguration(options, style));
 

@@ -34,8 +34,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
     public sealed class FakeCronJob : CronJobEntity;
 
     // The node lags the store by one hour. Every assertion below fails under node-clock arithmetic by exactly that.
-    private static readonly DateTime _StoreNow = new(2026, 8, 15, 12, 0, 0, DateTimeKind.Utc);
-    private static readonly DateTime _NodeNow = new(2026, 8, 15, 11, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _StoreNow = new(2026, 8, 15, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _NodeNow = new(2026, 8, 15, 11, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(30, 30)] // store due in 30s -> sleeps 30s, not 1h30s
@@ -415,8 +415,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
     {
         // The in-memory provider IS the store, so its TimeProvider is the store clock; the manager gets a separate,
         // lagging node clock. Without that split there is no skew to observe and every assertion here is vacuous.
-        var storeTime = new FakeTimeProvider(new DateTimeOffset(_StoreNow, TimeSpan.Zero));
-        var nodeTime = new FakeTimeProvider(new DateTimeOffset(_NodeNow, TimeSpan.Zero));
+        var storeTime = new FakeTimeProvider(_StoreNow);
+        var nodeTime = new FakeTimeProvider(_NodeNow);
 
         var services = new ServiceCollection();
         services.AddSingleton<TimeProvider>(storeTime);
@@ -441,15 +441,15 @@ public sealed class JobsWakeClockDomainTests : TestBase
         return (manager, provider);
     }
 
-    private static FakeTimeJob _TimeJob(DateTime scheduledAt) =>
+    private static FakeTimeJob _TimeJob(DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
             Function = "wake-domain",
             Status = JobStatus.Idle,
             ScheduledAt = scheduledAt,
-            CreatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_StoreNow.AddMinutes(-5), TimeSpan.Zero),
+            CreatedAt = _StoreNow.AddMinutes(-5),
+            UpdatedAt = _StoreNow.AddMinutes(-5),
             Request = [],
         };
 
@@ -461,7 +461,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Expression = "0 0 * * * *",
         };
 
-    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTime scheduledAt) =>
+    private static CronJobOccurrenceEntity<FakeCronJob> _CronOccurrence(Guid cronJobId, DateTimeOffset scheduledAt) =>
         new()
         {
             Id = Guid.NewGuid(),
@@ -486,7 +486,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
         private readonly ServiceProvider _serviceProvider;
         private readonly CancellationTokenSource _stop = new();
 
-        private readonly TaskCompletionSource<DateTime?> _firstPlannedWake = new(
+        private readonly TaskCompletionSource<DateTimeOffset?> _firstPlannedWake = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
@@ -514,7 +514,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
         public JobsFallbackWake FallbackWake { get; } = new();
 
-        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStore) =>
+        public static SchedulerRig Sleeping(DateTimeOffset storeNow, DateTimeOffset wakeAtStore) =>
             new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStore)));
 
         /// <summary>Runs the loop against <paramref name="poll"/>, which receives the poll's number from 1.</summary>
@@ -528,7 +528,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             Func<int, JobExecutionState[]>? claims = null
         )
         {
-            _nodeClock = new FakeTimeProvider(new DateTimeOffset(_NodeNow, TimeSpan.Zero));
+            _nodeClock = new FakeTimeProvider(_NodeNow);
             _serviceClock = new ObservedNodeClock(_nodeClock);
             _taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: _nodeClock);
             var manager = Substitute.For<IInternalJobManager>();
@@ -543,7 +543,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
                     if (type == CoreNotifyActionType.NotifyNextOccurence)
                     {
-                        if (!_firstPlannedWake.TrySetResult((DateTime?)value))
+                        if (!_firstPlannedWake.TrySetResult((DateTimeOffset?)value))
                         {
                             _nextPlannedWake.TrySetResult();
                         }
@@ -590,7 +590,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
             _loop = Service.StartAsync(_stop.Token);
         }
 
-        public async Task<DateTime?> WaitForPlannedWakeAsync()
+        public async Task<DateTimeOffset?> WaitForPlannedWakeAsync()
         {
             var planned = await _firstPlannedWake.Task.WaitAsync(_SignalBound, AbortToken);
             // Wait until the loop actually arms its sleep timer before letting callers call RestartIfNeeded.

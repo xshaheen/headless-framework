@@ -19,12 +19,15 @@ internal sealed class RelationalSettingsTables
         // A configured name is used verbatim; the default follows the dialect's convention.
         ValuesName = options.SettingValuesTableName ?? dialect.Name(DefaultValuesPascalName);
         DefinitionsName = options.SettingDefinitionsTableName ?? dialect.Name(DefaultDefinitionsPascalName);
+        ScopesName = options.SettingValueScopesTableName ?? dialect.Name(DefaultScopesPascalName);
         Values = dialect.Qualify(Schema, ValuesName);
         Definitions = dialect.Qualify(Schema, DefinitionsName);
+        Scopes = dialect.Qualify(Schema, ScopesName);
     }
 
     public const string DefaultValuesPascalName = "SettingValues";
     public const string DefaultDefinitionsPascalName = "SettingDefinitions";
+    public const string DefaultScopesPascalName = "SettingValueScopes";
 
     public ISqlDialect Dialect { get; }
 
@@ -39,11 +42,17 @@ internal sealed class RelationalSettingsTables
     /// <summary>The unqualified, unquoted definition table name.</summary>
     public string DefinitionsName { get; }
 
+    /// <summary>The unqualified, unquoted scope lock table name.</summary>
+    public string ScopesName { get; }
+
     /// <summary>The quoted, schema-qualified value table.</summary>
     public string Values { get; }
 
     /// <summary>The quoted, schema-qualified definition table.</summary>
     public string Definitions { get; }
+
+    /// <summary>The quoted, schema-qualified scope lock table.</summary>
+    public string Scopes { get; }
 
     /// <summary>Returns a column, in the dialect's convention and quoted.</summary>
     public string Column(string pascalName) => Dialect.Quote(Dialect.Name(pascalName));

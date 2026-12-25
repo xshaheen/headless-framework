@@ -76,7 +76,7 @@ public sealed class SqlServerWorkflowDeadlineConformanceTests(SqlServerJobsCoord
         using var peekTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         peekTimeout.CancelAfter(TimeSpan.FromSeconds(5));
         var peek = await store.GetNextWorkflowDeadlineAsync(peekTimeout.Token);
-        peek.NextWakeAt.Should().Be(committedDeadline.UtcDateTime);
+        peek.NextWakeAt.Should().Be(committedDeadline);
 
         await unit.RollbackAsync();
     }

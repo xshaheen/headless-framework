@@ -8,7 +8,7 @@ namespace Headless.Features;
 /// Default <see cref="IFeatureDefinitionContext"/> implementation used by <see cref="Headless.Features.IFeatureDefinitionProvider"/> instances
 /// to register feature groups and their features during application startup.
 /// </summary>
-public sealed class FeatureDefinitionContext : IFeatureDefinitionContext
+internal sealed class FeatureDefinitionContext : IFeatureDefinitionContext
 {
     /// <summary>All registered feature groups, keyed by name using ordinal comparison.</summary>
     internal Dictionary<string, FeatureGroupDefinition> Groups { get; } = [with(StringComparer.Ordinal)];

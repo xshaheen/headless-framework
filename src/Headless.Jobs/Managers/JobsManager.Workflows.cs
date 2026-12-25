@@ -478,7 +478,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(root, TimeSpan.Zero, dueTimes);
-            _NormalizeDescendantScheduledTimes(root);
+            _StoreScheduledTimesInUtc(root);
             _FreezeAuthoredScheduledTimes(root);
             _LinkJoinGroups(root, TimeSpan.Zero, dueTimes);
 
@@ -562,7 +562,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Guid[] timeJobIds = [.. _WrittenTimeJobIds([root]), completionJob.Id];
                 _SignalOnCommit(
                     context,
-                    new TimeJobCommittedSignal(this, _CaptureDue(root, dueTimes, persistedDeadlineAt)),
+                    new TimeJobsCommittedSignal(this, [_CaptureDue(root, dueTimes, persistedDeadlineAt)]),
                     JobChangeKind.TimeJob,
                     timeJobIds,
                     workflowInstanceId: instance.Id
@@ -597,7 +597,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
             var directDeadlineAt = directSeedResult.WorkflowDeadlineAt ?? instance.DeadlineAt;
             await _RunTimeJobSideEffectsAsync(
-                    _CaptureDue(root, dueTimes, directDeadlineAt),
+                    [_CaptureDue(root, dueTimes, directDeadlineAt)],
                     nodeUtcNow: null,
                     cancellationToken
                 )
@@ -653,7 +653,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         {
             if (node.ScheduledAt is { } authored)
             {
-                node.AuthoredScheduledAt ??= DateTime.SpecifyKind(authored, DateTimeKind.Utc);
+                node.AuthoredScheduledAt ??= authored;
             }
 
             foreach (var child in node.Children)

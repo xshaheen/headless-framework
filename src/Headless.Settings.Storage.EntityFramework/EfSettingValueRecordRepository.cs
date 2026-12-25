@@ -145,54 +145,24 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
     }
 
     /// <inheritdoc/>
-    public async Task InsertAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
+    public Task InsertAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<SettingValueRecord>().Add(setting);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([setting], []).ConfigureAwait(false);
+        return SaveAsync([setting], [], [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task UpdateAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
+    public Task UpdateAsync(SettingValueRecord setting, CancellationToken cancellationToken = default)
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<SettingValueRecord>().Update(setting);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([setting], []).ConfigureAwait(false);
+        return SaveAsync([], [setting], [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public async Task DeleteAsync(
+    public Task DeleteAsync(
         IReadOnlyCollection<SettingValueRecord> settings,
         CancellationToken cancellationToken = default
     )
     {
-        await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    db.Set<SettingValueRecord>().RemoveRange(settings);
-                    return db.SaveChangesAsync(ct);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        await _WriteCacheAsync([], settings).ConfigureAwait(false);
+        return SaveAsync([], [], settings, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -209,18 +179,8 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         }
 
         await dbFactory
-            .SaveStoreChangesAsync(
-                (db, ct) =>
-                {
-                    var set = db.Set<SettingValueRecord>();
-                    set.AddRange(inserted);
-                    set.UpdateRange(updated);
-                    set.RemoveRange(deleted);
-
-                    // One SaveChanges runs every statement in the transaction EF opens for it, so a failing row rolls back
-                    // the whole batch.
-                    return db.SaveChangesAsync(ct);
-                },
+            .WriteInTransactionAsync(
+                async (db, ct) => await _WriteAsync(db, inserted, updated, deleted, ct).ConfigureAwait(false),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -258,11 +218,13 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                                 try
                                 {
                                     await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+                                    // Not a snapshot level: the scope row makes a competing save wait, and at read
+                                    // committed the waiting save then reads what the other one committed.
                                     await using var transaction = await db
-                                        .Database.BeginTransactionAsync(IsolationLevel.Serializable, ct)
+                                        .Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
                                         .ConfigureAwait(false);
 
-                                    // An unchanged save writes nothing, so it holds nothing either.
+                                    // An unchanged save writes nothing, so it does not hold the scope either.
                                     var result = await _SaveGroupAsync(
                                             db,
                                             names,
@@ -272,7 +234,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                                             inserted,
                                             updated,
                                             deleted,
-                                            holdGroup: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
+                                            holdScope: inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0,
                                             ct
                                         )
                                         .ConfigureAwait(false);
@@ -387,12 +349,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                         unitOfWork.PreventRetry(_ReplayPreventedReason);
                     }
 
-                    var set = db.Set<SettingValueRecord>();
-                    set.AddRange(inserted);
-                    set.UpdateRange(updated);
-                    set.RemoveRange(deleted);
-
-                    return db.SaveChangesAsync(ct);
+                    return _WriteAsync(db, inserted, updated, deleted, ct);
                 },
                 cancellationToken
             )
@@ -442,7 +399,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
                         inserted,
                         updated,
                         deleted,
-                        holdGroup: true,
+                        holdScope: true,
                         ct
                     );
                 },
@@ -455,16 +412,32 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         return version;
     }
 
+    /// <summary>Holds the scopes of the records, then writes them.</summary>
+    private static async Task<int> _WriteAsync(
+        TContext db,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        IReadOnlyCollection<SettingValueRecord> deleted,
+        CancellationToken cancellationToken
+    )
+    {
+        // First, because a write that skips it can change a group a versioned save has already checked.
+        var scopes = inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
+        await EfScopeHold.TakeAsync<SettingValueScope>(db, scopes, cancellationToken).ConfigureAwait(false);
+
+        var set = db.Set<SettingValueRecord>();
+        set.AddRange(inserted);
+        set.UpdateRange(updated);
+        set.RemoveRange(deleted);
+
+        return await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Checks the group's version, writes the changes, and returns the version they leave. With
-    /// <paramref name="holdGroup"/>, no other transaction can change a name of the group until this one ends.
+    /// <paramref name="holdScope"/>, no other write to the group's scope can come between the check and the end of the
+    /// transaction, whatever its isolation level.
     /// </summary>
-    /// <remarks>
-    /// The hold does not depend on the transaction's isolation level or the database engine. A stored row is held by an
-    /// update that keeps its value, and an absent name by <see cref="SettingValueNameHold"/>. Both see committed rows a
-    /// snapshot hides, so a snapshot taken before another save committed fails here (a serialization failure or a unique
-    /// violation) instead of passing the check on old rows. A named lock would miss that case.
-    /// </remarks>
     private static async Task<string> _SaveGroupAsync(
         TContext db,
         HashSet<string> names,
@@ -474,7 +447,7 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         IReadOnlyCollection<SettingValueRecord> inserted,
         IReadOnlyCollection<SettingValueRecord> updated,
         IReadOnlyCollection<SettingValueRecord> deleted,
-        bool holdGroup,
+        bool holdScope,
         CancellationToken cancellationToken
     )
     {
@@ -482,11 +455,17 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
         var group = set.AsNoTracking()
             .Where(s => names.Contains(s.Name) && s.ProviderName == providerName && s.ProviderKey == providerKey);
 
-        if (holdGroup)
+        if (holdScope)
         {
             // Before the read, so at read committed the read sees what the transaction it waited for committed.
-            await group
-                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Value, x => x.Value), cancellationToken)
+            await EfScopeHold
+                .TakeAsync<SettingValueScope>(
+                    db,
+                    [
+                        [providerName, providerKey],
+                    ],
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -503,26 +482,17 @@ internal sealed class EfSettingValueRecordRepository<TContext>(
             throw new DBConcurrencyException(_VersionConflictMessage);
         }
 
-        if (holdGroup)
+        if (inserted.Count == 0 && updated.Count == 0 && deleted.Count == 0)
         {
-            await SettingValueNameHold
-                .TakeAsync(
-                    db,
-                    names.Except(current.Select(x => x.Name), StringComparer.Ordinal),
-                    providerName,
-                    providerKey,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // The check proved the version. A second read could see another save's commit and return a version whose values
+            // the caller never saw.
+            return expectedVersion;
         }
 
-        if (inserted.Count != 0 || updated.Count != 0 || deleted.Count != 0)
-        {
-            set.AddRange(inserted);
-            set.UpdateRange(updated);
-            set.RemoveRange(deleted);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
+        set.AddRange(inserted);
+        set.UpdateRange(updated);
+        set.RemoveRange(deleted);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         // Read the resulting rows inside the transaction, not through a later GET that could observe another save.
         return SettingValueVersion.Compute(

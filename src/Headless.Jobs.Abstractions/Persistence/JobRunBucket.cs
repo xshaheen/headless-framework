@@ -8,10 +8,10 @@ namespace Headless.Jobs;
 public sealed record JobRunBucket
 {
     /// <summary>Gets the bucket's inclusive start (UTC).</summary>
-    public required DateTime Start { get; init; }
+    public required DateTimeOffset Start { get; init; }
 
     /// <summary>Gets the bucket's exclusive end (UTC).</summary>
-    public required DateTime End { get; init; }
+    public required DateTimeOffset End { get; init; }
 
     /// <summary>
     /// Gets the runs per status, with no entry for a status no run has, or <see langword="null"/> when the store could

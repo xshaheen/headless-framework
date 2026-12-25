@@ -818,7 +818,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                         CompensationRound = 1,
                         CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(1).Ticks,
                         AttemptStartedAt = old,
-                        ScheduledAt = old.UtcDateTime,
+                        ScheduledAt = old,
                         EligibleAt = old,
                         Lease = new()
                         {
@@ -855,7 +855,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 .AllSatisfy(r =>
                 {
                     r.RetryCount.Should().Be(1);
-                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.AddMinutes(30));
                 });
 
             var stillInProgress = await db.Set<TimeJobEntity>()
@@ -879,7 +879,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
                 {
                     r.Status.Should().Be(JobStatus.Idle);
                     r.RetryCount.Should().Be(1);
-                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                    r.ScheduledAt.Should().BeAfter(nowBeforeFirstPass.AddMinutes(30));
                 });
         }
     }

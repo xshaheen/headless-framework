@@ -20,16 +20,16 @@ internal sealed class JobsExecutionContext
     /// <see cref="JobsWakeSchedule"/>), so <c>RestartIfNeeded</c> can arbitrate incoming due times — which are store
     /// instants — against it without either side converting.
     /// </summary>
-    public void SetNextPlannedOccurrence(DateTime? dt)
+    public void SetNextPlannedOccurrence(DateTimeOffset? dt)
     {
-        Interlocked.Exchange(ref _nextOccurrenceTicks, dt?.Ticks ?? -1);
+        Interlocked.Exchange(ref _nextOccurrenceTicks, dt?.UtcTicks ?? -1);
     }
 
     /// <summary>The store-domain instant the scheduler loop is sleeping towards, or <see langword="null"/> when idle.</summary>
-    public DateTime? GetNextPlannedOccurrence()
+    public DateTimeOffset? GetNextPlannedOccurrence()
     {
         var t = Interlocked.Read(ref _nextOccurrenceTicks);
-        return t < 0 ? null : new DateTime(t, DateTimeKind.Utc);
+        return t < 0 ? null : new DateTimeOffset(t, TimeSpan.Zero);
     }
 
     public void SetFunctions(ReadOnlySpan<JobExecutionState> functions, JobFunctionRegistry functionRegistry)

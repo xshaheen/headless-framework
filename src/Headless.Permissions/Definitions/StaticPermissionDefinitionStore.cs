@@ -16,7 +16,7 @@ namespace Headless.Permissions;
 /// <see cref="PermissionDefinition.DependsOn"/> references an unknown permission name, or when the
 /// <see cref="PermissionDefinition.DependsOn"/> graph contains a cycle.
 /// </exception>
-public sealed class StaticPermissionDefinitionStore : IStaticPermissionDefinitionStore
+internal sealed class StaticPermissionDefinitionStore : IStaticPermissionDefinitionStore
 {
     private readonly Lazy<StaticPermissionCatalog> _lazyCatalog;
     private readonly PermissionManagementProvidersOptions _options;

@@ -38,7 +38,7 @@ public interface IJobsHostScheduler
     /// node/store offset it observed on its last poll; callers must not convert, and must never pass an instant they
     /// derived from this node's clock when the store's projection is available.
     /// </param>
-    void RestartIfNeeded(DateTime? dueAtStore);
+    void RestartIfNeeded(DateTimeOffset? dueAtStore);
 
     /// <summary>Unconditionally restarts the scheduler loop immediately.</summary>
     void Restart();

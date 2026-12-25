@@ -369,7 +369,7 @@ public sealed class JobsModuleHostTests : TestBase
         var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
         var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var job = await store.GetTimeJobByIdAsync(id, AbortToken);
-        job!.ScheduledAt.Should().Be(new DateTime(2030, 3, 10, 13, 30, 0, DateTimeKind.Utc));
+        job!.ScheduledAt.Should().Be(new DateTimeOffset(2030, 3, 10, 13, 30, 0, TimeSpan.Zero));
         var step = job.Children.Should().ContainSingle().Subject;
         step.Function.Should().Be(JobsModuleNode.Report);
         step.RunCondition.Should().Be(RunCondition.OnFailure);

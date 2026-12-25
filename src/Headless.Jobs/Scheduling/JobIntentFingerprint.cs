@@ -36,12 +36,9 @@ internal static class JobIntentFingerprint
             );
         }
 
-        if (job.ScheduledAt is not { Kind: DateTimeKind.Utc })
+        if (job.ScheduledAt is null)
         {
-            throw new ArgumentException(
-                "Keyed scheduling requires an absolute UTC instant; use the DateTimeOffset scheduler surface.",
-                nameof(job)
-            );
+            throw new ArgumentException("Keyed scheduling requires a scheduled time.", nameof(job));
         }
 
         if (
@@ -62,7 +59,7 @@ internal static class JobIntentFingerprint
     {
         Validate(job);
         var due = job.ScheduledAt!.Value;
-        job.ScheduledAt = new DateTime(due.Ticks - (due.Ticks % 10), DateTimeKind.Utc);
+        job.ScheduledAt = new DateTimeOffset(due.UtcTicks - (due.UtcTicks % 10), TimeSpan.Zero);
         job.Request = job.Request?.ToArray();
         job.RetryDelays = job.RetryDelays is { Length: > 0 } delays ? delays.ToArray() : null;
     }
@@ -92,7 +89,7 @@ internal static class JobIntentFingerprint
         _WriteBytes(writer, "headless-jobs-intent-v1"u8.ToArray());
         _WriteBytes(writer, Encoding.UTF8.GetBytes(job.ContractVersion));
         _WriteBytes(writer, job.Request);
-        writer.Write(job.ScheduledAt!.Value.Ticks);
+        writer.Write(job.ScheduledAt!.Value.UtcTicks);
 
         writer.Flush();
         return Convert.ToHexStringLower(SHA256.HashData(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length))));

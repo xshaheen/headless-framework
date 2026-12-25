@@ -15,7 +15,7 @@ namespace Headless.Jobs;
 /// <see cref="PropertiesToUpdate"/> and persists only those.
 /// </summary>
 [PublicAPI]
-public class JobExecutionState
+public sealed class JobExecutionState
 {
     /// <summary>
     /// Cached execution delegate for this function, resolved once from the function registry and reused for the
@@ -303,7 +303,7 @@ public class JobExecutionState
         ClaimGeneration is { } generation ? new(JobsLeaseTables.For(Type), JobId, generation) : null;
 
     /// <summary>The time the job was scheduled to run (UTC).</summary>
-    public DateTime ScheduledAt { get; set; }
+    public DateTimeOffset ScheduledAt { get; set; }
 
     /// <summary>
     /// For a cron occurrence materialized by misfire recovery, the first unaccounted-for missed UTC instant it stands
@@ -314,7 +314,7 @@ public class JobExecutionState
     /// to execution must populate it — a path that drops it silently demotes a recovery run to an ordinary one, the
     /// same way a dropped <see cref="RetryCount"/> once restored a fresh retry budget after restart.
     /// </remarks>
-    public DateTime? RecoveredFrom { get; set; }
+    public DateTimeOffset? RecoveredFrom { get; set; }
 
     /// <summary>The run condition that governs whether a queued occurrence is eligible to execute.</summary>
     public RunCondition RunCondition { get; set; }

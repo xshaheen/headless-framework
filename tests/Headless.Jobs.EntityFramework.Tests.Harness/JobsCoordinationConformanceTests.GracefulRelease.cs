@@ -30,7 +30,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             _StopOwner,
             ct,
             NodeDeathPolicy.MarkFailed,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
         var before = await persistence.GetTimeJobByIdAsync(id, ct);
 
@@ -127,7 +127,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
 
         var reclaimed = Guid.NewGuid();
         var notStarted = Guid.NewGuid();
-        var lockedUntil = FixedInstants.FarFutureUtc;
+        var lockedUntil = FixedInstants.FarFuture;
         await _SeedPeerTakenOverTimeJobAsync(reclaimed, "GracefulFence", lockedUntil, ct);
         await Fixture.SeedTimeJobAsync(
             notStarted,
@@ -223,8 +223,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         var cronId = Guid.NewGuid();
         var occurrenceId = Guid.NewGuid();
         var peerOccurrenceId = Guid.NewGuid();
-        var scheduledAt = FixedInstants.LongPastUtc;
-        var lockedUntil = FixedInstants.FarFutureUtc;
+        var scheduledAt = FixedInstants.LongPast;
+        var lockedUntil = FixedInstants.FarFuture;
         await Fixture.SeedCronJobAsync(cronId, "GracefulCron", "* * * * *", nodeDeathPolicy, ct);
         await Fixture.SeedCronOccurrenceAsync(
             occurrenceId,
@@ -251,7 +251,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await Fixture.OverwriteLeaseAsync(
             Fixture.QualifiedCronJobOccurrencesTable,
             peerOccurrenceId,
-            new RowLeaseSnapshot(2, RowLeaseState.Active, new DateTimeOffset(lockedUntil, TimeSpan.Zero), _StopPeer, 1),
+            new RowLeaseSnapshot(2, RowLeaseState.Active, lockedUntil, _StopPeer, 1),
             ct
         );
 
@@ -316,8 +316,8 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
             (int)JobStatus.InProgress,
             _StopOwner,
             NodeDeathPolicy.Skip,
-            FixedInstants.FarFutureUtc,
-            FixedInstants.LongPastUtc,
+            FixedInstants.FarFuture,
+            FixedInstants.LongPast,
             ct
         );
 
@@ -347,7 +347,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
                     {
                         Id = id,
                         Function = GracefulStopJobsModule.FunctionName,
-                        ScheduledAt = FixedInstants.LongPastUtc,
+                        ScheduledAt = FixedInstants.LongPast,
                         Retries = 0,
                         OnNodeDeath = NodeDeathPolicy.Retry,
                     },
@@ -386,7 +386,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
     private async Task _SeedPeerTakenOverTimeJobAsync(
         Guid id,
         string function,
-        DateTime lockedUntil,
+        DateTimeOffset lockedUntil,
         CancellationToken ct
     )
     {
@@ -402,7 +402,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         await Fixture.OverwriteLeaseAsync(
             Fixture.QualifiedTimeJobsTable,
             id,
-            new RowLeaseSnapshot(2, RowLeaseState.Active, new DateTimeOffset(lockedUntil, TimeSpan.Zero), _StopPeer, 1),
+            new RowLeaseSnapshot(2, RowLeaseState.Active, lockedUntil, _StopPeer, 1),
             ct
         );
     }

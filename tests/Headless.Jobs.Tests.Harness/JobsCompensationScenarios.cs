@@ -528,7 +528,7 @@ public static class JobsCompensationScenarios
         var claimed = (await store.AcquireImmediateTimeJobsAsync([undoId], ct)).Single();
         var holder = claimed.Lease.Holder!;
         var row = JobsLeaseTables.TimeJob(undoId, claimed.Lease.Generation);
-        (await store.OpenTimeJobAttemptAsync(row, holder, FixedInstants.LongPastUtc, ct)).Should().BeTrue();
+        (await store.OpenTimeJobAttemptAsync(row, holder, FixedInstants.LongPast, ct)).Should().BeTrue();
         await lapseLeaseAsync(undoId, ct);
 
         // when: another host recovers what the dead node held
@@ -824,7 +824,7 @@ public static class JobsCompensationScenarios
             Id = standaloneId,
             Function = "tests.unregistered.standalone",
             ContractVersion = JobContract.InitialVersion,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             Status = JobStatus.Idle,
             CreatedAt = now,
             UpdatedAt = now,
@@ -840,7 +840,7 @@ public static class JobsCompensationScenarios
             WorkflowId = wfId,
             Function = "tests.unregistered.workflow-step",
             ContractVersion = JobContract.InitialVersion,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             EligibleAt = now,
             Status = JobStatus.Idle,
             CreatedAt = now,
@@ -851,7 +851,7 @@ public static class JobsCompensationScenarios
             Id = completionId,
             WorkflowId = wfId,
             Function = JobContract.WorkflowCompletionFunction,
-            ScheduledAt = now.UtcDateTime,
+            ScheduledAt = now,
             Status = JobStatus.Idle,
             OnNodeDeath = NodeDeathPolicy.Retry,
             CreatedAt = now,
@@ -864,7 +864,7 @@ public static class JobsCompensationScenarios
             RootFunction = root.Function,
             Status = JobWorkflowStatus.Running,
             CreatedAt = now,
-            ChangedAt = now.UtcDateTime,
+            ChangedAt = now,
         };
         await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
 

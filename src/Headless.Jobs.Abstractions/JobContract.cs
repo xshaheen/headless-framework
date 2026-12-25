@@ -46,8 +46,8 @@ public static class JobContract
         IsWorkflowCompletionFunction(function) || IsWorkflowWaitFunction(function);
 
     /// <summary>
-    /// Upper bound for a wait timeout so adding it to any store UTC instant never overflows <see cref="DateTime"/> or
-    /// SQL Server <c>datetime2</c> (<c>9999-12-31</c>).
+    /// Upper bound for a wait timeout so adding it to any store UTC instant never overflows <see cref="DateTimeOffset"/> or
+    /// SQL Server <c>datetimeoffset</c> (<c>9999-12-31</c>).
     /// </summary>
     internal static readonly TimeSpan MaxSafeWaitTimeout = TimeSpan.FromDays(365 * 1000);
 
@@ -125,34 +125,17 @@ public static class JobContract
     }
 
     /// <summary>
-    /// Computes <paramref name="anchorUtc"/> plus <paramref name="timeout"/>, throwing
-    /// <see cref="ArgumentOutOfRangeException"/> if the sum would overflow <see cref="DateTime.MaxValue"/>.
-    /// </summary>
-    internal static DateTime SafeAddUtc(DateTime anchorUtc, TimeSpan timeout)
-    {
-        var utc = anchorUtc.Kind == DateTimeKind.Utc ? anchorUtc : DateTime.SpecifyKind(anchorUtc, DateTimeKind.Utc);
-        var maxRemaining = DateTime.MaxValue - utc;
-        Argument.IsLessThanOrEqualTo(
-            timeout,
-            maxRemaining,
-            "Wait timeout overflows the maximum representable UTC instant."
-        );
-
-        return DateTime.SpecifyKind(utc + timeout, DateTimeKind.Utc);
-    }
-
-    /// <summary>
     /// Computes the authoritative UTC timeout deadline of an armed workflow wait from its immutable
     /// <paramref name="waitArmedAt"/> and <paramref name="waitTimeoutTicks"/> so retry backoff on
     /// <c>ScheduledAt</c> can never extend the deadline or reopen an expired wait.
     /// </summary>
-    internal static DateTime? AuthoritativeWaitDeadline(
+    internal static DateTimeOffset? AuthoritativeWaitDeadline(
         DateTimeOffset? waitArmedAt,
         long? waitTimeoutTicks,
-        DateTime? fallbackScheduledAt
+        DateTimeOffset? fallbackScheduledAt
     ) =>
         waitArmedAt is { } armedAt && waitTimeoutTicks is > 0
-            ? SafeAddUtc(armedAt.UtcDateTime, TimeSpan.FromTicks(waitTimeoutTicks.Value))
+            ? SafeAddOffsetStrict(armedAt, TimeSpan.FromTicks(waitTimeoutTicks.Value))
             : fallbackScheduledAt;
 
     /// <summary>

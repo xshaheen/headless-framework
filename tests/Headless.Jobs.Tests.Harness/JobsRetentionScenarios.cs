@@ -468,7 +468,7 @@ public static class JobsRetentionScenarios
             await backend.Store.OpenTimeJobAttemptAsync(
                 completion.ClaimedRow!,
                 claimed.Lease.Holder!,
-                backend.Now.UtcDateTime,
+                backend.Now,
                 cancellationToken
             )
         )
@@ -549,7 +549,7 @@ public static class JobsRetentionScenarios
             Id = Guid.NewGuid(),
             Function = _Function,
             Status = status,
-            ScheduledAt = createdAt.UtcDateTime,
+            ScheduledAt = createdAt,
             ExecutedAt = finishedAge is null ? null : createdAt,
             CreatedAt = createdAt,
             UpdatedAt = createdAt,
@@ -571,7 +571,7 @@ public static class JobsRetentionScenarios
             CronJobId = cronJobId,
             Function = "report.build",
             Status = status,
-            ScheduledAt = dueAt.UtcDateTime,
+            ScheduledAt = dueAt,
             ExecutedAt = status is JobStatus.Idle ? null : dueAt,
             CreatedAt = dueAt,
             UpdatedAt = dueAt,

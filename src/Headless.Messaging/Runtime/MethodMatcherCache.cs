@@ -8,7 +8,7 @@ namespace Headless.Messaging;
 /// snapshot is lazily built on first access and rebuilt after <see cref="Invalidate"/>.
 /// </summary>
 [PublicAPI]
-public class MethodMatcherCache(IConsumerServiceSelector selector)
+public sealed class MethodMatcherCache(IConsumerServiceSelector selector)
 {
     private readonly Lock _lock = new();
 

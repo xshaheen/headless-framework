@@ -298,7 +298,7 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
 
     private static string _List(List<Guid> ids) => string.Join(", ", ids.Select(id => $"'{id}'"));
 
-    private async Task<DateTime> _StoreUtcNowAsync(CancellationToken ct)
+    private async Task<DateTimeOffset> _StoreUtcNowAsync(CancellationToken ct)
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(ct);
@@ -308,8 +308,8 @@ public abstract class FallbackSweepScaleTests<TFixture>(TFixture fixture) : Test
 
         return value switch
         {
-            DateTimeOffset offset => offset.UtcDateTime,
-            DateTime dateTime => DateTime.SpecifyKind(dateTime, DateTimeKind.Utc),
+            DateTimeOffset offset => offset,
+            DateTime dateTime => new DateTimeOffset(DateTime.SpecifyKind(dateTime, DateTimeKind.Utc), TimeSpan.Zero),
             _ => throw new InvalidOperationException($"The store clock read returned {value?.GetType().Name}."),
         };
     }

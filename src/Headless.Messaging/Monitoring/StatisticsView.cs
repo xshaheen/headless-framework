@@ -7,7 +7,7 @@ namespace Headless.Messaging;
 /// All counts reflect the live state of the storage tables at the time of the query.
 /// </summary>
 [PublicAPI]
-public class StatisticsView
+public sealed class StatisticsView
 {
     /// <summary>Gets or sets the number of active messaging server instances observed in storage.</summary>
     public int Servers { get; set; }

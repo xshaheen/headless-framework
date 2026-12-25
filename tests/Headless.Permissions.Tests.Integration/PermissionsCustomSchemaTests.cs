@@ -19,6 +19,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
     private const string _GrantsTableName = "tbl_grants";
     private const string _DefinitionsTableName = "tbl_permission_definitions";
     private const string _GroupDefinitionsTableName = "tbl_permission_group_definitions";
+    private const string _ScopesTableName = "tbl_permission_grant_scopes";
     private const string _PermissionName = "CustomSchemaPermission";
 
     protected override void ConfigurePermissionsStorage(PermissionsStorageOptions options)
@@ -27,6 +28,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
         options.PermissionGrantsTableName = _GrantsTableName;
         options.PermissionDefinitionsTableName = _DefinitionsTableName;
         options.PermissionGroupDefinitionsTableName = _GroupDefinitionsTableName;
+        options.PermissionGrantScopesTableName = _ScopesTableName;
     }
 
     [Fact]
@@ -89,6 +91,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
 
         // then
         (await _TableHasRowsAsync(_Schema, _GrantsTableName)).Should().BeTrue();
+        (await _TableHasRowsAsync(_Schema, _ScopesTableName)).Should().BeTrue();
         (await _TableHasRowsAsync("headless", "permission_grants")).Should().BeFalse();
     }
 

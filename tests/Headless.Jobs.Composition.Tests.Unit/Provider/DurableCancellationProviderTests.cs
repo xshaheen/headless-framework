@@ -23,7 +23,7 @@ public sealed class DurableCancellationProviderTests : TestBase
     public async Task cancellation_uses_one_compare_and_swap_transition_for_each_supported_state()
     {
         var (provider, _) = _Create();
-        var lockedUntil = _Now.UtcDateTime.AddMinutes(5);
+        var lockedUntil = _Now.AddMinutes(5);
         var idle = _Job(JobStatus.Idle, _Owner, lockedUntil);
         var queued = _Job(JobStatus.Queued, _Owner, lockedUntil);
         var inProgress = _Job(JobStatus.InProgress, _Owner, lockedUntil);
@@ -59,14 +59,14 @@ public sealed class DurableCancellationProviderTests : TestBase
         requestedQueued.CancelRequested.Should().BeTrue();
         requestedQueued.ExecutedAt.Should().BeNull();
         requestedQueued.Lease.Holder.Should().Be(_Owner);
-        requestedQueued.Lease.ExpiresAt.Should().Be(new DateTimeOffset(lockedUntil));
+        requestedQueued.Lease.ExpiresAt.Should().Be(lockedUntil);
 
         var requestedInProgress = await provider.GetTimeJobByIdAsync(inProgress.Id, AbortToken);
         requestedInProgress!.Status.Should().Be(JobStatus.InProgress);
         requestedInProgress.CancelRequested.Should().BeTrue();
         requestedInProgress.ExecutedAt.Should().BeNull();
         requestedInProgress.Lease.Holder.Should().Be(_Owner);
-        requestedInProgress.Lease.ExpiresAt.Should().Be(new DateTimeOffset(lockedUntil));
+        requestedInProgress.Lease.ExpiresAt.Should().Be(lockedUntil);
 
         var rejectedTerminal = await provider.GetTimeJobByIdAsync(terminal.Id, AbortToken);
         rejectedTerminal!.Status.Should().Be(JobStatus.Succeeded);
@@ -74,7 +74,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         rejectedTerminal.ExecutedAt.Should().Be(_Now.AddMinutes(-1));
         rejectedTerminal.UpdatedAt.Should().Be(terminalUpdatedAt);
         rejectedTerminal.Lease.Holder.Should().Be(_Owner);
-        rejectedTerminal.Lease.ExpiresAt.Should().Be(new DateTimeOffset(lockedUntil));
+        rejectedTerminal.Lease.ExpiresAt.Should().Be(lockedUntil);
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         rejected.ScheduledAt = null;
         rejected.RunCondition = RunCondition.OnSuccess;
         rejected.Children = [rejectedGrandchild];
-        var root = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: _Now.UtcDateTime.AddMinutes(10));
+        var root = _Job(JobStatus.Idle, owner: null, lockedUntil: null, scheduledAt: _Now.AddMinutes(10));
         root.Children = [eligible, eligibleOnFailure, eligibleAlways, rejected];
         await provider.AddTimeJobsAsync([root], AbortToken);
 
@@ -107,7 +107,7 @@ public sealed class DurableCancellationProviderTests : TestBase
         {
             var released = await provider.GetTimeJobByIdAsync(id, AbortToken);
             released!.Status.Should().Be(JobStatus.Idle);
-            released.ScheduledAt.Should().Be(_Now.UtcDateTime);
+            released.ScheduledAt.Should().Be(_Now);
             released.ExecutedAt.Should().BeNull();
         }
 
@@ -155,8 +155,8 @@ public sealed class DurableCancellationProviderTests : TestBase
     private static FakeTimeJob _Job(
         JobStatus status,
         string? owner,
-        DateTime? lockedUntil,
-        DateTime? scheduledAt = null
+        DateTimeOffset? lockedUntil,
+        DateTimeOffset? scheduledAt = null
     ) =>
         new()
         {
@@ -164,7 +164,7 @@ public sealed class DurableCancellationProviderTests : TestBase
             Function = "durable-cancellation",
             Status = status,
             Lease = TestLeases.Held(owner, lockedUntil),
-            ScheduledAt = scheduledAt ?? _Now.UtcDateTime.AddMinutes(1),
+            ScheduledAt = scheduledAt ?? _Now.AddMinutes(1),
             CreatedAt = _Now.AddMinutes(-5),
             UpdatedAt = _Now.AddMinutes(-2),
         };

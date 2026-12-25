@@ -201,7 +201,13 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
             propertyNode["description"] = description;
         }
 
-        if (defaults.TryGetValue(property.Name, out var defaultValue) && defaultValue is not null)
+        // A required option has no default, because the application must set it. The defaults are read from an instance
+        // that never set it, so they hold the type's zero value, which startup can refuse.
+        if (
+            !property.IsRequired
+            && defaults.TryGetValue(property.Name, out var defaultValue)
+            && defaultValue is not null
+        )
         {
             var defaultJson = _ToDefaultJsonNode(unwrappedType, defaultValue);
             if (defaultJson is not null)

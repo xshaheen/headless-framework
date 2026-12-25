@@ -18,6 +18,7 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
     private const string _Schema = "myapp_settings";
     private const string _ValuesTableName = "tbl_setting_values";
     private const string _DefinitionsTableName = "tbl_setting_definitions";
+    private const string _ScopesTableName = "tbl_setting_value_scopes";
     private const string _SettingName = "CustomSchemaSetting";
 
     protected override void ConfigureSettingsStorage(SettingsStorageOptions options)
@@ -25,6 +26,7 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         options.Schema = _Schema;
         options.SettingValuesTableName = _ValuesTableName;
         options.SettingDefinitionsTableName = _DefinitionsTableName;
+        options.SettingValueScopesTableName = _ScopesTableName;
     }
 
     [Fact]
@@ -88,6 +90,7 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         // then
         storedValue.Should().Be(value);
         (await _TableHasRowsAsync(_Schema, _ValuesTableName)).Should().BeTrue();
+        (await _TableHasRowsAsync(_Schema, _ScopesTableName)).Should().BeTrue();
         (await _TableHasRowsAsync("headless", "setting_values")).Should().BeFalse();
     }
 

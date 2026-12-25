@@ -17,7 +17,7 @@ public interface ISettingValueProviderManager
 }
 
 /// <summary>Default manager for resolving configured setting value providers.</summary>
-public sealed class SettingValueProviderManager : ISettingValueProviderManager
+internal sealed class SettingValueProviderManager : ISettingValueProviderManager
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly SettingManagementProvidersOptions _options;

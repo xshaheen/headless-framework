@@ -44,7 +44,7 @@ public interface IFeatureErrorsDescriptor
 }
 
 /// <summary>Default implementation of <see cref="IFeatureErrorsDescriptor"/> that produces invariant-culture error messages.</summary>
-public sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
+internal sealed class DefaultFeatureErrorsDescriptor : IFeatureErrorsDescriptor
 {
     /// <inheritdoc/>
     public ErrorDescriptor FeatureIsNotDefined(string featureName) =>

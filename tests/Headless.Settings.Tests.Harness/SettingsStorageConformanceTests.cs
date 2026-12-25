@@ -57,6 +57,74 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         created.Indexes.Should().BeEquivalentTo(mapped.Indexes);
     }
 
+    [Fact]
+    public async Task should_add_only_the_lock_table_to_a_database_an_earlier_release_provisioned()
+    {
+        // given a database without the lock table step, which holds a value the earlier release wrote
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        var current = host.Services.GetRequiredService<SchemaContribution>();
+        var scopesStep = current.Steps[^1];
+        var earlier = new SchemaContribution(
+            current.Feature,
+            current.Dialect,
+            current.CreateConnection,
+            current.Schema,
+            [.. current.Steps.Take(current.Steps.Count - 1)],
+            hostStateTables: current.HostStateTables,
+            objects: [.. current.Objects.Take(current.Objects.Count - 1)]
+        );
+        await new SchemaRunner([earlier]).ApplyAsync(AbortToken);
+        var (table, columns) =
+            fixture.NamingStyle == StorageNamingStyle.SnakeCase
+                ? ("setting_values", "id, name, value, provider_name, provider_key, created_at")
+                : ("SettingValues", "Id, Name, Value, ProviderName, ProviderKey, CreatedAt");
+        await using var connection = fixture.CreateConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var command = connection.CreateCommand();
+#pragma warning disable CA2100 // Test SQL over constants.
+        command.CommandText =
+            $"INSERT INTO {_Schema}.{table} ({columns}) VALUES ('{Guid.NewGuid()}', 'Kept', 'old', 'Tenant', 't1', '2026-01-01T00:00:00+00:00')";
+#pragma warning restore CA2100
+        await command.ExecuteNonQueryAsync(AbortToken);
+
+        // when
+        var provisioned = await new SchemaRunner([current]).ApplyAsync(AbortToken);
+
+        // then the value is still there, and its scope can be written although no lock row existed for it
+        provisioned.Mismatches.Should().BeEmpty();
+        provisioned.AppliedSteps.Should().Equal(new SchemaAppliedStep(_Schema, current.Feature, scopesStep.Version));
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        await repository.InsertAsync(
+            new SettingValueRecord(Guid.NewGuid(), "Added", "new", "Tenant", "t1"),
+            AbortToken
+        );
+        (await repository.GetListAsync("Tenant", "t1", AbortToken))
+            .Select(x => (x.Name, x.Value))
+            .Should()
+            .BeEquivalentTo([("Kept", "old"), ("Added", "new")]);
+    }
+
+    [Fact]
+    public async Task should_create_the_scope_table_under_its_configured_name()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema, configureServices: services =>
+            services.Configure<SettingsStorageOptions>(x => x.SettingValueScopesTableName = "my_scopes")
+        );
+
+        // when
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        await repository.InsertAsync(new SettingValueRecord(Guid.NewGuid(), "Theme", "Dark", "Global"), AbortToken);
+
+        // then
+        var defaultName = new SettingsStorageOptions().ResolveSettingValueScopesTableName(fixture.NamingStyle);
+        (await fixture.TableExistsAsync(_Schema, "my_scopes", AbortToken)).Should().BeTrue();
+        (await fixture.TableExistsAsync(_Schema, defaultName, AbortToken)).Should().BeFalse();
+    }
+
     private static SettingsStoreObjects _MappedObjects(IModel model)
     {
         var columns = new HashSet<string>(StringComparer.Ordinal);
@@ -501,6 +569,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
                     ["settingvalues.value"] = 202,
                     ["settingvalues.providername"] = 203,
                     ["settingvalues.providerkey"] = 204,
+                    ["settingvaluescopes.providername"] = 203,
+                    ["settingvaluescopes.providerkey"] = 204,
                     ["settingdefinitions.name"] = 205,
                     ["settingdefinitions.displayname"] = 206,
                     ["settingdefinitions.description"] = 207,

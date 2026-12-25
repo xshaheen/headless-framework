@@ -30,10 +30,10 @@ namespace Tests.Scheduling;
 public sealed record CronInstantVerdict(
     int Owed,
     int Fires,
-    IReadOnlyList<DateTime> Duplicated,
-    IReadOnlyList<DateTime> Missing,
-    IReadOnlyList<DateTime> Excused,
-    IReadOnlyList<DateTime> OffSchedule,
+    IReadOnlyList<DateTimeOffset> Duplicated,
+    IReadOnlyList<DateTimeOffset> Missing,
+    IReadOnlyList<DateTimeOffset> Excused,
+    IReadOnlyList<DateTimeOffset> OffSchedule,
     int RecoveryRuns
 )
 {
@@ -44,8 +44,8 @@ public sealed record CronInstantVerdict(
     /// <param name="isOnSchedule">Whether the schedule places an instant at all, inside the window or not.</param>
     /// <param name="fires">Every run of the definition the scenario recorded, from every node.</param>
     public static CronInstantVerdict Evaluate(
-        IReadOnlyList<DateTime> owed,
-        Func<DateTime, bool> isOnSchedule,
+        IReadOnlyList<DateTimeOffset> owed,
+        Func<DateTimeOffset, bool> isOnSchedule,
         IReadOnlyList<CronFire> fires
     )
     {
@@ -53,8 +53,8 @@ public sealed record CronInstantVerdict(
             .GroupBy(fire => fire.ScheduledFor)
             .ToDictionary(group => group.Key, group => group.ToList());
         var ordered = fires.OrderBy(fire => fire.ScheduledFor).ToList();
-        List<DateTime> missing = [];
-        List<DateTime> excused = [];
+        List<DateTimeOffset> missing = [];
+        List<DateTimeOffset> excused = [];
 
         foreach (var instant in owed)
         {
@@ -136,7 +136,7 @@ public sealed record CronInstantVerdict(
         return string.Join('\n', lines);
     }
 
-    private static string _Sample(IReadOnlyList<DateTime> instants) =>
+    private static string _Sample(IReadOnlyList<DateTimeOffset> instants) =>
         string.Join(", ", instants.Take(_SampleSize).Select(x => x.ToString("O", CultureInfo.InvariantCulture)))
         + (instants.Count > _SampleSize ? ", ..." : string.Empty);
 }
@@ -158,7 +158,7 @@ public static class FireListOracle
     /// </param>
     public static IReadOnlyList<string> Compare(
         string label,
-        IReadOnlyDictionary<string, IReadOnlyList<DateTime>> expected,
+        IReadOnlyDictionary<string, IReadOnlyList<DateTimeOffset>> expected,
         IReadOnlyList<CronFire> fires,
         bool allowRecoveryRuns = false
     )
@@ -205,7 +205,7 @@ public static class FireListOracle
         string label,
         string function,
         string what,
-        List<DateTime> instants
+        List<DateTimeOffset> instants
     )
     {
         if (instants.Count == 0)

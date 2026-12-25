@@ -6,6 +6,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -156,6 +157,103 @@ public sealed class EfStoreSaveTests : TestBase
         interceptor.Commands.Should().Be(2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_repeat_a_transactional_write_whose_commit_failed(bool managed)
+    {
+        // given: a lost commit reply, which the driver calls transient although the write may have committed
+        var commits = new CommitFaultInterceptor();
+        await using var services = _CreateServices(commits);
+
+        // when
+        var writes = managed
+            ? await _FailCommitAsync(services.GetRequiredService<IDbContextFactory<ManagedDbContext>>())
+            : await _FailCommitAsync(services.GetRequiredService<IDbContextFactory<PlainDbContext>>());
+
+        // then
+        writes.Should().Be(1);
+        commits.Commits.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_send_a_transactional_write_that_ran_past_its_timeout_once()
+    {
+        // given
+        await using var services = _CreateServices();
+        var attempts = 0;
+
+        // when
+        var act = () =>
+            services
+                .GetRequiredService<IDbContextFactory<PlainDbContext>>()
+                .WriteInTransactionAsync(
+                    (_, _) =>
+                    {
+                        attempts++;
+
+                        throw new FakeDriverException(new TimeoutException());
+                    },
+                    AbortToken
+                );
+
+        // then
+        await act.Should().ThrowAsync<FakeDriverException>();
+        attempts.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_repeat_a_transactional_write_after_a_transient_fault_and_undo_the_failed_attempt()
+    {
+        // given
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await using var services = await _CreateManagedServicesAsync(
+            connection,
+            new CommandTimeoutInterceptor(timeout => timeout)
+        );
+        var factory = services.GetRequiredService<IDbContextFactory<ManagedDbContext>>();
+        var contexts = new List<ManagedDbContext>();
+
+        // when
+        await factory.WriteInTransactionAsync(
+            async (context, ct) =>
+            {
+                contexts.Add(context);
+                await _AddRowAsync(context, ct);
+
+                if (contexts.Count == 1)
+                {
+                    throw new FakeDriverException(innerException: null);
+                }
+            },
+            AbortToken
+        );
+
+        // then
+        contexts.Should().HaveCount(2);
+        await using var reader = await factory.CreateDbContextAsync(AbortToken);
+        (await reader.Set<Row>().CountAsync(AbortToken)).Should().Be(1);
+    }
+
+    private async Task<int> _FailCommitAsync<TContext>(IDbContextFactory<TContext> factory)
+        where TContext : DbContext
+    {
+        var writes = 0;
+        var act = () =>
+            factory.WriteInTransactionAsync(
+                (_, _) =>
+                {
+                    writes++;
+
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
+        await act.Should().ThrowAsync<FakeDriverException>();
+
+        return writes;
+    }
+
     private static Task<int> _AddRowAsync(ManagedDbContext context, CancellationToken cancellationToken)
     {
         context.Add(new Row { Id = Guid.NewGuid() });
@@ -185,21 +283,22 @@ public sealed class EfStoreSaveTests : TestBase
         return provider;
     }
 
-    private static ServiceProvider _CreateServices()
+    private static ServiceProvider _CreateServices(params IInterceptor[] interceptors)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContextFactory<PlainDbContext>(_UseRetryingSqlite);
-        services.AddHeadlessDbContext<ManagedDbContext>(_UseRetryingSqlite);
+        services.AddDbContextFactory<PlainDbContext>(options => _UseRetryingSqlite(options, interceptors));
+        services.AddHeadlessDbContext<ManagedDbContext>(options => _UseRetryingSqlite(options, interceptors));
 
         return services.BuildServiceProvider();
     }
 
-    private static void _UseRetryingSqlite(DbContextOptionsBuilder options)
+    private static void _UseRetryingSqlite(DbContextOptionsBuilder options, IInterceptor[] interceptors)
     {
         options.UseSqlite("Data Source=:memory:", sqlite =>
             sqlite.ExecutionStrategy(dependencies => new RetryingStrategy(dependencies))
         );
+        options.AddInterceptors(interceptors);
     }
 
     private sealed class PlainDbContext(DbContextOptions<PlainDbContext> options) : DbContext(options);
@@ -223,6 +322,23 @@ public sealed class EfStoreSaveTests : TestBase
     private sealed class Row
     {
         public Guid Id { get; init; }
+    }
+
+    private sealed class CommitFaultInterceptor : DbTransactionInterceptor
+    {
+        public int Commits { get; private set; }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Commits++;
+
+            throw new FakeDriverException(innerException: null);
+        }
     }
 
     private sealed class RetryingStrategy(ExecutionStrategyDependencies dependencies)

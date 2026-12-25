@@ -29,7 +29,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
 {
     private sealed class FakeCronJob : CronJobEntity;
 
-    private static readonly DateTime _Now = new(2026, 08, 02, 12, 00, 00, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _Now = new(2026, 08, 02, 12, 00, 00, TimeSpan.Zero);
 
     /// <summary>
     /// Builds a linear chain <paramref name="depth"/> nodes long: a timed root plus non-timed <c>OnSuccess</c>
@@ -92,7 +92,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     public async Task ef_remove_time_jobs_async_retries_the_whole_scope_then_deletes_the_tree_once()
     {
         await using var fixture = await EfFixture.CreateAsync();
-        var timeProvider = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var timeProvider = new FakeTimeProvider(_Now);
         var (sut, chain, logger) = await _SeedChainAsync(fixture, timeProvider);
         var survivor = _LinearChain(depth: 2);
         await sut.AddTimeJobsAsync(survivor, AbortToken);
@@ -136,7 +136,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     public async Task ef_remove_time_jobs_async_rethrows_after_retry_exhaustion_and_preserves_the_tree()
     {
         await using var fixture = await EfFixture.CreateAsync();
-        var timeProvider = new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+        var timeProvider = new FakeTimeProvider(_Now);
         var (sut, chain, logger) = await _SeedChainAsync(fixture, timeProvider);
         var failure = new TransientDbException();
         var attempts = 0;
@@ -212,7 +212,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
     public async Task in_memory_remove_time_jobs_async_deletes_every_descendant_level()
     {
         var services = new ServiceCollection();
-        services.AddSingleton<TimeProvider>(new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero)));
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessGuidGenerator();
         services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
         await using var serviceProvider = services.BuildServiceProvider();
@@ -279,7 +279,7 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
             ILogger? logger = null
         )
         {
-            timeProvider ??= new FakeTimeProvider(new DateTimeOffset(_Now, TimeSpan.Zero));
+            timeProvider ??= new FakeTimeProvider(_Now);
             logger ??= NullLogger.Instance;
             var dbContextFactory = new TestDbContextFactory(_options);
             _dbContextFactory = dbContextFactory;

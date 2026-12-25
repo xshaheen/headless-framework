@@ -27,7 +27,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         await fixture.ResetDatabaseAsync(ct);
         using var host = fixture.BuildHost("paging-reader");
         await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
-        var scheduledAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var scheduledAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         for (var i = 0; i < _RowCount; i++)
         {
             await fixture.SeedTimeJobAsync(
@@ -99,7 +99,7 @@ public abstract class JobsDashboardPagingConformanceTests<TFixture>(TFixture fix
         var store = _Store(host);
         var cronJobId = Guid.NewGuid();
         await fixture.SeedCronJobAsync(cronJobId, "beta.job", "0 0 * * * *", NodeDeathPolicy.Retry, ct);
-        var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var at = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         // Lower-case ASCII names sort alike in every collation, so the order can be checked ordinally. Statuses are
         // terminal so no scheduler claims a row while the pages are read.
         string[] functions = ["alpha.job", "beta.job", "gamma.job"];

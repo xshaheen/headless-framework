@@ -282,6 +282,36 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         (await nodeB.GetAllSetMembersAsync<string>(key, AbortToken)).Value.Should().BeEquivalentTo("b", "c");
     }
 
+    // Every node asks Redis about a set, and the hybrid cache reports a failed L2 read as an absent key, so a Redis error
+    // on the set's key would silently hide the set.
+    [Fact]
+    public async Task should_report_and_expire_a_set_on_every_node()
+    {
+        // given
+        await _FlushAsync();
+        await using var nodeA = _CreateHybrid("hybrid-set-key:");
+        await using var nodeB = _CreateHybrid("hybrid-set-key:");
+        var key = Faker.Random.AlphaNumeric(12);
+        await nodeA.SetAddAsync<string>(key, ["a"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var existsOnWriter = await nodeA.ExistsAsync(key, AbortToken);
+        var existsOnPeer = await nodeB.ExistsAsync(key, AbortToken);
+        var expirationOnWriter = await nodeA.GetExpirationAsync(key, AbortToken);
+        var expirationOnPeer = await nodeB.GetExpirationAsync(key, AbortToken);
+        var expired = await nodeB.ExpireAsync(key, AbortToken);
+
+        // then
+        existsOnWriter.Should().BeTrue();
+        existsOnPeer.Should().BeTrue();
+        expirationOnWriter.Should().BeCloseTo(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1));
+        expirationOnPeer.Should().BeCloseTo(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1));
+        expired.Should().BeTrue();
+        (await nodeA.ExistsAsync(key, AbortToken)).Should().BeFalse();
+        (await nodeB.ExistsAsync(key, AbortToken)).Should().BeFalse();
+        (await nodeA.GetAllSetMembersAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
     private async Task _FlushAsync()
     {
         await fixture.FlushAllAsync(AbortToken);

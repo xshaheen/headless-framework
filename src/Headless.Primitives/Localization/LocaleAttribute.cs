@@ -6,6 +6,11 @@ namespace Headless.Primitives;
 /// Associates a localized display name (and optional description) for a specific locale with an enum field or enum
 /// type. May be applied multiple times to provide translations for several locales.
 /// </summary>
+/// <remarks>
+/// Derive from this attribute to name a locale once, such as
+/// <c>ArabicAttribute(string displayName) : LocaleAttribute("ar", displayName)</c>. A locale lookup reads derived
+/// attributes too.
+/// </remarks>
 /// <param name="locale">The locale key (for example a culture name) this localization applies to.</param>
 /// <param name="displayName">The localized display name for the annotated member in the given <paramref name="locale"/>.</param>
 /// <param name="description">An optional localized description for the annotated member.</param>

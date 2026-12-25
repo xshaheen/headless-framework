@@ -308,11 +308,18 @@ internal sealed record JobsRunScope
             CronJobId = CronJobId,
             CorrelationId = string.IsNullOrEmpty(CorrelationId) ? null : CorrelationId,
             FailureFingerprint = string.IsNullOrEmpty(Fingerprint) ? null : Fingerprint,
-            ScheduledFrom = From is { } from ? DateTime.SpecifyKind(from, DateTimeKind.Utc) : null,
-            ScheduledBefore = Before is { } before ? DateTime.SpecifyKind(before, DateTimeKind.Utc) : null,
+            ScheduledFrom = From is { } from ? _ToInstant(from) : null,
+            ScheduledBefore = Before is { } before ? _ToInstant(before) : null,
             ActionableFailuresOnly = ActionableOnly,
             Text = string.IsNullOrEmpty(Search) ? null : Search,
         };
+
+    // A time without an offset is UTC. The property is a DateTime so that this method sees the missing offset; a
+    // DateTimeOffset would have taken the server's own zone while the text was read.
+    private static DateTimeOffset _ToInstant(DateTime value) =>
+        value.Kind == DateTimeKind.Unspecified
+            ? new DateTimeOffset(value, TimeSpan.Zero)
+            : new DateTimeOffset(value.ToUniversalTime(), TimeSpan.Zero);
 }
 
 /// <summary>

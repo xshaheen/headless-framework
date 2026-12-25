@@ -5,7 +5,7 @@ using Headless.Context;
 namespace Headless.Permissions;
 
 /// <summary>
-/// Message published over <c>IBus</c> by <c>PermissionManager</c> after a write, so peer instances holding a
+/// Message published over <c>IBus</c> by <c>IPermissionManager</c> after a write, so peer instances holding a
 /// resolved permission grant learn that it is stale. Consumers subscribe with
 /// <c>IConsume&lt;PermissionGrantChangedMessage&gt;</c> and re-read the names they care about.
 /// </summary>

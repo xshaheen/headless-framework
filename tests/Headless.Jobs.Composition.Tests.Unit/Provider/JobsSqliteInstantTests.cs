@@ -1,0 +1,259 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Globalization;
+using Headless.Coordination;
+using Headless.Jobs;
+using Headless.Sql.Sqlite;
+using Headless.Testing.Tests;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests.Provider;
+
+/// <summary>
+/// Runs the shared instant scenarios on the portable EF store over SQLite, which keeps a job time as UTC text without
+/// an offset and compares it as text, so every value it compares must have that one format. The host runs in New York,
+/// because text without an offset is what a host outside UTC misreads.
+/// </summary>
+[Collection(HostZoneCollection.Name)]
+public sealed class JobsSqliteInstantTests : TestBase
+{
+    private readonly HostZone _zone = new(HostZone.NewYork);
+
+    protected override ValueTask DisposeAsyncCore()
+    {
+        _zone.Dispose();
+
+        return base.DisposeAsyncCore();
+    }
+
+    [Fact]
+    public Task every_stored_time_reads_back_as_the_same_instant() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.KeepsEveryStoredTimeAsTheSameInstantAsync(store, ct));
+
+    [Fact]
+    public Task both_occurrences_of_a_repeated_hour_are_kept() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.KeepsBothOccurrencesOfARepeatedHourAsync(store, ct));
+
+    [Fact]
+    public Task a_job_is_claimed_at_its_instant() => _RunAsync(JobsInstantScenarios.ClaimsAJobAtItsInstantAsync);
+
+    [Fact]
+    public Task runs_filter_and_sort_by_instant() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.FiltersAndSortsRunsByInstantAsync(store, ct));
+
+    [Fact]
+    public Task runs_are_counted_by_instant() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.CountsRunsByInstantAsync(store, ct));
+
+    [Fact]
+    public Task changes_are_polled_by_their_marker() => _RunAsync(JobsInstantScenarios.PollsChangesByTheirMarkerAsync);
+
+    [Fact]
+    public Task a_cron_occurrence_is_queued_at_its_instant() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.QueuesACronOccurrenceAtItsInstantAsync(store, ct));
+
+    [Fact]
+    public Task a_workflow_becomes_eligible_at_the_instant_it_starts() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.KeepsTheInstantAWorkflowStartsAtAsync(store, ct));
+
+    [Fact]
+    public async Task a_job_time_is_stored_as_utc_text_without_an_offset()
+    {
+        // given: 09:00 at +02:00, once with a fraction and once without
+        await using var host = await _StartAsync();
+        var nineInCairo = new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2));
+        TimeJobEntity[] jobs =
+        [
+            new()
+            {
+                Id = Guid.NewGuid(),
+                Function = "f",
+                ScheduledAt = nineInCairo,
+            },
+            new()
+            {
+                Id = Guid.NewGuid(),
+                Function = "f",
+                ScheduledAt = nineInCairo.AddTicks(1_234_567),
+            },
+        ];
+
+        // when
+        await host.Store.AddTimeJobsAsync(jobs, AbortToken);
+
+        // then
+        await using var command = host.Connection.CreateCommand();
+        command.CommandText = "SELECT ScheduledAt FROM TimeJobs ORDER BY ScheduledAt";
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        List<string> stored = [];
+
+        while (await reader.ReadAsync(AbortToken))
+        {
+            stored.Add(reader.GetString(0));
+        }
+
+        stored.Should().Equal("2027-01-10 07:00:00", "2027-01-10 07:00:00.1234567");
+    }
+
+    [Fact]
+    public async Task a_row_written_as_text_reads_as_the_same_instant_and_is_claimed_filtered_and_polled()
+    {
+        // given: the text an earlier release and SQLite's own CURRENT_TIMESTAMP write
+        await using var host = await _StartAsync();
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            ScheduledAt = FixedInstants.FarFuture,
+        };
+        await host.Store.AddTimeJobsAsync([job], AbortToken);
+        await using var command = host.Connection.CreateCommand();
+        command.CommandText =
+            "UPDATE TimeJobs SET ScheduledAt = '2024-01-10 07:00:00.1234567', ChangedAt = '2024-01-10 06:00:00'";
+        await command.ExecuteNonQueryAsync(AbortToken);
+        var instant = DateTimeOffset.Parse("2024-01-10T07:00:00.1234567Z", CultureInfo.InvariantCulture);
+
+        // when
+        var stored = await host.Store.GetTimeJobByIdAsync(job.Id, AbortToken);
+        var listed = await host.Store.ListJobRunsAsync(
+            new JobRunQuery { ScheduledFrom = instant, ScheduledBefore = instant.AddTicks(1) },
+            after: null,
+            pageSize: 10,
+            AbortToken
+        );
+        var changes = await host.Store.ReadChangesAsync(
+            JobChangeCursor.StartAt(null),
+            pageSize: 10,
+            TimeSpan.Zero,
+            AbortToken
+        );
+        var claimed = await host.Store.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
+
+        // then
+        stored!.ScheduledAt.Should().Be(instant);
+        stored.ScheduledAt!.Value.Offset.Should().Be(TimeSpan.Zero);
+        listed.Runs.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        changes
+            .Changes.Should()
+            .ContainSingle()
+            .Which.ChangedAt.Should()
+            .Be(new DateTimeOffset(2024, 1, 10, 6, 0, 0, TimeSpan.Zero));
+        claimed.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+    }
+
+    [Fact]
+    public async Task the_sweep_deletes_only_expired_reservations_from_an_application_context()
+    {
+        // given: SQLite takes no idempotent enqueue, but its hosts run the sweep over the mapped table
+        await using var host = await _StartAsync<ReservationDbContext>();
+        await using (var db = await host.CreateContextAsync<ReservationDbContext>(AbortToken))
+        {
+            db.AddRange(
+                _Reservation("expired", FixedInstants.LongPast.ToOffset(TimeSpan.FromHours(2))),
+                _Reservation("kept", FixedInstants.FarFuture.ToOffset(TimeSpan.FromHours(2)))
+            );
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // when
+        var deleted = await host.Store.DeleteExpiredIdempotencyReservationsAsync(AbortToken);
+
+        // then
+        deleted.Should().Be(1);
+        await using var after = await host.CreateContextAsync<ReservationDbContext>(AbortToken);
+        var kept = await after.Set<JobIdempotencyReservationEntity>().SingleAsync(AbortToken);
+        kept.IdempotencyKey.Should().Be("kept");
+        kept.ExpiresAt.Should().Be(FixedInstants.FarFuture);
+        kept.ExpiresAt.Offset.Should().Be(TimeSpan.Zero);
+    }
+
+    private static JobIdempotencyReservationEntity _Reservation(string key, DateTimeOffset expiresAt) =>
+        new()
+        {
+            ScopeKey = "s",
+            Function = "f",
+            ContractVersion = "1",
+            IdempotencyKey = key,
+            JobId = Guid.NewGuid(),
+            ExpiresAt = expiresAt,
+            CreatedAt = expiresAt,
+            UpdatedAt = expiresAt,
+        };
+
+    private static async Task _RunAsync(
+        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, DateTimeOffset, CancellationToken, Task> scenario
+    )
+    {
+        await using var host = await _StartAsync();
+        // wall-clock: SQLite's own clock decides what is due, and every due time is minutes away from it.
+        await scenario(host.Store, DateTimeOffset.UtcNow, AbortToken);
+    }
+
+    private static Task<SqliteStore> _StartAsync() => _StartAsync<JobsDbContext>();
+
+    private static async Task<SqliteStore> _StartAsync<TDbContext>()
+        where TDbContext : JobsDbContext<TimeJobEntity, CronJobEntity>
+    {
+        var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<INodeMembership>());
+        services.AddHeadlessJobs(jobs =>
+            jobs.UseEntityFramework(ef =>
+                ef.UsePortableClaims(SqliteDialect.Instance)
+                    .UseJobsDbContext<TDbContext>(db => db.UseSqlite(connection))
+            )
+        );
+        var owner = Substitute.For<IJobsOwnerIdentity>();
+        owner.DisplayOwner.Returns("node-a");
+        owner
+            .TryGetStampOwner(out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                call[0] = "node-a";
+
+                return true;
+            });
+        // Replaces the coordination-backed identity, so claims do not need a joined cluster.
+        services.AddSingleton(owner);
+        var provider = services.BuildServiceProvider();
+        await using var db = await provider
+            .GetRequiredService<IDbContextFactory<TDbContext>>()
+            .CreateDbContextAsync(AbortToken);
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        return new SqliteStore(connection, provider);
+    }
+
+    private sealed class SqliteStore(SqliteConnection connection, ServiceProvider provider) : IAsyncDisposable
+    {
+        public SqliteConnection Connection => connection;
+
+        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; } =
+            provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        public Task<TDbContext> CreateContextAsync<TDbContext>(CancellationToken cancellationToken)
+            where TDbContext : DbContext =>
+            provider.GetRequiredService<IDbContextFactory<TDbContext>>().CreateDbContextAsync(cancellationToken);
+
+        public async ValueTask DisposeAsync()
+        {
+            await provider.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    // Maps the reservation table as an application context does.
+    private sealed class ReservationDbContext(DbContextOptions<ReservationDbContext> options)
+        : JobsDbContext<TimeJobEntity, CronJobEntity>(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.FinalizeJobsModel<TimeJobEntity>(this);
+        }
+    }
+}

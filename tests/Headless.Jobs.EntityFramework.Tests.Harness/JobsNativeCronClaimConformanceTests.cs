@@ -14,7 +14,7 @@ namespace Tests;
 public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    private static readonly DateTime _ScheduledAt = new(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2035, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Theory]
     [InlineData(0, false)]
@@ -147,9 +147,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             claim.Lease.State.Should().Be(RowLeaseState.Active);
             claim.Lease.Holder.Should().Contain("/native-cron-batch@");
             claim.Lease.ExpiresAt.Should().Be(claim.UpdatedAt.Add(leaseDuration));
-            claim
-                .UpdatedAt.Should()
-                .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), TimeSpan.FromSeconds(15));
+            claim.UpdatedAt.Should().BeCloseTo(await fixture.ReadStoreUtcNowAsync(ct), TimeSpan.FromSeconds(15));
             claim.RetryCount.Should().Be(existing ? 3 : 0);
             claim.Function.Should().Be(existing ? "snapshot.original" : "snapshot.updated");
             claim.ContractVersion.Should().Be(existing ? "1" : "2");

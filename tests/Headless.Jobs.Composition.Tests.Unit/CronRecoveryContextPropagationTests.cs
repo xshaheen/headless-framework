@@ -18,7 +18,7 @@ namespace Tests;
 /// </summary>
 public sealed class CronRecoveryContextPropagationTests : TestBase
 {
-    private static readonly DateTime _EarliestMissed = new(2026, 7, 26, 15, 00, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _EarliestMissed = new(2026, 7, 26, 15, 00, 0, TimeSpan.Zero);
 
     /// <summary>
     /// The projection-completeness guard. Rather than asserting a hand-written list of hops, this reflects over every
@@ -104,8 +104,9 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     [Fact]
     public async Task execution_populates_recovery_context_and_preserves_it_across_retries()
     {
-        var now = new DateTimeOffset(_EarliestMissed.AddHours(2).AddMinutes(30), TimeSpan.Zero);
-        var observed = new List<(DateTime? RecoveredFrom, TimeSpan Lateness, bool IsRecoveryRun, int RetryCount)>();
+        var now = _EarliestMissed.AddHours(2).AddMinutes(30);
+        var observed =
+            new List<(DateTimeOffset? RecoveredFrom, TimeSpan Lateness, bool IsRecoveryRun, int RetryCount)>();
         var attempts = 0;
         var state = _ExecutionState(_EarliestMissed, retries: 1, (_, context, _) =>
         {
@@ -131,14 +132,14 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     [Fact]
     public async Task normal_execution_reports_no_recovery_and_clamps_negative_lateness_to_zero()
     {
-        var now = new DateTimeOffset(_EarliestMissed, TimeSpan.Zero);
+        var now = _EarliestMissed;
         JobContext? observed = null;
         var state = _ExecutionState(recoveredFrom: null, retries: 0, (_, context, _) =>
         {
             observed = context;
             return Task.CompletedTask;
         });
-        state.ScheduledAt = now.UtcDateTime.AddMilliseconds(1);
+        state.ScheduledAt = now.AddMilliseconds(1);
 
         await _ExecuteAsync(state, new FakeTimeProvider(now));
 
@@ -181,7 +182,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
     }
 
     private static JobExecutionState _ExecutionState(
-        DateTime? recoveredFrom,
+        DateTimeOffset? recoveredFrom,
         int retries,
         JobFunctionDelegate function
     ) =>
@@ -199,7 +200,7 @@ public sealed class CronRecoveryContextPropagationTests : TestBase
             CachedDelegate = function,
         };
 
-    private static JobContext _Context(DateTime? recoveredFrom) =>
+    private static JobContext _Context(DateTimeOffset? recoveredFrom) =>
         new()
         {
             FunctionName = "ctx",

@@ -8,7 +8,7 @@ namespace Tests.Infrastructure;
 
 public sealed class JobsQueryPredicateTests
 {
-    private static readonly DateTime _LockedUntil = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _LockedUntil = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
 
@@ -19,7 +19,7 @@ public sealed class JobsQueryPredicateTests
     private static FakeTimeJob _TimeJob(
         JobStatus status,
         string? ownerId,
-        DateTime? lockedUntil = null,
+        DateTimeOffset? lockedUntil = null,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry
     )
     {
@@ -35,7 +35,7 @@ public sealed class JobsQueryPredicateTests
     private static CronJobOccurrenceEntity<FakeCronJob> _Occurrence(
         JobStatus status,
         string? ownerId,
-        DateTime? lockedUntil = null,
+        DateTimeOffset? lockedUntil = null,
         NodeDeathPolicy onNodeDeath = NodeDeathPolicy.Retry
     )
     {

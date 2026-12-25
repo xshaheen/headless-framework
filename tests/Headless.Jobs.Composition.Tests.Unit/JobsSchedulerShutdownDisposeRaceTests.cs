@@ -22,7 +22,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
 {
-    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _ScheduledAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     [Fact]
@@ -113,7 +113,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             },
         };
 
-        await host.Services.GetRequiredService<IJobsDispatcher>().DispatchAsync([context], AbortToken);
+        await host.Services.GetRequiredService<IJobsDispatcher>().DispatchAsync([context], admitted: null, AbortToken);
         await started.Task.WaitAsync(_waitBudget, AbortToken);
 
         var stop = host.StopAsync(CancellationToken.None);

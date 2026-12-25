@@ -2,7 +2,7 @@
 
 namespace Headless.Payments.Paymob.CashIn;
 
-public class CashInCreateIntentionResponsePaymentKey
+public sealed class CashInCreateIntentionResponsePaymentKey
 {
     [JsonPropertyName("integration")]
     public required long Integration { get; init; }

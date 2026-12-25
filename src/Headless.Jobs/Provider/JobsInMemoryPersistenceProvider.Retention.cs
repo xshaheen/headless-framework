@@ -102,7 +102,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private int _PurgeFinishedOccurrences(FinishedJobRetentionRules rules)
     {
         var rows = _cronOccurrences.ToArray();
-        var lastRuns = new Dictionary<Guid, DateTime>();
+        var lastRuns = new Dictionary<Guid, DateTimeOffset>();
 
         foreach (var (_, occurrence) in rows)
         {

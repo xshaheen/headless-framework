@@ -52,6 +52,9 @@ public interface IFeaturesStorageFixture
     /// <summary>A connection string to another database on the same server, for refusal tests.</summary>
     string OtherDatabaseConnectionString { get; }
 
+    /// <summary>Counts the sessions of the fixture's database that wait for another session's lock.</summary>
+    string BlockedSessionsSql { get; }
+
     /// <summary>Creates an unopened provider connection.</summary>
     DbConnection CreateConnection(string connectionString);
 
@@ -61,6 +64,15 @@ public interface IFeaturesStorageFixture
         DbConnection connection,
         CancellationToken cancellationToken
     );
+
+    /// <summary>Begins a transaction that reads one snapshot, taken at its first read, until it ends.</summary>
+    Task<DbTransaction> BeginSnapshotAsync(DbConnection connection, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The statements that make every row inserted, updated, or deleted in the values table of <paramref name="schema"/>
+    /// add one row to <paramref name="counterTable"/>, a table with one integer column.
+    /// </summary>
+    IEnumerable<string> CountValueWritesSql(string schema, string counterTable);
 
     /// <summary>Enlists a caller-committed <paramref name="transaction"/> as an observed unit of work.</summary>
     IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction);

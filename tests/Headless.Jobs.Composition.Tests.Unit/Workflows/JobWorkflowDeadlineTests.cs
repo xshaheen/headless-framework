@@ -511,12 +511,7 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-            var now = new DateTimeOffset(
-                DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value,
-                    DateTimeKind.Utc
-                )
-            );
+            var now = (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value;
 
             // 1. Expired workflow without armed undo -> Failed outcome metric.
             var failedWf = JobWorkflow
@@ -559,15 +554,9 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             waitArmed.Should().BeTrue();
 
             var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
-            var currentNow = new DateTimeOffset(
-                DateTime.SpecifyKind(
-                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value,
-                    DateTimeKind.Utc
-                )
-            );
+            var currentNow = (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreNow!.Value;
             inMemoryStore.SetWorkflowDeadlineAtForTest(compId, currentNow.AddMilliseconds(-50));
-            host.Services.GetService<IJobsHostScheduler>()
-                ?.RestartIfNeeded(currentNow.AddMilliseconds(-50).UtcDateTime);
+            host.Services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(currentNow.AddMilliseconds(-50));
 
             var doneFailed = await Eventually.UntilAsync(
                 ct => scheduler.GetWorkflowAsync(failedId, ct),

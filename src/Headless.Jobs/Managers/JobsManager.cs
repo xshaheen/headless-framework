@@ -290,7 +290,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             var dueTimes = new RelativeDueTimes();
             _ResolveRootDueTime(entity, delay ?? TimeSpan.Zero, dueTimes);
 
-            _NormalizeDescendantScheduledTimes(entity);
+            _StoreScheduledTimesInUtc(entity);
             _LinkJoinGroups(entity, delay ?? TimeSpan.Zero, dueTimes);
             var seeder = dueTimes.Seeder;
 
@@ -339,14 +339,14 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 {
                     _SignalOnCommit(
                         creatorContext,
-                        new TimeJobCommittedSignal(this, createdDue),
+                        new TimeJobsCommittedSignal(this, [createdDue]),
                         JobChangeKind.TimeJob,
                         _WrittenTimeJobIds([entity])
                     );
                     return entity;
                 }
 
-                await _RunTimeJobSideEffectsAsync(createdDue, nodeUtcNow: null, cancellationToken)
+                await _RunTimeJobSideEffectsAsync([createdDue], nodeUtcNow: null, cancellationToken)
                     .ConfigureAwait(false);
                 return entity;
             }
@@ -365,7 +365,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
                 _SignalOnCommit(
                     context,
-                    new TimeJobCommittedSignal(this, _CaptureDue(entity, dueTimes)),
+                    new TimeJobsCommittedSignal(this, [_CaptureDue(entity, dueTimes)]),
                     JobChangeKind.TimeJob,
                     _WrittenTimeJobIds([entity])
                 );
@@ -378,7 +378,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobSideEffectsAsync(_CaptureDue(entity, dueTimes), nodeUtcNow: null, cancellationToken)
+            await _RunTimeJobSideEffectsAsync([_CaptureDue(entity, dueTimes)], nodeUtcNow: null, cancellationToken)
                 .ConfigureAwait(false);
 
             return entity;
@@ -392,53 +392,105 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    // Side effects for a single time-job enqueue: immediate dispatch (when due) or scheduler restart, then notify.
-    // Runs in-band on the direct path and deferred via OnCommit on the coordinated path. On the coordinated path the
-    // row is already committed when this runs, so the immediate claim on its own connection observes it.
+    // Side effects of one time-job write: dispatch the due roots, wake the scheduler for the rest, then notify, so the
+    // dashboard reads the rows as the dispatch left them. Runs in-band on the direct path and after the commit on the
+    // coordinated path, where the row is already committed, so the claim on its own connection observes it.
+    // `startedTogether` holds the roots a shared pass of the post-commit worker already started.
     private async Task _RunTimeJobSideEffectsAsync(
-        TimeJobDue written,
-        DateTime? nodeUtcNow,
-        CancellationToken cancellationToken
+        TimeJobDue[] written,
+        DateTimeOffset? nodeUtcNow,
+        CancellationToken cancellationToken,
+        IReadOnlySet<Guid>? startedTogether = null
     )
     {
-        // Only try to dispatch immediately if dispatcher is enabled (background services running)
-        if (_dispatcher.IsEnabled && _IsDueNow(written, nodeUtcNow))
-        {
-            var acquired = await _QueueImmediateTimeJobsAsync([written.Id], cancellationToken).ConfigureAwait(false);
+        var due = new List<Guid>();
+        DateTimeOffset? earliestWake = null;
 
-            if (acquired.Length > 0)
+        foreach (var job in written)
+        {
+            // Without a dispatcher (background services disabled) nothing starts here, whatever is due.
+            if (!_dispatcher.IsEnabled || !_IsDueNow(job, nodeUtcNow))
             {
-                var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
-                _CacheFunctionReferences(contexts.AsSpan());
-                await _dispatcher.DispatchAsync(contexts, cancellationToken).ConfigureAwait(false);
+                earliestWake = _Earlier(earliestWake, job.ScheduledAt);
             }
-            else
+            else if (startedTogether?.Contains(job.Id) is not true)
             {
-                // The ordinary scheduler claims due rows the fast path leaves alone, including on custom stores.
+                due.Add(job.Id);
+            }
+
+            earliestWake = _Earlier(earliestWake, job.WorkflowDeadlineAt);
+        }
+
+        if (due.Count > 0)
+        {
+            var acquired = await _QueueImmediateTimeJobsAsync([.. due], cancellationToken).ConfigureAwait(false);
+            await _DispatchAcquiredAsync(acquired, admitted: null, cancellationToken).ConfigureAwait(false);
+
+            // The ordinary scheduler claims due rows the fast path leaves alone: cluster-limited jobs, rows another node
+            // took, and every row of a custom store without immediate admission.
+            if (acquired.Length < due.Count)
+            {
                 _jobsHostScheduler.Restart();
             }
-
-            if (written.WorkflowDeadlineAt is { } deadlineAt)
-            {
-                _jobsHostScheduler.RestartIfNeeded(deadlineAt);
-            }
         }
-        else
-        {
-            var earliestWake = written.ScheduledAt;
-            if (
-                written.WorkflowDeadlineAt is { } deadlineAt
-                && (earliestWake is null || deadlineAt < earliestWake.Value)
-            )
-            {
-                earliestWake = deadlineAt;
-            }
 
+        if (earliestWake is not null)
+        {
             _jobsHostScheduler.RestartIfNeeded(earliestWake);
         }
 
-        await notificationHubSender.AddTimeJobNotifyAsync(written.Id).ConfigureAwait(false);
+        // A write of many jobs names none of them; the dashboard's change reader picks those rows up.
+        await (
+            written is [var single]
+                ? notificationHubSender.AddTimeJobNotifyAsync(single.Id)
+                : notificationHubSender.AddTimeJobsBatchNotifyAsync()
+        ).ConfigureAwait(false);
     }
+
+    // Claims the due roots of several writes in one statement batch, starts them in the order they were written, and
+    // reports each one it started. A root it leaves out goes through its own write's side effects instead. One dispatch
+    // takes the whole batch, because the dispatcher hands back every claimed row it did not start, whatever stops it.
+    private async Task _StartDueTogetherAsync(
+        IEnumerable<TimeJobDue> written,
+        DateTimeOffset nodeUtcNow,
+        Action<Guid> started,
+        CancellationToken cancellationToken
+    )
+    {
+        Guid[] due = _dispatcher.IsEnabled
+            ? [.. written.Where(job => _IsDueNow(job, nodeUtcNow)).Select(job => job.Id)]
+            : [];
+
+        if (due.Length == 0)
+        {
+            return;
+        }
+
+        var acquired = await _QueueImmediateTimeJobsAsync(due, cancellationToken).ConfigureAwait(false);
+        // The store returns claimed rows in its own order.
+        TimeJobEntity[] ordered = [.. due.Join(acquired, id => id, job => job.Id, (_, job) => job)];
+        await _DispatchAcquiredAsync(ordered, state => started(state.JobId), cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task _DispatchAcquiredAsync(
+        TimeJobEntity[] acquired,
+        Action<JobExecutionState>? admitted,
+        CancellationToken cancellationToken
+    )
+    {
+        if (acquired.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
+        _CacheFunctionReferences(contexts.AsSpan());
+
+        return _dispatcher.DispatchAsync(contexts, admitted, cancellationToken);
+    }
+
+    private static DateTimeOffset? _Earlier(DateTimeOffset? left, DateTimeOffset? right) =>
+        left is null || right < left ? right : left;
 
     private Task<TimeJobEntity[]> _QueueImmediateTimeJobsAsync(Guid[] ids, CancellationToken cancellationToken) =>
         persistenceProvider is IJobImmediateAdmission<TCronJob> admission
@@ -446,14 +498,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             : Task.FromResult(Array.Empty<TimeJobEntity>());
 
     // A root without a due time runs after `delay` (now when zero), and the store resolves it inside the write. An
-    // absolute time (the caller's or a middleware's) is kept as given.
-    private void _ResolveRootDueTime(TTimeJob root, TimeSpan delay, RelativeDueTimes dueTimes)
+    // absolute time (the caller's or a middleware's) keeps its instant.
+    private static void _ResolveRootDueTime(TTimeJob root, TimeSpan delay, RelativeDueTimes dueTimes)
     {
-        if (root.ScheduledAt is { } absolute)
-        {
-            root.ScheduledAt = _ConvertToUtcIfNeeded(absolute);
-        }
-        else
+        if (root.ScheduledAt is null)
         {
             dueTimes.Add(root.Id, delay);
         }
@@ -484,7 +532,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             root.ScheduledAt,
             dueTimes.DelayOf(root.Id),
             timeProvider.GetTimestamp(),
-            workflowDeadlineAt?.UtcDateTime
+            workflowDeadlineAt
         );
     }
 
@@ -500,23 +548,24 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     /// clock domain and is compared to this node's now, read at decision time when <paramref name="nodeUtcNow"/> is
     /// not supplied.
     /// </remarks>
-    private bool _IsDueNow(TimeJobDue due, DateTime? nodeUtcNow)
+    private bool _IsDueNow(TimeJobDue due, DateTimeOffset? nodeUtcNow)
     {
         if (due.RelativeDelay is { } delay)
         {
             return delay <= timeProvider.GetElapsedTime(due.WrittenAtTimestamp) + JobsDueSlack.Duration;
         }
 
-        var now = nodeUtcNow ?? timeProvider.GetUtcNow().UtcDateTime;
+        var now = nodeUtcNow ?? timeProvider.GetUtcNow();
         return due.ScheduledAt is { } scheduledAt && scheduledAt <= now.Add(JobsDueSlack.Duration);
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct TimeJobDue(
         Guid Id,
-        DateTime? ScheduledAt,
+        DateTimeOffset? ScheduledAt,
         TimeSpan? RelativeDelay,
         long WrittenAtTimestamp,
-        DateTime? WorkflowDeadlineAt = null
+        DateTimeOffset? WorkflowDeadlineAt = null
     );
 
     // The roots of one write whose due time the store resolves, each with its delay after the store's instant. One
@@ -532,7 +581,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
         public TimeSpan? DelayOf(Guid rootId) => _delays.TryGetValue(rootId, out var delay) ? delay : null;
 
-        private DateTime? _Seed(BaseJobEntity root, DateTime storeNow) =>
+        private DateTimeOffset? _Seed(BaseJobEntity root, DateTimeOffset storeNow) =>
             _delays.TryGetValue(root.Id, out var delay) ? storeNow + delay : null;
     }
 
@@ -561,7 +610,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         // persisted with, and the wake armed from it, both come back from the store-anchored seed below (#817). A
         // node-clock projection kept alive alongside the persisted one is a second source of truth that disagrees with
         // the row under clock skew.
-        _EnsureCronExpressionHasFutureOccurrence(entity, now.UtcDateTime);
+        _EnsureCronExpressionHasFutureOccurrence(entity, now);
 
         entity.FingerprintFailureCount = 0;
         entity.FingerprintRetryAfter = null;
@@ -612,7 +661,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     /// (<c>InternalJobsManager._InitializeSchedulePositionAsync</c>) — same watermark rule, same projection, same
     /// fingerprint — only anchored at creation instead of at first sight.
     /// </remarks>
-    private CronSchedulePositionSeed _SeedCronSchedulePosition(CronJobEntity definition, DateTime storeNow)
+    private CronSchedulePositionSeed _SeedCronSchedulePosition(CronJobEntity definition, DateTimeOffset storeNow)
     {
         var nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
             definition.Expression,
@@ -623,16 +672,16 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         return new CronSchedulePositionSeed
         {
             ReconciledThrough = storeNow,
-            // DateTime.MaxValue is the "no further occurrence" projection the advance path already uses; validation
+            // DateTimeOffset.MaxValue is the "no further occurrence" projection the advance path already uses; validation
             // above rejects an expression that has none at creation time.
-            NextDueAt = nextOccurrence ?? DateTime.MaxValue,
+            NextDueAt = nextOccurrence ?? DateTimeOffset.MaxValue,
             EvaluationFingerprint = _cronScheduleCache.ComputeEvaluationFingerprint(definition.TimeZoneId),
         };
     }
 
-    private void _EnsureCronExpressionHasFutureOccurrence(CronJobEntity entity, DateTime validationAnchor)
+    private void _EnsureCronExpressionHasFutureOccurrence(CronJobEntity entity, DateTimeOffset validationAnchor)
     {
-        DateTime? nextOccurrence;
+        DateTimeOffset? nextOccurrence;
 
         try
         {
@@ -671,7 +720,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         {
             // The store stamps UpdatedAt from its own clock: it is the token a claim compares, so the node clock never
             // sets it.
-            timeJob.ScheduledAt = _ConvertToUtcIfNeeded(timeJob.ScheduledAt.Value);
+            _StoreScheduledTimesInUtc(timeJob);
 
             if (JobContract.IsWorkflowCompletionFunction(timeJob.Function))
             {
@@ -751,15 +800,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
 
         var now = timeProvider.GetUtcNow();
-        var nowUtc = now.UtcDateTime;
-        DateTime? nextOccurrence;
+        DateTimeOffset? nextOccurrence;
         try
         {
-            nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
-                cronJob.Expression,
-                nowUtc,
-                cronJob.TimeZoneId
-            );
+            nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(cronJob.Expression, now, cronJob.TimeZoneId);
         }
         catch (ArgumentException exception)
         {
@@ -792,7 +836,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             var scheduleChanged =
                 !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
                 || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
-            Func<DateTime, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
+            Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
 
             if (scheduleChanged && !current.IsPaused)
             {
@@ -936,32 +980,21 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         public object? GetService(Type serviceType) => null;
     }
 
-    private DateTime _ConvertToUtcIfNeeded(DateTime dateTime)
+    // One instant then has one text on every store, whatever offset the caller wrote it with. An idempotency key built
+    // from a run's scheduled time relies on that.
+    private static void _StoreScheduledTimesInUtc(TTimeJob root)
     {
-        // Kind=Unspecified is reinterpreted through the scheduler timezone (UTC by default).
-        return dateTime.Kind switch
-        {
-            DateTimeKind.Utc => dateTime,
-            DateTimeKind.Local => dateTime.ToUniversalTime(),
-            DateTimeKind.Unspecified => _ConvertUnspecifiedToUtc(dateTime),
-            _ => dateTime,
-        };
-    }
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
 
-    // Chain descendants carry caller-supplied scheduled times that bypass the root's normalization: without this
-    // walk a Kind=Unspecified child persisted through the EF value converter's assume-UTC path while the root was
-    // reinterpreted through the scheduler timezone — the same input on two nodes of one chain could land on two
-    // different instants.
-    private void _NormalizeDescendantScheduledTimes(TTimeJob entity)
-    {
-        foreach (var child in entity.Children)
+        while (pending.TryPop(out var node))
         {
-            if (child.ScheduledAt is { } scheduledAt)
+            node.ScheduledAt = node.ScheduledAt?.ToUniversalTime();
+
+            foreach (var child in node.Children)
             {
-                child.ScheduledAt = _ConvertToUtcIfNeeded(scheduledAt);
+                pending.Push(child);
             }
-
-            _NormalizeDescendantScheduledTimes(child);
         }
     }
 
@@ -1211,23 +1244,6 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private DateTime _ConvertUnspecifiedToUtc(DateTime dateTime)
-    {
-        try
-        {
-            return TimeZoneInfo.ConvertTimeToUtc(dateTime, _cronScheduleCache.TimeZoneInfo);
-        }
-        catch (ArgumentException exception)
-        {
-            // A local time inside a spring-forward gap does not exist in the scheduler timezone; surface the
-            // documented validation exception instead of a raw ArgumentException from the public enqueue API.
-            throw new JobValidationException(
-                $"Scheduled time {dateTime:O} (Kind=Unspecified) does not exist in scheduler timezone "
-                    + $"'{_cronScheduleCache.TimeZoneInfo.Id}': {exception.Message}"
-            );
-        }
-    }
-
     // Batch operations implementation
     private void _CacheFunctionReferences(Span<JobExecutionState> functions)
     {
@@ -1286,7 +1302,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             CompensationForStepId = job.CompensationForStepId,
             CompensationOrdinal = job.CompensationOrdinal,
             CompensationAttemptTimeoutTicks = job.CompensationAttemptTimeoutTicks,
-            ScheduledAt = job.ScheduledAt ?? timeProvider.GetUtcNow().UtcDateTime,
+            ScheduledAt = job.ScheduledAt ?? timeProvider.GetUtcNow(),
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = job.Lease.Generation,
@@ -1384,7 +1400,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 // A batch root without a due time runs now.
                 _ResolveRootDueTime(entity, TimeSpan.Zero, dueTimes);
 
-                _NormalizeDescendantScheduledTimes(entity);
+                _StoreScheduledTimesInUtc(entity);
                 _LinkJoinGroups(entity, TimeSpan.Zero, dueTimes);
             }
 
@@ -1409,7 +1425,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
                 _SignalOnCommit(
                     context,
-                    new TimeJobsBatchCommittedSignal(this, [.. entities.Select(x => _CaptureDue(x, dueTimes))]),
+                    new TimeJobsCommittedSignal(this, [.. entities.Select(x => _CaptureDue(x, dueTimes))]),
                     JobChangeKind.TimeJob,
                     _WrittenTimeJobIds(entities)
                 );
@@ -1421,7 +1437,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
 
             persisted = true;
 
-            await _RunTimeJobsBatchSideEffectsAsync(
+            await _RunTimeJobSideEffectsAsync(
                     [.. entities.Select(x => _CaptureDue(x, dueTimes))],
                     nodeUtcNow: null,
                     cancellationToken
@@ -1436,60 +1452,6 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             {
                 _RestoreTreeTenants(tenantSnapshot);
             }
-        }
-    }
-
-    // Batch time-job side effects: notify-batch first (preserve the existing notify-before-dispatch ordering), then
-    // immediate dispatch for due jobs, then scheduler restart for the earliest non-immediate job.
-    private async Task _RunTimeJobsBatchSideEffectsAsync(
-        TimeJobDue[] written,
-        DateTime? nodeUtcNow,
-        CancellationToken cancellationToken
-    )
-    {
-        var immediateTickers = new List<Guid>();
-        DateTime earliestForNonImmediate = default;
-
-        foreach (var due in written)
-        {
-            if (_IsDueNow(due, nodeUtcNow))
-            {
-                immediateTickers.Add(due.Id);
-            }
-            else if (
-                due.ScheduledAt is { } scheduledAt
-                && (earliestForNonImmediate == default || scheduledAt <= earliestForNonImmediate)
-            )
-            {
-                earliestForNonImmediate = scheduledAt;
-            }
-        }
-
-        await notificationHubSender.AddTimeJobsBatchNotifyAsync().ConfigureAwait(false);
-
-        // Only try to dispatch immediately if dispatcher is enabled (background services running)
-        if (_dispatcher.IsEnabled && immediateTickers.Count > 0)
-        {
-            var acquired = await _QueueImmediateTimeJobsAsync([.. immediateTickers], cancellationToken)
-                .ConfigureAwait(false);
-
-            if (acquired.Length > 0)
-            {
-                var contexts = _BuildImmediateContextsFromNonGeneric(acquired);
-                _CacheFunctionReferences(contexts.AsSpan());
-                await _dispatcher.DispatchAsync(contexts, cancellationToken).ConfigureAwait(false);
-            }
-
-            // Due rows left unacquired (cluster-limited jobs, or ones another node took) are the scheduler's to claim.
-            if (acquired.Length < immediateTickers.Count)
-            {
-                _jobsHostScheduler.Restart();
-            }
-        }
-
-        if (earliestForNonImmediate != default)
-        {
-            _jobsHostScheduler.RestartIfNeeded(earliestForNonImmediate);
         }
     }
 
@@ -1551,7 +1513,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             // single-add path.
             try
             {
-                _EnsureCronExpressionHasFutureOccurrence(entity, now.UtcDateTime);
+                _EnsureCronExpressionHasFutureOccurrence(entity, now);
             }
             catch (JobValidationException exception)
             {
@@ -1876,7 +1838,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 }
 
                 // The store stamps UpdatedAt from its own clock, as on the single-job path.
-                timeJob.ScheduledAt = _ConvertToUtcIfNeeded(timeJob.ScheduledAt.Value);
+                _StoreScheduledTimesInUtc(timeJob);
             }
             catch (Exception ex)
             {
@@ -1942,11 +1904,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     )
     {
         var errors = new List<Exception>();
-        var candidates = new List<(TCronJob Definition, DateTime NextOccurrence)>();
+        var candidates = new List<(TCronJob Definition, DateTimeOffset NextOccurrence)>();
         var updates = new List<CronJobAtomicUpdate<TCronJob>>();
         var needsRestart = false;
         var now = timeProvider.GetUtcNow();
-        var nowUtc = now.UtcDateTime;
 
         foreach (var cronJob in cronJobs)
         {
@@ -1986,12 +1947,12 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 continue;
             }
 
-            DateTime? nextOccurrence;
+            DateTimeOffset? nextOccurrence;
             try
             {
                 nextOccurrence = _cronScheduleCache.GetNextOccurrenceOrDefault(
                     cronJob.Expression,
-                    nowUtc,
+                    now,
                     cronJob.TimeZoneId
                 );
             }
@@ -2042,7 +2003,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 var scheduleChanged =
                     !string.Equals(current.Expression, cronJob.Expression, StringComparison.Ordinal)
                     || !string.Equals(current.TimeZoneId, cronJob.TimeZoneId, StringComparison.Ordinal);
-                Func<DateTime, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
+                Func<DateTimeOffset, CronJobOccurrenceEntity<TCronJob>?>? nextOccurrenceFactory = null;
 
                 if (scheduleChanged && !current.IsPaused)
                 {

@@ -165,7 +165,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     // sweep that throws also waits out an interval instead of retrying against a struggling database every tick.
     private bool _TryEnterStrandedSweep()
     {
-        var nowTicks = timeProvider.GetUtcNow().UtcDateTime.Ticks;
+        var nowTicks = timeProvider.GetUtcNow().UtcTicks;
         var last = Volatile.Read(ref _lastStrandedSweepTicks);
 
         // The long.MinValue arm must be tested first: nowTicks - long.MinValue overflows.
@@ -232,7 +232,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             return (new JobsWakeSchedule(storeNow, WakeAtStore: null), []);
         }
 
-        DateTime? wakeAtStore = null;
+        DateTimeOffset? wakeAtStore = null;
         var includeTimeJobs = false;
 
         if (cronTime is null && timeJobTime is not null)
@@ -251,24 +251,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             // anchor under both sides rather than the store's under cron and this node's under time jobs.
             var cronWake = _NotBefore(cronTime.Value, storeNow);
             var timeJobWake = _NotBefore(timeJobTime.Value, storeNow);
-            var cronSecond = new DateTime(
-                cronTime.Value.Year,
-                cronTime.Value.Month,
-                cronTime.Value.Day,
-                cronTime.Value.Hour,
-                cronTime.Value.Minute,
-                cronTime.Value.Second
-            );
-            var timeSecond = new DateTime(
-                timeJobTime.Value.Year,
-                timeJobTime.Value.Month,
-                timeJobTime.Value.Day,
-                timeJobTime.Value.Hour,
-                timeJobTime.Value.Minute,
-                timeJobTime.Value.Second
-            );
-
-            if (cronSecond == timeSecond)
+            if (cronTime.Value.TruncateToSeconds() == timeJobTime.Value.TruncateToSeconds())
             {
                 includeTimeJobs = true;
                 wakeAtStore = cronWake < timeJobWake ? cronWake : timeJobWake;
@@ -286,7 +269,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (deadlinePeek.HasDueExpired)
         {
-            var dueNow = storeNow ?? deadlineTime ?? timeProvider.GetUtcNow().UtcDateTime;
+            var dueNow = storeNow ?? deadlineTime ?? timeProvider.GetUtcNow();
             wakeAtStore = wakeAtStore is { } current && current < dueNow ? current : dueNow;
         }
         else if (deadlineTime is { } nextDeadlineAt)
@@ -419,7 +402,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
     // Clamps a due instant forward to the store anchor, so an overdue instant becomes "wake now" rather than a
     // negative remaining. With no anchor the instant stands as read.
-    private static DateTime _NotBefore(DateTime target, DateTime? storeNow)
+    private static DateTimeOffset _NotBefore(DateTimeOffset target, DateTimeOffset? storeNow)
     {
         return storeNow is { } anchor && target < anchor ? anchor : target;
     }
@@ -456,7 +439,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             CompensationForStepId = timeJob.CompensationForStepId,
             CompensationOrdinal = timeJob.CompensationOrdinal,
             CompensationAttemptTimeoutTicks = timeJob.CompensationAttemptTimeoutTicks,
-            ScheduledAt = timeJob.ScheduledAt ?? timeProvider.GetUtcNow().UtcDateTime,
+            ScheduledAt = timeJob.ScheduledAt ?? timeProvider.GetUtcNow(),
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
         };
@@ -528,8 +511,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     private const string _HostShutdownReason = "interrupted by host shutdown";
 
     private async Task<(
-        DateTime Key,
-        DateTime? StoreNow,
+        DateTimeOffset Key,
+        DateTimeOffset? StoreNow,
         JobManagerDispatchContext[] Items
     )?> _GetEarliestCronJobGroupAsync(CancellationToken cancellationToken = default)
     {
@@ -668,8 +651,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// index entry and nothing more.
     /// </summary>
     private async Task<(
-        DateTime Next,
-        DateTime? StoreNow,
+        DateTimeOffset Next,
+        DateTimeOffset? StoreNow,
         JobManagerDispatchContext[] Items
     )?> _EarliestCronJobGroupAsync(
         CronDispatchCandidates? candidates,
@@ -677,8 +660,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken
     )
     {
-        DateTime? wakeInstant = null;
-        DateTime? dispatchInstant = null;
+        DateTimeOffset? wakeInstant = null;
+        DateTimeOffset? dispatchInstant = null;
         List<JobManagerDispatchContext>? dispatched = null;
         var storedConsumed = false;
 
@@ -838,7 +821,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </remarks>
     private async Task<JobManagerDispatchContext?> _InitializeAndSkipDispatchAsync(
         CronDispatchCandidate candidate,
-        DateTime storeNow,
+        DateTimeOffset storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -857,7 +840,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </remarks>
     private async Task _InitializeSchedulePositionAsync(
         CronDispatchCandidate candidate,
-        DateTime storeNow,
+        DateTimeOffset storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -876,7 +859,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
                     ReconciledThrough = storeNow,
-                    NextDueAt = firstOccurrence ?? DateTime.MaxValue,
+                    NextDueAt = firstOccurrence ?? DateTimeOffset.MaxValue,
                     // Stamped with the position it describes, so the sweep can tell a definition positioned under
                     // current rules from one carrying no record of how it was positioned at all.
                     EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
@@ -898,8 +881,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     private async Task<JobManagerDispatchContext?> _ApplyRecoveryForDispatchAsync(
         CronDispatchCandidate candidate,
         CronPendingEvaluation pending,
-        DateTime earliestMissedAt,
-        DateTime storeNow,
+        DateTimeOffset earliestMissedAt,
+        DateTimeOffset storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -926,17 +909,17 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
                     RecoveredThrough = storeNow,
-                    NextDueAt = nextAfterRecovery ?? DateTime.MaxValue,
+                    NextDueAt = nextAfterRecovery ?? DateTimeOffset.MaxValue,
                     EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
                     BoundedProgressThrough = boundedProgressThrough,
-                    NextDueAfterBoundedProgress = nextAfterBoundedProgress ?? DateTime.MaxValue,
+                    NextDueAfterBoundedProgress = nextAfterBoundedProgress ?? DateTimeOffset.MaxValue,
                     EvaluationSaturated = pending.CountSaturated,
                     Policy = candidate.OnMissedRun,
                     EarliestMissedAt = earliestMissedAt,
                     MissedInstants = pending.PendingInstants,
                     CoalescedOccurrenceId = guidGenerator.Create(),
                     OnNodeDeath = candidate.OnNodeDeath,
-                    AuditAt = new DateTimeOffset(storeNow, TimeSpan.Zero),
+                    AuditAt = storeNow,
                 },
                 cancellationToken
             )
@@ -1028,7 +1011,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// </summary>
     private async Task<JobManagerDispatchContext?> _TryAdvanceForDispatchAsync(
         CronDispatchCandidate candidate,
-        DateTime storeNow,
+        DateTimeOffset storeNow,
         CancellationToken cancellationToken
     )
     {
@@ -1081,7 +1064,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                         // A schedule with no further occurrence (an exhausted or unparseable expression) parks its
                         // projection beyond any wake. Leaving the old projection in place would keep the definition
                         // permanently due and spin the scheduler at its minimum sleep forever.
-                        NextDueAt = nextAfterDue ?? DateTime.MaxValue,
+                        NextDueAt = nextAfterDue ?? DateTimeOffset.MaxValue,
                         // The new projection was derived under this node's rules, so the row names them. Another
                         // node's fingerprint left in place would claim a projection its rules never produced.
                         EvaluationFingerprint = cronScheduleCache.ComputeEvaluationFingerprint(candidate.TimeZoneId),
@@ -1204,11 +1187,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         CancellationToken cancellationToken = default
     )
     {
-        // Null and empty both mean "release every row this owner claimed but has not started": the scheduler's
-        // fault path cannot know which rows a failed tick had already claimed, so it must be able to release
-        // without a list. Previously [] short-circuited to a no-op here (the fault path released nothing and the
-        // rows sat leased for a full LeaseDuration) while the providers treated [] as an UNSCOPED release — both
-        // sides now agree on the owner-scoped release-everything form.
+        // Null and empty both mean "release every row this owner claimed but has not started", as they do in the
+        // providers. That also takes back claims other paths hold for work they are about to start, so only a caller
+        // that is the node's sole claimer may use it; the scheduler loop never does.
         if (resources is null || resources.Length == 0)
         {
             // Without a list there is no claim owner to read, so release what the node's live identity claimed. A
@@ -1350,7 +1331,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
     public async Task<bool> OpenAttemptAsync(
         JobExecutionState context,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken = default
     )
     {
@@ -1805,11 +1786,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         }
 
         var now = timeProvider.GetUtcNow();
-        var next = cronScheduleCache.GetNextOccurrenceOrDefault(
-            definition.Expression,
-            now.UtcDateTime,
-            definition.TimeZoneId
-        );
+        var next = cronScheduleCache.GetNextOccurrenceOrDefault(definition.Expression, now, definition.TimeZoneId);
         if (next is null)
         {
             return false;
@@ -2145,7 +2122,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         }
 
         var rebased = 0;
-        DateTime? earliestRebased = null;
+        DateTimeOffset? earliestRebased = null;
         var deferred = 0;
         var lostFence = 0;
         var skippedNodeLocal = 0;
@@ -2164,7 +2141,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
             Exception? deterministicFailure = null;
             string? current = null;
-            DateTime? rebasedNext = null;
+            DateTimeOffset? rebasedNext = null;
             var nodeLocalFailure = false;
 
             if (candidate.OnMissedRun is not MissedRunPolicy.Coalesce and not MissedRunPolicy.Skip)
@@ -2296,7 +2273,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 rebased++;
 
                 if (
-                    committedNextDue != DateTime.MaxValue
+                    committedNextDue != DateTimeOffset.MaxValue
                     && (earliestRebased is null || committedNextDue < earliestRebased)
                 )
                 {
@@ -2391,10 +2368,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     /// watermark to the store instant instead would silently discard runs the schedule still owes.
     /// </remarks>
     /// <returns>The committed projection, or <see langword="null"/> when a newer transition won the fence.</returns>
-    private async Task<DateTime?> _RebaseAsync(
+    private async Task<DateTimeOffset?> _RebaseAsync(
         CronDispatchCandidate candidate,
         string currentFingerprint,
-        DateTime? rebasedNext,
+        DateTimeOffset? rebasedNext,
         CancellationToken cancellationToken
     )
     {
@@ -2407,7 +2384,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     ObservedNextDueAt = candidate.NextDueAt,
                     ExpectedScheduleRevision = candidate.ScheduleRevision,
                     ReconciledThrough = candidate.ReconciledThrough,
-                    NextDueAt = rebasedNext ?? DateTime.MaxValue,
+                    NextDueAt = rebasedNext ?? DateTimeOffset.MaxValue,
                     EvaluationFingerprint = currentFingerprint,
                     // Never gated on due-ness: a rule change that moves an occurrence earlier is invisible behind the
                     // stale later projection, which is exactly the case this sweep exists for.
@@ -2551,7 +2528,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return _CountsOrThrow(counts, failures);
     }
 
-    private bool _IsNewPeriodicWake(DateTime due)
+    private bool _IsNewPeriodicWake(DateTimeOffset due)
     {
         if (
             _lastPeriodicWake is { } last
@@ -2567,7 +2544,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return true;
     }
 
-    private sealed record PeriodicWake(DateTime Due, long Timestamp);
+    private sealed record PeriodicWake(DateTimeOffset Due, long Timestamp);
 
     // Starts one store sweep, turning a synchronous throw into a faulted task, so both sweeps start and are awaited.
     private static Task<JobReclaimCounts> _Sweep(Func<Task<JobReclaimCounts>> sweep)
@@ -2610,7 +2587,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     // A caller that repeats passes shouldWake to leave out a due time it already woke the scheduler for.
     private async Task _ReconcileAfterReclaimAsync(
         List<Exception> failures,
-        Func<DateTime, bool>? shouldWake,
+        Func<DateTimeOffset, bool>? shouldWake,
         CancellationToken cancellationToken
     )
     {
@@ -2697,7 +2674,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         if (result.WakeScheduler)
         {
-            _WakeSchedulerFor(timeProvider.GetUtcNow().UtcDateTime);
+            _WakeSchedulerFor(timeProvider.GetUtcNow());
         }
 
         return result;
@@ -3261,7 +3238,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         _WakeSchedulerFor(earliest);
     }
 
-    private void _WakeSchedulerFor(DateTime? earliestDueAt)
+    private void _WakeSchedulerFor(DateTimeOffset? earliestDueAt)
     {
         if (earliestDueAt is null)
         {

@@ -48,7 +48,7 @@ public sealed class JobsMetricsTests : TestBase
     private const string _ReasonTag = "headless.jobs.deferral_reason";
 
     private static readonly DateTimeOffset _Now = new(2026, 10, 13, 12, 0, 0, TimeSpan.Zero);
-    private static readonly DateTime _Due = _Now.UtcDateTime.AddSeconds(-30);
+    private static readonly DateTimeOffset _Due = _Now.AddSeconds(-30);
     private static readonly JobFunctionDelegate _Noop = static (_, _, _) => Task.CompletedTask;
 
     [Fact]
@@ -189,7 +189,7 @@ public sealed class JobsMetricsTests : TestBase
     {
         // given
         using var recorder = new MetricRecorder();
-        var scheduledAt = _Now.UtcDateTime.AddSeconds(-expectedLagSeconds);
+        var scheduledAt = _Now.AddSeconds(-expectedLagSeconds);
         var job = _NoopJob(recovered ? "metrics.recovery-lag" : "metrics.lag");
         job.ScheduledAt = scheduledAt;
         if (recovered)
@@ -227,10 +227,10 @@ public sealed class JobsMetricsTests : TestBase
             NullLogger<JobsDispatcher>.Instance
         );
         var job = _NoopJob(function);
-        job.ScheduledAt = _Now.UtcDateTime;
+        job.ScheduledAt = _Now;
 
         // when
-        await dispatcher.DispatchAsync([job], AbortToken);
+        await dispatcher.DispatchAsync([job], admitted: null, AbortToken);
         (await taskScheduler.WaitForRunningTasksAsync(TimeSpan.FromSeconds(10))).Should().BeTrue();
 
         // then
@@ -751,7 +751,7 @@ public sealed class JobsMetricsTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = function,
             Type = JobType.TimeJob,
-            ScheduledAt = _Now.UtcDateTime,
+            ScheduledAt = _Now,
             Retries = retries,
             RetryCount = retryCount,
             RetryDelays = [TimeSpan.Zero],

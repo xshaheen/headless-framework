@@ -105,7 +105,7 @@ internal sealed class JobsChangeSource(
             }
         }
 
-        var nowUtc = cronJobs is { Count: > 0 } ? _timeProvider.GetUtcNow().UtcDateTime : default;
+        var nowUtc = cronJobs is { Count: > 0 } ? _timeProvider.GetUtcNow() : default;
         var changes = new List<DashboardChange>(page.Changes.Count);
 
         foreach (var change in page.Changes)
@@ -130,7 +130,7 @@ internal sealed class JobsChangeSource(
         IReadOnlyDictionary<Guid, JobRunSummary>? occurrences,
         IReadOnlyDictionary<Guid, CronJobEntity>? cronJobs,
         Dictionary<Guid, JobWorkflowRun>? workflows,
-        DateTime nowUtc
+        DateTimeOffset nowUtc
     )
     {
         if (change.Kind == JobChangeKind.Workflow)

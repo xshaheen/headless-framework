@@ -23,6 +23,9 @@ internal enum WorkloadScenario
 
     /// <summary>A job from its enqueue until its handler finishes.</summary>
     Job,
+
+    /// <summary>The same save plus a job enqueued in its unit of work, until the job's handler finishes.</summary>
+    JobInUnit,
 }
 
 /// <summary>
@@ -175,6 +178,12 @@ internal static class WorkloadRun
                     {
                         await unit
                             .Outbox.EnqueueAsync(new OrderPlaced(id), cancellationToken: token)
+                            .ConfigureAwait(false);
+                    }
+                    else if (scenario == WorkloadScenario.JobInUnit)
+                    {
+                        await unit
+                            .Jobs.EnqueueAsync(new ProcessOrder(id), cancellationToken: token)
                             .ConfigureAwait(false);
                     }
                 },

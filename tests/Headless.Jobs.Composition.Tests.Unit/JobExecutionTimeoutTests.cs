@@ -30,12 +30,12 @@ namespace Tests;
 /// </summary>
 public sealed class JobExecutionTimeoutTests : TestBase
 {
-    private static readonly DateTime _BaseTime = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTimeOffset _BaseTime = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
     public async Task should_end_uncooperative_handler_on_timeout_stop_renewing_and_retry_with_full_new_timeout()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var renewalInterval = TimeSpan.FromSeconds(2);
         var attempt1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -146,7 +146,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_end_without_retry_when_fail_on_job_timeout_exception_matches()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(3);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -221,7 +221,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_count_cooperative_handler_cancellation_from_timeout_as_timeout_not_cancellation()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(4);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observedCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -260,7 +260,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_settle_once_for_same_moment_completion_and_swallowed_cancellation()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(4);
         var hook = new TimeoutLifecycleHook();
 
@@ -314,7 +314,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_enforce_timeout_for_synchronous_thread_blocking_handler()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var unblock = new ManualResetEventSlim(false);
@@ -354,7 +354,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_fence_late_writes_and_observe_late_fault_from_abandoned_handler()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -493,7 +493,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_dispose_scope_while_abandoned_handler_runs_and_not_leak_async_local_or_culture()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -566,7 +566,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_start_timer_before_open_attempt_and_ignore_wall_clock_jumps()
     {
-        var clock = new WallClockJumpableFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new WallClockJumpableFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var openEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var openRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -585,7 +585,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     manager
                         .OpenAttemptAsync(
                             Arg.Any<JobExecutionState>(),
-                            Arg.Any<DateTime>(),
+                            Arg.Any<DateTimeOffset>(),
                             Arg.Any<CancellationToken>()
                         )
                         .Returns(async _ =>
@@ -639,7 +639,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_report_host_shutdown_as_timeout()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(10);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hook = new TimeoutLifecycleHook();
@@ -668,7 +668,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_settle_durable_cancellation_instead_of_timeout_when_cancel_wins()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -724,7 +724,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     {
         // 1. Lease loss detected on renewal before timeout fires.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var hook = new TimeoutLifecycleHook();
@@ -787,7 +787,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
         // 2. Membership loss cancels the run before timeout fires.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var hook = new TimeoutLifecycleHook();
             using var membershipLostCts = new CancellationTokenSource();
@@ -832,7 +832,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_let_workflow_deadline_win_when_expired_on_store_clock_at_timeout_settle()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(3);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -907,7 +907,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     {
         // 1. Job timeout >= AttemptTimeout -> local timeout is NOT armed; store-clock AttemptTimeout governs.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var hook = new TimeoutLifecycleHook();
@@ -941,7 +941,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
         // 2. Job timeout strictly shorter than AttemptTimeout -> tightens locally and fails with JobTimeoutException.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var hook = new TimeoutLifecycleHook();
@@ -983,7 +983,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_retry_transient_store_error_on_timeout_settle_write()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1043,7 +1043,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_release_concurrency_slots_after_timeout_and_never_double_release_when_abandoned_handler_exits()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1126,7 +1126,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_run_execute_middleware_once_and_record_timeout_error_type_metric()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1207,7 +1207,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_add_zero_extra_store_round_trips_when_timeout_is_off()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var hook = new TimeoutLifecycleHook();
         var renewCalls = 0;
         var openCalls = 0;
@@ -1227,7 +1227,11 @@ public sealed class JobExecutionTimeoutTests : TestBase
                         return Task.FromResult(JobLeaseRenewalResult.Active);
                     });
                 manager
-                    .OpenAttemptAsync(Arg.Any<JobExecutionState>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+                    .OpenAttemptAsync(
+                        Arg.Any<JobExecutionState>(),
+                        Arg.Any<DateTimeOffset>(),
+                        Arg.Any<CancellationToken>()
+                    )
                     .Returns(_ =>
                     {
                         Interlocked.Increment(ref openCalls);
@@ -1256,7 +1260,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_stop_skipping_cron_overlap_after_timed_out_occurrence_settles()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var occ1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var occ1Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1342,8 +1346,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
                     Retries = 0,
                     ReconciledThrough = _BaseTime,
                     NextDueAt = _BaseTime.AddMinutes(1),
-                    CreatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
-                    UpdatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
+                    CreatedAt = _BaseTime,
+                    UpdatedAt = _BaseTime,
                 },
             ],
             AbortToken
@@ -1409,7 +1413,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [InlineData(true)]
     public async Task should_allow_final_shutdown_checkpoint_with_cancellation_token_none(bool withTimeout)
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var checkpointSaved = false;
         using var hostStopCts = new CancellationTokenSource();
@@ -1468,7 +1472,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_invoke_handler_when_middleware_outlasts_timeout()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var middlewareEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var middlewareRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1531,7 +1535,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_mark_settled_run_lease_lost_when_in_flight_checkpoint_returns_false_after_timeout()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writeRelease = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1615,7 +1619,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_preserve_cooperative_cancellation_as_inner_exception_on_job_timeout_exception()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(3);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hook = new TimeoutLifecycleHook();
@@ -1663,7 +1667,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_preserve_fatal_fail_verdict_recorded_before_timeout_and_skip_retries()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(2);
         var failedAndHung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1713,7 +1717,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_report_timeout_when_host_shutdown_wins_against_uncooperative_handler()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var grace = TimeSpan.FromSeconds(8);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1763,7 +1767,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_keep_context_valid_for_shutdown_checkpoint_even_past_timeout_instant()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var grace = TimeSpan.FromSeconds(30);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1851,7 +1855,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     {
         // 1. Cooperative handler finishes durable-cancel cleanup past the timeout instant -> checkpoint saved, Cancelled.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var timeout = TimeSpan.FromSeconds(5);
             var grace = TimeSpan.FromSeconds(15);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1948,7 +1952,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
         // 2. Uncooperative handler ignores durable cancel -> survives timeout instant, then abandoned after grace,
         //    settles Cancelled, and frees its concurrency slot.
         {
-            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
             var timeout = TimeSpan.FromSeconds(5);
             var grace = TimeSpan.FromSeconds(6);
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2021,7 +2025,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_clamp_oversized_shutdown_timeout_for_cancelled_cleanup_grace_without_throwing()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var timeout = TimeSpan.FromSeconds(5);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2066,7 +2070,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_start_timed_long_running_job_off_thread_pool_and_normal_job_on_thread_pool()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         await using var harness = new TimeoutHarness(clock: clock, timeout: TimeSpan.FromSeconds(5));
 
         bool? longRunningOnPool = null;
@@ -2094,7 +2098,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     [Fact]
     public async Task should_not_hide_stored_failure_when_dashboard_notification_throws_in_update_ticker_async()
     {
-        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var clock = new TimerSignalingFakeTimeProvider(_BaseTime);
         var options = new SchedulerOptionsBuilder { NodeId = "node-notify-throw" };
         var registry = JobFunctionRegistryBuilder.Build(
             [
@@ -2154,8 +2158,8 @@ public sealed class JobExecutionTimeoutTests : TestBase
             ScheduledAt = _BaseTime,
             Status = JobStatus.Idle,
             Retries = 0,
-            CreatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
-            UpdatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
+            CreatedAt = _BaseTime,
+            UpdatedAt = _BaseTime,
         };
         await store.AddTimeJobsAsync([entity], AbortToken);
         var claimed = (await store.AcquireImmediateTimeJobsAsync([entity.Id], AbortToken)).Single();

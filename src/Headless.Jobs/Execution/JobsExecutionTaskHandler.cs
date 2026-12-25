@@ -112,7 +112,7 @@ internal sealed class JobsExecutionTaskHandler
         _renewalRetryLog = new JobsLeaseLossLogLimiter(timeProvider, JobsLeaseLossLogLimiter.DefaultWindow);
     }
 
-    private static TimeSpan _Lateness(DateTime scheduledFor, DateTime startedAt)
+    private static TimeSpan _Lateness(DateTimeOffset scheduledFor, DateTimeOffset startedAt)
     {
         var lateness = startedAt - scheduledFor;
 
@@ -574,7 +574,7 @@ internal sealed class JobsExecutionTaskHandler
         // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
         // milliseconds, and no consumer expects negative lateness. For a recovery run this measures from the
         // first unaccounted-for missed instant, so it spans the unresolved outage rather than the dispatch delay.
-        var queueLateness = _Lateness(context.ScheduledAt, _timeProvider.GetUtcNow().UtcDateTime);
+        var queueLateness = _Lateness(context.ScheduledAt, _timeProvider.GetUtcNow());
 
         // A recovery run's lateness spans the outage, so it is kept apart from ordinary scheduling lag.
         _metrics.QueueLag(
@@ -927,7 +927,7 @@ internal sealed class JobsExecutionTaskHandler
                             new JobAttemptEnd
                             {
                                 Outcome = JobAttemptOutcome.Cancelled,
-                                EndedAt = joinCancelledAt.UtcDateTime,
+                                EndedAt = joinCancelledAt,
                                 ExceptionMessage = joinCancelledReason,
                             }
                         );
@@ -1016,7 +1016,7 @@ internal sealed class JobsExecutionTaskHandler
                             new JobAttemptEnd
                             {
                                 Outcome = JobAttemptOutcome.Failed,
-                                EndedAt = joinFailedAt.UtcDateTime,
+                                EndedAt = joinFailedAt,
                                 ExceptionMessage = joinFailedDetails,
                                 FailureFingerprint = JobFailureFingerprints.JoinBranchesNotSucceeded,
                             }
@@ -1096,7 +1096,7 @@ internal sealed class JobsExecutionTaskHandler
                         new JobAttemptEnd
                         {
                             Outcome = JobAttemptOutcome.Failed,
-                            EndedAt = exhaustedAt.UtcDateTime,
+                            EndedAt = exhaustedAt,
                             ExceptionMessage = exhaustedDetails,
                             FailureFingerprint = JobFailureFingerprints.RetryBudgetExhaustedByRecovery,
                         }
@@ -1183,7 +1183,7 @@ internal sealed class JobsExecutionTaskHandler
             var lastAttemptAbandoned = false;
             JobAttemptState.FatalFailure? lastFatalVerdict = null;
             // When the handler was last invoked: the start of the attempt the next closing write ends.
-            DateTime? attemptStartedAt = null;
+            DateTimeOffset? attemptStartedAt = null;
             var effectiveTimeout = _ResolveAttemptTimeout(context);
 
             JobAttemptEnd attemptEnd(
@@ -1196,7 +1196,7 @@ internal sealed class JobsExecutionTaskHandler
                 {
                     Outcome = outcome,
                     StartedAt = attemptStartedAt,
-                    EndedAt = endedAt.UtcDateTime,
+                    EndedAt = endedAt,
                     ExceptionMessage = exceptionMessage,
                     FailureFingerprint = failureFingerprint,
                 };
@@ -1381,7 +1381,7 @@ internal sealed class JobsExecutionTaskHandler
 
                             jobActivity?.SetTag("headless.job.current_attempt", retryCount + 1);
                             handlerInvoked = true;
-                            attemptStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
+                            attemptStartedAt = _timeProvider.GetUtcNow();
                             try
                             {
                                 await _OpenAttemptAsync(context, attemptStartedAt.Value, attemptToken)
@@ -2562,7 +2562,7 @@ internal sealed class JobsExecutionTaskHandler
                 new JobAttemptEnd
                 {
                     Outcome = JobAttemptOutcome.Cancelled,
-                    EndedAt = cancelledAt.UtcDateTime,
+                    EndedAt = cancelledAt,
                     ExceptionMessage = reason,
                 }
             );
@@ -3349,7 +3349,7 @@ internal sealed class JobsExecutionTaskHandler
     // it closed when this open is lost. Cancellation still propagates, as it would from the handler itself.
     private async Task _OpenAttemptAsync(
         JobExecutionState context,
-        DateTime startedAt,
+        DateTimeOffset startedAt,
         CancellationToken cancellationToken
     )
     {

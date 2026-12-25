@@ -23,5 +23,5 @@ public sealed record JobIdempotencyEnqueueResult(Guid JobId, bool Created)
     /// The store's UTC instant the created job's due time was resolved against, or <see langword="null"/> on a dedup hit or
     /// when the call passed no seeder.
     /// </summary>
-    public DateTime? StoreNow { get; init; }
+    public DateTimeOffset? StoreNow { get; init; }
 }

@@ -490,7 +490,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
     private async Task<Guid> _SeedOccurrenceAsync(
         Guid cronId,
         JobStatus status,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         string? ownerId = null,
         bool activeLease = false,
         CancellationToken cancellationToken = default
@@ -503,7 +503,7 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             (int)status,
             ownerId,
             NodeDeathPolicy.Retry,
-            activeLease ? FixedInstants.FarFutureUtc : null,
+            activeLease ? FixedInstants.FarFuture : null,
             scheduledAt,
             cancellationToken
         );
@@ -558,8 +558,8 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             Id = id,
             Function = $"fingerprint-{id:N}",
             Expression = "0 * * * * *",
-            ReconciledThrough = DateTime.UnixEpoch,
-            NextDueAt = DateTime.UnixEpoch.AddMinutes(1),
+            ReconciledThrough = DateTimeOffset.UnixEpoch,
+            NextDueAt = DateTimeOffset.UnixEpoch.AddMinutes(1),
             EvaluationFingerprint = "stale",
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
@@ -568,13 +568,13 @@ public abstract class JobsRecoveryConformanceTests<TFixture>(TFixture fixture) :
             UpdatedAt = FixedInstants.LongPast,
         };
 
-    private static DateTime _RecoveryInstant(CronSchedulePosition seeded) => seeded.NextDueAt.AddHours(2);
+    private static DateTimeOffset _RecoveryInstant(CronSchedulePosition seeded) => seeded.NextDueAt.AddHours(2);
 
     private static CronRecoveryRequest _Request(
         Guid cronJobId,
         CronSchedulePosition seeded,
         MissedRunPolicy policy,
-        DateTime[]? missedInstants = null
+        DateTimeOffset[]? missedInstants = null
     ) =>
         new()
         {

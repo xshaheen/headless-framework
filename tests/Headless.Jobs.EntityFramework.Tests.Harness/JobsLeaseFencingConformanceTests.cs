@@ -34,6 +34,51 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         }
     }
 
+    /// <summary>
+    /// A node claims a queued row again for immediate start while its first claim's work still waits in the pool. Both
+    /// pieces of work then try to start the row, and only the one of the current claim may.
+    /// </summary>
+    [Fact]
+    public virtual async Task a_job_claimed_again_while_its_first_start_still_waits_starts_once()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("lease-fencing-twice", ct);
+        var persistence = host.Persistence;
+        var immediate = (IJobImmediateAdmission<CronJobEntity>)persistence;
+        var id = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(
+            id,
+            "fencing-twice",
+            (int)JobStatus.Idle,
+            ownerId: null,
+            ct,
+            scheduledAt: FixedInstants.LongPast
+        );
+        var first = (await immediate.QueueImmediateTimeJobsAsync([id], ct)).Should().ContainSingle().Subject;
+        var second = (await immediate.QueueImmediateTimeJobsAsync([id], ct)).Should().ContainSingle().Subject;
+        second.Lease.Holder.Should().Be(first.Lease.Holder);
+        second.Lease.Generation.Should().BeGreaterThan(first.Lease.Generation);
+
+        (await startAsync(first)).Should().BeEmpty("the second claim fenced off the first");
+        (await startAsync(second)).Should().Equal(id);
+        (await startAsync(first)).Should().BeEmpty("the row already runs under the second claim");
+
+        var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        status.Should().Be((int)JobStatus.InProgress);
+        lease.Generation.Should().Be(second.Lease.Generation);
+
+        Task<Guid[]> startAsync(TimeJobEntity claim)
+        {
+            var start = new JobExecutionState { FunctionName = "fencing-twice", ClaimOwner = claim.Lease.Holder! };
+
+            return persistence.UpdateTimeJobsWithUnifiedContextAsync(
+                [JobsLeaseTables.TimeJob(id, claim.Lease.Generation)],
+                start.SetProperty(x => x.Status, JobStatus.InProgress),
+                ct
+            );
+        }
+    }
+
     /// <summary>Cancelling an idle row its claim still holds revokes the lease with the cancel.</summary>
     [Fact]
     public virtual async Task cancel_of_a_claimed_idle_row_refuses_the_attempts_completion()
@@ -49,7 +94,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Idle,
             owner,
             ct,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
 
         (await persistence.RequestTimeJobCancellationAsync(id, ct)).Should().BeTrue();
@@ -77,7 +122,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.InProgress,
             owner,
             ct,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
 
         (await persistence.RemoveTimeJobsAsync([id], ct)).Should().Be(1);
@@ -104,7 +149,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Queued,
             owner,
             ct,
-            lockedUntil: FixedInstants.FarFutureUtc
+            lockedUntil: FixedInstants.FarFuture
         );
 
         (
@@ -192,7 +237,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Idle,
             ownerId: null,
             ct,
-            scheduledAt: FixedInstants.LongPastUtc
+            scheduledAt: FixedInstants.LongPast
         );
 
         var first = (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
@@ -285,7 +330,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         await fixture.SeedCronJobAsync(retryCron, name + "-retry", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronJobAsync(failCron, name + "-fail", "* * * * *", NodeDeathPolicy.MarkFailed, ct);
 
-        var scheduledAt = FixedInstants.LongPastUtc;
+        var scheduledAt = FixedInstants.LongPast;
         await fixture.SeedCronOccurrenceAsync(
             retried,
             retryCron,

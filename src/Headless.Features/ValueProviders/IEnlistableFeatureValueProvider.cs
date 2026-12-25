@@ -45,4 +45,25 @@ public interface IEnlistableFeatureValueProvider : IFeatureValueProvider
         string? providerKey,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Persists <paramref name="values"/> like <see cref="SetAllEnlistedAsync"/>, but only while their group still has
+    /// <paramref name="expectedVersion"/>.
+    /// </summary>
+    /// <param name="unitOfWork">The unit whose transaction holds the writes.</param>
+    /// <param name="values">The feature definitions and the values to store; the same group the version was read for.</param>
+    /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
+    /// <param name="expectedVersion">The version <see cref="IFeatureValueProvider.GetAllVersionedAsync"/> returned.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The group's version after the write, computed inside the unit's transaction.</returns>
+    /// <exception cref="System.Data.DBConcurrencyException">The group changed after the version was read.</exception>
+    /// <exception cref="InvalidOperationException">The unit cannot host the writes.</exception>
+    /// <exception cref="NotSupportedException">This provider cannot write a versioned group inside a unit of work.</exception>
+    Task<string> SetAllVersionedEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        IReadOnlyList<KeyValuePair<FeatureDefinition, string?>> values,
+        string? providerKey,
+        string expectedVersion,
+        CancellationToken cancellationToken
+    );
 }

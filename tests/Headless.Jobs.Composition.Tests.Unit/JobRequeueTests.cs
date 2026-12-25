@@ -20,7 +20,7 @@ public sealed class JobRequeueTests : TestBase
 {
     private const string _Owner = "node-a@incarnation";
     private static readonly DateTimeOffset _Now = new(2026, 10, 2, 12, 0, 0, TimeSpan.Zero);
-    private static readonly DateTime _FailedAt = _Now.UtcDateTime.AddHours(-1);
+    private static readonly DateTimeOffset _FailedAt = _Now.AddHours(-1);
 
     #region Scheduler
 
@@ -96,7 +96,7 @@ public sealed class JobRequeueTests : TestBase
         requeued.ExecutedAt.Should().BeNull();
         requeued.ElapsedMilliseconds.Should().Be(0);
         requeued.CancelRequested.Should().BeFalse();
-        requeued.ScheduledAt.Should().Be(_Now.UtcDateTime, "the store's current instant, not the original due time");
+        requeued.ScheduledAt.Should().Be(_Now, "the store's current instant, not the original due time");
         requeued.UpdatedAt.Should().Be(_Now);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued
@@ -508,7 +508,7 @@ public sealed class JobRequeueTests : TestBase
 
     private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(
         CronJobEntity definition,
-        DateTime scheduledAt,
+        DateTimeOffset scheduledAt,
         JobStatus status
     )
     {
@@ -521,9 +521,7 @@ public sealed class JobRequeueTests : TestBase
             ScheduledAt = scheduledAt,
             Status = status,
             Lease = TestLeases.Held(claimed ? "node-b@1" : null, claimed ? _Now.AddMinutes(5) : null),
-            ExecutedAt = status is JobStatus.Failed or JobStatus.Succeeded
-                ? new DateTimeOffset(scheduledAt.AddSeconds(3), TimeSpan.Zero)
-                : null,
+            ExecutedAt = status is JobStatus.Failed or JobStatus.Succeeded ? scheduledAt.AddSeconds(3) : null,
             ElapsedMilliseconds = status is JobStatus.Failed ? 3000 : 0,
             ExceptionMessage = status is JobStatus.Failed ? "boom" : null,
             RetryCount = status is JobStatus.Failed ? 2 : 0,

@@ -47,6 +47,10 @@ internal sealed class RelationalFeaturesStorageOptionsValidator : AbstractValida
             .IsValidIdentifierFor(provider)
             .FitsDerivedPostgreSqlNames(FeaturesStorageNames.GroupsIndexes)
             .When(x => x.FeatureGroupDefinitionsTableName is not null);
+        RuleFor(x => x.FeatureValueScopesTableName)
+            .IsValidIdentifierFor(provider)
+            .FitsDerivedPostgreSqlNames()
+            .When(x => x.FeatureValueScopesTableName is not null);
         this.AddColumnLengthRules();
     }
 }

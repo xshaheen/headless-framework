@@ -9,8 +9,8 @@ namespace Headless.Settings.Internal;
 
 /// <summary>
 /// Startup validator that verifies the registered <typeparamref name="TContext"/> has been configured
-/// with the Headless settings entities (<see cref="SettingValueRecord"/> and
-/// <see cref="SettingDefinitionRecord"/>). Throws at startup when the required EF model
+/// with the Headless settings entities (<see cref="SettingValueRecord"/>,
+/// <see cref="SettingValueScope"/>, and <see cref="SettingDefinitionRecord"/>). Throws at startup when the required EF model
 /// configuration is missing.
 /// </summary>
 /// <typeparam name="TContext">The <see cref="DbContext"/> type to inspect at startup.</typeparam>
@@ -22,8 +22,8 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
     where TContext : DbContext
 {
     /// <summary>
-    /// Verifies that both <see cref="SettingValueRecord"/> and <see cref="SettingDefinitionRecord"/>
-    /// are registered in the EF model and that SQL Server compares provider keys with binary collation.
+    /// Verifies that <see cref="SettingValueRecord"/>, <see cref="SettingValueScope"/>, and
+    /// <see cref="SettingDefinitionRecord"/> are registered in the EF model and that SQL Server compares provider keys with binary collation.
     /// </summary>
     /// <param name="cancellationToken">Token to observe for cancellation.</param>
     /// <exception cref="InvalidOperationException">
@@ -43,6 +43,7 @@ internal sealed class SettingsEntityStartupValidator<TContext>(IServiceProvider 
         await using var context = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
         _EnsureEntity(context, typeof(SettingValueRecord), nameof(SettingValueRecord));
+        _EnsureEntity(context, typeof(SettingValueScope), nameof(SettingValueScope));
         _EnsureEntity(context, typeof(SettingDefinitionRecord), nameof(SettingDefinitionRecord));
         SqlServerScopeCollation.EnsureConfigured(
             context,
