@@ -101,7 +101,7 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
     /// </exception>
     public async Task<bool> TryReleaseClaimAsync(string fileId, Guid claimToken, CancellationToken cancellationToken)
     {
-        var wasHeld = false;
+        DateTimeOffset? heldUntil = null;
         var wasReleased = false;
 
         var released = await _TryChangeClaimAsync(
@@ -110,14 +110,15 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
                 {
                     if (metadata.ClaimToken != claimToken)
                     {
-                        // The write that found the claim held was refused, and the claim is gone: the client retried a
-                        // write that had landed and whose answer was lost.
-                        wasReleased = wasHeld && metadata.ClaimToken is null;
+                        // The write that found the claim held was refused, and the claim is gone. Nobody else could
+                        // end a claim that has not expired yet, so the client retried a write that had landed and
+                        // whose answer was lost.
+                        wasReleased = metadata.ClaimToken is null && heldUntil > _timeProvider.GetUtcNow();
 
                         return false;
                     }
 
-                    wasHeld = true;
+                    heldUntil = metadata.ClaimExpiresAt;
                     metadata.ClaimToken = null;
                     metadata.ClaimExpiresAt = null;
 
@@ -145,27 +146,39 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
         var blobClient = _GetBlobClient(fileId);
+        DateTimeOffset? heldUntil = null;
 
         for (var attempt = 1; ; attempt++)
         {
             var file = await _ReadFileAsync(blobClient, fileId, cancellationToken).ConfigureAwait(false);
 
-            if (file is null || file.Metadata.ClaimToken != claimToken)
+            if (file is null)
+            {
+                return isOwnRemoval();
+            }
+
+            if (file.Metadata.ClaimToken != claimToken)
             {
                 return false;
             }
 
+            heldUntil = file.Metadata.ClaimExpiresAt;
+
             try
             {
-                await _DeleteBlobAsync(blobClient, fileId, _IfUnchanged(file), cancellationToken).ConfigureAwait(false);
-
-                return true;
+                return await _DeleteBlobAsync(blobClient, fileId, _IfUnchanged(file), cancellationToken)
+                        .ConfigureAwait(false) || isOwnRemoval();
             }
             catch (RequestFailedException e) when (e.Status == 412 && attempt < _MaxExpirationWriteAttempts)
             {
                 // Lost to another writer; the next read tells which.
             }
         }
+
+        // The blob was there when this call read it, and is gone. No other consumer or pass can take an upload whose
+        // claim has not expired yet, so the client retried a delete that had landed and whose answer was lost, or the
+        // application deleted the upload outright, which leaves the holder nothing to do either.
+        bool isOwnRemoval() => heldUntil > _timeProvider.GetUtcNow();
     }
 
     /// <summary>
@@ -209,10 +222,13 @@ public sealed partial class TusAzureStore : ITusUploadClaimStore
 
                 return true;
             }
-            catch (RequestFailedException e)
-                when (e.Status == 404 || (e.Status == 412 && attempt < _MaxExpirationWriteAttempts))
+            catch (RequestFailedException e) when (e.Status == 404)
             {
-                // Lost to another writer, or to a delete; the next read tells which.
+                return false;
+            }
+            catch (RequestFailedException e) when (e.Status == 412 && attempt < _MaxExpirationWriteAttempts)
+            {
+                // Lost to another writer; the next read tells which.
             }
         }
     }

@@ -288,6 +288,48 @@ public abstract class UploadClaimRecoveryTestsBase(IS3TestBackend backend) : Tes
     }
 
     [Fact]
+    public virtual async Task should_not_take_another_consumers_release_for_its_own()
+    {
+        // given - a release that read the record and is held at its write
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = await _ClaimAsync(fileId);
+        _client.Gate.Arm(request => _IsWriteOf(request, _raw.Keys.CompletedRecord(fileId)));
+        var release = _store.TryReleaseClaimAsync(fileId, token, AbortToken);
+        await _client.Gate.WaitForArrivalAsync(AbortToken);
+        _client.Gate.Disarm();
+
+        // when - its claim expires, and another consumer takes the upload and gives it back
+        _clock.Advance(_Duration);
+        var successor = await _ClaimAsync(fileId);
+        (await _store.TryReleaseClaimAsync(fileId, successor, AbortToken)).Should().BeTrue();
+        _client.Gate.ReleaseOne();
+
+        // then
+        (await release).Should().BeFalse();
+    }
+
+    [Fact]
+    public virtual async Task should_list_nothing_when_a_consumer_removes_its_upload()
+    {
+        // given
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = await _ClaimAsync(fileId);
+        _client.Gate.Reset();
+
+        // when
+        var removed = await _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+
+        // then - one read, the nearer marker and the record, and the deletes of the objects and both markers
+        removed.Should().BeTrue();
+        _client.Gate.Count(S3Operation.GetObject).Should().Be(1);
+        _client.Gate.Count(S3Operation.PutObject).Should().Be(2);
+        _client.Gate.Count(S3Operation.DeleteObjects).Should().Be(1);
+        _client.Gate.Count(S3Operation.DeleteObject).Should().Be(2);
+        _client.Gate.TotalRequests.Should().Be(6);
+        (await _ListKeysAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
     public virtual async Task should_cost_one_read_and_one_write_for_a_renewal_or_release_and_one_read_more_for_a_claim()
     {
         // given

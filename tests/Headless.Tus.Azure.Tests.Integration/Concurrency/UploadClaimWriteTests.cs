@@ -28,6 +28,8 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
     private readonly FakeTimeProvider _clock = new(_Start);
     private readonly BlobRequestCounter _counter = new();
     private readonly BlobWriteGate _deletes = new(RequestMethod.Delete, comp: null);
+    private readonly BlobWriteGate _metadataWrites = new(RequestMethod.Put, "metadata");
+    private readonly BlobLostAnswer _lostAnswer = new();
 
     private readonly TusAzureStoreOptions _options = new()
     {
@@ -44,6 +46,8 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         var clientOptions = new BlobClientOptions(BlobClientOptions.ServiceVersion.V2024_11_04);
         clientOptions.AddPolicy(_counter, HttpPipelinePosition.PerCall);
         clientOptions.AddPolicy(_deletes, HttpPipelinePosition.PerCall);
+        clientOptions.AddPolicy(_metadataWrites, HttpPipelinePosition.PerCall);
+        clientOptions.AddPolicy(_lostAnswer, HttpPipelinePosition.PerRetry);
         _client = new BlobServiceClient(fixture.Container.GetConnectionString(), clientOptions);
         await new TusAzureContainerProvisioner(_client, _options).ProvisionAsync(AbortToken);
         _store = new TusAzureStore(
@@ -59,6 +63,7 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
     {
         _accessor.HttpContext = null;
         _deletes.Dispose();
+        _metadataWrites.Dispose();
 
         return base.DisposeAsyncCore();
     }
@@ -139,6 +144,74 @@ public sealed class UploadClaimWriteTests(TusAzureFixture fixture) : TestBase
         // then
         removed.Should().Be(!isTaken);
         (await _store.FileExistAsync(fileId, AbortToken)).Should().Be(isTaken);
+    }
+
+    [Fact]
+    public async Task should_not_take_another_consumers_removal_for_its_own()
+    {
+        // given - a removal that read the blob and is held at its delete
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
+        _deletes.Arm(fileId);
+        var removal = _store.TryRemoveClaimedAsync(fileId, token, AbortToken);
+        await _deletes.WaitForArrivalAsync(AbortToken);
+        _deletes.Disarm();
+
+        // when - its claim expires, and another consumer takes the upload and removes it
+        _clock.Advance(_Duration);
+        var successor = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, successor, _Duration, AbortToken)).Should().BeTrue();
+        (await _store.TryRemoveClaimedAsync(fileId, successor, AbortToken)).Should().BeTrue();
+        _deletes.ReleaseOne();
+
+        // then
+        (await removal).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_take_another_consumers_release_for_its_own()
+    {
+        // given - a release that read the blob and is held at its write
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
+        _metadataWrites.Arm(fileId);
+        var release = _store.TryReleaseClaimAsync(fileId, token, AbortToken);
+        await _metadataWrites.WaitForArrivalAsync(AbortToken);
+        _metadataWrites.Disarm();
+
+        // when - its claim expires, and another consumer takes the upload and gives it back
+        _clock.Advance(_Duration);
+        var successor = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, successor, _Duration, AbortToken)).Should().BeTrue();
+        (await _store.TryReleaseClaimAsync(fileId, successor, AbortToken)).Should().BeTrue();
+        _metadataWrites.ReleaseOne();
+
+        // then
+        (await release).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_report_a_release_or_a_removal_that_landed_although_its_answer_was_lost(bool isRemoval)
+    {
+        // given - a storage client that never sees the answer to its first write and sends it again
+        var fileId = await _CreateFinishedAsync(_Start.AddDays(1));
+        var token = Guid.NewGuid();
+        (await _store.TryClaimAsync(fileId, token, _Duration, AbortToken)).Should().BeTrue();
+        _lostAnswer.LoseNext(isRemoval ? RequestMethod.Delete : RequestMethod.Put);
+
+        // when
+        var ended = isRemoval
+            ? await _store.TryRemoveClaimedAsync(fileId, token, AbortToken)
+            : await _store.TryReleaseClaimAsync(fileId, token, AbortToken);
+
+        // then - the caller is not told it lost the upload
+        _lostAnswer.WasLost.Should().BeTrue();
+        ended.Should().BeTrue();
+        (await _store.FileExistAsync(fileId, AbortToken)).Should().Be(!isRemoval);
     }
 
     [Fact]

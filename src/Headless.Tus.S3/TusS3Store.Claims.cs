@@ -122,7 +122,7 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
     public async Task<bool> TryReleaseClaimAsync(string fileId, Guid claimToken, CancellationToken cancellationToken)
     {
         await _EnsureValidFileIdAsync(fileId).ConfigureAwait(false);
-        var wasHeld = false;
+        DateTimeOffset? heldUntil = null;
         var wasReleased = false;
 
         var released = await _TryChangeRecordAsync(
@@ -131,14 +131,17 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
                 {
                     if (!_HoldsClaim(record, claimToken))
                     {
-                        // The write that found the claim held was refused, and the claim is gone: the client retried a
-                        // write that had landed and whose answer was lost.
-                        wasReleased = wasHeld && record is { ClaimToken: null, RemovalClaimedAt: null };
+                        // The write that found the claim held was refused, and the claim is gone. Nobody else could
+                        // end a claim that has not expired yet, so the client retried a write that had landed and
+                        // whose answer was lost.
+                        wasReleased =
+                            record is { ClaimToken: null, RemovalClaimedAt: null }
+                            && heldUntil > _timeProvider.GetUtcNow();
 
                         return false;
                     }
 
-                    wasHeld = true;
+                    heldUntil = record.ClaimExpiresAt;
                     record.ClaimToken = null;
                     record.ClaimExpiresAt = null;
 
@@ -224,8 +227,24 @@ public sealed partial class TusS3Store : ITusUploadClaimStore
             }
         }
 
-        await DeleteFileAsync(fileId, CancellationToken.None).ConfigureAwait(false);
-        await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
+        try
+        {
+            // A claimed upload has no working set the store still needs, so nothing is listed.
+            await _DeleteUploadObjectsAsync(keys, fileId, workingSet: [], CancellationToken.None).ConfigureAwait(false);
+            await _DeleteMarkersAsync(keys, fileId, record).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogS3FileDeleteFailed(e, fileId);
+
+            throw;
+        }
+        finally
+        {
+            _stateStore.Forget(keys, fileId);
+        }
+
+        _logger.LogS3FileDeleted(fileId);
 
         return true;
     }
