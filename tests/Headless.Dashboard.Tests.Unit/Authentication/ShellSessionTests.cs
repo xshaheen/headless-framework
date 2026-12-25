@@ -107,11 +107,29 @@ public sealed partial class ShellSessionTests : TestBase
         signedIn.GetProperty("canOperate").GetBoolean().Should().BeTrue();
     }
 
+    [Fact]
+    public async Task should_open_a_module_to_a_caller_without_a_credential_when_the_host_chose_no_auth()
+    {
+        await using var app = await ShellTestHost.StartAsync(
+            dashboard => dashboard.WithNoAuth().AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
+            new ShellTestHostOptions { Time = _time },
+            AbortToken
+        );
+        using var client = ShellTestHost.Client(app);
+
+        using var module = await ShellTestHost.GetDiagAsync(client, cookie: null, AbortToken);
+        var info = await ShellTestHost.InfoAsync(client, cookie: null, AbortToken);
+
+        module.StatusCode.Should().Be(HttpStatusCode.OK);
+        info.GetProperty("mode").GetString().Should().Be("anonymous");
+        info.GetProperty("enabled").GetBoolean().Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(AuthMode.Host)]
     [InlineData(AuthMode.Basic)]
     [InlineData(AuthMode.ApiKey)]
-    [InlineData(AuthMode.None)]
+    [InlineData(AuthMode.Anonymous)]
     public async Task should_answer_400_when_a_session_post_lacks_the_requested_with_header(AuthMode mode)
     {
         await using var app = await ShellTestHost.StartAsync(

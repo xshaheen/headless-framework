@@ -9,9 +9,8 @@ namespace Headless.Dashboard;
 /// Configures authentication for dashboards.
 /// </summary>
 /// <remarks>
-/// Credential completeness for the selected <see cref="Mode"/> is enforced by the internal
-/// FluentValidation validator registered in the options pipeline with validation on start by every
-/// <c>AddDashboardAuthentication</c> overload.
+/// A chosen <see cref="Mode"/> and the credentials it needs are enforced by the internal FluentValidation validator
+/// registered in the options pipeline with validation on start by every <c>AddDashboardAuthentication</c> overload.
 /// </remarks>
 [PublicAPI]
 [ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
@@ -25,9 +24,13 @@ public sealed class AuthConfig
     public const string SectionPath = "Headless:Dashboard:Authentication";
 
     /// <summary>
-    /// Gets or sets the authentication mode.
+    /// Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start.
     /// </summary>
-    public AuthMode Mode { get; set; } = AuthMode.None;
+    /// <remarks>
+    /// <see cref="AuthMode.Anonymous"/> publishes the dashboard, so a host must name it. Setting
+    /// <see cref="BasicCredentials"/> or <see cref="ApiKey"/> does not choose a mode.
+    /// </remarks>
+    public AuthMode? Mode { get; set; }
 
     /// <summary>
     /// Gets or sets basic authentication credentials as a Base64-encoded username and password pair.
@@ -46,9 +49,10 @@ public sealed class AuthConfig
     public DashboardHostAuthenticationOptions Host { get; set; } = new();
 
     /// <summary>
-    /// Gets a value indicating whether authentication is enabled.
+    /// Gets a value indicating whether authentication is enabled: every mode but <see cref="AuthMode.Anonymous"/>, an
+    /// unset one included.
     /// </summary>
-    public bool IsEnabled => Mode != AuthMode.None;
+    public bool IsEnabled => Mode != AuthMode.Anonymous;
 
     /// <summary>
     /// Gets a value indicating whether the dashboard can send a signed-out user to the host's sign-in: only host mode
@@ -60,13 +64,20 @@ public sealed class AuthConfig
 }
 
 /// <summary>
-/// Validates <see cref="AuthConfig"/> instances by verifying that credentials required by the selected
-/// <see cref="AuthMode"/> are present. Registered with startup validation by <see cref="SetupDashboardAuthentication"/>.
+/// Validates <see cref="AuthConfig"/> instances by verifying that a defined <see cref="AuthMode"/> is selected and that
+/// the credentials it requires are present. Registered with startup validation by <see cref="SetupDashboardAuthentication"/>.
 /// </summary>
 internal sealed class AuthConfigValidator : AbstractValidator<AuthConfig>
 {
+    /// <summary>The message for a mode that is unset or is no defined value.</summary>
+    internal const string ModeRequiredMessage =
+        "Mode must be set to Anonymous, Basic, ApiKey, or Host. Anonymous serves the dashboard to everyone who can "
+        + "reach it; a host that uses AddHeadlessDashboard calls WithNoAuth() for the same result.";
+
     public AuthConfigValidator()
     {
+        RuleFor(x => x.Mode).NotNull().WithMessage(ModeRequiredMessage).IsInEnum().WithMessage(ModeRequiredMessage);
+
         RuleFor(x => x.BasicCredentials)
             .NotEmpty()
             .When(x => x.Mode == AuthMode.Basic)

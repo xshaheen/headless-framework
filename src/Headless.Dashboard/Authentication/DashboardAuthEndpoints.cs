@@ -66,7 +66,7 @@ internal static class DashboardAuthEndpoints
     private static async Task<IResult> _GetInfoAsync(HttpContext context, string authenticationName)
     {
         var auth = _Config(context, authenticationName);
-        var mode = auth.Mode.ToString().ToLowerInvariant();
+        var mode = auth.Mode?.ToString().ToLowerInvariant();
 
         if (_IsShell(authenticationName))
         {
@@ -92,7 +92,7 @@ internal static class DashboardAuthEndpoints
         if (auth.Mode != AuthMode.Host)
         {
             // Basic and API key send their credential on every request, so an anonymous call has no session to report.
-            var open = auth.Mode == AuthMode.None;
+            var open = auth.Mode == AuthMode.Anonymous;
             return Results.Json(
                 new AuthInfoResponse(
                     mode,
@@ -225,7 +225,8 @@ internal static class DashboardAuthEndpoints
     private static async Task<IResult> _SignOutAsync(HttpContext context, string authenticationName)
     {
         var mode = _Config(context, authenticationName).Mode;
-        var signsIn = _IsShell(authenticationName) ? mode != AuthMode.None : mode == AuthMode.Host;
+        var signsIn =
+            mode == AuthMode.Host || (_IsShell(authenticationName) && mode is AuthMode.Basic or AuthMode.ApiKey);
 
         if (!signsIn)
         {
@@ -420,7 +421,7 @@ internal static class DashboardAuthEndpoints
     }
 
     private sealed record ShellAuthInfoResponse(
-        string Mode,
+        string? Mode,
         bool Enabled,
         bool SignInAvailable,
         bool Authenticated,
@@ -430,7 +431,7 @@ internal static class DashboardAuthEndpoints
     );
 
     private sealed record AuthInfoResponse(
-        string Mode,
+        string? Mode,
         bool Enabled,
         bool SignInAvailable,
         bool Authenticated,

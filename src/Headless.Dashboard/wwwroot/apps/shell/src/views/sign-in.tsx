@@ -251,7 +251,7 @@ export function SignInPage({ state, search, fetch: fetcher, assign }: SignInPage
               {`Sign in with ${host}`}
             </a>
           )
-        ) : mode === 'none' ? (
+        ) : mode === 'anonymous' ? (
           <p className={prose}>
             This dashboard needs no sign-in. <a href={`${state.basePath}/`}>Open the dashboard</a>
           </p>
