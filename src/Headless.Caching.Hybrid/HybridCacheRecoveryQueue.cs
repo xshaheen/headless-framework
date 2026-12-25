@@ -360,6 +360,14 @@ internal sealed class HybridCacheRecoveryQueue : IDisposable
             }
 
             var item = pair.Value;
+
+            // The enumerator reads one entry ahead, so it can hand out an item that a newer write dropped while the
+            // replay before it was running. The replay cannot always tell: a newer write may leave nothing in L1.
+            if (!_items.TryGetValue(pair.Key, out var current) || !ReferenceEquals(current, item))
+            {
+                continue;
+            }
+
             HybridCacheRecoveryReplayOutcome outcome;
 
             // Mark the in-flight item so a residual publish enqueued from inside its own replay (post-replay
