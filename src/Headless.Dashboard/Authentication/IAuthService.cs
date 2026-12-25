@@ -90,13 +90,13 @@ public sealed class AuthResult
 public sealed class AuthInfo
 {
     /// <summary>
-    /// Gets the active authentication mode for this dashboard.
+    /// Gets the active authentication mode for this dashboard, or <see langword="null"/> when none is configured.
     /// </summary>
-    public AuthMode Mode { get; init; }
+    public AuthMode? Mode { get; init; }
 
     /// <summary>
     /// Gets a value indicating whether authentication is enabled when <see cref="Mode"/> is not
-    /// <see cref="AuthMode.None"/>.
+    /// <see cref="AuthMode.Anonymous"/>.
     /// </summary>
     public bool IsEnabled { get; init; }
 }

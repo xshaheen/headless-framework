@@ -26,6 +26,8 @@ public sealed record StoreRow(Guid Id, JobStatus Status, RowLeaseSnapshot Lease,
 /// does not list as Alive or Suspected counts, a foreign cluster's included.</item>
 /// <item>No stale settle: a body that kept running after its run lost the row (terminal, re-leased, released, or past
 /// its deadline on the store clock) must not have its completion land on that row.</item>
+/// <item>No double completion: two bodies of one job never both complete under one lease generation, because a claim
+/// raises the generation and hands the run to one body.</item>
 /// </list>
 /// </summary>
 public sealed record ClusterVerdict(IReadOnlyList<string> Violations, IReadOnlyList<Guid> ViolatingJobs, string Counts)
@@ -127,6 +129,20 @@ public sealed record ClusterVerdict(IReadOnlyList<string> Violations, IReadOnlyL
         );
         violating.UnionWith(staleSettles.Select(attempt => attempt.JobId));
 
+        var doubled = ledger
+            .Attempts.Where(attempt => attempt is { End: AttemptEnd.Completed, Generation: not null })
+            .GroupBy(attempt => (attempt.JobId, attempt.Generation))
+            .Where(group => group.Skip(1).Any())
+            .ToList();
+        _AddIf(
+            violations,
+            doubled.ConvertAll(group =>
+                $"{group.Key.JobId} generation {group.Key.Generation?.ToString(CultureInfo.InvariantCulture)} on {string.Join(", ", group.Select(attempt => attempt.Runner))}"
+            ),
+            "job run(s) completed more than once under one lease generation"
+        );
+        violating.UnionWith(doubled.Select(group => group.Key.JobId));
+
         return new ClusterVerdict(violations, [.. violating], _Counts(ledger, rows, orphans));
     }
 
@@ -164,7 +180,7 @@ public sealed record ClusterVerdict(IReadOnlyList<string> Violations, IReadOnlyL
                 builder.AppendLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"  start {attempt.StartedAt.TotalSeconds:F2}s on {attempt.Runner} owner {attempt.Owner} retry {attempt.RetryCount}; end {attempt.End?.ToString() ?? "none"} at {ended}{killed}{observed}"
+                        $"  start {attempt.StartedAt.TotalSeconds:F2}s on {attempt.Runner} owner {attempt.Owner} gen {attempt.Generation?.ToString(CultureInfo.InvariantCulture) ?? "?"} retry {attempt.RetryCount}; end {attempt.End?.ToString() ?? "none"} at {ended}{killed}{observed}"
                     )
                 );
             }

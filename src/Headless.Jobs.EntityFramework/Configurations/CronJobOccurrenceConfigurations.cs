@@ -89,13 +89,11 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
             .IsDescending(false, true, true, false, false)
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "CronJobId", "ExecutionTime", "Id"));
 
+        // The occurrence list pages on (ExecutionTime DESC, Id DESC), and a time range seeks its days. The trailing Status
+        // lets the counts per status and per day read the index alone.
         builder
-            .HasIndex("ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ExecutionTime"));
-
-        builder
-            .HasIndex("Status", "ExecutionTime")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "ExecutionTime"));
+            .HasIndex("ExecutionTime", "Id", "Status")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ExecutionTime", "Id"));
 
         // Declared over the default column name so a model that skips finalization still has them; every finalizing path
         // restates them from the final column name, which a consumer may have changed since.
@@ -103,7 +101,8 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
             builder,
             style,
             JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status)),
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt))
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.FailureFingerprint))
         );
 
         builder
@@ -113,11 +112,7 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
             .OnDelete(DeleteBehavior.Cascade)
             .HasConstraintName(JobsStorageNaming.Name(style, "FK", table, JobsStorageNaming.CronJobs, "CronJobId"));
 
-        // Failures group by cause per function: the dashboard counts and lists failed runs by this key.
         builder.Property(x => x.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);
-        builder
-            .HasIndex("Function", "FailureFingerprint", "Status")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Function", "FailureFingerprint", "Status"));
 
         // The dashboard's run list sorted by function pages on (Function, Id), so each page seeks instead of sorting.
         builder

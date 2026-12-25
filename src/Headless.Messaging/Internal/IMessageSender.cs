@@ -221,7 +221,19 @@ internal sealed class MessageSender : IMessageSender
             return recoveryAttempt;
         }
 
-        if (needsLease)
+        if (!needsLease && message.FirstAttemptLease is { HasStarted: false })
+        {
+            // The row's insert already took the lease and reserved this attempt, so it starts with no write at all
+            // unless the row waited long enough to need a longer lease.
+            if (
+                !FirstAttemptLease.TryStart(message, _timeProvider)
+                && !await _ExtendFirstAttemptLeaseAsync(message, cancellationToken).ConfigureAwait(false)
+            )
+            {
+                return MessagingRetryAttempt.Completed(OperateResult.Success);
+            }
+        }
+        else if (needsLease)
         {
             // Fresh-dispatch fast path: acquire the lease AND durably reserve the first attempt in
             // one statement instead of two sequential writes (lease + reserve) on the same row.
@@ -799,7 +811,24 @@ internal sealed class MessageSender : IMessageSender
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return persisted.Outcome == MessagingRetryDecision.Kind.Continue;
+        var retriesInline = persisted.Outcome == MessagingRetryDecision.Kind.Continue;
+
+        // The attempt may have failed while still under the short lease its row's insert took. A delay that would outlast
+        // that lease renews it first, or the next attempt's reservation would find it lapsed and leave the row to the
+        // relay. Not cancellable, like the state write before it.
+        if (
+            retriesInline
+            && message.FirstAttemptLease is { } firstLease
+            && !firstLease.IsFresh(_timeProvider, delay)
+            && await _StorageOf(message)
+                .RenewPublishLeaseAsync(message, _retryPolicy.DispatchTimeout, CancellationToken.None)
+                .ConfigureAwait(false)
+        )
+        {
+            message.FirstAttemptLease = null;
+        }
+
+        return retriesInline;
     }
 
     private async Task _HandleNonRetryableAsync(
@@ -1037,8 +1066,31 @@ internal sealed class MessageSender : IMessageSender
         return reserved;
     }
 
+    /// <summary>
+    /// Extends the lease the row's insert took to the full dispatch lease, or takes the row again under the same
+    /// reserved attempt when that lease already lapsed. Refused when another attempt took the row meanwhile.
+    /// </summary>
+    private async Task<bool> _ExtendFirstAttemptLeaseAsync(MediumMessage message, CancellationToken cancellationToken)
+    {
+        var storage = _StorageOf(message);
+
+        return await storage
+                .RenewPublishLeaseAsync(message, _retryPolicy.DispatchTimeout, cancellationToken)
+                .ConfigureAwait(false)
+            || await storage
+                .LeasePublishAndReserveAttemptAsync(
+                    message,
+                    _retryPolicy.DispatchTimeout,
+                    message.InlineAttempts,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+    }
+
     private async Task<bool> _ReserveAttemptAsync(MediumMessage message, CancellationToken cancellationToken)
     {
+        // The reservation renews the lease to its full length.
+        message.FirstAttemptLease = null;
         var originalInlineAttempts = message.InlineAttempts;
         message.InlineAttempts++;
         var reserved = await _StorageOf(message)

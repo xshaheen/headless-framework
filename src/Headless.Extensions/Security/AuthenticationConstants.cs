@@ -22,7 +22,7 @@ public static class AuthenticationConstants
     /// underlying string may differ (for example <see cref="OpenId"/> is <c>"OIDC"</c> and the
     /// Identity schemes use the <c>"Identity.*"</c> prefix).
     /// </summary>
-    public static class Schemas
+    public static class Schemes
     {
         /// <summary>OpenID Connect authentication scheme (<c>OIDC</c>).</summary>
         public const string OpenId = "OIDC";

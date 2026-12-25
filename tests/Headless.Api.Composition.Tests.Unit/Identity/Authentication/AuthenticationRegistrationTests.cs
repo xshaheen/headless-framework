@@ -57,7 +57,7 @@ public sealed class AuthenticationRegistrationTests
         // when
         services
             .AddAuthentication()
-            .AddBasicSchema<RegistrationUser, string>(configureOptions: options =>
+            .AddBasicScheme<RegistrationUser, string>(configureOptions: options =>
                 options.ClaimsIssuer = "InternalBasic"
             );
         await using var provider = services.BuildServiceProvider();
@@ -82,7 +82,7 @@ public sealed class AuthenticationRegistrationTests
         IServiceCollection services = new ServiceCollection();
 
         // when
-        services.AddAuthentication().AddBasicSchema<RegistrationUser, string>();
+        services.AddAuthentication().AddBasicScheme<RegistrationUser, string>();
         await using var provider = services.BuildServiceProvider();
 
         // then
@@ -103,7 +103,7 @@ public sealed class AuthenticationRegistrationTests
         // when
         services
             .AddAuthentication()
-            .AddBasicSchema<RegistrationUser, string>()
+            .AddBasicScheme<RegistrationUser, string>()
             .AddApiKey<RegistrationUser, string, RegistrationApiKeyStore>();
         await using var provider = services.BuildServiceProvider();
 

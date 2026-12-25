@@ -58,6 +58,20 @@ public sealed class ObjectPropertiesHelperTests
     }
 
     [Fact]
+    public void should_set_property_when_the_selector_boxes_the_value()
+    {
+        // given - the compiler wraps the member access in a Convert node, because the selector returns object
+        var obj = new TestClass();
+
+        // when
+        var result = ObjectPropertiesHelper.TrySetProperty<TestClass, object>(obj, x => x.Age, () => 42);
+
+        // then
+        result.Should().BeTrue();
+        obj.Age.Should().Be(42);
+    }
+
+    [Fact]
     public void should_not_set_property_with_ignored_attribute()
     {
         // given

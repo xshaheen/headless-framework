@@ -35,6 +35,9 @@ public sealed class ChaosRun : IAsyncDisposable
 
     public static readonly TimeSpan TransportPublishTimeout = TimeSpan.FromSeconds(3);
 
+    private static readonly TimeSpan _PublishRetryDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan _PublishRetryDeadline = TimeSpan.FromMinutes(3);
+
     private readonly ChaosStackFixture _stack;
     private readonly ILoggerProvider _logs;
     private readonly List<ChaosHost> _hosts = [];
@@ -42,6 +45,7 @@ public sealed class ChaosRun : IAsyncDisposable
     // Bounds the publishes in flight, so a stalled store or broker queues them here instead of opening a connection each.
     private readonly SemaphoreSlim _publishGate = new(64);
     private ServiceProvider? _inspector;
+    private bool _effectsTableExists;
     private int _hostSeed;
 
     public ChaosRun(ChaosStackFixture stack, ChaosSettings settings, ILoggerProvider logs)
@@ -53,6 +57,7 @@ public sealed class ChaosRun : IAsyncDisposable
         Prefix = "c" + id;
         Version = "c" + id;
         Ledger = new MessageLedger(TimeProvider.System);
+        Effects = new WorkEffects(stack, Prefix);
     }
 
     public string Prefix { get; }
@@ -62,6 +67,9 @@ public sealed class ChaosRun : IAsyncDisposable
     public ChaosSettings Settings { get; }
 
     public MessageLedger Ledger { get; }
+
+    /// <summary>Gets the committed side effects; empty unless <see cref="ChaosSettings.RecordEffects"/> is on.</summary>
+    public WorkEffects Effects { get; }
 
     public IReadOnlyList<ChaosHost> Hosts => _hosts;
 
@@ -83,6 +91,12 @@ public sealed class ChaosRun : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
+        if (Settings.RecordEffects && !_effectsTableExists)
+        {
+            await Effects.CreateTableAsync(cancellationToken).ConfigureAwait(false);
+            _effectsTableExists = true;
+        }
+
         var host = new ChaosHost(
             behavior,
             _BuildHost(
@@ -111,12 +125,39 @@ public sealed class ChaosRun : IAsyncDisposable
             FailFirstAttempt = failFirst,
         };
 
-    /// <summary>Publishes one work message durably and records whether the stack accepted it.</summary>
+    /// <summary>
+    /// Publishes one work message durably and records whether the stack accepted it, repeating a refused publish when
+    /// <see cref="ChaosSettings.RetryRefusedPublishes"/> is on.
+    /// </summary>
     public async Task<bool> PublishWorkAsync(
         ChaosHost host,
         string key,
         TimeSpan? delay = null,
         CancellationToken cancellationToken = default
+    )
+    {
+        // wall-clock: the deadline bounds a real outage, so it is measured on the monotonic clock
+        var started = TimeProvider.System.GetTimestamp();
+
+        while (!await _TryPublishWorkAsync(host, key, delay, cancellationToken).ConfigureAwait(false))
+        {
+            if (!Settings.RetryRefusedPublishes || TimeProvider.System.GetElapsedTime(started) >= _PublishRetryDeadline)
+            {
+                return false;
+            }
+
+            // real-wait: the caller backs off while the real database is down, which no test clock drives
+            await Task.Delay(_PublishRetryDelay, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private async Task<bool> _TryPublishWorkAsync(
+        ChaosHost host,
+        string key,
+        TimeSpan? delay,
+        CancellationToken cancellationToken
     )
     {
         var publishedAt = Ledger.Now;
@@ -295,7 +336,12 @@ public sealed class ChaosRun : IAsyncDisposable
 
     private IHost _BuildHost(HostBehavior behavior, bool brokerThroughProxy, bool storageThroughProxy)
     {
-        var storage = storageThroughProxy ? _stack.ProxiedStorageConnectionString : _stack.StorageConnectionString;
+        // Each host gets a connection pool of its own, as a separate process has: SqlClient replays a failed open to the
+        // whole pool for up to a minute, so a replacement host would inherit an outage that ended before it started.
+        var storage = _stack.NameApplication(
+            storageThroughProxy ? _stack.ProxiedStorageConnectionString : _stack.StorageConnectionString,
+            $"{Prefix}-{behavior.Name}"
+        );
         var (brokerHost, brokerPort) = brokerThroughProxy
             ? (_stack.BrokerProxy.Host, _stack.BrokerProxy.Port)
             : (_stack.BrokerHost, _stack.BrokerPort);
@@ -315,6 +361,11 @@ public sealed class ChaosRun : IAsyncDisposable
         services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(30));
         services.AddSingleton(Ledger);
         services.AddSingleton(behavior);
+
+        if (Settings.RecordEffects)
+        {
+            services.AddSingleton(Effects);
+        }
 
         if (Settings.Coordination)
         {

@@ -21,10 +21,15 @@ internal sealed partial class TusUploadFinishing(
 {
     /// <summary>Runs the finishing steps for the upload the request just finished on <paramref name="endpoint"/>.</summary>
     /// <exception cref="TusFinishHandlerException">A finish handler threw; the endpoint answers <c>500</c>.</exception>
-    public async Task FinishAsync(string fileId, TusEndpointRegistration endpoint, HttpContext httpContext)
+    public async Task FinishAsync(
+        string fileId,
+        TusEndpointRegistration endpoint,
+        TusUploadLifetime lifetime,
+        HttpContext httpContext
+    )
     {
         // First, so a handler that keeps the upload clears the deadline this sets, and sees it in ExpiresAt.
-        await lifecycle.RecordFinishedAsync(fileId, endpoint).ConfigureAwait(false);
+        await lifecycle.RecordFinishedAsync(fileId, lifetime).ConfigureAwait(false);
 
         if (endpoint.FinishHandlers.Count == 0)
         {

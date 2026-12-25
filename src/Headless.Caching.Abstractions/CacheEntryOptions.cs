@@ -37,7 +37,12 @@ public readonly record struct CacheEntryOptions
     /// negative, for example a BCL absolute expiration already in the past) is treated as "expire immediately":
     /// the write becomes an immediate eviction across every provider rather than throwing.
     /// </summary>
-    public TimeSpan Duration { get; init; }
+    /// <remarks>
+    /// Required, because a forgotten duration would be zero and turn the write into that eviction. The compiler does not
+    /// check <c>default(CacheEntryOptions)</c>. That value also skips the constructor, so its timeouts are zero and an
+    /// operation that receives it throws <see cref="ArgumentOutOfRangeException"/>.
+    /// </remarks>
+    public required TimeSpan Duration { get; init; }
 
     /// <summary>
     /// Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical

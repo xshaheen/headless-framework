@@ -5,6 +5,8 @@
     <RootNamespace>Headless.UnitOfWork</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.AuditLog.Storage.PostgreSql.EntityFramework" />
     <InternalsVisibleTo Include="Headless.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory" />
     <InternalsVisibleTo Include="Headless.Fencing.InMemory.Tests.Unit" />
@@ -12,7 +14,9 @@
     <InternalsVisibleTo Include="Headless.Idempotency.InMemory" />
     <InternalsVisibleTo Include="Headless.Idempotency.InMemory.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Idempotency.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.Sql" />
     <InternalsVisibleTo Include="Headless.Sql.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Sql.SqlServer" />
     <InternalsVisibleTo Include="Headless.Sql.Sqlite" />

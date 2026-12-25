@@ -237,6 +237,39 @@ public sealed class HybridCacheAutoRecoveryTests : HybridCacheTestBase
     }
 
     [Fact]
+    public async Task should_keep_and_replay_a_newer_queued_write_when_a_foreign_prefix_removal_arrives_late()
+    {
+        // given: a peer removed the prefix, then this node wrote one of its keys while L2 was down
+        var (cache, l1, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions { EnableAutoRecovery = true, InstanceId = "instance-1" }
+        );
+        var removedAt = FakeTime.GetUtcNow();
+        await l1.UpsertAsync("orders:stale", 1, TimeSpan.FromMinutes(5), AbortToken);
+        FakeTime.Advance(TimeSpan.FromSeconds(1));
+        l2.FailWrites = true;
+        await cache.UpsertAsync("orders:newer", 2, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        await cache.HandleInvalidationAsync(
+            new CacheInvalidationMessage
+            {
+                InstanceId = "instance-2",
+                Prefix = "orders:",
+                Timestamp = removedAt,
+            },
+            AbortToken
+        );
+
+        // then: only the entry the removal is newer than goes, and the queued write still reaches L2
+        (await l1.GetAsync<int>("orders:stale", AbortToken)).HasValue.Should().BeFalse();
+        (await l1.GetAsync<int>("orders:newer", AbortToken)).Value.Should().Be(2);
+
+        l2.FailWrites = false;
+        await _AdvanceAndProcessAsync(cache);
+        (await l2.GetAsync<int>("orders:newer", AbortToken)).Value.Should().Be(2);
+    }
+
+    [Fact]
     public async Task should_queue_failed_publish_and_republish_on_recovery()
     {
         // given — L2 healthy, backplane down for the first publish

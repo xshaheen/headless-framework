@@ -1101,7 +1101,7 @@ public sealed partial class HybridCache
     public async ValueTask<int> RemoveByPrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
         _ThrowIfDisposed();
-        Argument.IsNotNull(prefix);
+        Argument.IsNotNullOrEmpty(prefix);
         cancellationToken.ThrowIfCancellationRequested();
 
         int removed;

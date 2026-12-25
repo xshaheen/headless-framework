@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using Headless.Domain;
+using Headless.Primitives;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -9,8 +10,6 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.DependencyInjection;
-using File = Headless.Primitives.File;
-using Image = Headless.Primitives.Image;
 
 namespace Headless.EntityFramework.Benchmarks.ContextCost;
 
@@ -23,9 +22,9 @@ public sealed class KeyedRow : Entity<Guid>
 
     public DateOnly Day { get; set; }
 
-    public File? Attachment { get; set; }
+    public StoredFile? Attachment { get; set; }
 
-    public Image? Picture { get; set; }
+    public StoredImage? Picture { get; set; }
 }
 
 public sealed class PlainKeyedDb(DbContextOptions<PlainKeyedDb> options) : DbContext(options)
@@ -259,7 +258,7 @@ internal static class ContextCostProbe
         );
     }
 
-    private static File _NewFile() =>
+    private static StoredFile _NewFile() =>
         new()
         {
             Id = "f1",
@@ -274,7 +273,7 @@ internal static class ContextCostProbe
             Metadata = new Dictionary<string, object?>(StringComparer.Ordinal) { ["pages"] = 3, ["source"] = "upload" },
         };
 
-    private static Image _NewImage() =>
+    private static StoredImage _NewImage() =>
         new()
         {
             Id = "i1",

@@ -82,15 +82,18 @@
           "additionalProperties": false
         },
         "Mode": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "enum": [
-            "None",
+            "Anonymous",
             "Basic",
             "ApiKey",
-            "Host"
+            "Host",
+            null
           ],
-          "description": "Gets or sets the authentication mode.",
-          "default": "None"
+          "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
         }
       },
       "additionalProperties": false
@@ -185,15 +188,18 @@
                   "additionalProperties": false
                 },
                 "Mode": {
-                  "type": "string",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
                   "enum": [
-                    "None",
+                    "Anonymous",
                     "Basic",
                     "ApiKey",
-                    "Host"
+                    "Host",
+                    null
                   ],
-                  "description": "Gets or sets the authentication mode.",
-                  "default": "None"
+                  "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
                 }
               },
               "additionalProperties": {

@@ -566,6 +566,43 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(-300)]
+    public async Task should_evict_from_an_l2_that_is_not_an_entry_store_when_the_duration_is_not_positive(int seconds)
+    {
+        // given — an L2 with only the ICache contract, which rejects a negative expiration
+        using var store = new InMemoryCache(DefaultClock, new InMemoryCacheOptions());
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.UpsertAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                store.UpsertAsync(
+                    call.ArgAt<string>(0),
+                    call.ArgAt<int>(1),
+                    call.ArgAt<TimeSpan?>(2),
+                    call.ArgAt<CancellationToken>(3)
+                )
+            );
+        var cache = CreateHybridCache(CreateLocalCache(), l2);
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.UpsertAsync(key, 1, TimeSpan.FromMinutes(5), AbortToken);
+        (await store.ExistsAsync(key, AbortToken)).Should().BeTrue();
+
+        // when — the clock moves between stamping the entry and writing it to L2, as a real one does
+        FakeTime.AutoAdvanceAmount = TimeSpan.FromMilliseconds(1);
+        await cache.UpsertEntryAsync(
+            key,
+            2,
+            new CacheEntryOptions { Duration = TimeSpan.FromSeconds(seconds) },
+            AbortToken
+        );
+
+        // then
+        (await store.ExistsAsync(key, AbortToken))
+            .Should()
+            .BeFalse("the old value must not outlive an expire-now write");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task should_publish_invalidation_only_when_try_insert_adds_the_key(bool keyAlreadyInL2)
@@ -1338,8 +1375,11 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         if (callerCancels)
         {
             var message = delivered.Should().ContainSingle().Which;
-            (message.Prefix ?? message.Keys!.Single()).Should().Be(byPrefix ? "bulk-" : "bulk-remove");
+            message.Prefix.Should().Be(byPrefix ? "bulk-" : null);
+            (message.Keys ?? []).Should().Equal(byPrefix ? [] : ["bulk-remove"]);
         }
+
+        await publisher.Received(1).PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
     }
 
     [Theory]
@@ -1380,6 +1420,32 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 Arg.Any<CancellationToken>()
             );
         (cache.RecoveryQueue?.Count ?? 0).Should().Be(0);
+
+        // An open circuit skips L2 on the next read
+        l2.ClearReceivedCalls();
+        (await cache.GetAsync<int>("orders:1", AbortToken)).HasValue.Should().BeFalse();
+        l2.ReceivedCalls().Any().Should().Be(!resilienceConfigured);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_empty_prefix_before_any_tier_sees_it()
+    {
+        // given: the breaker would open if the refusal came from L2
+        var l1 = CreateLocalCache();
+        var l2 = CreateRemoteAdapter();
+        var cache = CreateHybridCache(
+            l1,
+            l2,
+            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) }
+        );
+        await l2.UpsertAsync("orders:1", 1, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var act = async () => await cache.RemoveByPrefixAsync("", AbortToken);
+
+        // then: L2 still answers the next read
+        await act.Should().ThrowAsync<ArgumentException>();
+        (await cache.GetAsync<int>("orders:1", AbortToken)).Value.Should().Be(1);
     }
 
     [Fact]

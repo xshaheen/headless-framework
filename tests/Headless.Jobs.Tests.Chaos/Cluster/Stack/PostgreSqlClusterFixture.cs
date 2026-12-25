@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using DotNet.Testcontainers.Containers;
 using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
@@ -25,6 +26,10 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
     public override string Store => "PostgreSQL";
 
     protected override IAsyncLifetime Database => _postgreSql;
+
+    protected override IContainer DatabaseContainer => _postgreSql.Container;
+
+    protected override PublishedPortCheck DatabasePortCheck => _postgreSql.PortCheck;
 
     protected override int DatabaseHostPort =>
         _postgreSql.Container.GetMappedPublicPort(PostgreSqlBuilder.PostgreSqlPort);
@@ -70,6 +75,10 @@ public sealed class PostgreSqlClusterFixture : ClusterStoreFixture
     {
         // A chaos run measures recovery under load, so its store keeps a server no other run shares.
         protected override bool ShareContainer => false;
+
+        // The crash scenarios kill this server, and every commit it acknowledged must outlive it.
+        protected override PostgreSqlBuilder ConfigureContainer(PostgreSqlBuilder builder) =>
+            builder.WithCommand([.. DatabaseServerCrash.PostgreSqlArguments]);
     }
 
     /// <summary>The harness's PostgreSQL view of one run's database; the members a cluster run never uses throw.</summary>

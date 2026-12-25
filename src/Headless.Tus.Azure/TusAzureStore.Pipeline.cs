@@ -3,6 +3,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using Headless.Checks;
+using Headless.Tus.Internal;
 using Microsoft.Extensions.Logging;
 using tusdotnet.Extensions.Store;
 using tusdotnet.Interfaces;
@@ -201,7 +202,10 @@ public sealed partial class TusAzureStore : ITusPipelineStore
                     chunkLength: bytesWrittenThisRequest,
                     hasher,
                     checksumAlgorithm: checksumInfo?.Algorithm,
-                    awaitsTrailerVerification: _AwaitsTrailerVerification(cancellationToken)
+                    awaitsTrailerVerification: TusChecksumTrailer.AwaitsVerification(
+                        _httpContextAccessor?.HttpContext?.Request,
+                        cancellationToken
+                    )
                 )
                 .ConfigureAwait(false);
 

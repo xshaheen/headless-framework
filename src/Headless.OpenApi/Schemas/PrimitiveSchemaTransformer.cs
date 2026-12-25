@@ -11,7 +11,7 @@ namespace Headless.OpenApi;
 /// <summary>
 /// Describes every Headless primitive (a type implementing <c>IPrimitive&lt;T&gt;</c>, such as <c>MoneyAmount</c>,
 /// <c>Month</c>, <c>AccountId</c>, and <c>UserId</c>) as the JSON type of its underlying value, with the bounds of a
-/// string primitive's <see cref="StringLengthAttribute"/> as <c>minLength</c> and <c>maxLength</c>.
+/// string primitive's <see cref="PrimitiveLengthAttribute"/> as <c>minLength</c> and <c>maxLength</c>.
 /// </summary>
 /// <remarks>
 /// A primitive serializes through its own converter, which the native generator cannot see through, so without this
@@ -100,7 +100,7 @@ internal sealed class PrimitiveSchemaTransformer : IOpenApiSchemaTransformer
         for (Type? current = primitiveType; current is not null; current = _DirectValueType(current))
         {
             if (
-                Attribute.GetCustomAttribute(current, typeof(StringLengthAttribute)) is StringLengthAttribute
+                Attribute.GetCustomAttribute(current, typeof(PrimitiveLengthAttribute)) is PrimitiveLengthAttribute
                 {
                     Validate: true
                 } length

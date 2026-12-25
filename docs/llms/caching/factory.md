@@ -28,6 +28,7 @@ The mechanisms combine freely, except that sliding expiration excludes both fail
 
 ## Rules
 
+- Set `Duration` on every `CacheEntryOptions`; it is a required member. A call may pass zero or a negative value: if that call writes, it removes the key instead of storing the value.
 - Enable fail-safe per entry with `CacheEntryOptions.IsFailSafeEnabled = true`. Only `GetOrAddAsync` reads a fail-safe reserve. `GetAsync`, `GetAllAsync`, `GetByPrefixAsync`, `GetSetAsync`, `GetAllSetMembersAsync`, and `ExistsAsync` see only logical expiration.
 - Set `FactorySoftTimeout` only together with fail-safe. Without fail-safe a soft timeout does nothing, and the cache logs that once per key.
 - Set `FactoryHardTimeout` to bound a cold-cache wait. With no stale value to serve, it throws `CacheFactoryTimeoutException`.

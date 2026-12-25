@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
+using Docker.DotNet;
 using DotNet.Testcontainers.Containers;
 using Headless.Testing.Testcontainers;
 using Headless.Testing.Tests;
@@ -75,5 +77,53 @@ public sealed class SharedTestContainersStartTests : TestBase
         slowRun.IsCompleted.Should().BeFalse();
         pending.SetResult();
         (await slowRun).Should().BeSameAs(slow);
+    }
+
+    [Fact]
+    public async Task should_start_again_when_the_image_was_not_downloaded()
+    {
+        // given
+        var container = Substitute.For<IContainer>();
+        container
+            .StartAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(_MissingImage()), Task.CompletedTask);
+
+        // when
+        var started = await SharedTestContainers.StartSharedAsync(
+            $"shared-{Guid.NewGuid():N}",
+            () => container,
+            AbortToken,
+            imagePullDelay: TimeSpan.Zero
+        );
+
+        // then
+        started.Should().BeSameAs(container);
+        await container.Received(2).StartAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_report_the_missing_image_when_no_start_downloads_it()
+    {
+        // given
+        var container = Substitute.For<IContainer>();
+        container.StartAsync(Arg.Any<CancellationToken>()).Returns(_ => Task.FromException(_MissingImage()));
+
+        // when
+        var act = () =>
+            SharedTestContainers.StartSharedAsync(
+                $"shared-{Guid.NewGuid():N}",
+                () => container,
+                AbortToken,
+                imagePullDelay: TimeSpan.Zero
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<DockerImageNotFoundException>();
+        await container.Received(3).StartAsync(Arg.Any<CancellationToken>());
+    }
+
+    private static DockerImageNotFoundException _MissingImage()
+    {
+        return new DockerImageNotFoundException(HttpStatusCode.NotFound, "No such image");
     }
 }

@@ -5,6 +5,7 @@ using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Tests.Guarantees;
 
 namespace Tests;
 
@@ -15,6 +16,17 @@ public abstract class InboxStorageConformanceTests : TestBase
 
     /// <summary>Reads the clock the store stamps its rows with.</summary>
     protected abstract Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider);
+
+    /// <summary>
+    /// Makes a received row look stored <paramref name="storedFor"/> ago and due for <paramref name="dueFor"/>, on the
+    /// store's clock, so a test about long waits waits no real time.
+    /// </summary>
+    protected abstract Task AgeReceivedRowAsync(
+        IServiceProvider provider,
+        Guid storageId,
+        TimeSpan storedFor,
+        TimeSpan dueFor
+    );
 
     [Theory]
     [InlineData(MessageLane.Bus)]
@@ -140,13 +152,17 @@ public abstract class InboxStorageConformanceTests : TestBase
         var billingPlain = await _SeedDueNonInboxRowAsync(storage, lane, billing);
 
         // when - the orders-only host polls first
-        var ordersRetries = await storage.GetReceivedMessagesOfNeedRetryAsync(lane, [orders], AbortToken);
+        var ordersRetries = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            lane,
+            _Filter(limitsInboxRows: true, orders),
+            AbortToken
+        );
         var ordersOrphans = await storage.GetReceivedInboxOrphansOfNeedRetryAsync(lane, [orders], AbortToken);
 
         // then - it leases only its own rows, leaving the billing rows unleased for the billing host
         ordersRetries.Select(x => x.StorageId).Should().BeEquivalentTo([ordersRetry, ordersPlain]);
         ordersOrphans.Select(x => x.StorageId).Should().BeEquivalentTo([ordersOrphan]);
-        (await storage.GetReceivedMessagesOfNeedRetryAsync(lane, [billing], AbortToken))
+        (await storage.GetReceivedMessagesOfNeedRetryAsync(lane, _Filter(limitsInboxRows: true, billing), AbortToken))
             .Select(x => x.StorageId)
             .Should()
             .BeEquivalentTo([billingRetry, billingPlain]);
@@ -168,7 +184,11 @@ public abstract class InboxStorageConformanceTests : TestBase
         var orphan = await _SeedDueInboxRowAsync(storage, lane, "orders.consumer", orphaned: true);
 
         // when
-        var retries = await storage.GetReceivedMessagesOfNeedRetryAsync(lane, [], AbortToken);
+        var retries = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            lane,
+            _Filter(limitsInboxRows: true),
+            AbortToken
+        );
         var orphans = await storage.GetReceivedInboxOrphansOfNeedRetryAsync(lane, [], AbortToken);
 
         // then - an empty set is a filter that matches nothing, not an unfiltered claim
@@ -182,6 +202,268 @@ public abstract class InboxStorageConformanceTests : TestBase
             .Select(x => x.StorageId)
             .Should()
             .BeEquivalentTo([orphan]);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus, false)]
+    [InlineData(MessageLane.Bus, true)]
+    [InlineData(MessageLane.Queue, false)]
+    [InlineData(MessageLane.Queue, true)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_leave_a_due_row_without_an_inbox_record_to_a_host_that_runs_its_consumer(
+        MessageLane lane,
+        bool limitsInboxRows
+    )
+    {
+        // given - a runtime subscription's row, which waited just under the limit, and a registered consumer's row
+        await using var provider = _CreateProvider(static options => options.RetryBatchSize = 1);
+        var storage = await _InitStorageAsync(provider);
+        var runtimeRow = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        await AgeReceivedRowAsync(provider, runtimeRow, _WaitLimit, _WaitLimit - TimeSpan.FromMinutes(5));
+        var inboxRow = await _SeedDueInboxRowAsync(storage, lane, "billing.consumer", orphaned: false);
+
+        // when - a host that runs neither consumer polls first
+        var foreign = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            lane,
+            _Filter(limitsInboxRows, "orders.consumer"),
+            AbortToken
+        );
+
+        // then - it leaves the runtime row, which does not use up its batch, and claims the inbox row unless it is
+        // limited to its own consumers
+        foreign.Select(x => x.StorageId).Should().BeEquivalentTo(limitsInboxRows ? [] : new[] { inboxRow });
+        (await storage.GetReceivedMessagesOfNeedRetryAsync(lane, _Filter(limitsInboxRows, "live.consumer"), AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.StorageId.Should()
+            .Be(runtimeRow);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus, false)]
+    [InlineData(MessageLane.Bus, true)]
+    [InlineData(MessageLane.Queue, false)]
+    [InlineData(MessageLane.Queue, true)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_let_any_host_claim_a_row_without_an_inbox_record_once_it_was_due_past_the_limit(
+        MessageLane lane,
+        bool limitsInboxRows
+    )
+    {
+        // given - two runtime rows, both stored long ago, of which one has been due for longer than the limit
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var expired = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        var waiting = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        await AgeReceivedRowAsync(provider, expired, 2 * _WaitLimit, _WaitLimit + TimeSpan.FromMinutes(1));
+        await AgeReceivedRowAsync(provider, waiting, 2 * _WaitLimit, _WaitLimit - TimeSpan.FromMinutes(5));
+
+        // when
+        var claimed = await storage.GetReceivedMessagesOfNeedRetryAsync(lane, _Filter(limitsInboxRows), AbortToken);
+
+        // then
+        claimed.Should().ContainSingle().Which.StorageId.Should().Be(expired);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_put_a_row_back_with_its_due_time_when_its_subscription_detached(MessageLane lane)
+    {
+        // given - a claimed row stored two limits ago, whose attempt came due a minute ago
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var id = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        await AgeReceivedRowAsync(provider, id, 2 * _WaitLimit, TimeSpan.FromMinutes(1));
+        var claimed = await _ClaimAsync(storage, lane, "live.consumer");
+        var due = claimed.NextRetryAt;
+        var retries = claimed.Retries;
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(claimed, _WaitLimit, delay: null, AbortToken);
+
+        // then - the next host that runs the consumer claims it at once
+        waits.Should().BeTrue("the limit counts from the due time, not from when the row was stored");
+        claimed.Lease.State.Should().NotBe(RowLeaseState.Active);
+        claimed.NextRetryAt.Should().Be(due);
+        var again = await _ClaimAsync(storage, lane, "live.consumer");
+        again.StorageId.Should().Be(id);
+        again.NextRetryAt.Should().Be(due);
+        again.Retries.Should().Be(retries, "waiting spends no retry");
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_put_a_row_back_later_when_its_host_still_runs_the_consumer_identity(MessageLane lane)
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        var claimed = await _ClaimAsync(storage, lane, "live.consumer");
+        var retries = claimed.Retries;
+        var delay = TimeSpan.FromHours(1);
+        var before = await GetStoreUtcNowAsync(provider);
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(claimed, _WaitLimit, delay, AbortToken);
+
+        // then - the host does not claim it again until the delay passed
+        waits.Should().BeTrue();
+        claimed.Lease.State.Should().NotBe(RowLeaseState.Active);
+        claimed.NextRetryAt.Should().BeOnOrAfter(before + delay);
+        (
+            await storage.GetReceivedMessagesOfNeedRetryAsync(
+                lane,
+                _Filter(limitsInboxRows: false, "live.consumer"),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeEmpty();
+        var stored = await storage.GetMonitoringApi().GetReceivedMessageAsync(claimed.StorageId, AbortToken);
+        stored!.Retries.Should().Be(retries, "waiting spends no retry");
+        stored.NextRetryAt.Should().Be(claimed.NextRetryAt);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_refuse_to_move_the_due_time_of_a_row_stored_past_the_limit(MessageLane lane)
+    {
+        // given - each earlier put-back moved the due time, so only the row's age still says how long it waited
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var id = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        await AgeReceivedRowAsync(provider, id, _WaitLimit + TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        var claimed = await _ClaimAsync(storage, lane, "live.consumer");
+        var due = claimed.NextRetryAt;
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(
+            claimed,
+            _WaitLimit,
+            TimeSpan.FromSeconds(1),
+            AbortToken
+        );
+
+        // then - the claim still holds, so its host ends the row
+        waits.Should().BeFalse();
+        await _AssertStillClaimedAsync(storage, claimed, due);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus, false)]
+    [InlineData(MessageLane.Bus, true)]
+    [InlineData(MessageLane.Queue, false)]
+    [InlineData(MessageLane.Queue, true)]
+    [Guarantee("MSG-RETRY-13")]
+    public async Task should_refuse_to_put_back_a_row_that_was_due_past_the_limit(MessageLane lane, bool delayed)
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        var id = await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        var pastLimit = _WaitLimit + TimeSpan.FromMinutes(1);
+        await AgeReceivedRowAsync(provider, id, pastLimit, pastLimit);
+        var claimed = await _ClaimAsync(storage, lane, "live.consumer");
+        var due = claimed.NextRetryAt;
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(
+            claimed,
+            _WaitLimit,
+            delayed ? TimeSpan.FromSeconds(1) : null,
+            AbortToken
+        );
+
+        // then
+        waits.Should().BeFalse();
+        await _AssertStillClaimedAsync(storage, claimed, due);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus, false)]
+    [InlineData(MessageLane.Bus, true)]
+    [InlineData(MessageLane.Queue, false)]
+    [InlineData(MessageLane.Queue, true)]
+    public async Task should_refuse_to_put_back_a_row_whose_lease_was_lost(MessageLane lane, bool delayed)
+    {
+        // given - the row was put back, and another host claimed it
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        await _SeedDueNonInboxRowAsync(storage, lane, "live.consumer");
+        var stale = await _ClaimAsync(storage, lane, "live.consumer");
+        var staleLease = stale.Lease;
+        (await storage.DeferReceivedMissingSubscriptionAsync(stale, _WaitLimit, delay: null, AbortToken))
+            .Should()
+            .BeTrue();
+        var owned = await _ClaimAsync(storage, lane, "live.consumer");
+        stale.Lease = staleLease;
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(
+            stale,
+            _WaitLimit,
+            delayed ? TimeSpan.FromSeconds(1) : null,
+            AbortToken
+        );
+
+        // then
+        waits.Should().BeFalse();
+        await _AssertStillClaimedAsync(storage, owned, owned.NextRetryAt);
+    }
+
+    [Fact]
+    public async Task should_reject_a_put_back_whose_arguments_mean_nothing()
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        await _SeedDueNonInboxRowAsync(storage, MessageLane.Bus, "live.consumer");
+        var claimed = await _ClaimAsync(storage, MessageLane.Bus, "live.consumer");
+
+        // when
+        var withoutMessage = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(null!, _WaitLimit, delay: null, AbortToken);
+        var withoutLimit = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(claimed, TimeSpan.Zero, delay: null, AbortToken);
+        var negativeDelay = async () =>
+            await storage.DeferReceivedMissingSubscriptionAsync(
+                claimed,
+                _WaitLimit,
+                TimeSpan.FromSeconds(-1),
+                AbortToken
+            );
+
+        // then
+        await withoutMessage.Should().ThrowAsync<ArgumentNullException>();
+        await withoutLimit.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await negativeDelay.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        await _AssertStillClaimedAsync(storage, claimed, claimed.NextRetryAt);
+    }
+
+    [Theory]
+    [InlineData(MessageLane.Bus)]
+    [InlineData(MessageLane.Queue)]
+    public async Task should_refuse_to_put_back_an_inbox_row_as_missing_its_subscription(MessageLane lane)
+    {
+        // given - the orphan operation owns a row with an inbox record
+        await using var provider = _CreateProvider();
+        var storage = await _InitStorageAsync(provider);
+        await _SeedDueInboxRowAsync(storage, lane, "orders.consumer", orphaned: false);
+        var claimed = await _ClaimAsync(storage, lane, "orders.consumer");
+
+        // when
+        var waits = await storage.DeferReceivedMissingSubscriptionAsync(claimed, _WaitLimit, delay: null, AbortToken);
+
+        // then
+        waits.Should().BeFalse();
+        await _AssertStillClaimedAsync(storage, claimed, claimed.NextRetryAt);
     }
 
     [Theory]
@@ -497,6 +779,45 @@ public abstract class InboxStorageConformanceTests : TestBase
         )
             .Should()
             .BeTrue();
+    }
+
+    // How long the tests let a row wait for its subscription; rows are aged around it.
+    private static readonly TimeSpan _WaitLimit = TimeSpan.FromHours(24);
+
+    private static ReceivedRetryFilter _Filter(bool limitsInboxRows, params string[] consumerIdentities) =>
+        new()
+        {
+            ConsumerIdentities = consumerIdentities,
+            LimitsInboxRows = limitsInboxRows,
+            MissingSubscriptionTimeout = _WaitLimit,
+        };
+
+    private static async Task<MediumMessage> _ClaimAsync(
+        IDataStorage storage,
+        MessageLane lane,
+        string consumerIdentity
+    )
+    {
+        var claimed = await storage.GetReceivedMessagesOfNeedRetryAsync(
+            lane,
+            _Filter(limitsInboxRows: false, consumerIdentity),
+            AbortToken
+        );
+
+        return claimed.Should().ContainSingle().Subject;
+    }
+
+    private static async Task _AssertStillClaimedAsync(
+        IDataStorage storage,
+        MediumMessage claimed,
+        DateTimeOffset? expectedDue
+    )
+    {
+        var stored = await storage.GetMonitoringApi().GetReceivedMessageAsync(claimed.StorageId, AbortToken);
+        stored!.NextRetryAt.Should().Be(expectedDue);
+        (await storage.RenewReceiveLeaseAsync(claimed, TimeSpan.FromMinutes(5), AbortToken))
+            .Should()
+            .BeTrue("a refusal leaves the claim with its holder");
     }
 
     private static MessageLeaseIdentity _LeaseIdentity(MediumMessage message, MessageLane lane) =>

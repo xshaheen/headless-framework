@@ -31,7 +31,7 @@ public sealed class LogTextMasker : ILogTextMasker
     internal LogTextMasker(ILogTextRedactor[] redactors)
     {
         _redactors = Argument.IsNotNull(redactors);
-        _allSpanMatchable = _redactors.All(static r => r is RegexLogTextRedactor);
+        _allSpanMatchable = _redactors.All(static r => r is ISpanLogTextRedactor);
     }
 
     /// <summary>Whether any text redactor is registered; when not, every call returns its argument.</summary>
@@ -79,7 +79,7 @@ public sealed class LogTextMasker : ILogTextMasker
     {
         foreach (var redactor in _redactors)
         {
-            if (((RegexLogTextRedactor)redactor).IsMatch(text))
+            if (((ISpanLogTextRedactor)redactor).IsMatch(text))
             {
                 return true;
             }

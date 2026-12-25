@@ -146,7 +146,7 @@ public sealed class SequentialConsumerTests : TestBase
         host.Storage.CallsFinished(StorageOperation.DeferReceivedDispatch).Should().Be(0);
         var claimable = await host.Storage.Inner.GetReceivedMessagesOfNeedRetryAsync(
             MessageLane.Queue,
-            consumerIdentities: null,
+            filter: null,
             AbortToken
         );
         claimable.Should().BeEmpty("the pickup of a row waiting behind its key keeps being put off");

@@ -53,11 +53,10 @@ public interface ISerializer
 }
 ```
 
-`SerializerExtensions` adds adapters for the shapes call sites usually hold. When you already hold a contiguous buffer, call the `ReadOnlyMemory<byte>` overload directly.
+`SerializerExtensions` adds adapters for the shapes call sites usually hold. When you already hold a contiguous buffer, call the `ReadOnlyMemory<byte>` overload directly. It accepts a `byte[]` and reads it in place.
 
 | Method | Input | Output | Behavior |
 | --- | --- | --- | --- |
-| `Deserialize<T>(byte[])` | `byte[]` | `T?` | Reads in place, no copy |
 | `Deserialize<T>(string?)` | `string?` | `T?` | UTF-8 for a text serializer, Base64-decoded for a binary one. `null` returns `default` without calling the serializer |
 | `Deserialize<T>(Stream)`, `Deserialize(Stream, Type)` | `Stream` | `T?` | Reads the stream into a pooled buffer first |
 | `SerializeToBytes<T>(T?)` | `T?` | `byte[]?` | Null-safe |
@@ -115,7 +114,7 @@ None.
 
 ### Design and runtime behavior
 
-- `byte[]`, `string`, and `Stream` overloads are convenience adapters over the buffer contract. The `Stream` overloads copy through a pooled buffer.
+- The `string` and `Stream` overloads, and `SerializeToBytes`, are convenience adapters over the buffer contract. The `Stream` overloads copy through a pooled buffer.
 - `Deserialize<T>(string?)` on a binary serializer expects Base64, the form `SerializeToString` produced.
 
 ---
@@ -409,5 +408,8 @@ The constructor is `MessagePackBinarySerializer(MessagePackSerializerOptions? op
 ### Design and runtime behavior
 
 - `MessagePackSecurity.UntrustedData` limits recursion depth and uses collision-resistant hashing, so the default is safe for cross-service caches and external producers.
+- A map key sets a member only when it matches the member name byte for byte. The read ignores any other key, including a member name followed by NUL bytes.
+- A `System.Type` member reads its type name from the payload. MessagePack rejects a name over 8,192 characters (65,536 with `untrustedData: false`), with more than 32 array, pointer, and by-ref modifiers, or with square brackets nested more than 64 deep, and the read throws `MessagePackSerializationException`. To change a limit, pass options whose `Security` comes from `MessagePackSecurity.UntrustedData.WithMaxTypeNameLength(...)`, `WithMaxTypeNameModifiers(...)`, or `WithMaxTypeNameBracketDepth(...)`.
+- This package needs MessagePack 3.1.13 or later in the 3.1 line, whose assembly version is `3.1.0.0`. A library compiled against 3.1.1 through 3.1.12 asks for a higher assembly version, so its first MessagePack call throws `FileNotFoundException`. Update or rebuild that library against 3.1.13. The build reports the conflict as warning MSB3277.
 - Generated primitives (`IPrimitive<T>`) round-trip only with `<PrimitiveMessagePackFormatters>true</PrimitiveMessagePackFormatters>` in their project. The generated formatter writes the underlying value and reads it back through the validating constructor, so an invalid payload fails the read. The contractless resolver picks the formatter up with nothing to compose. See [Headless.Generator.Primitives](utilities.md#headlessgeneratorprimitives).
 - `SerializeToString` returns Base64, and `Deserialize<T>(string?)` expects Base64.

@@ -154,7 +154,7 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
             .ConfigureAwait(false);
         await PortCheck.VerifyAsync(_container, allowRestart: !_shared, cancellationToken).ConfigureAwait(false);
         _ownership = await SqlServerDatabaseOwnership
-            .CreateAsync(AdminConnectionString, cancellationToken)
+            .CreateAsync(() => AdminConnectionString, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -170,7 +170,7 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Drops the fixture's databases, then removes its container unless the container is shared.</summary>
+    /// <summary>Drops the fixture's databases on a shared container, or removes its private container with them.</summary>
     /// <remarks>
     /// Mirrors Testcontainers' own <c>ContainerFixture</c> teardown for a private container: a single
     /// <c>DisposeAsync</c> removes it, and Ryuk removes it if the test process dies first. A shared container is left
@@ -180,7 +180,16 @@ public class HeadlessSqlServerFixture : IAsyncLifetime
     {
         if (_ownership is not null)
         {
-            await _ownership.DisposeAsync().ConfigureAwait(false);
+            // Removing a private container deletes its databases anyway, so its fixture skips the drop, which fails
+            // when a test left the server stopped.
+            if (_shared)
+            {
+                await _ownership.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await _ownership.ReleaseLockAsync().ConfigureAwait(false);
+            }
         }
 
         if (_container is not null && !_shared)

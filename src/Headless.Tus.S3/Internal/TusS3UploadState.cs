@@ -29,6 +29,11 @@ internal sealed class TusS3UploadState
 
     public TusS3ConcatInfo? Concat { get; set; }
 
+    /// <summary>
+    /// When the unfinished upload expires. From <see cref="TusS3UploadStatus.Committing"/> on, it is instead the
+    /// removal deadline of the finished upload, because the state is copied as its
+    /// <see cref="TusS3CompletedRecord"/>; only the write that moves the upload to committing sets it then.
+    /// </summary>
     public DateTimeOffset? ExpiresAt { get; set; }
 
     /// <summary>The multipart upload the parts belong to, created when the first part is written.</summary>
@@ -67,7 +72,10 @@ internal sealed class TusS3UploadState
     /// </summary>
     public bool CompletingFromDeclaredLength { get; set; }
 
-    /// <summary>The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>.</summary>
+    /// <summary>
+    /// The expiry the upload had before it entered <see cref="TusS3UploadStatus.Completing"/>, or the one its creation
+    /// chose when it started there, as an empty upload and a final upload do.
+    /// </summary>
     public DateTimeOffset? ExpiresAtBeforeCompleting { get; set; }
 
     /// <summary>
@@ -77,8 +85,9 @@ internal sealed class TusS3UploadState
     public DateTimeOffset? CommittingAt { get; set; }
 
     /// <summary>
-    /// The sliding expiration window, learned from the expiry tusdotnet sets right after an append. Once known, each
-    /// append's commit moves the expiry itself, so the refresh that follows the append needs no write of its own.
+    /// The sliding expiration window: the endpoint's, stored at creation, or learned from the expiry tusdotnet sets
+    /// right after an append when no endpoint named one. Once known, each append's commit moves the expiry itself, so
+    /// the refresh that follows the append needs no write of its own.
     /// <see langword="null"/> under absolute expiration, which tusdotnet never refreshes after an append.
     /// </summary>
     public TimeSpan? SlidingExpirationWindow { get; set; }
@@ -106,7 +115,10 @@ internal enum TusS3UploadStatus
     /// <summary>The upload accepts appends.</summary>
     Active = 0,
 
-    /// <summary>The final bytes are durable and one request owns turning them into the finished object.</summary>
+    /// <summary>
+    /// The final bytes are durable and one request owns turning them into the finished object. A final upload is in
+    /// this state while it is built, because its bytes are its partial uploads'.
+    /// </summary>
     Completing = 1,
 
     /// <summary>The upload's parts are gone (the provider aborted its multipart upload); it is reported as missing.</summary>
@@ -170,10 +182,36 @@ internal sealed class TusS3CompletedRecord
     public DateTimeOffset? ExpiresAt { get; set; }
 
     /// <summary>
-    /// When the sweep claimed the upload for removal. From then on the deadline can no longer be cleared, so the
-    /// sweep deletes the upload's objects knowing nobody was told it is kept.
+    /// When the sweep, or the consumer that held the upload, committed its removal. From then on the deadline can no
+    /// longer be cleared, so the upload's objects are deleted knowing nobody was told it is kept.
     /// </summary>
     public DateTimeOffset? RemovalClaimedAt { get; set; }
+
+    /// <summary>
+    /// The consumer that holds the upload, or <see langword="null"/> when none does. It outlasts
+    /// <see cref="ClaimExpiresAt"/> until another consumer or the sweep takes the upload.
+    /// </summary>
+    /// <remarks>
+    /// Completion copies the state object's JSON into this record, so none of these members may share a name with one
+    /// of <see cref="TusS3UploadState"/>.
+    /// </remarks>
+    public Guid? ClaimToken { get; set; }
+
+    /// <summary>When another consumer or the sweep may take the upload from the one that holds it.</summary>
+    public DateTimeOffset? ClaimExpiresAt { get; set; }
+
+    /// <summary>
+    /// The removal <see cref="RemovalClaimedAt"/> commits is the consumer's, so a sweep that finishes it tells nobody
+    /// that the upload expired.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsConsumed { get; set; }
+
+    /// <summary>
+    /// The deadline the consumer's removal replaced with a nearer one, so whoever finishes the removal can delete its
+    /// marker too.
+    /// </summary>
+    public DateTimeOffset? ReplacedExpiresAt { get; set; }
 
     public byte[] ToJson()
     {

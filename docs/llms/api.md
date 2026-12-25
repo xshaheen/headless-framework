@@ -733,7 +733,7 @@ builder.AddHeadless();
 builder.Services.AddHeadlessUserAgentParser(builder.Configuration.GetSection("UserAgent"));
 ```
 
-**Verify:** for a request from a desktop Chrome browser, `IWebClientInfoProvider.DeviceInfo` returns a summary such as `"Windows Chrome"` instead of `null`. Invalid options fail startup.
+**Verify:** for a request from a desktop Chrome browser, `IWebClientInfoProvider.DeviceInfo` returns a summary such as `"Windows Chrome"` instead of `null`. After the host starts, the log reports `Warm-up UserAgentParser completed`. Invalid options fail startup.
 
 `AddHeadlessUserAgentParser()` has parameterless (binds `Headless:Api:UserAgent` / `UserAgentParserOptions.SectionPath` when `IConfiguration` is registered, or uses defaults), `IConfiguration`, `Action<UserAgentParserOptions>`, and `Action<UserAgentParserOptions, IServiceProvider>` overloads. `Headless.Api.UserAgent` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
@@ -753,6 +753,7 @@ builder.Services.AddHeadlessUserAgentParser(builder.Configuration.GetSection("Us
 - `IUserAgentParser.Parse(userAgent)` returns a `UserAgentInfo?` with `IsBot`, a coarse `DeviceType` (`Desktop`, `Phone`, `Tablet`, `Bot`, and others), device brand and model, OS name, version, and platform, client name, version, type, and engine, and bot name and category. Unidentified fields are `null`, never `""`.
 - `GetDeviceInfo(userAgent)` returns `UserAgentInfo.Summary`, the `"Windows Chrome"` string behind `IWebClientInfoProvider.DeviceInfo`. Call `Parse` when you need a single field instead of splitting the summary.
 - Both return `null` for a blank agent or one nothing could be identified from, and both share one cached parse. Unidentifiable agents are cached too.
+- The device database loads in the background after the host starts, as the `UserAgentParser` [warm-up](utilities.md#warm-up). Do not write a hosted service that parses an agent at startup. The warm-up does not hold readiness, so a request that parses an agent before the load finishes waits for the rest of it. It parses through the framework's parser only, so a substituted `IUserAgentParser` never sees its agent.
 - The parser uses its own bounded cache, never the application's `IMemoryCache`, and disposes it with the singleton.
 - The cache reports `dotnet.cache.requests` (tag `dotnet.cache.request.result`: `hit` or `miss`), `dotnet.cache.entries`, and `dotnet.cache.evictions` on the `Microsoft.Extensions.Caching.Memory.MemoryCache` meter, with `dotnet.cache.name` set to `Headless.Api.UserAgent`. `AddHeadless()` subscribes to that meter. Without it, call `AddMeter` with that name. Many evictions with a low hit rate mean `MaxEntries` is too small.
 - A User-Agent is self-reported and easy to forge. Use it for diagnostics, session display, and analytics, never as an authorization input.

@@ -11,6 +11,7 @@ public enum StorageOperation
     AdmitReceivedMessage,
     IsInboxMessageAdmitted,
     DeferReceivedInboxOrphan,
+    DeferReceivedMissingSubscription,
     ConfirmReceivedInboxRoutable,
     GetReceivedInboxOrphansOfNeedRetry,
     GetInboxHistoryRetentionCutoffs,
@@ -87,6 +88,12 @@ public enum StoreFaultKind
     /// holds them, and passes the rest to the store. Only a bulk received-row operation can refuse some of its rows.
     /// </summary>
     RefuseRows,
+
+    /// <summary>
+    /// The store commits the call, then neither it nor any later call of the host returns, as when the process dies right
+    /// after the write.
+    /// </summary>
+    Freeze,
 }
 
 /// <summary>How a simulated consumer client closes, set by <see cref="FaultScript.SlowCloses"/> or <see cref="FaultScript.HangCloses"/>.</summary>
@@ -163,6 +170,8 @@ public sealed class FaultScript
     private bool _holdPauses;
     private TaskCompletionSource _heldPauseRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _pauseHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _frozen = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _frozenRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// Gets how long a lease the store grants survives, from the moment it is granted, regardless of renewals; null
@@ -387,6 +396,26 @@ public sealed class FaultScript
     }
 
     /// <summary>
+    /// Makes call <paramref name="onCall"/> of <paramref name="operation"/> commit, and then neither it nor any later call
+    /// return until <see cref="ReleaseFrozenCalls"/>. The host goes no further than that write, as a process that died
+    /// right after it, and graceful shutdown has no part in what it leaves behind.
+    /// </summary>
+    public FaultScript FreezeAfterStoreCommit(StorageOperation operation, int onCall = 1)
+    {
+        return _ArmStore(operation, StoreFaultKind.Freeze, onCall, exception: null, TimeSpan.Zero);
+    }
+
+    /// <summary>Completes once the call armed by <see cref="FreezeAfterStoreCommit"/> has committed.</summary>
+    public Task WhenFrozenAsync(CancellationToken cancellationToken = default) =>
+        _frozen.Task.WaitAsync(cancellationToken);
+
+    /// <summary>
+    /// Fails every frozen call, and every later one, so the frozen host can be disposed without ever going on with the
+    /// work it held.
+    /// </summary>
+    public void ReleaseFrozenCalls() => _frozenRelease.TrySetResult();
+
+    /// <summary>
     /// Makes every lease the store grants from now on end <paramref name="lifetime"/> after it was granted, even when it
     /// is renewed, as when the store loses an owner's lease while the attempt still runs.
     /// </summary>
@@ -400,6 +429,15 @@ public sealed class FaultScript
         }
 
         return this;
+    }
+
+    internal bool IsFrozen => _frozen.Task.IsCompleted;
+
+    /// <summary>Freezes the store and waits until the frozen calls are released.</summary>
+    internal Task FreezeAsync(CancellationToken cancellationToken)
+    {
+        _frozen.TrySetResult();
+        return _frozenRelease.Task.WaitAsync(cancellationToken);
     }
 
     internal void Subscribe(Action onChanged)

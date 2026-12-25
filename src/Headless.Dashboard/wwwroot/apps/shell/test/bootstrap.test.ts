@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   fetchAuthInfo,
+  isSignedIn,
   moduleSidebarEntries,
   readBootstrapState,
   restoreFragment,
@@ -47,6 +48,15 @@ describe('bootstrap', () => {
     expect(readBootstrapState(document).modules[0]?.id).toBe('diag')
 
     document.body.innerHTML = `<script type="application/json" id="${stateElementId}">{"basePath":"/x"}</script>`
+    expect(() => readBootstrapState(document)).toThrow(/does not hold the dashboard's page state/)
+  })
+
+  it('reads the anonymous mode as signed in, and refuses a mode it does not know', () => {
+    const state = shellState([], { authMode: 'anonymous', session: { authenticated: false } })
+    document.body.innerHTML = `<script type="application/json" id="${stateElementId}">${JSON.stringify(state)}</script>`
+    expect(isSignedIn(readBootstrapState(document))).toBe(true)
+
+    document.body.innerHTML = `<script type="application/json" id="${stateElementId}">${JSON.stringify({ ...state, authMode: 'none' })}</script>`
     expect(() => readBootstrapState(document)).toThrow(/does not hold the dashboard's page state/)
   })
 

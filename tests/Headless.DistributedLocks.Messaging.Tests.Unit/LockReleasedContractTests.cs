@@ -28,10 +28,7 @@ public sealed class LockReleasedContractTests : TestBase
                     setup.UseInMemoryStorage();
                     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
                     setup.UseConventions(static conventions =>
-                        conventions
-                            .UseKebabCaseMessageNames()
-                            .WithMessageNamePrefix("app.")
-                            .WithMessageNameSuffix(".event")
+                        conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
             },
@@ -57,6 +54,39 @@ public sealed class LockReleasedContractTests : TestBase
             .ContainSingle()
             .Which.MessageContractVersion.Should()
             .Be("1");
+    }
+
+    [Fact]
+    public async Task should_publish_and_consume_under_the_prefixed_name_when_the_host_sets_a_message_name_prefix()
+    {
+        // given - unlike a naming convention, the host's message-name prefix covers framework messages
+        await using var harness = await MessagingTestHarness.CreateAsync(
+            services =>
+            {
+                services.AddHeadlessDistributedLocks(setup => setup.UseInMemory().UseMessagingReleaseSignal());
+                services.AddHeadlessMessaging(setup =>
+                {
+                    setup.UseInMemory();
+                    setup.UseInMemoryStorage();
+                    setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+                    setup.Options.MessageNamePrefix = "app";
+                });
+            },
+            AbortToken
+        );
+        var locks = harness.ServiceProvider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(10);
+        var lease = await locks.TryAcquireAsync(resource, cancellationToken: AbortToken);
+        lease.Should().NotBeNull();
+
+        // when
+        await locks.ReleaseAsync(resource, lease!.LeaseId, AbortToken);
+
+        // then
+        var published = await harness.WaitForPublishedAsync<DistributedLockReleased>(cancellationToken: AbortToken);
+        var consumed = await harness.WaitForConsumedAsync<DistributedLockReleased>(cancellationToken: AbortToken);
+        published.MessageName.Should().Be("app.headless.locks.released");
+        consumed.MessageName.Should().Be("app.headless.locks.released");
     }
 
     [Fact]
