@@ -47,6 +47,14 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 "ux_time_jobs_key_generation_tenant",
                 "ux_time_jobs_current_key_system",
             ]);
+        entity
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_time_jobs_scheduled_at_id", StringComparison.Ordinal)
+            )
+            .Properties.Select(static p => p.Name)
+            .Should()
+            .Equal(nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id), nameof(TimeJobEntity.Status));
     }
 
     [Fact]

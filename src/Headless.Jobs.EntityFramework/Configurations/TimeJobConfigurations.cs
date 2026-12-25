@@ -146,11 +146,14 @@ public class TimeJobConfigurations<TTimeJob>(
 
         builder.HasIndex("ParentId").HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ParentId"));
 
-        // The run list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. The trailing Status lets the
-        // counts per status and per day read the index alone.
-        builder
-            .HasIndex("ScheduledAt", "Id", "Status")
-            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
+        // The run list pages on (ScheduledAt DESC, Id DESC), and a time range seeks its days. On PostgreSQL and other
+        // databases the trailing Status lets counts per status and per day read the index alone. SQL Server omits
+        // Status: with READ_COMMITTED_SNAPSHOT off, every claim updates Status and would lock this index entry after
+        // the row while the scheduler's peek locks the index entry before the row, deadlocking them.
+        var scheduledAtIndex = JobsChangeMarkerModelConfiguration.IsSqlServer(builder.Metadata.Model)
+            ? builder.HasIndex("ScheduledAt", "Id")
+            : builder.HasIndex("ScheduledAt", "Id", "Status");
+        scheduledAtIndex.HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "ScheduledAt", "Id"));
 
         builder.Property(x => x.FailureFingerprint).HasMaxLength(JobFailureFingerprints.MaxLength);
 

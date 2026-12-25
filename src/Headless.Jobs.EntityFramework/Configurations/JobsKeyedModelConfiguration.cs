@@ -190,9 +190,14 @@ internal static class JobsKeyedModelConfiguration
         // The peek and every claim filter to the not-yet-started rows and read them in (ScheduledAt, Id) order. Filtered
         // to those rows, the index stays the size of the backlog instead of the whole history, and the scan reads it in
         // order and stops at its page instead of skipping past every finished row. Built here, from the final column
-        // names, because a consumer may rename Status after the Jobs configuration ran.
+        // names, because a consumer may rename Status after the Jobs configuration ran. Pass a stable model index name
+        // (distinct from the database name) so EF adds this beside the unfiltered (ScheduledAt, Id) due-time index on
+        // SQL Server instead of overwriting it.
         builder
-            .HasIndex(nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id))
+            .HasIndex(
+                [nameof(TimeJobEntity.ScheduledAt), nameof(TimeJobEntity.Id)],
+                "IX_TimeJobs_ScheduledAt_Id_Claimable"
+            )
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} IN ('Idle', 'Queued')")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ScheduledAt", "Id", "Claimable"));
         // A join's claim looks up the unfinished rows of its group by JoinId. Only branches carry one, so the filtered
