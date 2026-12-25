@@ -775,13 +775,18 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // otherwise be leased once per lease period only for the start transition to refuse it. READPAST keeps the
         // claim from waiting on a definition another transaction is writing; that definition's occurrences wait for
         // the next sweep.
+        //
+        // The top-level Status IN repeats the claimable index's filter, which SQL Server does not derive from the OR inside
+        // the fallback predicate. Without it, a backlog of due occurrences makes the claim walk the finished history in
+        // time order, with a lookup per row.
 #pragma warning disable CA2100
         command.CommandText = dialect.Render(
             new SqlClaimNext(
                 mapping.Table,
                 [mapping.Id],
                 $"""
-                {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
+                {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')
+                  AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                   AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: false)}
                   AND {mapping.CronJobId} IN (
                       SELECT {definitionMapping.Id}
