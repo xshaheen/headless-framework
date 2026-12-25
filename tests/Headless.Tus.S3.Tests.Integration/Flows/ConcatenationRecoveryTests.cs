@@ -73,6 +73,7 @@ public abstract class ConcatenationRecoveryTestsBase(IS3TestBackend backend) : T
 
         // and then removes it without an observer hearing of an upload nobody ever knew; the partials stay
         _clock.Advance(TimeSpan.FromHours(1));
+        (await _store.GetExpiredFilesAsync(AbortToken)).Should().BeEmpty();
         (await _RunPassAsync()).Should().Be((0, 0));
         (await _ListKeysAsync()).Should().Equal(before);
     }
@@ -227,12 +228,15 @@ public abstract class ConcatenationRecoveryTestsBase(IS3TestBackend backend) : T
 
         // when
         var build = _store.CreateFinalFileAsync(partials, metadata: null, caller.Token);
-        await build.ContinueWith(
-            static _ => { },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
+
+        try
+        {
+            await build;
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller may or may not hear of the upload; what storage holds has to agree either way.
+        }
 
         // then
         caller.IsCancellationRequested.Should().BeTrue();
@@ -267,22 +271,25 @@ public abstract class ConcatenationRecoveryTestsBase(IS3TestBackend backend) : T
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public virtual async Task should_keep_another_upload_when_a_failed_build_was_given_its_id(bool multipart)
+    public virtual async Task should_refuse_the_id_of_a_finished_upload_and_leave_that_upload_whole(bool multipart)
     {
         // given - a finished upload, and an id provider that hands out its id again
-        var (partials, _) = await _UploadPartialsAsync(multipart);
+        var (partials, content) = await _UploadPartialsAsync(multipart);
+        var first = content[..(multipart ? 5 * _MiB : 300)];
         var before = await _ListKeysAsync();
         var store = _CreateStore(new FixedFileIdProvider(partials[0]));
-        _client.Gate.FailWhen(static request => S3Operation.Of(request) is S3Operation.UploadPartCopy);
 
         // when
         var act = () => store.CreateFinalFileAsync(partials, metadata: null, AbortToken);
 
-        // then - the build fails and takes only what it added
-        await act.Should().ThrowAsync<AmazonS3Exception>();
-        _Restart();
+        // then - nothing of the finished upload changed, and no pass finds anything to remove
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{partials[0]}*");
+        _clock.Advance(TimeSpan.FromHours(25));
+        (await _RunPassAsync()).Should().Be((0, 0));
         (await _ListMultipartUploadsAsync()).Should().BeEmpty();
         (await _ListKeysAsync()).Should().Equal(before);
+        (await _raw.ReadFinishedObjectAsync(partials[0], AbortToken)).Should().Equal(first);
+        (await _raw.ReadCompletedRecordAsync(partials[0], AbortToken))!.UploadLength.Should().Be(first.Length);
     }
 
     private TusS3Store _CreateStore(ITusFileIdProvider? fileIdProvider = null)

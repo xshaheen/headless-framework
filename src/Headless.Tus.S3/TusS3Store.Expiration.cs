@@ -34,6 +34,10 @@ public sealed partial class TusS3Store
     /// passed, unless its completion has already written the finished object and is recording it. A cancelled token
     /// returns the uploads found so far instead of throwing.
     /// <para>
+    /// A concatenation that stopped before its final upload was recorded is not listed, although the pass removes it:
+    /// no client ever received its id.
+    /// </para>
+    /// <para>
     /// The listing covers the uploads kept outside any tenant and every tenant's uploads, whatever tenant is ambient,
     /// so the identifiers of different tenants come back in one sequence.
     /// </para>
@@ -46,7 +50,10 @@ public sealed partial class TusS3Store
         await _ForEachScopeAsync(
                 scan =>
                 {
-                    expired.AddRange(scan.Abandoned.Select(upload => upload.FileId));
+                    expired.AddRange(
+                        scan.Abandoned.Where(static upload => !_IsUnansweredBuild(upload.Upload.State!))
+                            .Select(static upload => upload.FileId)
+                    );
 
                     return Task.CompletedTask;
                 },
@@ -354,6 +361,15 @@ public sealed partial class TusS3Store
         };
     }
 
+    /// <summary>
+    /// Whether the state belongs to a concatenation that never answered its client. Only a build has a final upload's
+    /// state object, and it deletes that object before it answers.
+    /// </summary>
+    private static bool _IsUnansweredBuild(TusS3UploadState state)
+    {
+        return state.Concat is { Kind: TusS3ConcatKind.Final };
+    }
+
     /// <summary>Claims an abandoned upload as gone, then destroys its objects.</summary>
     /// <remarks>
     /// An interrupted concatenation is removed without <paramref name="beforeRemove"/>: nobody ever received its id, so
@@ -369,7 +385,7 @@ public sealed partial class TusS3Store
     )
     {
         var state = upload.State!;
-        var isUnansweredBuild = state.Concat is { Kind: TusS3ConcatKind.Final };
+        var isUnansweredBuild = _IsUnansweredBuild(state);
         state.Status = TusS3UploadStatus.Gone;
 
         try

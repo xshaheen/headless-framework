@@ -40,7 +40,7 @@ public abstract class ConcatenationRequestCountTestsBase(IS3TestBackend backend)
     }
 
     [Fact]
-    public virtual async Task should_join_two_small_partials_in_twelve_requests()
+    public virtual async Task should_join_two_small_partials_in_thirteen_requests()
     {
         // given
         string[] partials = [await _UploadPartialAsync(300), await _UploadPartialAsync(700)];
@@ -49,17 +49,17 @@ public abstract class ConcatenationRequestCountTestsBase(IS3TestBackend backend)
         // when
         await _store.CreateFinalFileAsync(partials, metadata: null, AbortToken);
 
-        // then - a missing state, a record, and the bytes of each partial; the state, the object, the committing
-        // state, the record, the committed state, and the delete of the state
-        _client.Gate.TotalRequests.Should().Be(12, "counts: {0}", _Describe());
-        _client.Gate.Count(S3Operation.GetObject).Should().Be(6);
+        // then - a missing state, a record, and the bytes of each partial; the check that the new id is free; the state,
+        // the object, the committing state, the record, the committed state, and the delete of the state
+        _client.Gate.TotalRequests.Should().Be(13, "counts: {0}", _Describe());
+        _client.Gate.Count(S3Operation.GetObject).Should().Be(7);
         _client.Gate.Count(S3Operation.PutObject).Should().Be(4);
         _client.Gate.Count(S3Operation.CopyObject).Should().Be(1);
         _client.Gate.Count(S3Operation.DeleteObject).Should().Be(1);
     }
 
     [Fact]
-    public virtual async Task should_join_two_partials_of_one_part_each_in_fourteen_requests()
+    public virtual async Task should_join_two_partials_of_one_part_each_in_fifteen_requests()
     {
         // given
         string[] partials = [await _UploadPartialAsync(5 * _MiB), await _UploadPartialAsync(5 * _MiB)];
@@ -70,8 +70,8 @@ public abstract class ConcatenationRequestCountTestsBase(IS3TestBackend backend)
 
         // then - as above, with the multipart upload, the state that records it, and two part copies in place of the
         // reads and the one object write
-        _client.Gate.TotalRequests.Should().Be(14, "counts: {0}", _Describe());
-        _client.Gate.Count(S3Operation.GetObject).Should().Be(4);
+        _client.Gate.TotalRequests.Should().Be(15, "counts: {0}", _Describe());
+        _client.Gate.Count(S3Operation.GetObject).Should().Be(5);
         _client.Gate.Count(S3Operation.CreateMultipartUpload).Should().Be(1);
         _client.Gate.Count(S3Operation.UploadPartCopy).Should().Be(2);
         _client.Gate.Count(S3Operation.CompleteMultipartUpload).Should().Be(1);

@@ -47,6 +47,9 @@ public sealed partial class TusS3Store
     /// finished object is missing, the metadata is malformed, or the summed length needs parts larger than
     /// <see cref="TusS3StoreOptions.MaxPartSize"/>.
     /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// The file id provider returned the id of an upload that is already finished.
+    /// </exception>
     /// <exception cref="AmazonS3Exception">
     /// Storage refused a request, or the cleanup removed the build because it ran for more than 24 hours.
     /// </exception>
@@ -89,6 +92,15 @@ public sealed partial class TusS3Store
                     _InterruptedCreationExpiration
                 ),
             };
+
+            // An id provider the application wrote can hand out an id twice. The build would then replace the finished
+            // upload that has it, and a pass that removes a stopped build would delete that upload.
+            if (await _stateStore.ReadCompletedAsync(keys, fileId, cancellationToken).ConfigureAwait(false) is not null)
+            {
+                throw new InvalidOperationException(
+                    $"The file id provider returned '{fileId}' for a final upload, but a finished upload already has that id."
+                );
+            }
 
             // From here on every write goes without the caller's token: a write that is cancelled may still have
             // landed, and the build could then not tell what it has to remove. The token still stops the reads and
@@ -156,27 +168,8 @@ public sealed partial class TusS3Store
                 .ConfigureAwait(false);
 
             // No state: the build was recorded to its end and only the answer was lost, or a pass removed it.
-            if (upload?.State is not { } state)
+            if (upload?.State is null)
             {
-                return;
-            }
-
-            // A record beside a build that has not reached its own is another upload's, under an id the provider handed
-            // out twice. The finished object is that upload's too, so only what this build added goes.
-            if (
-                state.Status == TusS3UploadStatus.Completing
-                && await _stateStore.ReadCompletedAsync(keys, fileId, CancellationToken.None).ConfigureAwait(false)
-                    is not null
-            )
-            {
-                if (state.MultipartUploadId is { } uploadId)
-                {
-                    await _AbortMultipartUploadIfExistsAsync(keys, fileId, uploadId, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-
-                await _stateStore.DeleteKeyAsync(keys.Info(fileId), CancellationToken.None).ConfigureAwait(false);
-
                 return;
             }
 

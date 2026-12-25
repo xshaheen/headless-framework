@@ -237,8 +237,17 @@ public sealed class ConcatenationRecoveryTests(TusAzureFixture fixture) : TestBa
             }
         };
 
-        // when
-        await remove.Should().ThrowAsync<Exception>();
+        // when - a caller hears of the failure, and a pass logs it and counts nothing
+        if (removedBy is "pass")
+        {
+            (await store.RemoveExpiredUploadsAsync(static (_, _) => ValueTask.CompletedTask, AbortToken))
+                .Should()
+                .Be(0);
+        }
+        else
+        {
+            await remove.Should().ThrowAsync<RequestFailedException>();
+        }
 
         // then - the final upload still names the partial, so the next try deletes both
         (await _ReadMetadataAsync(finalId)).Should().ContainKey(_MarkKey);
