@@ -2552,7 +2552,8 @@ public sealed class ConsumerRegisterTests : TestBase
             return proxy;
         }
 
-        public ValueTask AddClientAsync(IConsumerClient client) => (ValueTask)_AddClientAsync.Invoke(Raw, [client])!;
+        public ValueTask<bool> AddClientAsync(IConsumerClient client) =>
+            (ValueTask<bool>)_AddClientAsync.Invoke(Raw, [client])!;
 
         public IConsumerClient[] SnapshotClients() => (IConsumerClient[])_SnapshotClients.Invoke(Raw, null)!;
 

@@ -230,9 +230,16 @@ internal sealed class MessagePublisher(
                                 // An absolute schedule has no relative delay.
                                 decision.Delay,
                                 publishAt,
-                                lane
+                                lane,
+                                target?.Capabilities
                             )
-                        : publishRequestFactory.Create(content, declaredMessageType, middlewareOptions, lane: lane);
+                        : publishRequestFactory.Create(
+                            content,
+                            declaredMessageType,
+                            middlewareOptions,
+                            lane: lane,
+                            capabilityGate: target?.Capabilities
+                        );
 
                     if (decision.Path is DeliveryPath.Direct)
                     {

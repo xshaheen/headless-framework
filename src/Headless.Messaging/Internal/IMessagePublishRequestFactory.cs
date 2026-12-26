@@ -23,7 +23,8 @@ internal interface IMessagePublishRequestFactory
         MessageOptions? options,
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
-        MessageLane lane
+        MessageLane lane,
+        IMessageCapabilityGate? capabilityGate = null
     );
 
     PreparedPublishMessage Create(
@@ -31,14 +32,16 @@ internal interface IMessagePublishRequestFactory
         Type declaredMessageType,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
-        MessageLane lane = MessageLane.Bus
+        MessageLane lane = MessageLane.Bus,
+        IMessageCapabilityGate? capabilityGate = null
     );
 
     PreparedPublishMessage Create<T>(
         T? contentObj,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
-        MessageLane lane = MessageLane.Bus
+        MessageLane lane = MessageLane.Bus,
+        IMessageCapabilityGate? capabilityGate = null
     );
 
     /// <summary>
@@ -151,6 +154,7 @@ internal sealed class MessagePublishRequestFactory(
 
     private readonly ConditionalWeakTable<Type, ConcurrentDictionary<MessageLane, string>> _messageNameCache = [];
     private readonly MessagingOptions _options = optionsAccessor.Value;
+    private readonly IMessageCapabilityGate? _capabilityGate = capabilityGate;
 
     // A host can replace IConsumerRegistry for name lookup. Its declarations still govern sends and reply schemas.
     private readonly MessageLanePolicy _lanePolicy = hostRegistry?.LanePolicy ?? MessageLanePolicy.Empty;
@@ -186,10 +190,11 @@ internal sealed class MessagePublishRequestFactory(
         T? contentObj,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
-        MessageLane lane = MessageLane.Bus
+        MessageLane lane = MessageLane.Bus,
+        IMessageCapabilityGate? capabilityGate = null
     )
     {
-        return Create(contentObj, options?.MessageType?.Type ?? typeof(T), options, delayTime, lane);
+        return Create(contentObj, options?.MessageType?.Type ?? typeof(T), options, delayTime, lane, capabilityGate);
     }
 
     public PreparedPublishMessage Create(
@@ -197,11 +202,20 @@ internal sealed class MessagePublishRequestFactory(
         Type declaredMessageType,
         MessageOptions? options = null,
         TimeSpan? delayTime = null,
-        MessageLane lane = MessageLane.Bus
+        MessageLane lane = MessageLane.Bus,
+        IMessageCapabilityGate? capabilityGate = null
     )
     {
         var publishAt = _ResolvePublishAt(delayTime);
-        return _Create(contentObj, declaredMessageType, options, delayTime, publishAt, lane);
+        return _Create(
+            contentObj,
+            declaredMessageType,
+            options,
+            delayTime,
+            publishAt,
+            lane,
+            capabilityGate: capabilityGate
+        );
     }
 
     public PreparedPublishMessage Create(
@@ -210,10 +224,19 @@ internal sealed class MessagePublishRequestFactory(
         MessageOptions? options,
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
-        MessageLane lane
+        MessageLane lane,
+        IMessageCapabilityGate? capabilityGate = null
     )
     {
-        return _Create(contentObj, declaredMessageType, options, delayTime, publishAt, lane);
+        return _Create(
+            contentObj,
+            declaredMessageType,
+            options,
+            delayTime,
+            publishAt,
+            lane,
+            capabilityGate: capabilityGate
+        );
     }
 
     public PreparedPublishMessage CreateRequest(
@@ -259,7 +282,8 @@ internal sealed class MessagePublishRequestFactory(
         TimeSpan? delayTime,
         DateTimeOffset publishAt,
         MessageLane lane,
-        RequestStamp? request = null
+        RequestStamp? request = null,
+        IMessageCapabilityGate? capabilityGate = null
     )
     {
         Argument.IsNotNull(declaredMessageType);
@@ -313,24 +337,25 @@ internal sealed class MessagePublishRequestFactory(
 
         var affinityKey = options?.RoutingAffinityKey
             ?? _ResolveRoutingAffinityKeyFromSelector(metadata, contentObj, declaredMessageType);
+        var effectiveCapabilityGate = capabilityGate ?? _capabilityGate;
 
         if (affinityKey is not null)
         {
-            if (metadata is null || capabilityGate is null)
+            if (metadata is null || effectiveCapabilityGate is null)
             {
                 throw new MessagingConfigurationException(
                     $"Routing affinity requires a registered, verified destination: '{messageName}' ({lane})."
                 );
             }
 
-            capabilityGate.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
+            effectiveCapabilityGate.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
             headers[Headers.RoutingAffinityKey] = affinityKey;
         }
 
         _ApplyProviderHeaderContributions(headers, metadata, contentObj, declaredMessageType, messageName, lane);
         if (affinityKey is not null)
         {
-            capabilityGate!.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
+            effectiveCapabilityGate!.ValidateRoutingAffinityKey(messageName, lane, affinityKey, headers);
         }
 
         headers[Headers.SentTime] = publishAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
