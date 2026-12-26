@@ -6,9 +6,11 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute.ExceptionExtensions;
 
 namespace Tests;
 
@@ -21,6 +23,7 @@ namespace Tests;
 public sealed class JobsOrphanedOwnerSweepTests : TestBase
 {
     private static readonly TimeSpan _waitBudget = HeadlessTestTaskExtensions.DefaultTimeout;
+    private static readonly TimeSpan _period = TimeSpan.FromMilliseconds(20);
 
     [Fact]
     public async Task reclaims_owners_absent_from_the_liveness_snapshot_and_leaves_observable_owners_alone()
@@ -415,6 +418,67 @@ public sealed class JobsOrphanedOwnerSweepTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(nameof(IInternalJobManager.GetActiveOwnerIdsAsync))]
+    [InlineData(nameof(INodeMembership.GetLivenessSnapshotAsync))]
+    [InlineData(nameof(IInternalJobManager.ReleaseDeadNodeResources))]
+    public async Task should_still_run_timed_out_work_when_the_sweep_fails(string failingStep)
+    {
+        // given: a departed owner holds rows, and one step of the sweep that recovers them fails
+        var (manager, _) = _Manager();
+        var membership = Substitute.For<INodeMembership>();
+        membership.ClusterName.Returns(_Cluster);
+        var failure = new TimeoutException("store is busy");
+
+        if (string.Equals(failingStep, nameof(IInternalJobManager.GetActiveOwnerIdsAsync), StringComparison.Ordinal))
+        {
+            manager.GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+        else
+        {
+            manager
+                .GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<string[]>([_Tag("ghost@1")]));
+        }
+
+        if (string.Equals(failingStep, nameof(INodeMembership.GetLivenessSnapshotAsync), StringComparison.Ordinal))
+        {
+            membership.GetLivenessSnapshotAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+        else
+        {
+            membership
+                .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
+                .Returns(new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([]));
+        }
+
+        if (string.Equals(failingStep, nameof(IInternalJobManager.ReleaseDeadNodeResources), StringComparison.Ordinal))
+        {
+            manager
+                .ReleaseDeadNodeResources(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(failure);
+        }
+
+        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, ownerIdentity, membership, clock);
+
+        // when
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // then: the first pass still reaches the timed-out work before the loop waits for its next one
+            await clock.WaitForTimerAsync(_period, AbortToken);
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
     private const string _Cluster = "orders";
 
     private static string _Tag(string nodeAtIncarnation) =>
@@ -458,7 +522,8 @@ public sealed class JobsOrphanedOwnerSweepTests : TestBase
     private static FallbackServiceHarness _Service(
         IInternalJobManager manager,
         IJobsOwnerIdentity ownerIdentity,
-        INodeMembership? membership
+        INodeMembership? membership,
+        TimeProvider? clock = null
     )
     {
         var services = new ServiceCollection();
@@ -480,12 +545,12 @@ public sealed class JobsOrphanedOwnerSweepTests : TestBase
         return new FallbackServiceHarness(
             new JobsFallbackBackgroundService(
                 manager,
-                new SchedulerOptionsBuilder { FallbackIntervalChecker = TimeSpan.FromMilliseconds(20) },
+                new SchedulerOptionsBuilder { FallbackIntervalChecker = _period },
                 handler,
                 taskScheduler,
                 new JobFunctionConcurrencyGate(),
                 JobFunctionRegistryBuilder.Build([], [], []),
-                TimeProvider.System,
+                clock ?? TimeProvider.System,
                 ownerIdentity,
                 TestActivationBarrier.Opened(),
                 NullLogger<JobsFallbackBackgroundService>.Instance,

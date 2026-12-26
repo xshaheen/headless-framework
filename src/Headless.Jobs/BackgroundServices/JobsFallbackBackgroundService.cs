@@ -167,7 +167,8 @@ internal sealed class JobsFallbackBackgroundService(
                 // #316: reclaim jobs stalled InProgress with a lapsed lease before re-queuing timed-out work, so
                 // a Retry row released to Idle here is picked up by RunTimedOutTickers in the same tick. Closes the
                 // gap where a job wedged on a still-live node is reclaimed by neither the claim predicate nor the
-                // dead-node sweep.
+                // dead-node sweep. Every sweep logs its own failure and lets the pass go on, because no other loop
+                // claims the timed-out work behind it.
                 await _ReclaimStalledResourcesAsync(loopToken).ConfigureAwait(false);
                 await _ReclaimOrphanedOwnersAsync(loopToken).ConfigureAwait(false);
                 await _DeleteExpiredReservationsAsync(loopToken).ConfigureAwait(false);
@@ -262,7 +263,7 @@ internal sealed class JobsFallbackBackgroundService(
                 // The wait ends early without throwing when the loop token fires: a cancellation thrown from inside
                 // this catch would skip the arm above and fault ExecuteAsync, stopping the host on a membership loss.
                 // It also ends when the scheduler requests a pass: only this loop claims the rows the request is for,
-                // and a failed sweep is not due again before its own period, so the early pass goes straight to them.
+                // and no sweep is due again before its own period, so the early pass goes straight to them.
                 logger.LogJobsFallbackTickFailed(exception, _fallbackJobPeriod);
                 await _WaitForNextPassAsync(loopToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
@@ -377,14 +378,17 @@ internal sealed class JobsFallbackBackgroundService(
         {
             // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
             _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, exception.Reclaimed);
-            throw;
+            logger.LogJobsStallSweepFailed(exception, _fallbackJobPeriod);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsStallSweepFailed(exception, _fallbackJobPeriod);
         }
     }
 
     // Idempotency reservations are only reused when their own key returns, so with distinct keys the store would keep
     // every key ever used. Gated like the stall sweep: once per period, also while timed-out work drains, and stamped
-    // before the call so a failing sweep is not retried on the next spin. It recovers no work, so its failure is logged
-    // here instead of ending the pass before the timed-out work is re-dispatched.
+    // before the call so a failing sweep is not retried on the next spin.
     private async Task _DeleteExpiredReservationsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -434,8 +438,7 @@ internal sealed class JobsFallbackBackgroundService(
     }
 
     // Deletes finished runs past their retention window. Gated like the sweeps above, and bounded per pass so the first
-    // sweep over a long history cannot hold back the timed-out work behind it. Like the expired-key sweep it recovers no
-    // work, so its failure is logged here instead of ending the pass before that work is re-dispatched.
+    // sweep over a long history cannot hold back the timed-out work behind it.
     private async Task _PurgeFinishedJobsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -543,12 +546,6 @@ internal sealed class JobsFallbackBackgroundService(
     // default), would otherwise strand rows that long. Idle/Queued rows with a null ScheduledAt (non-timed chain
     // descendants) are matched by no other sweep in that state — this reconcile is their only recovery path, per the
     // coordination contract ("consumers must also periodically reconcile rows whose owner identity is not live").
-    //
-    // The stamped-owner scan is read BEFORE the snapshot: stamping requires established membership, so every
-    // owner in the scan registered no later than the scan, and one that is still live must appear Alive or Suspected
-    // in the later snapshot. The reverse order is unsafe: a node that registers and stamps between the two reads would
-    // be present in the scan but absent from the earlier snapshot, and this iteration acts on this iteration's diff,
-    // so it would be reclaimed while alive. Suspected identities are excluded: they may still be alive and renewing.
     private async Task _ReclaimOrphanedOwnersAsync(CancellationToken cancellationToken)
     {
         if (membership is null)
@@ -574,6 +571,29 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
+        try
+        {
+            await _SweepOrphanedOwnersAsync(membership, cancellationToken).ConfigureAwait(false);
+        }
+        catch (JobReclaimException exception)
+        {
+            // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
+            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
+            logger.LogJobsOrphanSweepFailed(exception, OrphanSweepInterval);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsOrphanSweepFailed(exception, OrphanSweepInterval);
+        }
+    }
+
+    // The stamped-owner scan is read BEFORE the snapshot: stamping requires established membership, so every
+    // owner in the scan registered no later than the scan, and one that is still live must appear Alive or Suspected
+    // in the later snapshot. The reverse order is unsafe: a node that registers and stamps between the two reads would
+    // be present in the scan but absent from the earlier snapshot, and this iteration acts on this iteration's diff,
+    // so it would be reclaimed while alive. Suspected identities are excluded: they may still be alive and renewing.
+    private async Task _SweepOrphanedOwnersAsync(INodeMembership nodeMembership, CancellationToken cancellationToken)
+    {
         var stamped = await internalJobsManager.GetActiveOwnerIdsAsync(cancellationToken).ConfigureAwait(false);
 
         if (stamped.Length == 0)
@@ -583,8 +603,8 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
-        var snapshot = await membership.GetLivenessSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        var clusterName = membership.ClusterName;
+        var snapshot = await nodeMembership.GetLivenessSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var clusterName = nodeMembership.ClusterName;
         var live = snapshot
             .Where(static x => x.State is NodeLivenessState.Alive or NodeLivenessState.Suspected)
             .Select(x => NodeOwnerTag.Format(clusterName, x.Identity))
@@ -629,20 +649,11 @@ internal sealed class JobsFallbackBackgroundService(
 
         // Final membership fence immediately before the must-complete durable transition. Once started, the release
         // deliberately uses None so host shutdown cannot interrupt only part of the owner batch.
-        try
-        {
-            var reclaimed = await internalJobsManager
-                .ReleaseDeadNodeResources(orphanedOwners, CancellationToken.None)
-                .ConfigureAwait(false);
-            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
-            _orphanDuty?.RecordProgress();
-        }
-        catch (JobReclaimException exception)
-        {
-            // The rows that moved before the failure stay moved, and no retry finds them again, so count them now.
-            _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, exception.Reclaimed);
-            throw;
-        }
+        var reclaimed = await internalJobsManager
+            .ReleaseDeadNodeResources(orphanedOwners, CancellationToken.None)
+            .ConfigureAwait(false);
+        _metrics.Reclaims(JobsMetrics.ReclaimReasonOrphanedOwner, reclaimed);
+        _orphanDuty?.RecordProgress();
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -751,5 +762,29 @@ internal static partial class JobsFallbackBackgroundServiceLog
         this ILogger logger,
         Exception exception,
         TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3248,
+        Level = LogLevel.Warning,
+        Message = "The stalled-run sweep failed; runs whose lease lapsed are not reclaimed until it runs again in "
+            + "{FallbackPeriod}."
+    )]
+    internal static partial void LogJobsStallSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3249,
+        Level = LogLevel.Warning,
+        Message = "The orphaned-owner sweep failed; runs a departed node still owns are not reclaimed until it runs "
+            + "again in {SweepInterval}."
+    )]
+    internal static partial void LogJobsOrphanSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan sweepInterval
     );
 }
