@@ -95,6 +95,23 @@ public sealed class JobsInMemoryImmediateClaimCancellationTests : TestBase
         statuses.Should().BeEquivalentTo([(JobStatus.Idle, 1)]);
     }
 
+    [Fact]
+    public async Task cancel_between_queued_admission_claims_returns_the_queued_row()
+    {
+        var (store, time) = _Create();
+        TimeJobEntity[] jobs = [_TimeJob(), _TimeJob()];
+        await store.AddTimeJobsAsync(jobs, AbortToken);
+        IJobImmediateAdmission<CronJobEntity> admission = store;
+        using var cts = new CancellationTokenSource();
+        time.CancelDuringFirstClaim(cts);
+
+        var acquired = await admission.QueueImmediateTimeJobsAsync([jobs[0].Id, jobs[1].Id], cts.Token);
+
+        acquired.Should().ContainSingle().Which.Id.Should().Be(jobs[0].Id);
+        (await store.GetTimeJobByIdAsync(jobs[0].Id, AbortToken))!.Status.Should().Be(JobStatus.Queued);
+        (await store.GetTimeJobByIdAsync(jobs[1].Id, AbortToken))!.Status.Should().Be(JobStatus.Idle);
+    }
+
     private static TimeJobEntity _TimeJob() => new() { Id = Guid.NewGuid(), Function = "immediate-claim" };
 
     private static CronJobOccurrenceEntity<CronJobEntity> _Occurrence(CronJobEntity definition, DateTimeOffset dueAt) =>
