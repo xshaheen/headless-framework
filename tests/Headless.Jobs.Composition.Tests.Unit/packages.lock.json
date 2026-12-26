@@ -915,7 +915,7 @@
       "headless.jobs.discoveryfixture": {
         "type": "Project",
         "dependencies": {
-          "Headless.Jobs": "[1.0.0, )"
+          "Headless.Jobs.Abstractions": "[1.0.0, )"
         }
       },
       "headless.jobs.entityframework": {
@@ -959,7 +959,7 @@
       "headless.jobs.generateddiscoveryfixture": {
         "type": "Project",
         "dependencies": {
-          "Headless.Jobs": "[1.0.0, )"
+          "Headless.Jobs.Abstractions": "[1.0.0, )"
         }
       },
       "headless.jobs.tests.harness": {
