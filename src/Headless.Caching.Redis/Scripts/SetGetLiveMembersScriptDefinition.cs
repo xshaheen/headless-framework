@@ -24,7 +24,11 @@ internal static class SetGetLiveMembersScriptDefinition
         if generation then
           local storedGeneration = tonumber(redis.call('get', KEYS[2]))
           if not storedGeneration or storedGeneration < generation then
-            return {}
+            -- A clear or flush hides only what the cache can write. A key that holds another type still fails below.
+            local kind = redis.call('type', key).ok
+            if kind == 'zset' or kind == 'string' then
+              return {}
+            end
           end
         end
 

@@ -23,20 +23,25 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
     private const int _KeyCount = 200;
     private static readonly TimeSpan _Expiration = TimeSpan.FromMinutes(5);
 
-    [Fact]
-    public async Task should_flush_native_values_across_slots_without_changing_their_redis_keys()
+    [Theory]
+    [InlineData("flush")]
+    [InlineData("clear")]
+    public async Task should_hide_native_values_across_slots_without_changing_their_redis_keys(string operation)
     {
         await fixture.FlushAllAsync(AbortToken);
         var clock = new FakeTimeProvider();
         using var origin = _CreateCache(clock);
         using var peer = _CreateCache(clock);
+        Func<ValueTask> hideAll = operation is "clear"
+            ? () => origin.ClearAsync(AbortToken)
+            : () => origin.FlushAsync(AbortToken);
         const string counterKey = "native:}counter";
         const string setKey = "native:{set}:members";
         var database = fixture.ConnectionMultiplexer.GetDatabase();
         await origin.IncrementAsync(counterKey, 5L, expiration: null, AbortToken);
         await origin.SetAddAsync(setKey, new[] { "old" }, expiration: null, AbortToken);
 
-        await origin.FlushAsync(AbortToken);
+        await hideAll();
 
         (await database.StringGetAsync(counterKey)).ToString().Should().Be("5");
         (await database.SortedSetLengthAsync(setKey)).Should().Be(1);
@@ -46,8 +51,8 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
         (await peer.SetAddAsync(setKey, new[] { "new" }, expiration: null, AbortToken)).Should().Be(1);
         (await origin.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("new");
 
-        // A second flush has a distinct generation even when the clock reads the same timestamp.
-        await origin.FlushAsync(AbortToken);
+        // A second call has a distinct generation even when the clock reads the same timestamp.
+        await hideAll();
 
         (await peer.SetIfLowerAsync(counterKey, 2L, expiration: null, AbortToken)).Should().Be(2);
         (await peer.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();

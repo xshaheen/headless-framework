@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections;
 using Headless.Caching;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
@@ -8,10 +9,18 @@ namespace Tests;
 
 /// <summary>
 /// A logical clear, tag removal, or expiry leaves the entry resident while every read reports it absent; the
-/// conditional writes must agree with those reads instead of with the resident entry, as the Redis provider does.
+/// conditional writes and the counter and set mutations must agree with those reads instead of with the resident entry,
+/// as the Redis provider does.
 /// </summary>
 public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : TestBase
 {
+    private static readonly CacheEntryOptions _FailSafe = new()
+    {
+        Duration = TimeSpan.FromMinutes(1),
+        IsFailSafeEnabled = true,
+        FailSafeMaxDuration = TimeSpan.FromMinutes(10),
+    };
+
     private readonly FakeTimeProvider _timeProvider = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
     [Fact]
@@ -44,13 +53,7 @@ public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : Test
     {
         using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
         var key = Faker.Random.AlphaNumeric(10);
-        var failSafe = new CacheEntryOptions
-        {
-            Duration = TimeSpan.FromMinutes(1),
-            IsFailSafeEnabled = true,
-            FailSafeMaxDuration = TimeSpan.FromMinutes(10),
-        };
-        await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("old"), failSafe, AbortToken);
+        await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("old"), _FailSafe, AbortToken);
         (await cache.ExpireAsync(key, AbortToken)).Should().BeTrue();
         (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
 
@@ -90,6 +93,104 @@ public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : Test
     }
 
     [Fact]
+    public async Task should_start_a_counter_over_when_the_entry_was_tag_invalidated()
+    {
+        var (cache, key) = await _CreateWithStaleEntryAsync(c => c.RemoveByTagAsync("t", AbortToken).AsTask(), 5L);
+        using var _ = cache;
+
+        (await cache.IncrementAsync(key, 1L, TimeSpan.FromMinutes(5), AbortToken)).Should().Be(1);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_start_a_counter_over_when_the_entry_is_logically_expired_inside_its_reserve()
+    {
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.GetOrAddAsync(key, _ => ValueTask.FromResult(5L), _FailSafe, AbortToken);
+        (await cache.ExpireAsync(key, AbortToken)).Should().BeTrue();
+
+        (await cache.IncrementAsync(key, 1L, TimeSpan.FromMinutes(5), AbortToken)).Should().Be(1);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_start_a_set_when_the_entry_was_tag_invalidated()
+    {
+        var (cache, key) = await _CreateWithStaleEntryAsync(c => c.RemoveByTagAsync("t", AbortToken).AsTask());
+        using var _ = cache;
+
+        (await cache.SetAddAsync(key, ["fresh"], TimeSpan.FromMinutes(5), AbortToken)).Should().Be(1);
+        (await cache.GetSetAsync<string>(key, cancellationToken: AbortToken)).Value.Should().Equal("fresh");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_hide_a_changed_set_when_a_clear_lands_during_the_change(bool adds)
+    {
+        // given - the cache measures the changed set after it found the old one live, so the clear lands in between
+        InMemoryCache? cache = null;
+        using var _ = cache = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                MaxMemorySize = 100,
+                SizeCalculator = value =>
+                {
+                    if (value is ICollection { Count: 2 })
+                    {
+                        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+                        cache!.SeedClearMarker(_timeProvider.GetUtcNow());
+                    }
+
+                    return 1;
+                },
+            }
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+        string[] members = adds ? ["first"] : ["first", "second", "third"];
+        await cache.SetAddAsync(key, members, expiration, AbortToken);
+
+        // when
+        var changed = adds
+            ? await cache.SetAddAsync(key, ["second"], expiration, AbortToken)
+            : await cache.SetRemoveAsync(key, ["third"], expiration, AbortToken);
+
+        // then
+        changed.Should().Be(1);
+        (await cache.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_the_members_written_after_a_clear_when_an_older_add_ends_last()
+    {
+        // given - the older add read its clock before it enumerates its members
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+        var newerAdd = Task.FromResult(0L);
+
+        IEnumerable<string> enumerateDuringAClear()
+        {
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+            cache.SeedClearMarker(_timeProvider.GetUtcNow());
+            _timeProvider.Advance(TimeSpan.FromSeconds(1));
+            newerAdd = cache.SetAddAsync(key, ["newer"], expiration, AbortToken).AsTask();
+            yield return "older";
+        }
+
+        // when
+        await cache.SetAddAsync(key, enumerateDuringAClear(), expiration, AbortToken);
+
+        // then
+        (await newerAdd).Should().Be(1);
+        var members = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        members.Value.Should().BeEquivalentTo("newer", "older");
+    }
+
+    [Fact]
     public async Task should_compare_and_swap_when_the_entry_is_live()
     {
         using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
@@ -102,15 +203,21 @@ public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : Test
         (await cache.RemoveIfEqualAsync(key, "newer", AbortToken)).Should().BeTrue();
     }
 
-    private async Task<(InMemoryCache Cache, string Key)> _CreateWithStaleEntryAsync(
-        Func<InMemoryCache, Task> invalidate
+    private Task<(InMemoryCache Cache, string Key)> _CreateWithStaleEntryAsync(Func<InMemoryCache, Task> invalidate)
+    {
+        return _CreateWithStaleEntryAsync(invalidate, "old");
+    }
+
+    private async Task<(InMemoryCache Cache, string Key)> _CreateWithStaleEntryAsync<T>(
+        Func<InMemoryCache, Task> invalidate,
+        T value
     )
     {
         var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
         var key = Faker.Random.AlphaNumeric(10);
         await cache.UpsertEntryAsync(
             key,
-            "old",
+            value,
             new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = ["t"] },
             AbortToken
         );
@@ -119,7 +226,7 @@ public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : Test
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         await invalidate(cache);
 
-        (await cache.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse("the entry is logically removed");
+        (await cache.GetAsync<T>(key, AbortToken)).HasValue.Should().BeFalse("the entry is logically removed");
         (await cache.GetCountAsync(cancellationToken: AbortToken)).Should().Be(1, "the entry is still resident");
 
         return (cache, key);

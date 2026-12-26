@@ -1517,6 +1517,25 @@ public abstract class CacheConformanceTestsBase : TestBase
     [Fact]
     public virtual async Task should_drop_counters_and_sets_with_flush_async()
     {
+        await _ShouldDropCountersAndSetsAsync(
+            async (cache, setKey) =>
+            {
+                await cache.FlushAsync(AbortToken);
+
+                // Not checked after a clear, which may keep an entry in place and only hide it.
+                (await cache.ExpireAsync(setKey, AbortToken)).Should().BeFalse();
+            }
+        );
+    }
+
+    [Fact]
+    public virtual async Task should_drop_counters_and_sets_with_clear_async()
+    {
+        await _ShouldDropCountersAndSetsAsync(async (cache, _) => await cache.ClearAsync(AbortToken));
+    }
+
+    private async Task _ShouldDropCountersAndSetsAsync(Func<ICache, string, Task> invalidateAll)
+    {
         await ResetAsync();
         var cache = CreateCache(Faker.Random.AlphaNumeric(8));
         var counterKey = Faker.Random.AlphaNumeric(10);
@@ -1526,14 +1545,13 @@ public abstract class CacheConformanceTestsBase : TestBase
         await cache.SetAddAsync(setKey, new[] { "before" }, expiration, AbortToken);
         await AdvanceAsync(TimeSpan.FromMilliseconds(10));
 
-        await cache.FlushAsync(AbortToken);
+        await invalidateAll(cache, setKey);
 
         (await cache.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
         (await cache.ExistsAsync(counterKey, AbortToken)).Should().BeFalse();
         (await cache.GetAllAsync<long>([counterKey], AbortToken))[counterKey].HasValue.Should().BeFalse();
         (await cache.ExistsAsync(setKey, AbortToken)).Should().BeFalse();
         (await cache.GetExpirationAsync(setKey, AbortToken)).Should().BeNull();
-        (await cache.ExpireAsync(setKey, AbortToken)).Should().BeFalse();
 
         var set = await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken);
         var counter = await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken);
@@ -1542,6 +1560,48 @@ public abstract class CacheConformanceTestsBase : TestBase
         (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1L);
         (await cache.ExistsAsync(counterKey, AbortToken)).Should().BeTrue();
         (await cache.GetAllAsync<long>([counterKey], AbortToken))[counterKey].Value.Should().Be(1L);
+    }
+
+    [Fact]
+    public virtual async Task should_start_counters_and_sets_over_after_flush_async()
+    {
+        await _ShouldStartCountersAndSetsOverAsync(async cache => await cache.FlushAsync(AbortToken));
+    }
+
+    [Fact]
+    public virtual async Task should_start_counters_and_sets_over_after_clear_async()
+    {
+        await _ShouldStartCountersAndSetsOverAsync(async cache => await cache.ClearAsync(AbortToken));
+    }
+
+    private async Task _ShouldStartCountersAndSetsOverAsync(Func<ICache, Task> invalidateAll)
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var higherKey = Faker.Random.AlphaNumeric(10);
+        var lowerKey = Faker.Random.AlphaNumeric(11);
+        var addKey = Faker.Random.AlphaNumeric(12);
+        var removeKey = Faker.Random.AlphaNumeric(13);
+        var expiration = TimeSpan.FromMinutes(5);
+        await cache.IncrementAsync(higherKey, 5L, expiration, AbortToken);
+        await cache.IncrementAsync(lowerKey, 5L, expiration, AbortToken);
+        await cache.SetAddAsync(addKey, new[] { "first", "second" }, expiration, AbortToken);
+        await cache.SetAddAsync(removeKey, new[] { "first", "second" }, expiration, AbortToken);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(10));
+
+        await invalidateAll(cache);
+
+        // The old value 5 would refuse both writes. An absent counter takes the new value and returns it.
+        (await cache.SetIfHigherAsync(higherKey, 3L, expiration, AbortToken)).Should().Be(3);
+        (await cache.GetAsync<long>(higherKey, AbortToken)).Value.Should().Be(3);
+        (await cache.SetIfLowerAsync(lowerKey, 9L, expiration, AbortToken)).Should().Be(9);
+        (await cache.GetAsync<long>(lowerKey, AbortToken)).Value.Should().Be(9);
+
+        // An old member is new again, and the other one does not come back with it.
+        (await cache.SetAddAsync(addKey, new[] { "first" }, expiration, AbortToken)).Should().Be(1);
+        (await cache.GetSetAsync<string>(addKey, cancellationToken: AbortToken)).Value.Should().Equal("first");
+        (await cache.SetRemoveAsync(removeKey, new[] { "first" }, expiration, AbortToken)).Should().Be(0);
+        (await cache.GetSetAsync<string>(removeKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
     }
 
     [Fact]

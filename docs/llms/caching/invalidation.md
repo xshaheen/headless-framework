@@ -21,6 +21,7 @@ packages:
 - For an entry with no reserve (a plain `TimeSpan?` write, or fail-safe off), `ExpireAsync` equals `RemoveAsync`.
 - A sliding entry's extra physical lifetime is its absolute cap, not a reserve, so `ExpireAsync` removes a sliding entry. On Redis it also removes a key written without the Headless envelope.
 - Use `ClearAsync` when fail-safe coverage must outlive the clear, and `FlushAsync` to drop reserves too.
+- `ClearAsync` and `FlushAsync` both drop counters and sets: they read as absent, and the next `IncrementAsync` or `SetAddAsync` starts from nothing. Keep a counter that must survive a clear in a named instance with a `KeyPrefix` of its own.
 
 ## Tags
 
@@ -42,7 +43,7 @@ await cache.ClearAsync(ct);
 
 - Each tag must be non-empty, and both the tag count and each tag's UTF-8 byte length must fit in an unsigned 16-bit value. A violation throws `ArgumentException` before anything is written.
 - On a factory read, tags passed in the call replace the tags on the existing entry. `Tags = null` keeps the existing tags.
-- `RemoveByTagAsync` and `ClearAsync` work on Redis Cluster: one marker key per tag, one clear key, and no cross-slot enumeration.
+- `RemoveByTagAsync` and `ClearAsync` work on Redis Cluster: each writes one or two marker keys, with no cross-slot enumeration.
 
 Until a standalone in-memory cache stores its first tagged entry, it keeps per-tag history only while a factory or tagged write is in flight. After a tagged entry has been stored, maintenance prunes markers once the longest observed tagged lifetime makes them safe to discard. A manual tagged write through `IFactoryCacheStore.SetEntryAsync` returns `false` if its birth timestamp predates discarded history.
 
@@ -58,12 +59,12 @@ Every entry records its birth time. A read treats the entry as invalidated when 
 - **A factory value is born when the factory starts, not when it returns.** So a `RemoveByTagAsync` or `ClearAsync` issued while a factory is still reading its source invalidates the value that factory writes. The value's expiry still counts from the write.
 - **Entries stay physically present.** Counts, key listing, and prefix reads still see invalidated keys until they expire or are evicted. Each entry's physical TTL also bounds staleness if a marker is ever lost.
 - **Conditional writes agree with reads.** `TryInsertAsync` and `TryInsertAllAsync` overwrite a logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or flush). `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for it and leave it in place.
-- **Redis native counters and sets use the flush generation.** `FlushAsync` advances it even when the clock has not moved. Their data keys stay in place. A later read misses an old generation, and a later mutation starts from an empty counter or set.
+- **Counters and sets on Redis have no birth time.** `ClearAsync` and `FlushAsync` on the Redis cache hide all that exist at that point, even when the clock has not moved. Their data keys stay in place until their TTL ends. A later read misses them, and a later mutation starts from an empty counter or set.
 
 ## How fast other instances see it
 
 - **The instance that invalidates** sees it on its next read.
-- **Pure Redis, no hybrid.** Each instance caches the markers for framed entries for `RedisCacheOptions.TagMarkerRefreshWindow` (default 2 seconds). Native counter and set operations check the current flush generation on the primary.
+- **Pure Redis, no hybrid.** Each instance caches the markers for framed entries for `RedisCacheOptions.TagMarkerRefreshWindow` (default 2 seconds). Counter and set operations ask the primary on every call, so they see a clear or flush at once.
 - **Hybrid with a backplane.** A receiving instance updates both its L1 and its L2 marker view at once from the notification's timestamp, so the window does not apply. It still bounds recovery after a missed backplane message.
 - **The marker timestamp travels with the message.** A receiver uses the sender's timestamp, not its own clock, so a receiver whose clock lags cannot record a marker older than an entry the invalidation should hit.
 
