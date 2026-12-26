@@ -46,7 +46,9 @@ internal static class RelationalMessageFilter
             where += $" AND {Terminal(t)}";
         }
 
-        if (query.Lane is not null)
+        short? persistedLane = query.Lane is { } lane ? MessageLaneCompatibility.ToPersistedValue(lane) : null;
+
+        if (persistedLane is not null)
         {
             where += $" AND {t.IntentType} = @FilterIntentType";
         }
@@ -110,14 +112,9 @@ internal static class RelationalMessageFilter
 
         void bind(DbCommand command)
         {
-            if (query.Lane is { } lane)
+            if (persistedLane is { } intentType)
             {
-                dialect.AddParameter(
-                    command,
-                    "FilterIntentType",
-                    SqlColumnType.Int16,
-                    MessageLaneCompatibility.ToPersistedValue(lane)
-                );
+                dialect.AddParameter(command, "FilterIntentType", SqlColumnType.Int16, intentType);
             }
 
             BindExactText(dialect, command, "FilterName", query.Name, SqlColumnType.Text(_TextMaxLength));

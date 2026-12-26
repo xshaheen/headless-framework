@@ -179,7 +179,7 @@ internal sealed partial class RelationalDataStorage
 
         if (!string.IsNullOrWhiteSpace(query.MessageName))
         {
-            where += $" AND {_t.Name}=@Name";
+            where += RelationalMessageFilter.ExactText(_t.Name, "Name");
         }
 
         if (query.Lane is not null)
@@ -207,7 +207,7 @@ internal sealed partial class RelationalDataStorage
             _BindVersion(command);
             if (!string.IsNullOrWhiteSpace(query.MessageName))
             {
-                _dialect.AddParameter(command, "Name", _NameType, query.MessageName);
+                RelationalMessageFilter.BindExactText(_dialect, command, "Name", query.MessageName, _NameType);
             }
 
             if (query.Lane is { } lane)
@@ -278,6 +278,7 @@ internal sealed partial class RelationalDataStorage
     )
     {
         request.Validate();
+        _EnsureOperatorLedger("a scheduled-delivery");
 
         var (result, row) = await SqlAutonomousTransaction
             .RunAsync(

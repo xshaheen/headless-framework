@@ -55,4 +55,19 @@ public sealed class RetryDelayTests : TestBase
     {
         RetryDelay.Exactly(TimeSpan.Zero).ResolveDueAt(_StoreNow, currentDue: null).Should().Be(_StoreNow);
     }
+
+    [Fact]
+    public void should_clamp_due_time_to_max_value_when_delay_overflows_calendar()
+    {
+        RetryDelay
+            .Exactly(TimeSpan.MaxValue)
+            .ResolveDueAt(_StoreNow, currentDue: null)
+            .Should()
+            .Be(DateTimeOffset.MaxValue);
+        RetryDelay
+            .AtLeast(TimeSpan.MaxValue)
+            .ResolveDueAt(_StoreNow, currentDue: null)
+            .Should()
+            .Be(DateTimeOffset.MaxValue);
+    }
 }

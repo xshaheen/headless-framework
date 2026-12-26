@@ -140,7 +140,9 @@ internal sealed partial class InMemoryDataStorage
 
         lock (_receivedUpsertLock)
         {
-            return ValueTask.FromResult(MessageCount.Of(_ScheduledRows(query).Take(cap + 1).Count(), cap));
+            return ValueTask.FromResult(
+                MessageCount.Of(_ScheduledRows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap)
+            );
         }
     }
 

@@ -33,6 +33,6 @@ public sealed class MessageQuery
     /// </summary>
     public int CurrentPage { get; set; }
 
-    /// <summary>Gets or sets the maximum number of rows returned per page.</summary>
-    public int PageSize { get; set; }
+    /// <summary>Gets or sets the maximum number of rows returned per page. Defaults to 20; must be positive.</summary>
+    public int PageSize { get; set; } = 20;
 }

@@ -151,7 +151,7 @@ These APIs back the Messaging dashboard module. Call them directly to build your
 - **`CountMessagesAsync(query, cap)`** reads at most one row past the cap and returns a `MessageCount` with `Capped` set when more rows matched. The default cap is 10,000.
 - **`GetFailureGroupsAsync(messageType, consumerIdentity?)`** groups terminal failures by failure fingerprint, and received rows also by a hash of the consumer identity.
 - **`GetBacklogAsync()`** returns pending outbox and inbox counts; see [Outbox and inbox backlog](observability.md#outbox-and-inbox-backlog).
-- Legacy monitoring pagination uses zero-based `MessageQuery.CurrentPage`, returned as `IndexPage.Index`. A negative value becomes zero.
+- Legacy monitoring pagination (`GetMessagesAsync`) uses zero-based `MessageQuery.CurrentPage`, returned as `IndexPage.Index` (a negative value becomes zero), and a positive `MessageQuery.PageSize` (defaults to 20; zero or negative throws `ArgumentOutOfRangeException`). Rows are returned newest first by `Added`.
 
 ### Inbox operations (`IInboxOperationsApi`)
 

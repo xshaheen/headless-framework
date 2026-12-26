@@ -30,6 +30,11 @@ internal sealed partial class RelationalDataStorage
         var pageSize = Math.Clamp(query.PageSize, 1, 200);
         var (where, bind) = _InboxGenerationFilter(query);
 
+        if (!_holdsReceived)
+        {
+            return new IndexPage<InboxGenerationView>([], page, pageSize, 0);
+        }
+
         var total = await _storage
             .CountAsync(
                 "messaging.count_inbox_generations",
@@ -118,7 +123,9 @@ internal sealed partial class RelationalDataStorage
             where += RelationalMessageFilter.ExactText(_t.ConsumerIdentity, "ConsumerIdentity");
         }
 
-        if (query.Lane is not null)
+        short? persistedLane = query.Lane is { } lane ? MessageLaneCompatibility.ToPersistedValue(lane) : null;
+
+        if (persistedLane is not null)
         {
             where += $" AND {_t.IntentType}=@IntentType";
         }
@@ -155,12 +162,7 @@ internal sealed partial class RelationalDataStorage
                 query.ConsumerIdentity,
                 SqlColumnType.KeyText(_NameMaxLength)
             );
-            _dialect.AddParameter(
-                command,
-                "IntentType",
-                SqlColumnType.Int16,
-                query.Lane is null ? null : MessageLaneCompatibility.ToPersistedValue(query.Lane.Value)
-            );
+            _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, persistedLane);
             _dialect.AddParameter(command, "IsOrphaned", SqlColumnType.Boolean, query.IsOrphaned);
             _dialect.AddParameter(command, "IsHeld", SqlColumnType.Boolean, query.IsHeld);
         }
@@ -200,6 +202,16 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken = default
     ) => _ExecuteInboxOperationAsync("messaging.inbox_purge", MessagingOperationType.Purge, request, cancellationToken);
 
+    private void _EnsureOperatorLedger(string operationKind)
+    {
+        if (!_holdsReceived)
+        {
+            throw new NotSupportedException(
+                $"An additional outbox's database holds no operator ledger, so it cannot record {operationKind} operation."
+            );
+        }
+    }
+
     /// <summary>
     /// Runs one audited inbox operation. The operation id's lock serializes concurrent requests that share it, so a
     /// retried request replays its stored receipt instead of applying twice, and a different request under a used id
@@ -213,6 +225,7 @@ internal sealed partial class RelationalDataStorage
     )
     {
         request.Validate();
+        _EnsureOperatorLedger("an inbox");
 
         var (result, row) = await SqlAutonomousTransaction
             .RunAsync(

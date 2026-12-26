@@ -1121,6 +1121,68 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
         movedDue.Should().Be(waits);
     }
 
+    [Fact]
+    public async Task should_match_message_name_case_sensitively_on_get_messages()
+    {
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        await storage.StoreMessageAsync("Orders.Created", CreateMessage(), cancellationToken: AbortToken);
+        await storage.StoreReceivedMessageAsync("Orders.Created", "orders-consumer", CreateMessage(), AbortToken);
+
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "orders.created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .BeEmpty();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Publish,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
+        (
+            await monitoring.GetMessagesAsync(
+                new MessageQuery
+                {
+                    MessageType = MessageType.Subscribe,
+                    Name = "Orders.Created",
+                    PageSize = 10,
+                },
+                AbortToken
+            )
+        )
+            .Items.Should()
+            .ContainSingle();
+    }
+
     private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(
         DateTimeOffset now,
         int? retryBatchSize

@@ -262,6 +262,8 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(query);
+        Argument.IsPositive(query.PageSize, "The query page size must be positive.", nameof(query));
         cancellationToken.ThrowIfCancellationRequested();
 
         // CurrentPage is zero-based (it is returned as IndexPage.Index). Clamping keeps a negative
@@ -280,12 +282,14 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             if (!string.IsNullOrEmpty(query.Name))
             {
-                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.OrdinalIgnoreCase));
+                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.Ordinal));
             }
 
             if (!string.IsNullOrEmpty(query.Content))
             {
-                expression = expression.Where(x => x.Content.Contains(query.Content, StringComparison.Ordinal));
+                expression = expression.Where(x =>
+                    x.Content.Contains(query.Content, StringComparison.OrdinalIgnoreCase)
+                );
             }
 
             if (query.Lane is { } lane)
@@ -296,10 +300,11 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             var size = query.PageSize;
 
-            // Materialize the filtered list once, then skip/take to project only the requested
+            // Materialize the filtered list once, then sort newest first and skip/take to project only the requested
             // page — avoids allocating MessageView instances for the rows we discard.
             var filtered = expression.ToList();
             var pageItems = filtered
+                .OrderByDescending(static x => x.Added)
                 .Skip(offset)
                 .Take(size)
                 .Select(x =>
@@ -340,7 +345,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             if (!string.IsNullOrEmpty(query.Name))
             {
-                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.OrdinalIgnoreCase));
+                expression = expression.Where(x => x.Name.Equals(query.Name, StringComparison.Ordinal));
             }
 
             // Identities compare ordinally, matching the binary collation the SQL providers store them under.
@@ -353,7 +358,9 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             if (!string.IsNullOrEmpty(query.Content))
             {
-                expression = expression.Where(x => x.Content.Contains(query.Content, StringComparison.Ordinal));
+                expression = expression.Where(x =>
+                    x.Content.Contains(query.Content, StringComparison.OrdinalIgnoreCase)
+                );
             }
 
             if (query.Lane is { } lane)
@@ -366,6 +373,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             var filtered = expression.ToList();
             var pageItems = filtered
+                .OrderByDescending(static x => x.Added)
                 .Skip(offset)
                 .Take(size)
                 .Select(x =>
@@ -535,7 +543,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
         Argument.IsPositive(cap);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ValueTask.FromResult(MessageCount.Of(_Rows(query).Take(cap + 1).Count(), cap));
+        return ValueTask.FromResult(MessageCount.Of(_Rows(query).Take(MessageCount.ProbeLimit(cap)).Count(), cap));
     }
 
     public ValueTask<IReadOnlyList<MessageFailureGroup>> GetFailureGroupsAsync(

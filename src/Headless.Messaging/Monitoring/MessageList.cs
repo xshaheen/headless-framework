@@ -232,6 +232,12 @@ public readonly record struct MessageCount(int Count, bool Capped)
     {
         return matched > cap ? new MessageCount(cap, Capped: true) : new MessageCount((int)matched, Capped: false);
     }
+
+    /// <summary>
+    /// Returns how many rows a store reads to tell whether <paramref name="cap"/> is exceeded, without overflowing
+    /// when <paramref name="cap"/> is <see cref="int.MaxValue"/>.
+    /// </summary>
+    internal static int ProbeLimit(int cap) => cap == int.MaxValue ? cap : cap + 1;
 }
 
 /// <summary>
