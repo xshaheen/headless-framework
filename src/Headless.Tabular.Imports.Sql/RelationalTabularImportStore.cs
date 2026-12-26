@@ -50,6 +50,7 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     private readonly string _markBlobsDeletedSql;
     private readonly string _expireDueSql;
     private readonly string _selectUnclaimedBlobsSql;
+    private readonly string _selectUnclaimedBlobsWithCompletedSql;
 
     internal string FindRetentionCandidatesSql { get; }
 
@@ -260,6 +261,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
                 FROM {t.Table}
                 WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
                    OR ({t.Status} IN ({expired}, {cancelled}) AND {t.BlobDeleted} = {boolFalse})
+                ORDER BY {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
+                {_dialect.Limit("BatchSize")};
+                """
+            )
+        );
+
+        _selectUnclaimedBlobsWithCompletedSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"""
+                SELECT {t.TenantId}, {t.ImportId}, {t.BlobContainer}, {t.BlobPath}, {t.Status}
+                FROM {t.Table}
+                WHERE ({t.Status} IN ({staged}, {previewed}) AND {t.ExpiresAt} <= {now})
+                   OR ({t.Status} IN ({expired}, {cancelled}, {completed}) AND {t.BlobDeleted} = {boolFalse})
                 ORDER BY {t.ExpiresAt} ASC, {t.TenantId} ASC, {t.ImportId} ASC
                 {_dialect.Limit("BatchSize")};
                 """
@@ -934,6 +948,27 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
         );
     }
 
+    public async ValueTask ReleaseConfirmLeaseAsync(
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _RunAutonomousAsync(
+                "tabular.release-lease",
+                async (connection, transaction, ct) =>
+                {
+                    var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
+                    _ = await FencedRows
+                        .ReleaseAsync(_leases, connection, transaction, fencedRow, write: null, ct)
+                        .ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
     public async ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork? unitOfWork,
         TabularImportCheckpoint checkpoint,
@@ -1064,7 +1099,6 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -1074,12 +1108,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             {
                 var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
                 var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
-                var blobDeletedSql = markBlobDeleted
-                    ? $", {_t.BlobDeleted} = {_dialect.BooleanLiteral(value: true)}"
-                    : string.Empty;
 
                 var write = new FencedRowWrite(
-                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}{blobDeletedSql}"
+                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}"
                 );
 
                 var status = await FencedRows
@@ -1172,16 +1203,19 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
 
     public ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
         int batchSize,
+        bool includeCompleted,
         CancellationToken cancellationToken = default
     )
     {
+        var selectSql = includeCompleted ? _selectUnclaimedBlobsWithCompletedSql : _selectUnclaimedBlobsSql;
+
         return _RunAutonomousAsync(
             "tabular.sweep",
             async (connection, transaction, ct) =>
             {
                 var raw = new List<(TabularImportRunKey Key, BlobLocation Blob, TabularImportStatus Status)>();
 
-                await using (var select = _Command(_selectUnclaimedBlobsSql, connection, transaction))
+                await using (var select = _Command(selectSql, connection, transaction))
                 {
                     _dialect.AddParameter(select, "BatchSize", SqlColumnType.Int32, batchSize);
                     await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);

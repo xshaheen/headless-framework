@@ -51,7 +51,11 @@ public sealed class TabularImportsOptions
     /// <summary>Optional named <c>IBlobStorage</c> store key. When <see langword="null" />, uses the default <c>IBlobStorage</c>.</summary>
     public string? BlobStoreName { get; set; }
 
-    /// <summary>Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: <see langword="false" />.</summary>
+    /// <summary>
+    /// Whether to delete the staged blob automatically after a confirmed import completes. When enabled,
+    /// <see cref="ITabularImportSweeper" /> also deletes staged blobs of completed runs whose blobs have not yet been
+    /// deleted, including imports that completed before this option was turned on. Default: <see langword="false" />.
+    /// </summary>
     public bool DeleteStagedBlobOnComplete { get; set; }
 
     /// <summary>

@@ -63,6 +63,12 @@ internal interface ITabularImportStore
         CancellationToken cancellationToken = default
     );
 
+    ValueTask ReleaseConfirmLeaseAsync(
+        TabularImportRunKey key,
+        long leaseGeneration,
+        CancellationToken cancellationToken = default
+    );
+
     ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork? unitOfWork,
         TabularImportCheckpoint checkpoint,
@@ -73,7 +79,6 @@ internal interface ITabularImportStore
     ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     );
 
@@ -89,6 +94,7 @@ internal interface ITabularImportStore
 
     ValueTask<IReadOnlyList<TabularExpiredRunCandidate>> ClaimExpiredForSweepAsync(
         int batchSize,
+        bool includeCompleted,
         CancellationToken cancellationToken = default
     );
 

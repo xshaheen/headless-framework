@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using Headless.Blobs;
 using Headless.Checks;
 using Headless.Context;
@@ -31,6 +32,10 @@ internal sealed class TabularImportPipeline(
     ILogger<TabularImportPipeline> logger
 ) : ITabularImportPipeline
 {
+    // JobContract enforces [1s, 30d] on IdempotencyTtl, but those limits are internal to Headless.Jobs.
+    private static readonly TimeSpan _MinJobIdempotencyTtl = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _MaxJobIdempotencyTtl = TimeSpan.FromDays(30);
+
     public async ValueTask<TabularImportRun> StageAsync(
         TabularImportStageRequest request,
         CancellationToken cancellationToken = default
@@ -80,7 +85,7 @@ internal sealed class TabularImportPipeline(
         var prefix = string.IsNullOrWhiteSpace(options.StagingPrefix)
             ? string.Empty
             : $"{options.StagingPrefix.Trim('/')}/";
-        var blobPath = $"{prefix}{importId}.{extension}";
+        var blobPath = $"{prefix}{Guid.CreateVersion7().ToString("N", CultureInfo.InvariantCulture)}.{extension}";
         var location = new BlobLocation(options.StagingContainer, blobPath);
 
         // Copy through SizeLimitedReadStream into a temporary file to compute SHA-256 and exact byte count cleanly
@@ -143,16 +148,7 @@ internal sealed class TabularImportPipeline(
                     ? "text/csv; charset=utf-8"
                     : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-            var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["import-id"] = importId,
-                ["import-type"] = request.ImportType,
-                ["sha256"] = sha256,
-            };
-            if (!string.IsNullOrWhiteSpace(request.OwnerId))
-            {
-                metadata["owner-id"] = request.OwnerId;
-            }
+            var metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["sha256"] = sha256 };
 
             await blobStorage
                 .UploadAsync(location, tempStream, contentType, metadata, cancellationToken)
@@ -319,6 +315,11 @@ internal sealed class TabularImportPipeline(
         );
         var mode = request.Mode ?? resolver.CurrentOptions.DefaultConfirmMode;
 
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), mode, "Unsupported confirm mode.");
+        }
+
         if (unitOfWork is not null && mode == TabularConfirmMode.Inline)
         {
             throw new InvalidOperationException(
@@ -326,70 +327,79 @@ internal sealed class TabularImportPipeline(
             );
         }
 
+        var jobScheduler = unitOfWork is null && mode == TabularConfirmMode.Job ? _ResolveJobScheduler() : null;
+        var queue = unitOfWork is null && mode == TabularConfirmMode.Outbox ? _ResolveQueue() : null;
+
         var transition = await store
             .TryBeginConfirmAsync(unitOfWork, key, normalizedSha, mode, request.AllowInvalidRows, cancellationToken)
             .ConfigureAwait(false);
 
-        if (!transition.NewlyConfirmed)
+        if (!transition.NewlyConfirmed && transition.Run.Status != TabularImportStatus.Confirming)
         {
             return new TabularImportConfirmResult { Run = transition.Run, NewlyConfirmed = false };
         }
 
+        var effectiveMode = transition.NewlyConfirmed ? mode : transition.Run.ConfirmMode ?? mode;
         var args = new TabularImportConfirmArgs(key.TenantId, key.ImportId);
 
-        switch (mode)
+        switch (effectiveMode)
         {
             case TabularConfirmMode.Inline:
             {
-                var finalRun = await ExecuteConfirmAsync(importId, cancellationToken).ConfigureAwait(false);
-                return new TabularImportConfirmResult { Run = finalRun, NewlyConfirmed = true };
+                if (unitOfWork is not null)
+                {
+                    return new TabularImportConfirmResult { Run = transition.Run, NewlyConfirmed = false };
+                }
+
+                try
+                {
+                    var finalRun = await ExecuteConfirmAsync(importId, cancellationToken).ConfigureAwait(false);
+                    return new TabularImportConfirmResult
+                    {
+                        Run = finalRun,
+                        NewlyConfirmed = transition.NewlyConfirmed,
+                    };
+                }
+                catch (TabularException ex)
+                    when (!transition.NewlyConfirmed
+                        && string.Equals(
+                            ex.Code,
+                            TabularImportsErrors.Codes.TabularImportLeaseConflict,
+                            StringComparison.Ordinal
+                        )
+                    )
+                {
+                    return new TabularImportConfirmResult { Run = transition.Run, NewlyConfirmed = false };
+                }
             }
 
             case TabularConfirmMode.Job:
             {
                 Guid jobId;
+                var jobOptions = new JobOptions
+                {
+                    IdempotencyKey = _BuildConfirmDispatchKey(key),
+                    IdempotencyTtl = _ClampJobIdempotencyTtl(resolver.CurrentOptions.MaxPreviewTtl),
+                    TenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId,
+                    Description = $"tabular.import-confirm:{key.ImportId}",
+                };
+
                 if (unitOfWork is not null)
                 {
                     jobId = await unitOfWork
-                        .Jobs.EnqueueAsync(
-                            args,
-                            new JobOptions
-                            {
-                                IdempotencyKey = $"tabular-confirm:{key.TenantId}:{key.ImportId}",
-                                IdempotencyTtl = resolver.CurrentOptions.MaxPreviewTtl,
-                                TenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId,
-                                Description = $"tabular.import-confirm:{key.ImportId}",
-                            },
-                            cancellationToken
-                        )
+                        .Jobs.EnqueueAsync(args, jobOptions, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 else
                 {
-                    var scheduler = serviceProvider.GetService<IJobScheduler>()
-                        ?? throw new InvalidOperationException(
-                            "TabularConfirmMode.Job requires Headless.Jobs (AddHeadlessJobs and tabular.UseJobsConfirm())."
-                        );
-
-                    jobId = await scheduler
-                        .EnqueueAsync(
-                            args,
-                            new JobOptions
-                            {
-                                IdempotencyKey = $"tabular-confirm:{key.TenantId}:{key.ImportId}",
-                                IdempotencyTtl = resolver.CurrentOptions.MaxPreviewTtl,
-                                TenantId = string.IsNullOrEmpty(key.TenantId) ? null : key.TenantId,
-                                Description = $"tabular.import-confirm:{key.ImportId}",
-                            },
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                    var scheduler = jobScheduler ?? _ResolveJobScheduler();
+                    jobId = await scheduler.EnqueueAsync(args, jobOptions, cancellationToken).ConfigureAwait(false);
                 }
 
                 return new TabularImportConfirmResult
                 {
                     Run = transition.Run,
-                    NewlyConfirmed = true,
+                    NewlyConfirmed = transition.NewlyConfirmed,
                     JobId = jobId,
                 };
             }
@@ -397,7 +407,7 @@ internal sealed class TabularImportPipeline(
             case TabularConfirmMode.Outbox:
             {
                 PublishReceipt receipt;
-                var messageId = $"tabular-confirm:{key.TenantId}:{key.ImportId}";
+                var messageId = _BuildConfirmDispatchKey(key);
 
                 if (unitOfWork is not null)
                 {
@@ -415,12 +425,8 @@ internal sealed class TabularImportPipeline(
                 }
                 else
                 {
-                    var queue = serviceProvider.GetService<IQueue>()
-                        ?? throw new InvalidOperationException(
-                            "TabularConfirmMode.Outbox requires Headless.Messaging (AddHeadlessMessaging and tabular.UseOutboxConfirm())."
-                        );
-
-                    receipt = await queue
+                    var resolvedQueue = queue ?? _ResolveQueue();
+                    receipt = await resolvedQueue
                         .EnqueueAsync(
                             args,
                             new QueueOptions
@@ -436,13 +442,13 @@ internal sealed class TabularImportPipeline(
                 return new TabularImportConfirmResult
                 {
                     Run = transition.Run,
-                    NewlyConfirmed = true,
+                    NewlyConfirmed = transition.NewlyConfirmed,
                     MessageId = receipt.MessageId,
                 };
             }
 
             default:
-                throw new ArgumentOutOfRangeException(nameof(request), mode, "Unsupported confirm mode.");
+                throw new ArgumentOutOfRangeException(nameof(request), effectiveMode, "Unsupported confirm mode.");
         }
     }
 
@@ -453,7 +459,7 @@ internal sealed class TabularImportPipeline(
     {
         var key = resolver.ResolveKey(importId);
         var options = resolver.CurrentOptions;
-        var holder = hostIdentity.HostName;
+        var holder = _ResolveConfirmLeaseHolder();
 
         var acquisition = await store
             .AcquireConfirmLeaseAsync(key, holder, options.ConfirmLeaseDuration, cancellationToken)
@@ -472,11 +478,15 @@ internal sealed class TabularImportPipeline(
         var stored = acquisition.StoredRun!;
         var run = stored.Run;
         var leaseGeneration = acquisition.LeaseGeneration!.Value;
-        var adapter = handlers.GetRequired(run.ImportType);
-        var blobStorage = _ResolveBlobStorage(options);
+
+        TabularImportRun completedRun;
+        IBlobStorage blobStorage;
 
         try
         {
+            var adapter = handlers.GetRequired(run.ImportType);
+            blobStorage = _ResolveBlobStorage(options);
+
             await using var download = await blobStorage
                 .OpenReadStreamAsync(run.StagedBlob, cancellationToken)
                 .ConfigureAwait(false)
@@ -509,19 +519,14 @@ internal sealed class TabularImportPipeline(
                 )
                 .ConfigureAwait(false);
 
-            var blobDeleted = false;
-            if (options.DeleteStagedBlobOnComplete)
-            {
-                blobDeleted = await _TryDeleteBlobBestEffortAsync(blobStorage, run.StagedBlob).ConfigureAwait(false);
-            }
-
-            return await store
-                .CompleteConfirmAsync(key, leaseGeneration, blobDeleted, cancellationToken)
+            completedRun = await store
+                .CompleteConfirmAsync(key, leaseGeneration, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // Leave the run in Confirming with its lease to expire naturally so a later retry resumes from LastCommittedRow.
+            // Release the lease so the next attempt resumes immediately from LastCommittedRow.
+            await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
             throw;
         }
         catch (TabularException ex)
@@ -532,7 +537,19 @@ internal sealed class TabularImportPipeline(
                 )
             )
         {
-            // Another worker already took over the lease; do not overwrite its state.
+            // Another worker already took over the lease; do not overwrite its state or release its lease.
+            throw;
+        }
+        catch (TabularException ex)
+            when (string.Equals(
+                    ex.Code,
+                    TabularImportsErrors.Codes.TabularImportHandlerNotFound,
+                    StringComparison.Ordinal
+                )
+            )
+        {
+            // This host does not register the handler; release the lease so a host that does can run it at once.
+            await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
             throw;
         }
         catch (TabularException ex)
@@ -542,17 +559,67 @@ internal sealed class TabularImportPipeline(
         }
         catch (Exception ex)
         {
-            // Non-tabular exceptions (e.g., transient DB outage or simulated crash) leave Confirming resumable if
-            // lease expires; only coded TabularException marks terminal Failed unless callers choose otherwise.
+            // Non-tabular exceptions (e.g., transient DB outage or crash) leave Confirming resumable; release the
+            // lease so a retry resumes immediately from LastCommittedRow instead of waiting for lease expiry.
             TabularLog.ConfirmChunkFailed(logger, key.ImportId, ex);
+            await _TryReleaseLeaseSafelyAsync(key, leaseGeneration).ConfigureAwait(false);
             throw;
         }
+
+        // Once CompleteConfirmAsync has settled the run, blob cleanup is best effort and never alters the outcome;
+        // anything left behind is cleaned up by the next sweep when DeleteStagedBlobOnComplete is enabled.
+        if (options.DeleteStagedBlobOnComplete)
+        {
+            if (
+                await _TryDeleteBlobBestEffortAsync(blobStorage, run.StagedBlob).ConfigureAwait(false)
+                && await _TryMarkBlobDeletedBestEffortAsync(key).ConfigureAwait(false)
+            )
+            {
+                completedRun = completedRun with { BlobDeleted = true };
+            }
+        }
+
+        return completedRun;
     }
 
     public ValueTask<bool> CancelAsync(string importId, CancellationToken cancellationToken = default)
     {
         var key = resolver.ResolveKey(importId);
         return store.CancelAsync(key, cancellationToken);
+    }
+
+    private string _ResolveConfirmLeaseHolder()
+    {
+        const int maxHostLength = 160;
+        var hostName = hostIdentity.HostName?.Trim();
+        if (string.IsNullOrEmpty(hostName))
+        {
+            hostName = "tabular-worker";
+        }
+        else if (hostName.Length > maxHostLength)
+        {
+            // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+            var cut = char.IsHighSurrogate(hostName[maxHostLength - 1]) ? maxHostLength - 1 : maxHostLength;
+            hostName = hostName[..cut].TrimEnd();
+            if (hostName.Length == 0)
+            {
+                hostName = "tabular-worker";
+            }
+        }
+
+        return $"{hostName}#{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)}";
+    }
+
+    private async ValueTask _TryReleaseLeaseSafelyAsync(TabularImportRunKey key, long leaseGeneration)
+    {
+        try
+        {
+            await store.ReleaseConfirmLeaseAsync(key, leaseGeneration, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            TabularLog.FailedToReleaseConfirmLease(logger, key.ImportId, ex);
+        }
     }
 
     private async ValueTask _TryFailSafelyAsync(
@@ -573,6 +640,18 @@ internal sealed class TabularImportPipeline(
             TabularLog.FailedToRecordTerminalFailure(logger, key.ImportId, ex);
         }
     }
+
+    private IJobScheduler _ResolveJobScheduler() =>
+        serviceProvider.GetService<IJobScheduler>()
+        ?? throw new InvalidOperationException(
+            "TabularConfirmMode.Job requires Headless.Jobs (AddHeadlessJobs and tabular.UseJobsConfirm())."
+        );
+
+    private IQueue _ResolveQueue() =>
+        serviceProvider.GetService<IQueue>()
+        ?? throw new InvalidOperationException(
+            "TabularConfirmMode.Outbox requires Headless.Messaging (AddHeadlessMessaging and tabular.UseOutboxConfirm())."
+        );
 
     private IBlobStorage _ResolveBlobStorage(TabularImportsOptions options)
     {
@@ -597,6 +676,32 @@ internal sealed class TabularImportPipeline(
             return false;
         }
     }
+
+    private async ValueTask<bool> _TryMarkBlobDeletedBestEffortAsync(TabularImportRunKey key)
+    {
+        try
+        {
+            await store.MarkBlobDeletedAsync(key, CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            TabularLog.FailedToMarkBlobDeleted(logger, key.ImportId, ex);
+            return false;
+        }
+    }
+
+    private static string _BuildConfirmDispatchKey(TabularImportRunKey key)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{key.TenantId}\0{key.ImportId}"), hash);
+        return $"tabular-confirm:{Convert.ToHexStringLower(hash)}";
+    }
+
+    private static TimeSpan _ClampJobIdempotencyTtl(TimeSpan ttl) =>
+        ttl < _MinJobIdempotencyTtl ? _MinJobIdempotencyTtl
+        : ttl > _MaxJobIdempotencyTtl ? _MaxJobIdempotencyTtl
+        : ttl;
 
     private static CultureInfo _ResolveCulture(string cultureName) =>
         string.IsNullOrEmpty(cultureName) ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(cultureName);
@@ -626,7 +731,7 @@ internal static partial class TabularLog
     [LoggerMessage(
         EventId = 8101,
         Level = LogLevel.Warning,
-        Message = "Tabular import '{ImportId}' failed while executing chunks; lease remains resumable after expiry."
+        Message = "Tabular import '{ImportId}' failed while executing chunks; releasing lease so a retry can resume from the last committed row."
     )]
     public static partial void ConfirmChunkFailed(ILogger logger, string importId, Exception exception);
 
@@ -662,4 +767,18 @@ internal static partial class TabularLog
         Message = "Tabular import retention skipped {FailedCount} run(s) whose staged blob could not be deleted; they will retry on the next pass."
     )]
     public static partial void RetentionBlobDeletesFailed(ILogger logger, int failedCount);
+
+    [LoggerMessage(
+        EventId = 8106,
+        Level = LogLevel.Warning,
+        Message = "Failed to release confirm lease for tabular import '{ImportId}'."
+    )]
+    public static partial void FailedToReleaseConfirmLease(ILogger logger, string importId, Exception exception);
+
+    [LoggerMessage(
+        EventId = 8107,
+        Level = LogLevel.Warning,
+        Message = "Failed to record staged blob deletion for completed tabular import '{ImportId}'; sweep will retry."
+    )]
+    public static partial void FailedToMarkBlobDeleted(ILogger logger, string importId, Exception exception);
 }

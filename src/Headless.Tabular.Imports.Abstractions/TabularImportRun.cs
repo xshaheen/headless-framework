@@ -208,10 +208,10 @@ public sealed record TabularImportConfirmResult
     /// <summary><see langword="true" /> when this call transitioned the run to confirming; <see langword="false" /> when an identical confirm was already accepted or completed.</summary>
     public required bool NewlyConfirmed { get; init; }
 
-    /// <summary>Dispatched background job ID when confirmed with <see cref="TabularConfirmMode.Job" />.</summary>
+    /// <summary>Dispatched background job ID when confirmed or re-dispatched with <see cref="TabularConfirmMode.Job" />; <see langword="null" /> when the run was already completed.</summary>
     public Guid? JobId { get; init; }
 
-    /// <summary>Dispatched messaging receipt message ID when confirmed with <see cref="TabularConfirmMode.Outbox" />.</summary>
+    /// <summary>Dispatched messaging receipt message ID when confirmed or re-dispatched with <see cref="TabularConfirmMode.Outbox" />; <see langword="null" /> when the run was already completed.</summary>
     public string? MessageId { get; init; }
 }
 
@@ -265,12 +265,12 @@ public sealed record TabularImportRowResult
 /// <summary>Summary returned by <see cref="ITabularImportSweeper.SweepExpiredAsync" />.</summary>
 public sealed record TabularImportSweepResult
 {
-    /// <summary>Number of expired staged/previewed runs marked <see cref="TabularImportStatus.Expired" />.</summary>
+    /// <summary>Number of expired staged/previewed runs marked <see cref="TabularImportStatus.Expired" /> (completed runs are never counted here).</summary>
     public required int ExpiredRuns { get; init; }
 
-    /// <summary>Number of staged blobs deleted during this sweep pass.</summary>
+    /// <summary>Number of staged blobs deleted during this sweep pass across expired, cancelled, and (when enabled) completed runs.</summary>
     public required int DeletedBlobs { get; init; }
 
-    /// <summary>Number of expired runs whose blob deletion failed transiently and will be retried on a future sweep.</summary>
+    /// <summary>Number of runs whose staged blob deletion failed transiently and will be retried on a future sweep.</summary>
     public required int FailedBlobDeletes { get; init; }
 }

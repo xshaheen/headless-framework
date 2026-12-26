@@ -53,7 +53,7 @@
                 },
                 "DeleteStagedBlobOnComplete": {
                   "type": "boolean",
-                  "description": "Whether to delete the staged blob automatically after a confirmed import finishes cleanly. Default: false.",
+                  "description": "Whether to delete the staged blob automatically after a confirmed import completes. When enabled, ITabularImportSweeper also deletes staged blobs of completed runs whose blobs have not yet been deleted, including imports that completed before this option was turned on. Default: false.",
                   "default": false
                 },
                 "MaxPreviewTtl": {
