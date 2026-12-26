@@ -3,8 +3,6 @@
 using System.ComponentModel;
 using Headless.Checks;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 
 namespace Headless.Messaging;
 
@@ -27,8 +25,6 @@ public static class GeneratedConsumers
         Argument.IsNotNull(services);
 
         services.AddMessagingModuleContribution<TModule>();
-        services.TryAddEnumerable(
-            ServiceDescriptor.Singleton<IHostedService, ConsumersWithoutMessagingCheck<TModule>>()
-        );
+        MessagingSetupCheck.Require<TModule>(services);
     }
 }

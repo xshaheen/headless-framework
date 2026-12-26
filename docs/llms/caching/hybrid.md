@@ -181,7 +181,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 ### Custom L2 and custom backplane
 
 - **Custom L2.** An `IRemoteCache` that does not implement `IFactoryCacheStore` fills L1 without tags or birth time on a cold read. Such L1 entries ignore `RemoveByTagAsync` and serve until their physical TTL; key invalidation and `ClearAsync` still reach them. Implement `IFactoryCacheStore` and `ISeedableTagMarkerCache` on the custom L2; see [Custom cache providers](custom-provider.md).
-- **Custom backplane.** Implement `IHybridCacheBackplane` and register it:
+- **Custom backplane.** Implement `IHybridCacheBackplane` and register it before or after `AddHeadlessCaching`, or from `setup.RegisterBackplane(services => services.Replace(ServiceDescriptor.Singleton<IHybridCacheBackplane, MyBackplane>()))`. The last `RegisterBackplane` or `Use*Backplane()` call wins, and a replaced one registers nothing. The backplane has four duties:
   - **Publish.** Send the `CacheInvalidationMessage` unchanged and complete only once the transport accepted it; throw otherwise. Bound the send with a timeout of your own: once L2 has taken a write, the cache passes `CancellationToken.None` and the writer waits for this call. The cache logs the failure (`FailedToPublishCacheInvalidation`), queues a single-key invalidation for replay under `EnableAutoRecovery`, and rethrows under `ReThrowBackplaneExceptions`.
   - **Deliver.** Hand every delivered message to each registered `IHybridCacheInvalidationListener` through `OnInvalidationAsync`. Delivering the sender's own messages is fine: a receiver drops a message whose `InstanceId` is its own.
   - **Flush after a gap.** Call `OnSubscriptionEstablishedAsync` on each listener every time the subscription is established: the first time (L1 can warm before the subscription is live) and after every reconnect, once the new subscription is confirmed. The listener flushes the L1 of every hybrid; the flush publishes nothing.
@@ -237,5 +237,5 @@ services.AddHeadlessCaching(setup =>
 - **Transports.** InMemory, NATS, RabbitMQ, Redis, and Azure Service Bus support every-instance delivery. AWS SNS/SQS does not; use `UseRedisBackplane()` there.
 - **`ConsumeOnly` hosts** still run the invalidation consumer, because `ConsumeOnly` never filters every-instance consumers.
 - **Registration order.** Caching and messaging may be registered in either order; a host that never calls `AddHeadlessMessaging` fails to start. Do not register the consumer yourself. Tune it by identity, for example `services.ConfigureMessaging(m => m.Tune(HybridCacheInvalidationConsumer.Identity, c => c.Concurrency(4)))`.
-- Replaces the `IHybridCacheBackplane` registration (`services.Replace`); a later `Use*Backplane` call replaces it in turn.
+- Replaces the `IHybridCacheBackplane` registration; a later `Use*Backplane` call replaces it in turn, and then this one registers nothing and the host needs no messaging for it.
 - A publish awaits the bus, so a broker failure reaches the hybrid's auto-recovery and `ReThrowBackplaneExceptions`.

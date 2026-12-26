@@ -5,29 +5,55 @@ using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Fixture = Headless.Messaging.GeneratedModuleFixture;
 
 namespace Tests.Registration;
 
 /// <summary>
-/// A host that adds a module with consumers and never calls <c>AddHeadlessMessaging</c> would drop every message without
-/// a word, so it does not start; a command that provisions and exits still runs.
+/// A host that adds a module with consumers and never calls <c>AddHeadlessMessaging</c> would receive nothing without a
+/// word, so neither its start nor a command that provisions its resources gets past the options validation.
 /// </summary>
-public sealed class ConsumersWithoutMessagingCheckTests : TestBase
+public sealed class MessagingSetupCheckTests : TestBase
 {
     [Fact]
-    public async Task should_fail_the_start_and_name_the_call_when_the_host_has_no_messaging()
+    public async Task should_fail_the_start_naming_each_module_and_the_call_before_any_hosted_service_runs()
     {
         // given
-        using var host = _BuildHost(static services => services.AddModule<Fixture.AppModule>());
+        var provisioning = Substitute.For<IHostedLifecycleService>();
+        using var host = _BuildHost(services =>
+        {
+            services.AddSingleton<IHostedService>(provisioning);
+            services.AddModule<Fixture.AppModule>();
+            GeneratedConsumers.Record<QueueBatchModule>(services);
+        });
 
         // when
         var act = () => host.StartAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
-            $"*{typeof(Fixture.AppModule).FullName}*services.AddHeadlessMessaging(...)*"
-        );
+        var failures = (await act.Should().ThrowAsync<OptionsValidationException>()).Which.Failures;
+        failures
+            .Should()
+            .ContainSingle("one missing call is one failure, however many modules need it")
+            .Which.Should()
+            .Contain(typeof(Fixture.AppModule).FullName)
+            .And.Contain(typeof(QueueBatchModule).FullName)
+            .And.Contain("services.AddHeadlessMessaging(...)");
+        await provisioning.DidNotReceiveWithAnyArgs().StartingAsync(AbortToken);
+    }
+
+    [Fact]
+    public void should_not_ask_for_the_probe_of_a_container_that_has_none()
+    {
+        // given - a container that cannot tell which services it holds is not one that skipped the setup
+        var check = new MessagingSetupCheck(Substitute.For<IServiceProvider>());
+
+        // when
+        var result = check.Validate(Options.DefaultName, new MessagingSetupRequirement());
+
+        // then
+        result.Succeeded.Should().BeTrue();
     }
 
     [Theory]
@@ -86,7 +112,7 @@ public sealed class ConsumersWithoutMessagingCheckTests : TestBase
     [InlineData("deploy")]
     [InlineData("check")]
     [InlineData("describe")]
-    public async Task should_run_a_host_command_when_the_host_has_no_messaging(string command)
+    public async Task should_fail_a_host_command_when_the_host_has_no_messaging(string command)
     {
         // given
         var host = _BuildHost(static services => services.AddModule<Fixture.AppModule>());
@@ -95,7 +121,7 @@ public sealed class ConsumersWithoutMessagingCheckTests : TestBase
         var exitCode = await host.RunHeadlessAsync([command], AbortToken);
 
         // then
-        exitCode.Should().Be(HostCommandExitCodes.Success);
+        exitCode.Should().Be(HostCommandExitCodes.Failure);
     }
 
     [Fact]

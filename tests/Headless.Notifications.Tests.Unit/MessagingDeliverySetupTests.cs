@@ -4,7 +4,7 @@ using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -58,16 +58,10 @@ public sealed class MessagingDeliverySetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        var act = async () =>
-        {
-            foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
-            {
-                await service.StartingAsync(AbortToken);
-            }
-        };
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
     }
 
     private static void _AddNotifications(IServiceCollection services) =>

@@ -30,7 +30,7 @@ public static class SetupHybridCacheMessaging
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseMessagingBackplane()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterBackplane(static services =>
             {
                 services.Replace(ServiceDescriptor.Singleton<IHybridCacheBackplane, MessagingHybridCacheBackplane>());
 

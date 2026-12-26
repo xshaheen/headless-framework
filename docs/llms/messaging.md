@@ -408,7 +408,7 @@ The build registers `[BusConsumer]` and `[QueueConsumer]` classes in the project
 
 - **One entry per message.** A class registers an entry for every `IConsume<T>`, `IConsumeBatch<T>`, and `IRespond<TRequest, TResponse>` it implements, with the attribute's identity, lane, `EveryInstance`, and a factory for its `FailurePolicy` type. The host builds the policy once per identity.
 - **Construction.** Each attempt resolves the consumer class from the attempt's DI scope when the application registered it, and otherwise creates it with `ActivatorUtilities.CreateInstance<T>`. Only an instance the dispatcher created is disposed by it. A registered singleton consumer is shared by concurrent deliveries, so it must be thread-safe. Dispatch uses no reflection.
-- **A host without messaging does not start.** `services.AddModule<Orders.AppModule>()` in a host that never calls `AddHeadlessMessaging` throws `InvalidOperationException` at startup and names both. The two calls may come in either order. `check` and the deploy verbs do not start the host, so they run and do not report it.
+- **A host without messaging does not start.** `services.AddModule<Orders.AppModule>()` in a host that never calls `AddHeadlessMessaging` fails options validation at startup (`OptionsValidationException`), before any hosted service runs, and names every such module and the call to add. The host commands (`check`, `deploy`, `describe`) report it the same way and exit 1. The two calls may come in either order.
 - **Turning the module off.** With `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`, the project's consumers are not registered and the rules below do not run.
 
 ### Consumer build rules

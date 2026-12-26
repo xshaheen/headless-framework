@@ -22,12 +22,12 @@ public static class SetupDistributedLocksMessaging
         /// providers resolve <see cref="IBus"/> when they are first built, and a host without it fails to start. The
         /// message is published under <see cref="DistributedLockReleased.MessageName"/> at contract version <c>1</c>, and
         /// the consumer's identity is <c>headless.distributed-locks.release</c>. Replaces any release signal registered
-        /// earlier.
+        /// earlier, and a later <c>Use*ReleaseSignal</c> call replaces this one.
         /// </remarks>
         /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
         public HeadlessDistributedLocksSetupBuilder UseMessagingReleaseSignal()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterReleaseSignal(static services =>
             {
                 services.Replace(
                     ServiceDescriptor.Singleton<IDistributedLockReleaseSignal, MessagingDistributedLockReleaseSignal>()

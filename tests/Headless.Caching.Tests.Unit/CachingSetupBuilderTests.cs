@@ -62,7 +62,7 @@ public sealed class CachingSetupBuilderTests
     }
 
     [Fact]
-    public void should_apply_extensions_in_order_tiers_then_default_then_named_then_cross_cutting()
+    public void should_apply_extensions_in_order_tiers_default_named_backplane_cross_cutting()
     {
         // given
         var services = new ServiceCollection();
@@ -72,6 +72,7 @@ public sealed class CachingSetupBuilderTests
         services.AddHeadlessCaching(setup =>
         {
             setup.RegisterCrossCuttingExtension(_ => log.Add("cross-cutting"));
+            setup.RegisterBackplane(_ => log.Add("backplane"));
             setup.AddNamed("orders", instance => instance.RegisterProvider(_ => log.Add("named")));
             setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, _ => log.Add("default"));
             setup.RegisterTierProvider(CacheConstants.MemoryCacheProvider, _ => log.Add("tier-memory"));
@@ -79,8 +80,27 @@ public sealed class CachingSetupBuilderTests
         });
 
         // then
-        log.Should().Equal("tier-memory", "tier-remote", "default", "named", "cross-cutting");
+        log.Should().Equal("tier-memory", "tier-remote", "default", "named", "backplane", "cross-cutting");
         services.Should().Contain(static descriptor => descriptor.ServiceType == typeof(ICacheProvider));
+    }
+
+    [Fact]
+    public void should_run_only_the_last_backplane()
+    {
+        // given
+        var services = new ServiceCollection();
+        var log = new List<string>();
+
+        // when
+        services.AddHeadlessCaching(setup =>
+        {
+            setup.RegisterDefaultProvider(CacheConstants.HybridCacheProvider, static _ => { });
+            setup.RegisterBackplane(_ => log.Add("replaced"));
+            setup.RegisterBackplane(_ => log.Add("last"));
+        });
+
+        // then
+        log.Should().Equal("last");
     }
 
     [Fact]

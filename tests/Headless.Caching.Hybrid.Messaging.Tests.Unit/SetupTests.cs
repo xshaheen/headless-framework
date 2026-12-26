@@ -4,7 +4,7 @@ using Headless.Caching;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -28,10 +28,10 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        var act = () => _RunStartupChecksAsync(provider);
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
     }
 
     [Fact]
@@ -126,7 +126,7 @@ public sealed class SetupTests : TestBase
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void should_keep_the_last_backplane_choice(bool messagingLast)
+    public async Task should_keep_the_last_backplane_choice(bool messagingLast)
     {
         // given
         var services = _CreateServices();
@@ -146,18 +146,21 @@ public sealed class SetupTests : TestBase
                 setup.UseSingleInstanceBackplane();
             }
         });
-        using var provider = services.BuildServiceProvider();
+        await using var provider = services.BuildServiceProvider();
 
-        // then
+        // then - a replaced messaging backplane leaves no consumer that would ask the host for messaging
         var backplane = provider.GetRequiredService<IHybridCacheBackplane>();
+        var validate = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         if (messagingLast)
         {
             backplane.Should().BeOfType<MessagingHybridCacheBackplane>();
+            await validate.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
         }
         else
         {
             backplane.GetType().Name.Should().Be("SingleInstanceHybridCacheBackplane");
+            await validate.Should().NotThrowAsync();
         }
     }
 
@@ -211,15 +214,6 @@ public sealed class SetupTests : TestBase
             setup.UseHybrid();
             configure?.Invoke(setup);
         });
-    }
-
-    // What the host runs before it starts any hosted service.
-    private static async Task _RunStartupChecksAsync(IServiceProvider provider)
-    {
-        foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
-        {
-            await service.StartingAsync(AbortToken);
-        }
     }
 
     // Selecting candidates applies the recorded contributions to the registry, as the bootstrapper does at startup.
