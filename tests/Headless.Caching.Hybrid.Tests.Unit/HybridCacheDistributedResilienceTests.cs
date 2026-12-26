@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -164,6 +165,49 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
     }
 
     [Fact]
+    public async Task should_open_the_circuit_when_an_l2_read_fails_after_the_cache_gave_up_on_it()
+    {
+        // given - like the Redis client, this L2 takes no token, so a read outlives its timeout and fails by itself
+        var readTimeout = TimeSpan.FromSeconds(1);
+        var answer = new TaskCompletionSource<CacheValueWithExpiration<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var l2 = Substitute.For<IRemoteCache>();
+        l2.GetWithExpirationAsync<int>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask<CacheValueWithExpiration<int>>(answer.Task));
+        using var logs = new RecordingLoggerProvider();
+        var cache = CreateHybridCache(
+            CreateLocalCache(),
+            l2,
+            new HybridCacheOptions
+            {
+                DistributedCacheHardTimeout = readTimeout,
+                DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30),
+            },
+            logger: logs.CreateLogger<HybridCache>()
+        );
+
+        // when
+        var timerArmed = FakeTime.WatchForTimer(readTimeout);
+        var pending = cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken).AsTask();
+        await timerArmed.Bounded();
+        FakeTime.Advance(readTimeout);
+        (await pending.Bounded()).HasValue.Should().BeFalse("the read has timed out");
+
+        answer.SetException(new TimeoutException("l2 timed out"));
+        await logs.WaitForEntryAsync(
+            entry => entry.EventId.Name is "FailedToReadFromL2Cache",
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+
+        // then
+        l2.ClearReceivedCalls();
+        await cache.GetAsync<int>(Faker.Random.AlphaNumeric(10), AbortToken);
+        l2.ReceivedCalls().Should().BeEmpty("the late failure opened the circuit");
+    }
+
+    [Fact]
     public async Task should_keep_l1_tag_invalidation_and_trip_circuit_when_l2_marker_bump_fails()
     {
         // given — tagged entry in both tiers
@@ -296,10 +340,13 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         }
     }
 
-    [Fact]
-    public async Task should_rearm_l1_and_open_circuit_when_l2_refresh_throws()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_rearm_l1_and_open_circuit_when_l2_refresh_throws(bool callerCancelled)
     {
         // given — sliding entry in both tiers; L1 ceiling is wide enough to re-arm within
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
         var slidingExpiration = TimeSpan.FromMilliseconds(400);
         var (cache, l1, l2, _) = CreateTogglableCache(
             new HybridCacheOptions
@@ -321,7 +368,8 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
 
         // when — L2 sliding re-arm throws
         l2.FailRefresh = true;
-        var act = async () => await cache.RefreshAsync(key, AbortToken);
+        l2.BeforeFailure = callerCancelled ? caller.Cancel : null;
+        var act = async () => await cache.RefreshAsync(key, caller.Token);
 
         // then — best-effort refresh does not throw, L1 re-arms, and the circuit trips
         await act.Should().NotThrowAsync();

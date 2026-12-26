@@ -1,11 +1,16 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Caching;
+using Headless.Redis;
+using Headless.Serializer;
+using StackExchange.Redis;
 
 namespace Tests;
 
 public sealed class RedisCacheSlidingTests(RedisCacheFixture fixture) : RedisCacheTestBase(fixture)
 {
+    // Whole-second timings, here and in the next test, for the reason the absolute-cap test below gives. The last read
+    // lands past the original 2s deadline and well before the one that the first read set.
     [Fact]
     public async Task should_rearm_ttl_on_value_read_and_keep_value_after_original_logical_deadline()
     {
@@ -14,24 +19,25 @@ public sealed class RedisCacheSlidingTests(RedisCacheFixture fixture) : RedisCac
         var key = Faker.Random.AlphaNumeric(10);
         var options = new CacheEntryOptions
         {
-            Duration = TimeSpan.FromMilliseconds(900),
-            SlidingExpiration = TimeSpan.FromMilliseconds(300),
+            Duration = TimeSpan.FromSeconds(6),
+            SlidingExpiration = TimeSpan.FromSeconds(2),
         };
 
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
         // real-wait: the sliding window is the key's Redis TTL, re-armed and expired by the Redis server clock, which no app clock can advance
-        await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(225), AbortToken);
+        await TimeProvider.System.Delay(TimeSpan.FromSeconds(1), AbortToken);
 
         var firstRead = await cache.GetAsync<string>(key, AbortToken);
         var ttlAfterRearm = await Fixture.ConnectionMultiplexer.GetDatabase().KeyTimeToLiveAsync(key);
 
         // real-wait: the sliding window is the key's Redis TTL, re-armed and expired by the Redis server clock, which no app clock can advance
-        await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(150), AbortToken);
+        await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(1250), AbortToken);
         var afterOriginalLogicalDeadline = await cache.GetAsync<string>(key, AbortToken);
 
         firstRead.Value.Should().Be("value");
         ttlAfterRearm.Should().NotBeNull();
-        ttlAfterRearm!.Value.Should().BeCloseTo(options.SlidingExpiration.Value, TimeSpan.FromMilliseconds(150));
+        // Without the re-arm at most one second would be left.
+        ttlAfterRearm!.Value.Should().BeCloseTo(options.SlidingExpiration.Value, TimeSpan.FromMilliseconds(750));
         afterOriginalLogicalDeadline.Value.Should().Be("value");
     }
 
@@ -43,13 +49,13 @@ public sealed class RedisCacheSlidingTests(RedisCacheFixture fixture) : RedisCac
         var key = Faker.Random.AlphaNumeric(10);
         var options = new CacheEntryOptions
         {
-            Duration = TimeSpan.FromMilliseconds(900),
-            SlidingExpiration = TimeSpan.FromMilliseconds(300),
+            Duration = TimeSpan.FromSeconds(6),
+            SlidingExpiration = TimeSpan.FromSeconds(2),
         };
 
         await cache.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
         // real-wait: the sliding window is the key's Redis TTL, re-armed and expired by the Redis server clock, which no app clock can advance
-        await TimeProvider.System.Delay(TimeSpan.FromMilliseconds(225), AbortToken);
+        await TimeProvider.System.Delay(TimeSpan.FromSeconds(1), AbortToken);
 
         var ttlBefore = await Fixture.ConnectionMultiplexer.GetDatabase().KeyTimeToLiveAsync(key);
         var exists = await cache.ExistsAsync(key, AbortToken);
@@ -121,5 +127,42 @@ public sealed class RedisCacheSlidingTests(RedisCacheFixture fixture) : RedisCac
         ttlAfter.Should().NotBeNull();
         // A re-arm would push the TTL back up above ttlBefore; within the tolerance it only ever decreases.
         ttlAfter!.Value.Should().BeLessThanOrEqualTo(ttlBefore!.Value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_throw_when_redis_fails_a_refresh(bool callerCancelled)
+    {
+        // given - the Redis client takes no token, so its timeout also reaches a caller that has cancelled meanwhile
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var database = Substitute.For<IDatabase>();
+        database
+            .StringGetRangeAsync(Arg.Any<RedisKey>(), Arg.Any<long>(), Arg.Any<long>(), Arg.Any<CommandFlags>())
+            .Returns<RedisValue>(_ =>
+            {
+                if (callerCancelled)
+                {
+                    caller.Cancel();
+                }
+
+                throw new RedisTimeoutException(CommandFlags.None, "redis timed out", CommandStatus.Sent);
+            });
+        var multiplexer = Substitute.For<IConnectionMultiplexer>();
+        multiplexer.GetDatabase(Arg.Any<int>(), Arg.Any<object?>()).Returns(database);
+        using var scripts = new HeadlessRedisScriptsLoader(multiplexer);
+        using var cache = new RedisCache(
+            new SystemJsonSerializer(),
+            TimeProvider.System,
+            new RedisCacheOptions { ConnectionMultiplexer = multiplexer },
+            scripts
+        );
+
+        // when
+        var act = async () => await cache.RefreshAsync(Faker.Random.AlphaNumeric(10), caller.Token);
+
+        // then
+        await act.Should().NotThrowAsync("a refresh is best effort");
+        caller.IsCancellationRequested.Should().Be(callerCancelled);
     }
 }

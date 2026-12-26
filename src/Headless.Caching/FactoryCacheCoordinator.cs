@@ -223,7 +223,7 @@ public sealed partial class FactoryCacheCoordinator(
 
             return value;
         }
-        catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
+        catch (Exception exception) when (!_IsStoppedByCaller(exception, cancellationToken))
         {
             // A caller-visible failure (hard timeout with no fail-safe, propagated store/factory exception).
             // Fail-safe activation is NOT an error (recorded as a span event instead).
@@ -409,7 +409,7 @@ public sealed partial class FactoryCacheCoordinator(
                         .TryAcquireAsync(_cacheName, key, distributedLockTimeout, cancellationToken)
                         .ConfigureAwait(false);
                 }
-                catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
+                catch (Exception exception) when (!_IsStoppedByCaller(exception, cancellationToken))
                 {
                     // A throwing acquire means the lock backend is down (vs null = held elsewhere). Stale beats
                     // failure: with fail-safe and a usable stale reserve, serve it without running the factory and
@@ -511,7 +511,7 @@ public sealed partial class FactoryCacheCoordinator(
                     )
                     .ConfigureAwait(false);
             }
-            catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
+            catch (Exception exception) when (!_IsStoppedByCaller(exception, cancellationToken))
             {
                 _RecordFactoryOutcome(factoryActivity, factoryStart, key, CachingMetrics.OutcomeError);
                 factoryActivity?.Dispose();
@@ -804,6 +804,10 @@ public sealed partial class FactoryCacheCoordinator(
         catch (Exception exception) when (!IsCallerCancellation(exception, cancellationToken))
         {
             _logger.LogCacheStoreReadFailed(exception, key);
+
+            // A failed read counts as a miss, and a miss runs the factory: a caller that has cancelled wants neither.
+            cancellationToken.ThrowIfCancellationRequested();
+
             return CacheStoreEntry<T>.NotFound;
         }
     }
@@ -1027,32 +1031,38 @@ public sealed partial class FactoryCacheCoordinator(
         }
     }
 
-    // Caller cancellation (the caller's own token) must always propagate and never activate fail-safe.
-    // Use token identity, not just IsCancellationRequested, so an OperationCanceledException raised by an
-    // unrelated linked/internal token (e.g. a downstream timeout) still activates fail-safe.
     /// <summary>
-    /// Returns whether <paramref name="exception"/> represents cancellation of the caller's own token, which must
-    /// always propagate rather than activate fail-safe. An <see cref="OperationCanceledException"/> raised
-    /// by an unrelated linked/internal token (for example a downstream timeout) is NOT caller cancellation and
-    /// should activate fail-safe / degrade to a miss. Providers composing this engine (e.g. a hybrid store)
-    /// should use this predicate for their best-effort catch filters so cancellation semantics stay consistent.
+    /// Returns whether <paramref name="exception"/> is the cancellation of the caller's own token, which a store must
+    /// propagate instead of degrading. Everything else is a failure: an <see cref="OperationCanceledException"/> raised
+    /// by an unrelated linked/internal token (for example a downstream timeout), and any other exception, even one that
+    /// arrives after the caller cancelled, because a store can fail whether or not anyone still waits for it. Providers
+    /// composing this engine (e.g. a hybrid store) should use this predicate for their best-effort catch filters so
+    /// cancellation semantics stay consistent.
     /// </summary>
-    /// <param name="exception">The exception thrown by the factory or store operation.</param>
+    /// <param name="exception">The exception thrown by the store operation.</param>
     /// <param name="cancellationToken">The caller's cancellation token.</param>
     [Pure]
     public static bool IsCallerCancellation(Exception exception, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
+        if (exception is not OperationCanceledException operationCanceled)
         {
-            return true;
+            return false;
         }
 
         // Identity-match only when the caller supplied a cancellable token. CancellationToken.None compares equal
         // to a token-less OperationCanceledException's token (default == default), which would otherwise wrongly
         // suppress fail-safe for a downstream OCE when the caller passed no token (the default-token call shape).
-        return cancellationToken.CanBeCanceled
-            && exception is OperationCanceledException operationCanceled
-            && operationCanceled.CancellationToken == cancellationToken;
+        return cancellationToken.IsCancellationRequested
+            || (cancellationToken.CanBeCanceled && operationCanceled.CancellationToken == cancellationToken);
+    }
+
+    // For the factory and the lock provider. They run code this cache does not own, where a cancelled command can
+    // surface as the driver's own fault (SqlClient throws a SqlException), so whatever they throw after the caller
+    // cancelled counts as its cancellation. Otherwise a caller that left would activate fail-safe and restamp the
+    // throttle for everyone else.
+    private static bool _IsStoppedByCaller(Exception exception, CancellationToken cancellationToken)
+    {
+        return cancellationToken.IsCancellationRequested || IsCallerCancellation(exception, cancellationToken);
     }
 
     private DateTime _GetUtcNow()

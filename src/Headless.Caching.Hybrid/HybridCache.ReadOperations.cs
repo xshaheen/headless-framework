@@ -64,7 +64,9 @@ public sealed partial class HybridCache
             }
         }
 
-        await LocalCache.RefreshAsync(key, cancellationToken).ConfigureAwait(false);
+        // L2 is done with the key by now, so a caller that cancelled meanwhile does not keep this node from re-arming
+        // its own copy.
+        await LocalCache.RefreshAsync(key, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
