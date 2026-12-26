@@ -32,7 +32,6 @@ namespace Tests;
 public abstract class DeadOwnerReclaimConformanceTests : TestBase
 {
     private static readonly TimeSpan _ReconcileInterval = TimeSpan.FromMilliseconds(100);
-    private static readonly TimeSpan _PositiveTimeout = TimeSpan.FromSeconds(5);
     private static long _messageCounter;
 
     private readonly List<IHostedService> _startedBridges = [];
@@ -618,7 +617,6 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         {
             await Eventually.UntilAsync(
                 _ => _IsRetriableAsync(storage, storageId, published),
-                timeout: _PositiveTimeout,
                 interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: AbortToken
             );
