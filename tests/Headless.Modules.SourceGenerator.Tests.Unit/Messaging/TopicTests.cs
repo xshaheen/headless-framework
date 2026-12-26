@@ -128,10 +128,10 @@ public sealed class TopicTests : TestBase
     [InlineData("Topic<OrderPlaced>", "(CommittedTopic<OrderPlaced>)new(\"sales.order-placed\")")]
     public void should_register_a_topic_however_the_type_of_its_field_is_written(string type, string creation)
     {
-        // given
+        // given an alias in the file of the field, and one that another file declares for the whole project
+        const string aliases = "global using SharedTopic = Headless.Messaging.CommittedTopic<Sales.OrderPlaced>;";
         var source = $$"""
             #nullable enable
-            global using SharedTopic = Headless.Messaging.CommittedTopic<Sales.OrderPlaced>;
             using Headless.Messaging;
             using PlacedTopic = Headless.Messaging.CommittedTopic<Sales.OrderPlaced>;
 
@@ -146,7 +146,10 @@ public sealed class TopicTests : TestBase
             """;
 
         // when
-        var driver = GeneratorTestHelper.Run(source, out _);
+        var driver = Tests.GeneratorTestHelper.Run(
+            Tests.GeneratorTestHelper.CreateCompilation("Sales", [("Aliases.cs", aliases), ("SalesTopics.cs", source)]),
+            out _
+        );
 
         // then
         GeneratorTestHelper
