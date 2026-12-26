@@ -333,6 +333,50 @@ public sealed class CommandEndpointTests : TestBase
         entry.Timestamp.Should().Be(_time.GetUtcNow());
     }
 
+    [Theory]
+    [InlineData(
+        _RunRoute,
+        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}"""
+    )]
+    [InlineData(_RunRoute, """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":null}""")]
+    [InlineData(
+        _ConfirmRoute,
+        """{"filter":{"queue":"default"},"reason":"stuck","scheduledAt":"2026-12-15T10:00:00Z"}"""
+    )]
+    [InlineData(_ChunksRoute, """{"token":"not-a-token","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}""")]
+    public async Task should_answer_400_naming_the_field_and_run_nothing_when_a_body_has_a_field_no_call_takes(
+        string route,
+        string body
+    )
+    {
+        // An argument sent beside the ids would otherwise be dropped, and the command would run without it.
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+        using var document = JsonDocument.Parse(body);
+
+        using var response = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.Requeue}{route}",
+            document.RootElement,
+            cookie,
+            AbortToken
+        );
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await ReadAsync(response, AbortToken);
+        problem.GetProperty("rules").GetRawText().Should().Be("""{"scheduledAt":"invalid"}""");
+        problem
+            .GetProperty("errors")
+            .GetProperty("scheduledAt")[0]
+            .GetString()
+            .Should()
+            .Be("'scheduledAt' is not a field of this body. A command's own arguments go in 'arguments'.");
+        _log.Entries.Should().BeEmpty();
+        Module(app).Executed.Should().BeEmpty();
+        Module(app).Chunks.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_answer_400_when_a_command_is_called_directly_with_a_filter()
     {

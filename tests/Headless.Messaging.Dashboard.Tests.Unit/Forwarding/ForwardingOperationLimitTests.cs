@@ -53,12 +53,8 @@ public sealed class ForwardingOperationLimitTests : TestBase
         using var clientB = MessagingCommandHost.Client(nodeB);
         var cookie = await MessagingCommandHost.SignInAsync(clientB, "ops", AbortToken);
 
-        // when: the calling node asks for a count far past the limit
-        using var relayed = await _PeerAsync(
-            clientB,
-            _Scope,
-            """{"filter":{"status":"Failed"},"countLimit":2147483647,"sampleSize":100000}"""
-        );
+        // when
+        using var relayed = await _PeerAsync(clientB, _Scope, """{"filter":{"status":"Failed"}}""");
         using var local = await MessagingCommandHost.PostAsync(
             clientB,
             _Confirm,
@@ -115,6 +111,64 @@ public sealed class ForwardingOperationLimitTests : TestBase
         problem.Rules.Should().Be("""{"filter":"maxCount"}""");
         problem.Detail.Should().Be("The filter matches more than 100,000 rows. Narrow the filter and confirm again.");
         _logA.Entries.Should().BeEmpty();
+        _logB.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_filter_field_it_does_not_know_on_node_a_before_node_b_is_called()
+    {
+        // given: node B may run a build that still ignores the field, so node A does not leave the refusal to it
+        await using var nodeB = await _StartBAsync();
+        await using var nodeA = await ForwardingHost.StartAsync(
+            "node-a",
+            _network,
+            _discoveryA,
+            _time,
+            _logA,
+            AbortToken
+        );
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.PostAsync(
+            client,
+            _Confirm,
+            new { filter = new { node = "node-b", messageName = "orders.placed" }, reason = _Reason },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        var problem = await _ProblemAsync(response);
+        problem.Rules.Should().Be("""{"filter":"invalid"}""");
+        problem.Errors.Should().Contain("'messageName'");
+        _network.Calls.Should().NotContain(call => call.Uri.AbsolutePath.Contains("/peer/", StringComparison.Ordinal));
+        _logA.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("""{"filter":{"status":"Failed","messageName":"orders.placed"},"reason":"back"}""", "filter")]
+    [InlineData("""{"filter":{"status":"Failed"},"reason":"back","countLimit":2147483647}""", "countLimit")]
+    [InlineData("""{"filter":{"status":"Failed"},"reason":"back","sampleSize":100000}""", "sampleSize")]
+    public async Task should_refuse_a_relayed_scope_with_a_field_it_does_not_know_with_the_error_a_local_confirm_answers(
+        string body,
+        string field
+    )
+    {
+        // given
+        await using var nodeB = await _StartBAsync();
+        using var clientB = MessagingCommandHost.Client(nodeB);
+        var cookie = await MessagingCommandHost.SignInAsync(clientB, "ops", AbortToken);
+
+        // when
+        using var relayed = await _PeerAsync(clientB, _Scope, body);
+        using var local = await _PostRawAsync(clientB, _Confirm, body, cookie);
+
+        // then
+        var problem = await _ProblemAsync(relayed);
+        problem.Errors.Should().Be((await _ProblemAsync(local)).Errors);
+        problem.Rules.Should().Be($$"""{"{{field}}":"invalid"}""");
         _logB.Entries.Should().BeEmpty();
     }
 
@@ -224,6 +278,7 @@ public sealed class ForwardingOperationLimitTests : TestBase
     [InlineData("""{"token":5}""", "token", "type")]
     [InlineData("""{"token":"x","reason":["a"]}""", "reason", "type")]
     [InlineData("""{"token":"x","cursor":{}}""", "cursor", "type")]
+    [InlineData("""{"token":"x","chunkSize":1}""", "chunkSize", "invalid")]
     [InlineData("[]", "body", "json")]
     public async Task should_refuse_a_relayed_chunk_of_the_wrong_shape_with_the_error_a_local_chunk_answers(
         string body,
@@ -357,9 +412,9 @@ public sealed class ForwardingOperationLimitTests : TestBase
     }
 
     [Fact]
-    public async Task should_run_a_relayed_chunk_at_the_shells_chunk_size_whatever_size_the_calling_node_sends()
+    public async Task should_run_a_relayed_chunk_and_log_it_for_the_operator_of_the_calling_node()
     {
-        // given: three rows in scope, and a calling node that asks for one row per chunk
+        // given
         await using var nodeB = await _StartBAsync();
         var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
 
@@ -375,14 +430,7 @@ public sealed class ForwardingOperationLimitTests : TestBase
         using var response = await _PeerAsync(
             clientB,
             _Chunk,
-            JsonSerializer.Serialize(
-                new
-                {
-                    token,
-                    reason = _Reason,
-                    chunkSize = 1,
-                }
-            )
+            JsonSerializer.Serialize(new { token, reason = _Reason })
         );
 
         // then

@@ -29,7 +29,10 @@ internal sealed record CommandCallBody
     public string? Cursor { get; init; }
 
     /// <summary>Reads the request body.</summary>
-    /// <returns>The body, or the errors of every field of the wrong JSON type, or of a body that is not a JSON object.</returns>
+    /// <returns>
+    /// The body, or the errors of every field of the wrong JSON type and every field no call takes, or of a body that is
+    /// not a JSON object.
+    /// </returns>
     public static async Task<(CommandCallBody? Body, IReadOnlyList<CommandFieldError> Errors)> ReadAsync(
         HttpRequest request,
         CancellationToken cancellationToken
@@ -87,8 +90,40 @@ internal sealed record CommandCallBody
                 Token = _String(root, "token", errors),
                 Cursor = _String(root, "cursor", errors),
             };
+            _CollectUnknownFields(root, errors);
 
             return errors.Count == 0 ? (body, []) : (null, errors);
+        }
+    }
+
+    // Dropping a field sent in the wrong place would run the command without it: a Duplicate whose scheduledAt sits
+    // beside the ids, not in the arguments, would start at once.
+    private static void _CollectUnknownFields(JsonElement root, List<CommandFieldError> errors)
+    {
+        foreach (var field in root.EnumerateObject())
+        {
+            if (
+                field.Name
+                is not (
+                    "ids"
+                    or "filter"
+                    or "arguments"
+                    or "reason"
+                    or "confirmed"
+                    or "typedCount"
+                    or "token"
+                    or "cursor"
+                )
+            )
+            {
+                errors.Add(
+                    new CommandFieldError(
+                        field.Name,
+                        DashboardValidation.InvalidRule,
+                        $"'{field.Name}' is not a field of this body. A command's own arguments go in 'arguments'."
+                    )
+                );
+            }
         }
     }
 

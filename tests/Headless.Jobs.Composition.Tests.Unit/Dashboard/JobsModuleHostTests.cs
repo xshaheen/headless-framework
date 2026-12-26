@@ -116,6 +116,81 @@ public sealed class JobsModuleHostTests : TestBase
         _log.Entries.Should().BeEmpty("a refused command writes no operator-log entry");
     }
 
+    [Theory]
+    [InlineData("jobs.requeue")]
+    [InlineData("jobs.cancel")]
+    [InlineData("jobs.delete")]
+    public async Task should_refuse_an_operation_confirm_naming_the_filter_fields_it_does_not_know(string command)
+    {
+        // given: a failed run of each function, and a filter in the words of the runs list's query string
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await store.AddTimeJobsAsync(
+            [
+                JobsModuleNode.FailedJob(_time.GetUtcNow()),
+                JobsModuleNode.FailedJob(_time.GetUtcNow(), JobsModuleNode.Report),
+            ],
+            AbortToken
+        );
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/{command}/confirm",
+            new { filter = new { function = JobsModuleNode.Charge, status = "Failed" }, reason = "provider is back" },
+            cookie,
+            AbortToken
+        );
+
+        // then: ignoring them would put the runs of every function in scope
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["filter"] = "invalid" });
+        (await JobsDashboardHttpHost.ReadAsync(refused, AbortToken))
+            .GetProperty("errors")
+            .GetProperty("filter")[0]
+            .GetString()
+            .Should()
+            .Be("The filter does not take these fields: 'function', 'status'.");
+        _log.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_duplicate_whose_start_time_sits_beside_the_ids_and_create_no_run()
+    {
+        // given: the start time is an argument of Duplicate, sent here one level too high
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        await store.AddTimeJobsAsync([job], AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Commands + "/jobs.duplicate",
+            new { ids = new[] { job.Id.ToString() }, scheduledAt = "2026-11-06T13:00:00Z" },
+            cookie,
+            AbortToken
+        );
+
+        // then: without its time the copy would start at once
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
+            .Should()
+            .Equal(new Dictionary<string, string>(StringComparer.Ordinal) { ["scheduledAt"] = "invalid" });
+        (await store.GetTimeJobsAsync(static _ => true, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Id.Should()
+            .Be(job.Id);
+        _log.Entries.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_create_a_time_job_for_an_operator_and_refuse_a_viewer()
     {
@@ -516,6 +591,128 @@ public sealed class JobsModuleHostTests : TestBase
             .Be(
                 "2030-03-10 02:30 does not exist in America/New_York: the clocks skip it for daylight saving. Choose a time outside the gap."
             );
+    }
+
+    [Fact]
+    public async Task should_read_the_time_of_each_chain_step_in_its_own_zone_else_in_its_parents()
+    {
+        // given
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when: New York is five hours behind UTC in January, Tokyo nine ahead
+        using var created = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                scheduledAt = "2030-01-10T09:00",
+                timeZoneId = "America/New_York",
+                children = new object[]
+                {
+                    new
+                    {
+                        function = JobsModuleNode.Report,
+                        scheduledAt = "2030-01-11T09:00",
+                        timeZoneId = "Asia/Tokyo",
+                        description = "names Tokyo",
+                        children = new[]
+                        {
+                            new
+                            {
+                                function = JobsModuleNode.Report,
+                                scheduledAt = "2030-01-11T10:00",
+                                description = "inherits Tokyo",
+                            },
+                        },
+                    },
+                    new
+                    {
+                        function = JobsModuleNode.Report,
+                        scheduledAt = "2030-01-10T10:00",
+                        description = "inherits New York",
+                    },
+                },
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var id = (await JobsDashboardHttpHost.ReadAsync(created, AbortToken)).GetProperty("id").GetGuid();
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var root = (await store.GetTimeJobByIdAsync(id, AbortToken))!;
+        root.ScheduledAt.Should().Be(new DateTimeOffset(2030, 1, 10, 14, 0, 0, TimeSpan.Zero));
+        var steps = root.Children.ToDictionary(step => step.Description!, StringComparer.Ordinal);
+        steps.Keys.Should().BeEquivalentTo("names Tokyo", "inherits New York");
+        steps["names Tokyo"].ScheduledAt.Should().Be(new DateTimeOffset(2030, 1, 11, 0, 0, 0, TimeSpan.Zero));
+        steps["names Tokyo"]
+            .Children.Should()
+            .ContainSingle()
+            .Which.ScheduledAt.Should()
+            .Be(new DateTimeOffset(2030, 1, 11, 1, 0, 0, TimeSpan.Zero));
+        steps["inherits New York"].ScheduledAt.Should().Be(new DateTimeOffset(2030, 1, 10, 15, 0, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task should_refuse_an_unknown_zone_and_a_time_its_own_zone_skips_naming_each_chain_step()
+    {
+        // given: Berlin's clocks jump from 02:00 to 03:00 on 31 March 2030; New York's moved three weeks before
+        await using var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken);
+        using var client = JobsDashboardHttpHost.Client(app);
+        var cookie = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await JobsDashboardHttpHost.PostAsync(
+            client,
+            JobsDashboardHttpHost.Api + "/time-jobs",
+            new
+            {
+                function = JobsModuleNode.Charge,
+                timeZoneId = "America/New_York",
+                children = new object[]
+                {
+                    new
+                    {
+                        function = JobsModuleNode.Report,
+                        scheduledAt = "2030-03-10T02:30",
+                        timeZoneId = "Mars/Olympus",
+                        children = new[] { new { function = JobsModuleNode.Report, scheduledAt = "2030-03-10T02:30" } },
+                    },
+                    new
+                    {
+                        function = JobsModuleNode.Report,
+                        scheduledAt = "2030-03-31T02:30",
+                        timeZoneId = "Europe/Berlin",
+                    },
+                },
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then: no time under the unknown zone is judged, because the zone it would be read in is not known
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await JobsDashboardHttpHost.RulesAsync(refused, AbortToken))
+            .Should()
+            .Equal(
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["children[0].timeZoneId"] = "enum",
+                    ["children[1].scheduledAt"] = "invalid",
+                }
+            );
+        (await JobsDashboardHttpHost.ReadAsync(refused, AbortToken))
+            .GetProperty("errors")
+            .GetProperty("children[1].scheduledAt")[0]
+            .GetString()
+            .Should()
+            .StartWith("2030-03-31 02:30 does not exist in Europe/Berlin");
+        var store = app.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        (await store.GetTimeJobsAsync(static _ => true, AbortToken)).Should().BeEmpty();
     }
 
     [Theory]

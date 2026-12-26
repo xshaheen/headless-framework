@@ -251,6 +251,44 @@ public sealed class MessagingCommandTests : TestBase
             .Be("done");
     }
 
+    [Theory]
+    [InlineData(MessagingCommands.ResendId)]
+    [InlineData(MessagingCommands.DeleteId)]
+    [InlineData(MessagingCommands.ReExecuteId)]
+    [InlineData(MessagingCommands.PurgeId)]
+    public async Task should_refuse_an_operation_confirm_naming_the_filter_fields_it_does_not_know(string command)
+    {
+        // given: the filter's field is name
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken);
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{command}/confirm",
+            new
+            {
+                filter = new { status = "Failed", messageName = "orders.placed" },
+                reason = "card processor recovered",
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then: ignoring it would put the failed messages of every name in scope
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await MessagingCommandHost.ReadAsync(refused, AbortToken);
+        problem.GetProperty("rules").GetRawText().Should().Be("""{"filter":"invalid"}""");
+        problem
+            .GetProperty("errors")
+            .GetProperty("filter")[0]
+            .GetString()
+            .Should()
+            .Be("The filter does not take these fields: 'messageName'.");
+        _log.Entries.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_re_execute_each_row_once_when_an_operation_is_stopped_and_resumed_on_another_node()
     {
