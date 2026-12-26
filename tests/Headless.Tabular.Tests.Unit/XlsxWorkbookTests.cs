@@ -299,6 +299,94 @@ public sealed class XlsxWorkbookTests : TestBase
         dataRows[1].RowNumber.Should().Be(5);
         dataRows[1].GetString("Name").Should().Be("مُحَمَّدٌ العَرَبِيُّ");
         dataRows[1].GetString("Category").Should().Be("Software");
+        dataRows[1].GetString("UnitPrice").Should().Be("99.95");
+    }
+
+    [Fact]
+    public async Task should_escape_ooxml_xstring_sequences_in_workbook_writer_without_corrupting_formulas()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbookReader = sp.GetRequiredService<ITabularWorkbookReader>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            DefinedNames = [new XlsxDefinedName { Name = "List_x0041_Items", Formula = "'Data'!$A$2:$A$2" }],
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations =
+                    [
+                        new XlsxDataValidation
+                        {
+                            Sqref = "A2:A2",
+                            Formula1 = "=List_x0041_Items",
+                            ErrorTitle = "err_x0041_title",
+                            ErrorMessage = "err_x0020_msg",
+                            PromptTitle = "prm_x0041_title",
+                            PromptMessage = "prm_x0020_msg",
+                        },
+                    ],
+                    Rows =
+                    [
+                        XlsxRowDefinition.FromValues(["Code", "Formula", "Price"]),
+                        XlsxRowDefinition.FromValues([
+                            "code_x0041_end",
+                            TabularCellValue.Formula("SUM(a_x0041_b)"),
+                            19.99d,
+                        ]),
+                    ],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        await workbookWriter.WriteAsync(ms, doc, AbortToken);
+
+        ms.Position = 0;
+        using (var spreadsheet = SpreadsheetDocument.Open(ms, isEditable: false))
+        {
+            var validator = new OpenXmlValidator(FileFormatVersions.Office2019);
+            validator.Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        }
+
+        ms.Position = 0;
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            await using var wbStream = await zip.GetEntry("xl/workbook.xml")!.OpenAsync(AbortToken);
+            using var wbSr = new StreamReader(wbStream, Encoding.UTF8);
+            var wbXml = await wbSr.ReadToEndAsync(AbortToken);
+            wbXml.Should().Contain("name=\"List_x005F_x0041_Items\"");
+
+            await using var sheetStream = await zip.GetEntry("xl/worksheets/sheet1.xml")!.OpenAsync(AbortToken);
+            using var sheetSr = new StreamReader(sheetStream, Encoding.UTF8);
+            var sheetXml = await sheetSr.ReadToEndAsync(AbortToken);
+
+            sheetXml.Should().Contain("<t>code_x005F_x0041_end</t>");
+            sheetXml.Should().Contain("errorTitle=\"err_x005F_x0041_title\"");
+            sheetXml.Should().Contain("error=\"err_x005F_x0020_msg\"");
+            sheetXml.Should().Contain("promptTitle=\"prm_x005F_x0041_title\"");
+            sheetXml.Should().Contain("prompt=\"prm_x005F_x0020_msg\"");
+            sheetXml.Should().Contain("<formula1>List_x0041_Items</formula1>");
+            sheetXml.Should().Contain("<f>SUM(a_x0041_b)</f>");
+            sheetXml.Should().Contain("<v>19.99</v>");
+            sheetXml.Should().NotContain("19.989999999999998");
+        }
+
+        ms.Position = 0;
+        await using var session = await workbookReader.OpenAsync(ms, cancellationToken: AbortToken);
+        await using var sheetReader = await session.OpenWorksheetAsync("Data", cancellationToken: AbortToken);
+        var readBack = new List<TabularRow>();
+        await foreach (var row in sheetReader.ReadRowsAsync(AbortToken))
+        {
+            readBack.Add(row);
+        }
+
+        readBack.Should().ContainSingle();
+        readBack[0].GetString("Code").Should().Be("code_x0041_end");
+        readBack[0].GetString("Price").Should().Be("19.99");
     }
 
     [Fact]
@@ -528,5 +616,1164 @@ public sealed class XlsxWorkbookTests : TestBase
         await using var invalidSp = invalid.BuildServiceProvider();
         var act = () => invalidSp.GetRequiredService<IOptions<TabularOptions>>().Value;
         act.Should().Throw<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task should_write_workbook_to_async_only_non_seekable_stream_without_synchronous_io()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Rows = [XlsxRowDefinition.FromValues(["Col1"]), XlsxRowDefinition.FromValues(["Val1"])],
+                },
+            ],
+        };
+
+        await using (var raw = new MemoryStream())
+        await using (var asyncOnly = new AsyncOnlyNonSeekableStream(raw))
+        {
+            await workbookWriter.WriteAsync(asyncOnly, doc, AbortToken);
+            raw.Position = 0;
+            using var spreadsheet = SpreadsheetDocument.Open(raw, isEditable: false);
+            new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        }
+
+        // Mid-stream AsyncRows failure must propagate the original exception without a secondary sync-IO dispose error.
+        static async IAsyncEnumerable<XlsxRowDefinition> failingRows()
+        {
+            yield return XlsxRowDefinition.FromValues(["Col1"]);
+            await Task.Yield();
+            throw new InvalidTimeZoneException("async rows failed");
+        }
+
+        var failingDoc = new XlsxWorkbookDocument
+        {
+            Worksheets = [new XlsxWorksheetDefinition { Name = "Data", AsyncRows = failingRows() }],
+        };
+
+        await using (var raw = new MemoryStream())
+        await using (var asyncOnly = new AsyncOnlyNonSeekableStream(raw))
+        {
+            var act = () => workbookWriter.WriteAsync(asyncOnly, failingDoc, AbortToken).AsTask();
+            var ex = await act.Should().ThrowAsync<InvalidTimeZoneException>();
+            ex.Which.Message.Should().Be("async rows failed");
+
+            // A cut-off file must not look like a complete one that holds fewer rows.
+            raw.Position = 0;
+            var open = () => new ZipArchive(raw, ZipArchiveMode.Read, leaveOpen: true);
+            open.Should().Throw<InvalidDataException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_sanitize_style_strings_and_round_trip_xstring_worksheet_name_in_workbook_writer()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbookReader = sp.GetRequiredService<ITabularWorkbookReader>();
+        var reader = sp.GetRequiredService<ITabularReader>();
+
+        const string sheetName = "Q1_x0041_";
+        var style = new XlsxCellStyle
+        {
+            FontName = "Arial\0_x0041_\u000B\uD800",
+            NumberFormat = "0.00\0_x0041_\u000B\uD800",
+        };
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = sheetName,
+                    Rows =
+                    [
+                        XlsxRowDefinition.FromValues(["Amount"]),
+                        new XlsxRowDefinition { Cells = [new XlsxCellDefinition { Value = 12.34m, Style = style }] },
+                    ],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        await workbookWriter.WriteAsync(ms, doc, AbortToken);
+
+        // 1. All parts must be strictly valid XML 1.0 (XmlReader with CheckCharacters=true) and pass OpenXmlValidator.
+        ms.Position = 0;
+        using (var spreadsheet = SpreadsheetDocument.Open(ms, isEditable: false))
+        {
+            new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        }
+
+        ms.Position = 0;
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            foreach (var entry in zip.Entries)
+            {
+                await using var entryStream = await entry.OpenAsync(AbortToken);
+                using var xmlReader = System.Xml.XmlReader.Create(
+                    entryStream,
+                    new System.Xml.XmlReaderSettings { CheckCharacters = true }
+                );
+                while (xmlReader.Read()) { }
+            }
+
+            await using var wbStream = await zip.GetEntry("xl/workbook.xml")!.OpenAsync(AbortToken);
+            using var wbSr = new StreamReader(wbStream, Encoding.UTF8);
+            var wbXml = await wbSr.ReadToEndAsync(AbortToken);
+            wbXml.Should().Contain("name=\"Q1_x005F_x0041_\"");
+
+            await using var stylesStream = await zip.GetEntry("xl/styles.xml")!.OpenAsync(AbortToken);
+            using var stylesSr = new StreamReader(stylesStream, Encoding.UTF8);
+            var stylesXml = await stylesSr.ReadToEndAsync(AbortToken);
+            stylesXml.Should().Contain("formatCode=\"0.00_x005F_x0041_\"");
+            stylesXml.Should().Contain("val=\"Arial_x005F_x0041_\"");
+        }
+
+        // 2. Round-trip through ITabularWorkbookReader and ITabularReader by decoded sheet name.
+        ms.Position = 0;
+        await using (var session = await workbookReader.OpenAsync(ms, cancellationToken: AbortToken))
+        {
+            session.WorksheetNames.Should().Equal(sheetName);
+            session.TryGetWorksheetIndex(sheetName, out var idx).Should().BeTrue();
+            idx.Should().Be(0);
+
+            await using var sheetReader = await session.OpenWorksheetAsync(sheetName, cancellationToken: AbortToken);
+            var rows = new List<TabularRow>();
+            await foreach (var row in sheetReader.ReadRowsAsync(AbortToken))
+            {
+                rows.Add(row);
+            }
+
+            rows.Should().ContainSingle();
+            rows[0].GetString("Amount").Should().Be("12.34");
+        }
+
+        ms.Position = 0;
+        await using var directReader = await reader.OpenAsync(
+            ms,
+            TabularFormat.Xlsx,
+            new TabularReadOptions { SheetName = sheetName },
+            AbortToken
+        );
+        directReader.Headers.Should().Equal("Amount");
+    }
+
+    [Theory]
+    [InlineData("A2:A10\0")]
+    [InlineData("A2:A10\u000B")]
+    public async Task should_reject_data_validation_sqref_with_illegal_xml_characters(string badSqref)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations = [new XlsxDataValidation { Sqref = badSqref, Formula1 = "\"A,B\"" }],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        var act = () => workbookWriter.WriteAsync(ms, doc, AbortToken).AsTask();
+        await act.Should().ThrowAsync<ArgumentException>();
+        ms.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_reject_unpaired_surrogate_in_sqref_and_sheet_name_and_allow_interior_apostrophe()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var badSqrefDoc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations = [new XlsxDataValidation { Sqref = "A2:A10" + '\uD800', Formula1 = "\"A,B\"" }],
+                },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, badSqrefDoc, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        var badNameDoc = new XlsxWorkbookDocument
+        {
+            Worksheets = [new XlsxWorksheetDefinition { Name = "Sales" + '\uD800' }],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, badNameDoc, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        var okDoc = new XlsxWorkbookDocument { Worksheets = [new XlsxWorksheetDefinition { Name = "Q1'26" }] };
+
+        await using var ok = new MemoryStream();
+        await workbookWriter.WriteAsync(ok, okDoc, AbortToken);
+        ok.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(ok, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("'Sales'")]
+    [InlineData("'Q1")]
+    [InlineData("Q1'")]
+    [InlineData("'")]
+    [InlineData("History")]
+    [InlineData("history")]
+    [InlineData("HISTORY")]
+    [InlineData("Sales\0")]
+    [InlineData("Sales\u000B")]
+    public async Task should_reject_invalid_sheet_names_in_workbook_writer(string invalidSheetName)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var doc = new XlsxWorkbookDocument { Worksheets = [new XlsxWorksheetDefinition { Name = invalidSheetName }] };
+
+        await using var ms = new MemoryStream();
+        var act = () => workbookWriter.WriteAsync(ms, doc, AbortToken).AsTask();
+        await act.Should().ThrowAsync<ArgumentException>();
+        ms.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_write_pre_1900_dates_as_iso8601_text_and_keep_1900_boundary_serials_in_workbook_writer()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Dates",
+                    Rows =
+                    [
+                        XlsxRowDefinition.FromValues(["DateOnly", "DateTime", "DateTimeOffset"]),
+                        XlsxRowDefinition.FromValues([
+                            new DateOnly(50, 1, 1),
+                            DateTime.MinValue,
+                            new DateTimeOffset(1900, 1, 1, 0, 0, 0, TimeSpan.FromHours(2)),
+                        ]),
+                        XlsxRowDefinition.FromValues([
+                            new DateOnly(1899, 12, 31),
+                            new DateTime(1900, 1, 1, 0, 0, 0),
+                            new DateTimeOffset(1900, 3, 1, 0, 0, 0, TimeSpan.Zero),
+                        ]),
+                    ],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        await workbookWriter.WriteAsync(ms, doc, AbortToken);
+
+        ms.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(ms, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+
+        var worksheet = spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!;
+        var cells = worksheet.Descendants<Cell>().ToDictionary(c => c.CellReference!.Value!, StringComparer.Ordinal);
+
+        cells["A2"].DataType!.Value.Should().Be(CellValues.InlineString);
+        cells["A2"].InlineString!.Text!.Text.Should().Be("0050-01-01");
+        cells["B2"].DataType!.Value.Should().Be(CellValues.InlineString);
+        cells["B2"].InlineString!.Text!.Text.Should().Be(DateTime.MinValue.ToString("O", CultureInfo.InvariantCulture));
+        cells["C2"].DataType!.Value.Should().Be(CellValues.InlineString);
+        cells["C2"].InlineString!.Text!.Text.Should().Be("1900-01-01T00:00:00.0000000+02:00");
+
+        cells["A3"].DataType!.Value.Should().Be(CellValues.InlineString);
+        cells["A3"].InlineString!.Text!.Text.Should().Be("1899-12-31");
+        cells["B3"].DataType.Should().BeNull();
+        double.Parse(cells["B3"].CellValue!.Text, CultureInfo.InvariantCulture).Should().Be(1.0);
+        cells["C3"].DataType.Should().BeNull();
+        double.Parse(cells["C3"].CellValue!.Text, CultureInfo.InvariantCulture).Should().Be(61.0);
+    }
+
+    [Fact]
+    public async Task should_reject_all_hidden_workbook_and_set_active_tab_when_leading_sheets_are_hidden()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        // 1. All-hidden workbook is refused before writing any bytes.
+        var allHidden = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition { Name = "_meta", Visibility = XlsxWorksheetVisibility.VeryHidden },
+                new XlsxWorksheetDefinition { Name = "_lists", Visibility = XlsxWorksheetVisibility.Hidden },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, allHidden, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        // 2. Leading hidden sheets emit bookViews/workbookView activeTab pointing to first visible sheet.
+        var leadingHidden = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "_meta",
+                    Visibility = XlsxWorksheetVisibility.VeryHidden,
+                    Rows = [XlsxRowDefinition.FromValues(["k", "v"])],
+                },
+                new XlsxWorksheetDefinition
+                {
+                    Name = "_lists",
+                    Visibility = XlsxWorksheetVisibility.Hidden,
+                    Rows = [XlsxRowDefinition.FromValues(["item"])],
+                },
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Visibility = XlsxWorksheetVisibility.Visible,
+                    Rows = [XlsxRowDefinition.FromValues(["Col"])],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, leadingHidden, AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+
+        var workbookView = spreadsheet.WorkbookPart!.Workbook!.BookViews!.Elements<WorkbookView>().Single();
+        workbookView.ActiveTab!.Value.Should().Be(2u);
+
+        var sheets = spreadsheet.WorkbookPart.Workbook.Sheets!.Elements<Sheet>().ToList();
+        for (var i = 0; i < sheets.Count; i++)
+        {
+            var part = (WorksheetPart)spreadsheet.WorkbookPart.GetPartById(sheets[i].Id!.Value!);
+            var view = part.Worksheet!.GetFirstChild<SheetViews>()!.GetFirstChild<SheetView>()!;
+            if (i == 2)
+            {
+                view.TabSelected!.Value.Should().BeTrue();
+            }
+            else
+            {
+                view.TabSelected.Should().BeNull();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_out_of_bounds_excel_coordinates_and_counts_up_front_in_workbook_writer()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        XlsxWorkbookDocument[] invalidDocs =
+        [
+            new() { Worksheets = [new XlsxWorksheetDefinition { Name = "Data", FreezeRows = 1_048_576 }] },
+            new() { Worksheets = [new XlsxWorksheetDefinition { Name = "Data", FreezeRows = int.MaxValue }] },
+            new() { Worksheets = [new XlsxWorksheetDefinition { Name = "Data", FreezeColumns = 16_384 }] },
+            new() { Worksheets = [new XlsxWorksheetDefinition { Name = "Data", FreezeColumns = 475_254 }] },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        MergedCells = [new XlsxMergedRange(1, 1, 1_048_577, 1)],
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition { Name = "Data", MergedCells = [new XlsxMergedRange(1, 1, 1, 16_385)] },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        MergedCells = [new XlsxMergedRange(1, 1, 1, 475_255)],
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        Columns = Enumerable.Range(0, 16_385).Select(_ => new XlsxColumnDefinition()).ToArray(),
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        Rows = Enumerable.Repeat(XlsxRowDefinition.FromValues(["x"]), 1_048_577).ToArray(),
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        Rows =
+                        [
+                            new XlsxRowDefinition
+                            {
+                                Cells = Enumerable.Range(0, 16_385).Select(_ => new XlsxCellDefinition()).ToArray(),
+                            },
+                        ],
+                    },
+                ],
+            },
+        ];
+
+        foreach (var doc in invalidDocs)
+        {
+            await using var ms = new MemoryStream();
+            var act = () => workbookWriter.WriteAsync(ms, doc, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            ms.Length.Should().Be(0);
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_overlapping_or_invalid_merged_cells_up_front_and_autofit_large_merge_in_bounded_memory()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        // 1. Overlapping merged ranges rejected before writing any bytes.
+        var overlapping = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    MergedCells = [new XlsxMergedRange(1, 1, 1, 5), new XlsxMergedRange(1, 3, 1, 6)],
+                    Rows = [XlsxRowDefinition.FromValues(["Banner"])],
+                },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, overlapping, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        // 2. Duplicate merged ranges rejected before writing any bytes.
+        var duplicate = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    MergedCells = [new XlsxMergedRange(1, 1, 2, 2), new XlsxMergedRange(1, 1, 2, 2)],
+                },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, duplicate, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        // 3. Inverted merged range rejected up front before writing any bytes.
+        var inverted = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    MergedCells = [new XlsxMergedRange(5, 1, 2, 1)],
+                    Rows = [XlsxRowDefinition.FromValues(["Row1"])],
+                },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, inverted, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            ms.Length.Should().Be(0);
+        }
+
+        // 4. Valid large merged range with AutoFitColumns = true does not expand per-cell HashSet / OOM.
+        var largeMerge = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    AutoFitColumns = true,
+                    MergedCells = [new XlsxMergedRange(1, 1, 1_000_000, 100)],
+                    Rows =
+                    [
+                        XlsxRowDefinition.FromValues(["Wide banner spanning merged columns"]),
+                        XlsxRowDefinition.FromValues(["Short"]),
+                    ],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, largeMerge, AbortToken);
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_or_duplicate_defined_names_and_empty_formulas_up_front()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        XlsxWorkbookDocument[] invalidDocs =
+        [
+            // Empty post-'=' formulas in DefinedName
+            new()
+            {
+                DefinedNames = [new XlsxDefinedName { Name = "Categories", Formula = "=" }],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            new()
+            {
+                DefinedNames = [new XlsxDefinedName { Name = "Categories", Formula = "=   " }],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            new()
+            {
+                DefinedNames = [new XlsxDefinedName { Name = "Categories", Formula = "=\0" }],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            // Duplicate workbook-scoped DefinedNames (case-insensitive)
+            new()
+            {
+                DefinedNames =
+                [
+                    new XlsxDefinedName { Name = "Categories", Formula = "'Data'!$A$1" },
+                    new XlsxDefinedName { Name = "categories", Formula = "'Data'!$A$2" },
+                ],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            // Duplicate sheet-scoped DefinedNames
+            new()
+            {
+                DefinedNames =
+                [
+                    new XlsxDefinedName
+                    {
+                        Name = "LocalList",
+                        Formula = "'Data'!$A$1",
+                        LocalSheetId = 0,
+                    },
+                    new XlsxDefinedName
+                    {
+                        Name = "locallist",
+                        Formula = "'Data'!$A$2",
+                        LocalSheetId = 0,
+                    },
+                ],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            // Out-of-range LocalSheetId (must fail up front before writing bytes)
+            new()
+            {
+                DefinedNames =
+                [
+                    new XlsxDefinedName
+                    {
+                        Name = "OutOfRange",
+                        Formula = "'Data'!$A$1",
+                        LocalSheetId = 5,
+                    },
+                ],
+                Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+            },
+            // Empty post-'=' formulas in DataValidation
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        DataValidations = [new XlsxDataValidation { Sqref = "A2:A10", Formula1 = "=" }],
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        DataValidations = [new XlsxDataValidation { Sqref = "A2:A10", Formula1 = "=   " }],
+                    },
+                ],
+            },
+            new()
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        DataValidations = [new XlsxDataValidation { Sqref = "A2:A10", Formula1 = "=\0" }],
+                    },
+                ],
+            },
+        ];
+
+        foreach (var doc in invalidDocs)
+        {
+            await using var ms = new MemoryStream();
+            var act = () => workbookWriter.WriteAsync(ms, doc, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentException>();
+            ms.Length.Should().Be(0);
+        }
+
+        // Valid: same DefinedName in workbook scope and local sheet scope + multi-range Sqref succeeds.
+        var validDoc = new XlsxWorkbookDocument
+        {
+            DefinedNames =
+            [
+                new XlsxDefinedName { Name = "Categories", Formula = "'Data'!$A$1:$A$2" },
+                new XlsxDefinedName
+                {
+                    Name = "Categories",
+                    Formula = "'Data'!$B$1:$B$2",
+                    LocalSheetId = 0,
+                },
+                new XlsxDefinedName
+                {
+                    Name = "_xlnm.Print_Area",
+                    Formula = "'Data'!$A$1:$B$2",
+                    LocalSheetId = 0,
+                },
+            ],
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations = [new XlsxDataValidation { Sqref = "A2:A10 B2:B10", Formula1 = "=Categories" }],
+                },
+            ],
+        };
+
+        await using var validOutput = new MemoryStream();
+        await workbookWriter.WriteAsync(validOutput, validDoc, AbortToken);
+        validOutput.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(validOutput, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("My List")]
+    [InlineData("1List")]
+    [InlineData(".List")]
+    [InlineData("List-1")]
+    [InlineData("A1")]
+    [InlineData("xfd1048576")]
+    [InlineData("R")]
+    [InlineData("c")]
+    [InlineData("RC")]
+    [InlineData("R1C1")]
+    [InlineData("r2c")]
+    public async Task should_refuse_a_defined_name_excel_does_not_accept(string name)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        await using var output = new MemoryStream();
+
+        var act = () => workbookWriter.WriteAsync(output, _WorkbookWithDefinedName(name), AbortToken).AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        output.Length.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("_lists.Categories")]
+    [InlineData("\\List?")]
+    [InlineData("\u0642\u0627\u0626\u0645\u0629_1")] // Arabic letters
+    [InlineData("\u0938\u0942\u091A\u0940")] // Hindi letters with combining vowel signs
+    [InlineData("\uD840\uDC0B\u540D")] // a Chinese letter outside the basic plane
+    [InlineData("Rate")]
+    [InlineData("R2D2")]
+    [InlineData("R20240101")]
+    [InlineData("XFE1")]
+    public async Task should_write_a_defined_name_excel_accepts(string name)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        await using var output = new MemoryStream();
+
+        await workbookWriter.WriteAsync(output, _WorkbookWithDefinedName(name), AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        var definedName = spreadsheet.WorkbookPart!.Workbook!.DefinedNames!.Elements<DefinedName>().Single();
+        definedName.Name!.Value.Should().Be(name);
+    }
+
+    [Theory]
+    [InlineData("not-a-range")]
+    [InlineData("XFE1:XFE10")]
+    [InlineData("A1048577")]
+    [InlineData("A10:A2")]
+    [InlineData("A:3")]
+    [InlineData("A1:B2:C3")]
+    [InlineData(":")]
+    [InlineData("$")]
+    [InlineData("A1$")]
+    [InlineData("A$1$2")]
+    [InlineData("$A$B1")]
+    [InlineData("$$A$$1")]
+    [InlineData("$1$2:$3$4")]
+    [InlineData("$$1:$$3")]
+    [InlineData("A$:C$")]
+    public async Task should_refuse_a_data_validation_range_outside_the_grid(string sqref)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        await using var output = new MemoryStream();
+
+        var act = () => workbookWriter.WriteAsync(output, _WorkbookWithDataValidation(sqref), AbortToken).AsTask();
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        output.Length.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("B3", "B3")]
+    [InlineData("$A$2:$A$10", "A2:A10")]
+    [InlineData(" a2:b10  $D$4 ", "A2:B10 D4")]
+    [InlineData("A:C", "A1:C1048576")]
+    [InlineData("$2:$3", "A2:XFD3")]
+    [InlineData("A$2:$B10", "A2:B10")]
+    [InlineData("$A:C", "A1:C1048576")]
+    public async Task should_write_a_data_validation_range_as_plain_cells(string sqref, string expected)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        await using var output = new MemoryStream();
+
+        await workbookWriter.WriteAsync(output, _WorkbookWithDataValidation(sqref), AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        var worksheet = spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!;
+        var validation = worksheet.Descendants<DataValidation>().Single();
+        validation.SequenceOfReferences!.InnerText.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task should_refuse_an_invalid_row_that_arrives_while_streaming()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        XlsxRowDefinition[] invalidRows =
+        [
+            new() { Cells = [], Height = 0 },
+            XlsxRowDefinition.FromValues(["x"], rowStyle: new XlsxCellStyle { FontSize = double.NaN }),
+            new()
+            {
+                Cells =
+                [
+                    new XlsxCellDefinition
+                    {
+                        Value = "x",
+                        Style = new XlsxCellStyle { FontSize = -1 },
+                    },
+                ],
+            },
+            new() { Cells = Enumerable.Repeat(new XlsxCellDefinition(), 16_385).ToArray() },
+        ];
+
+        foreach (var invalidRow in invalidRows)
+        {
+            var workbook = new XlsxWorkbookDocument
+            {
+                Worksheets =
+                [
+                    new XlsxWorksheetDefinition
+                    {
+                        Name = "Data",
+                        AsyncRows = new[] { XlsxRowDefinition.FromValues(["valid"]), invalidRow }.ToAsyncEnumerable(),
+                    },
+                ],
+            };
+            await using var output = new MemoryStream();
+            var act = () => workbookWriter.WriteAsync(output, workbook, AbortToken).AsTask();
+
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+    }
+
+    private static XlsxWorkbookDocument _WorkbookWithDefinedName(string name) =>
+        new()
+        {
+            DefinedNames = [new XlsxDefinedName { Name = name, Formula = "'Data'!$A$1" }],
+            Worksheets = [new XlsxWorksheetDefinition { Name = "Data" }],
+        };
+
+    private static XlsxWorkbookDocument _WorkbookWithDataValidation(string sqref) =>
+        new()
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations = [new XlsxDataValidation { Sqref = sqref, Formula1 = "\"A,B\"" }],
+                },
+            ],
+        };
+
+    [Fact]
+    public async Task should_treat_empty_or_whitespace_number_format_as_unset_and_fall_back_to_style_column_and_type_defaults()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Columns =
+                    [
+                        new XlsxColumnDefinition { NumberFormat = "   " },
+                        new XlsxColumnDefinition { NumberFormat = "#,##0.00" },
+                        new XlsxColumnDefinition { NumberFormat = "" },
+                        new XlsxColumnDefinition { NumberFormat = "   " },
+                    ],
+                    Rows =
+                    [
+                        new XlsxRowDefinition
+                        {
+                            Cells =
+                            [
+                                // Empty cell NumberFormat + whitespace style/column NumberFormat -> falls back to DateOnly default "yyyy-mm-dd"
+                                new XlsxCellDefinition
+                                {
+                                    Value = new DateOnly(2026, 5, 1),
+                                    NumberFormat = "",
+                                    Style = new XlsxCellStyle { NumberFormat = "   " },
+                                },
+                                // Whitespace cell NumberFormat -> falls back to column NumberFormat "#,##0.00"
+                                new XlsxCellDefinition { Value = 1234.50m, NumberFormat = "  " },
+                                // Empty cell/column NumberFormat -> falls back to Decimal default "0.00"
+                                new XlsxCellDefinition { Value = 99.95m, NumberFormat = "" },
+                                // Empty cell NumberFormat -> falls back to style NumberFormat "dd/mm/yyyy"
+                                new XlsxCellDefinition
+                                {
+                                    Value = new DateOnly(2026, 5, 2),
+                                    NumberFormat = "",
+                                    Style = new XlsxCellStyle { NumberFormat = "dd/mm/yyyy" },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        await workbookWriter.WriteAsync(ms, doc, AbortToken);
+
+        ms.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(ms, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+
+        var numFmts = spreadsheet
+            .WorkbookPart!.WorkbookStylesPart!.Stylesheet!.NumberingFormats!.Elements<NumberingFormat>()
+            .Select(f => f.FormatCode!.Value!)
+            .ToList();
+
+        numFmts.Should().NotContain(string.Empty);
+        numFmts.Should().NotContain(f => string.IsNullOrWhiteSpace(f));
+        numFmts.Should().Contain(["yyyy-mm-dd", "#,##0.00", "0.00", "dd/mm/yyyy"]);
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_widths_heights_font_sizes_and_min_max_widths_up_front_in_workbook_writer()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+
+        // 0.004 is written as 0, and 410 is above every limit Excel has for a width, a height, or a font size.
+        double[] badSizes = [0, -5, 0.004, 410, double.NaN, double.PositiveInfinity, double.NegativeInfinity];
+
+        foreach (var bad in badSizes)
+        {
+            XlsxWorkbookDocument[] invalidDocs =
+            [
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Columns = [new XlsxColumnDefinition { Width = bad }],
+                        },
+                    ],
+                },
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Columns = [new XlsxColumnDefinition { MinWidth = bad }],
+                        },
+                    ],
+                },
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Columns = [new XlsxColumnDefinition { MaxWidth = bad }],
+                        },
+                    ],
+                },
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Rows = [new XlsxRowDefinition { Height = bad, Cells = [] }],
+                        },
+                    ],
+                },
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Rows =
+                            [
+                                XlsxRowDefinition.FromValues(["x"], rowStyle: new XlsxCellStyle { FontSize = bad }),
+                            ],
+                        },
+                    ],
+                },
+                new()
+                {
+                    Worksheets =
+                    [
+                        new XlsxWorksheetDefinition
+                        {
+                            Name = "Data",
+                            Rows =
+                            [
+                                new XlsxRowDefinition
+                                {
+                                    Cells =
+                                    [
+                                        new XlsxCellDefinition
+                                        {
+                                            Value = "x",
+                                            Style = new XlsxCellStyle { FontSize = bad },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ];
+
+            foreach (var doc in invalidDocs)
+            {
+                await using var ms = new MemoryStream();
+                var act = () => workbookWriter.WriteAsync(ms, doc, AbortToken).AsTask();
+                await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+                ms.Length.Should().Be(0);
+            }
+        }
+
+        // MinWidth > MaxWidth (default MaxWidth = 60) rejected up front before writing any bytes.
+        var invertedMinMax = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    AutoFitColumns = true,
+                    Columns = [new XlsxColumnDefinition { MinWidth = 80 }],
+                    Rows = [XlsxRowDefinition.FromValues(["x"])],
+                },
+            ],
+        };
+
+        await using (var ms = new MemoryStream())
+        {
+            var act = () => workbookWriter.WriteAsync(ms, invertedMinMax, AbortToken).AsTask();
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            ms.Length.Should().Be(0);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.01, 0.01, 1, "0.01", "0.01", "1")]
+    [InlineData(255, 409, 409, "255", "409", "409")]
+    public async Task should_write_the_smallest_and_the_largest_sizes_excel_accepts(
+        double width,
+        double height,
+        double fontSize,
+        string expectedWidth,
+        string expectedHeight,
+        string expectedFontSize
+    )
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var style = new XlsxCellStyle { FontSize = fontSize };
+        var workbook = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Columns =
+                    [
+                        new XlsxColumnDefinition
+                        {
+                            Width = width,
+                            MinWidth = width,
+                            MaxWidth = width,
+                        },
+                    ],
+                    Rows = [XlsxRowDefinition.FromValues(["x"], rowStyle: style, height: height)],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, workbook, AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        var worksheet = spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!;
+        worksheet.Descendants<Column>().Single().Width!.InnerText.Should().Be(expectedWidth);
+        worksheet.Descendants<Row>().Single().Height!.InnerText.Should().Be(expectedHeight);
+        spreadsheet
+            .WorkbookPart!.WorkbookStylesPart!.Stylesheet!.Fonts!.Descendants<FontSize>()
+            .Select(static size => size.Val!.InnerText)
+            .Should()
+            .Contain(expectedFontSize);
+    }
+
+    [Fact]
+    public async Task should_leave_out_a_merged_range_of_one_cell()
+    {
+        var oneCell = new XlsxMergedRange(1, 1, 1, 1);
+
+        (await _WriteMergedCellsAsync(oneCell)).Should().BeNull();
+
+        var merged = await _WriteMergedCellsAsync(oneCell, new XlsxMergedRange(2, 1, 2, 3));
+        merged!.Count!.Value.Should().Be(1);
+        merged.Elements<MergeCell>().Select(static cell => cell.Reference!.Value).Should().Equal("A2:C2");
+    }
+
+    private async Task<MergeCells?> _WriteMergedCellsAsync(params XlsxMergedRange[] ranges)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbook = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    MergedCells = ranges,
+                    Rows = [XlsxRowDefinition.FromValues(["title"])],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, workbook, AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+
+        return spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!.Elements<MergeCells>().SingleOrDefault();
     }
 }

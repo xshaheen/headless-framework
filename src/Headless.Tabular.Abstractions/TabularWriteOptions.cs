@@ -46,7 +46,7 @@ public sealed record TabularColumn
     /// </summary>
     public string? NumberFormat { get; init; }
 
-    /// <summary>Optional <c>.xlsx</c> column width hint in Excel character units.</summary>
+    /// <summary>Optional <c>.xlsx</c> column width hint in Excel character units, from 0.01 to 255.</summary>
     public double? Width { get; init; }
 
     /// <summary>Gets the effective header text.</summary>
@@ -57,7 +57,7 @@ public sealed record TabularColumn
 [PublicAPI]
 public sealed class TabularSheetOptions
 {
-    /// <summary>Worksheet tab name (1 to 31 characters, excluding <c>: \ / ? * [ ]</c>). Default: <c>"Sheet1"</c>.</summary>
+    /// <summary>Worksheet tab name (1 to 31 characters, excluding <c>: \ / ? * [ ]</c>, control characters, leading/trailing apostrophes, and reserved <c>History</c>). Default: <c>"Sheet1"</c>.</summary>
     public string SheetName { get; set; } = "Sheet1";
 
     /// <summary>Sets the worksheet view to right-to-left (<c>rightToLeft="1"</c>). Default: <see langword="false" />.</summary>
