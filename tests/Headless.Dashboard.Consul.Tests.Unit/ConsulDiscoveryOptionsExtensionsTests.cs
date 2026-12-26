@@ -5,6 +5,7 @@ using Headless.Dashboard.Consul;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -60,5 +61,26 @@ public sealed class ConsulDiscoveryOptionsExtensionsTests : TestBase
         var options = provider.GetRequiredService<ConsulDiscoveryOptions>();
         options.NodeName.Should().Be("node-b");
         options.Scheme.Should().Be("https");
+    }
+
+    [Fact]
+    public async Task should_stop_the_start_when_a_discovery_key_is_misspelled()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([KeyValuePair.Create("Discovery:Schem", (string?)"https")])
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDashboard(dashboard =>
+            dashboard.WithHostAuthentication().UseConsulDiscovery(configuration.GetSection("Discovery"))
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("Discovery has no option \"Schem\"*");
     }
 }

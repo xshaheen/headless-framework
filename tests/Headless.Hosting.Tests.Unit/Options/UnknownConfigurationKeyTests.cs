@@ -134,6 +134,31 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_accept_the_keys_of_a_type_validated_with_data_annotations()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([KeyValuePair.Create("Headless:Broker:ShutdownTimeout", (string?)"00:00:05")])
+            .Build();
+
+        // when
+        var failures = await _StartAsync(
+            services =>
+            {
+                _BindBroker(services);
+                services.ConfigureWithValidateDataAnnotation<HostOptions>(
+                    configuration.GetSection("Headless:Broker"),
+                    validation: null
+                );
+            },
+            configuration
+        );
+
+        // then
+        failures.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_not_check_the_options_of_an_application()
     {
         var failures = await _StartAsync(

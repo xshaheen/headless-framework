@@ -64,42 +64,13 @@ public static class SetupDistributedLocksSqlServer
         {
             Argument.IsNotNull(services);
 
-            var existing = services.FirstOrDefault(static descriptor =>
-                !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
-            );
-
-            if (existing is not null)
+            if (_TryAddTransactionLocks(services))
             {
-                if (existing.ImplementationType == typeof(SqlServerUnitOfWorkTransactionLocks))
-                {
-                    return services;
-                }
-
-                var registered = existing.ImplementationType?.Name
-                    ?? existing.ImplementationInstance?.GetType().Name
-                    ?? "a custom provider";
-
-                throw new InvalidOperationException(
-                    $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
-                        + "provider for unit.TransactionLocks."
+                services.Add(_StandaloneBinding);
+                services.TrackOptionsConfigurationSection<SqlServerDistributedLockOptions>(
+                    SqlServerDistributedLockOptions.SectionPath
                 );
             }
-
-            services.AddStandaloneDistributedLockOptions();
-            services.Add(_StandaloneBinding);
-
-            // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
-            // requires a ConnectionString that standalone transaction locks do not use.
-            services
-                .AddOptions<SqlServerDistributedLockOptions>()
-                .Validate(
-                    static options =>
-                        options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
-                    $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.CommandTimeout)} must be greater than zero and at most 10 minutes."
-                )
-                .ValidateOnStart();
-
-            services.AddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
 
             return services;
         }
@@ -266,6 +237,47 @@ public static class SetupDistributedLocksSqlServer
         }
     }
 
+    private static bool _TryAddTransactionLocks(IServiceCollection services)
+    {
+        var existing = services.FirstOrDefault(static descriptor =>
+            !descriptor.IsKeyedService && descriptor.ServiceType == typeof(IUnitOfWorkTransactionLocks)
+        );
+
+        if (existing is not null)
+        {
+            if (existing.ImplementationType == typeof(SqlServerUnitOfWorkTransactionLocks))
+            {
+                return false;
+            }
+
+            var registered = existing.ImplementationType?.Name
+                ?? existing.ImplementationInstance?.GetType().Name
+                ?? "a custom provider";
+
+            throw new InvalidOperationException(
+                $"A transaction-scoped lock provider ({registered}) is already registered. Register only one "
+                    + "provider for unit.TransactionLocks."
+            );
+        }
+
+        services.AddStandaloneDistributedLockOptions();
+
+        // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
+        // requires a ConnectionString that standalone transaction locks do not use.
+        services
+            .AddOptions<SqlServerDistributedLockOptions>()
+            .Validate(
+                static options =>
+                    options.CommandTimeout > TimeSpan.Zero && options.CommandTimeout <= TimeSpan.FromMinutes(10),
+                $"{nameof(SqlServerDistributedLockOptions)}.{nameof(SqlServerDistributedLockOptions.CommandTimeout)} must be greater than zero and at most 10 minutes."
+            )
+            .ValidateOnStart();
+
+        services.AddSingleton<IUnitOfWorkTransactionLocks, SqlServerUnitOfWorkTransactionLocks>();
+
+        return true;
+    }
+
     private static IServiceCollection _AddSqlServerDistributedLocksCore(IServiceCollection services)
     {
         services.AddOptions<DistributedLocksStorageOptions, SqlServerDistributedLocksStorageOptionsValidator>();
@@ -277,7 +289,7 @@ public static class SetupDistributedLocksSqlServer
         );
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
-        services.AddHeadlessSqlServerTransactionLocks();
+        _TryAddTransactionLocks(services);
         // UseSqlServer owns the options in either registration order. Its explicit overloads skip the section.
         services.Remove(_StandaloneBinding);
         // The contribution factory reads options at first resolution, so EnableFencing keeps its contract: false
