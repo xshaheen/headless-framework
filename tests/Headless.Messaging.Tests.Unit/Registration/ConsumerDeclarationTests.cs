@@ -141,7 +141,8 @@ public sealed class ConsumerDeclarationTests : TestBase
     {
         var catalog = new MessagingCatalogBuilder();
 
-        var add = () => catalog.AddQueueConsumer<IssueInvoiceConsumer, IssueInvoice>("billing.issue-invoice", null!);
+        var add = () =>
+            catalog.AddQueueConsumer<IssueInvoiceConsumer, IssueInvoice>("billing.issue-invoice", dispatch: null!);
 
         add.Should().Throw<ArgumentNullException>();
     }

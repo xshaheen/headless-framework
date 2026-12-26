@@ -119,7 +119,7 @@ public sealed class MessagingSectionTests : TestBase
         _RegistrationLines(generated)
             .Should()
             .Equal(
-                "catalog.AddQueueConsumer<global::Billing.IssueInvoice, global::Billing.IssueInvoiceCommand>(\"billing.issue-invoice\", dispatch: Dispatch_Billing_IssueInvoice);"
+                "catalog.AddQueueConsumer<global::Billing.IssueInvoice, global::Billing.IssueInvoiceCommand>(\"billing.issue-invoice\");"
             );
     }
 
@@ -414,7 +414,7 @@ public sealed class MessagingSectionTests : TestBase
         _RegistrationLines(generated)
             .Should()
             .Equal(
-                "catalog.AddBusConsumer<global::Billing.Handlers.Nested, global::Billing.Visible>(\"billing.nested\", everyInstance: false, dispatch: Dispatch_Billing_Handlers_Nested);"
+                "catalog.AddBusConsumer<global::Billing.Handlers.Nested, global::Billing.Visible>(\"billing.nested\", everyInstance: false);"
             );
     }
 
@@ -508,9 +508,7 @@ public sealed class MessagingSectionTests : TestBase
             .ContainSingle()
             .Which.Should()
             .StartWith($"catalog.{method}<global::Billing.Charge, global::Billing.ChargeCard>(")
-            .And.EndWith(
-                "dispatch: Dispatch_Billing_Charge, failurePolicy: static () => new global::Billing.PaymentsPolicy());"
-            );
+            .And.EndWith(", failurePolicy: static () => new global::Billing.PaymentsPolicy());");
     }
 
     [Theory]

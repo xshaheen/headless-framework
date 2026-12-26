@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Reliability;
@@ -108,6 +109,37 @@ public sealed class MessagingCatalogBuilder
         );
     }
 
+    /// <summary>
+    /// Adds one message handled by a <see cref="BusConsumerAttribute"/> consumer that needs no dispatch of its own: the class
+    /// has one public constructor, consumes this message alone, implements no hook, and has nothing to dispose.
+    /// </summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">The one message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="everyInstance">Whether every process receives every message.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>, or
+    /// an every-instance consumer declares a <paramref name="failurePolicy"/>.
+    /// </exception>
+    public void AddBusConsumer<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TConsumer,
+        TMessage
+    >(string identity, bool everyInstance, Func<FailurePolicy>? failurePolicy = null)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class
+    {
+        AddBusConsumer<TConsumer, TMessage>(
+            identity,
+            everyInstance,
+            dispatch: ConsumerDispatch<TConsumer, TMessage>.RunAsync,
+            onSubscriptionEstablished: null,
+            failurePolicy
+        );
+    }
+
     /// <summary>Adds one message handled by a <see cref="QueueConsumerAttribute"/> consumer.</summary>
     /// <typeparam name="TConsumer">The consumer class.</typeparam>
     /// <typeparam name="TMessage">One message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
@@ -136,6 +168,33 @@ public sealed class MessagingCatalogBuilder
             everyInstance: false,
             dispatch,
             onSubscriptionEstablished: null,
+            failurePolicy
+        );
+    }
+
+    /// <summary>
+    /// Adds one message handled by a <see cref="QueueConsumerAttribute"/> consumer that needs no dispatch of its own: the
+    /// class has one public constructor, consumes this message alone, implements no hook, and has nothing to dispose.
+    /// </summary>
+    /// <typeparam name="TConsumer">The consumer class.</typeparam>
+    /// <typeparam name="TMessage">The one message the consumer implements <see cref="IConsume{TMessage}"/> for.</typeparam>
+    /// <param name="identity">The consumer identity from the attribute.</param>
+    /// <param name="failurePolicy">
+    /// Creates the failure policy the consumer's attribute declares, or <see langword="null"/> when it declares none.
+    /// </param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="identity"/> is empty or longer than <see cref="ConsumerIdentityMaxLength"/>.
+    /// </exception>
+    public void AddQueueConsumer<
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TConsumer,
+        TMessage
+    >(string identity, Func<FailurePolicy>? failurePolicy = null)
+        where TConsumer : class, IConsume<TMessage>
+        where TMessage : class
+    {
+        AddQueueConsumer<TConsumer, TMessage>(
+            identity,
+            dispatch: ConsumerDispatch<TConsumer, TMessage>.RunAsync,
             failurePolicy
         );
     }
@@ -327,7 +386,8 @@ public sealed class MessagingCatalogBuilder
 }
 
 /// <summary>
-/// Runs one attribute-declared consumer for one delivery. The build generates one per consumer class:
+/// Runs one attribute-declared consumer for one delivery. The build generates one per consumer class, and leaves it to
+/// Messaging for a class that has nothing around its call:
 /// it builds the class from the delivery's service scope, switches on the message type of <paramref name="context"/>, and
 /// calls the matching <see cref="IConsume{TMessage}.ConsumeAsync"/> with the typed context. For a request the class
 /// answers, it calls <see cref="IRespond{TRequest, TResponse}.RespondAsync"/> instead and records the returned value on

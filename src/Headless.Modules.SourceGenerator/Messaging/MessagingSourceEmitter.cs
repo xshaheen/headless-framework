@@ -41,7 +41,7 @@ internal static class MessagingSourceEmitter
         writer.NewLine();
         _WriteRegister(writer, model);
 
-        foreach (var registration in model.Consumers)
+        foreach (var registration in model.Consumers.Where(registration => !registration.Consumer.SharesDispatch))
         {
             var consumer = registration.Consumer;
             writer.NewLine();
@@ -94,13 +94,14 @@ internal static class MessagingSourceEmitter
                 : "";
             foreach (var message in consumer.MessageTypeNames)
             {
+                var dispatch = consumer.SharesDispatch ? "" : $", dispatch: {registration.DispatcherName}";
                 var hook = consumer.HasSubscriptionHook
                     ? $", onSubscriptionEstablished: {registration.SubscriptionHookName}"
                     : "";
                 writer.AppendLine(
                     consumer.Lane == ConsumerLane.Bus
-                        ? $"catalog.AddBusConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, everyInstance: {(consumer.EveryInstance ? "true" : "false")}, dispatch: {registration.DispatcherName}{hook}{policy});"
-                        : $"catalog.AddQueueConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, dispatch: {registration.DispatcherName}{policy});"
+                        ? $"catalog.AddBusConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}, everyInstance: {(consumer.EveryInstance ? "true" : "false")}{dispatch}{hook}{policy});"
+                        : $"catalog.AddQueueConsumer<{consumer.TypeName}, {message}>({HandlerSource.Literal(consumer.Identity)}{dispatch}{policy});"
                 );
             }
 

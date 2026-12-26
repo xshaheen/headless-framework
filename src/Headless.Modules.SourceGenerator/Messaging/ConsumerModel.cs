@@ -53,7 +53,21 @@ internal sealed record ConsumerModel(
     bool HasSubscriptionHook,
     string? FailurePolicyTypeName,
     bool HasSingleActivationConstructor
-);
+)
+{
+    /// <summary>
+    /// Whether the dispatch that Messaging shares between classes runs this one. It makes the class from its one
+    /// constructor and calls <c>ConsumeAsync</c>, and nothing else.
+    /// </summary>
+    public bool SharesDispatch =>
+        MessageTypeNames.Count == 1
+        && BatchMessageTypeNames.Count == 0
+        && Responders.Count == 0
+        && Disposal is HandlerDisposal.None
+        && HasSingleActivationConstructor
+        && !HasLifecycle
+        && !HasSubscriptionHook;
+}
 
 /// <summary>The lane a consumer attribute names.</summary>
 internal enum ConsumerLane
