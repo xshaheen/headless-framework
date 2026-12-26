@@ -206,6 +206,11 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         "public static partial class Feature { private sealed record Hidden; internal sealed record Ask : IRequest<System.Collections.Generic.List<Hidden[]>>; internal sealed class Saver : IRequestHandler<Ask, System.Collections.Generic.List<Hidden[]>> { ValueTask<System.Collections.Generic.List<Hidden[]>> IRequestHandler<Ask, System.Collections.Generic.List<Hidden[]>>.Handle(Ask request, CancellationToken ct) => default; } }",
         "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Hidden'"
     )]
+    // A type nested in a generic one is as hidden as the argument of its container.
+    [InlineData(
+        "public static class Outer<T> { public sealed record Inner : IRequest; } public static partial class Feature { private sealed record Hidden; internal sealed class Saver : IRequestHandler<Outer<Hidden>.Inner> { ValueTask IRequestHandler<Outer<Hidden>.Inner>.Handle(Outer<Hidden>.Inner request, CancellationToken ct) => default; } }",
+        "HA005 Saver: The request handler 'Shop.Feature.Saver' cannot be registered by generated code, which cannot name 'Shop.Feature.Hidden'"
+    )]
     [InlineData(
         "public struct Saver : IRequestHandler<Save> { @Save }",
         "HA006 Saver: The request handler 'Shop.Saver' cannot be registered, because 'Shop.Saver' is a struct"
@@ -255,24 +260,35 @@ public sealed partial class RequestHandlerSectionTests : TestBase
         _Registered(driver).Should().BeEmpty();
     }
 
-    [Fact]
-    public void should_register_a_handler_whose_response_does_not_exist_so_that_the_compiler_names_it()
+    [Theory]
+    [InlineData(
+        "public sealed class Asker : IRequestHandler<Ask, Missing> { public ValueTask<Missing> Handle(Ask request, CancellationToken ct) => default; } public sealed record Ask : IRequest<Missing>;",
+        "global::Shop.Ask, Missing, global::Shop.Asker"
+    )]
+    // The missing type is the argument of the type that contains the request, not of the request itself.
+    [InlineData(
+        "public static class Outer<T> { public sealed record Inner : IRequest; } public sealed class Asker : IRequestHandler<Outer<Missing>.Inner> { public ValueTask Handle(Outer<Missing>.Inner request, CancellationToken ct) => default; }",
+        "global::Shop.Outer<Missing>.Inner, global::Shop.Asker"
+    )]
+    public void should_register_a_handler_that_names_a_missing_type_so_that_the_compiler_reports_it(
+        string declaration,
+        string registration
+    )
     {
-        var driver = _Run(
-            "public sealed class Asker : IRequestHandler<Ask, Missing> { public ValueTask<Missing> Handle(Ask request, CancellationToken ct) => default; } public sealed record Ask : IRequest<Missing>;",
-            out var compilation
-        );
+        var driver = _Run(declaration, out var compilation);
 
         _Reported(driver).Should().BeEmpty();
-        _Registered(driver).Should().Contain("global::Shop.Ask, Missing, global::Shop.Asker");
+        _Registered(driver).Should().Contain(registration);
         GeneratorTestHelper.Errors(compilation).Should().Contain(diagnostic => diagnostic.Id == "CS0246");
     }
 
-    [Fact]
-    public void should_warn_about_a_constructor_dependency_of_a_handler_that_does_not_exist()
+    [Theory]
+    [InlineData("IMissing")]
+    [InlineData("Outer<IMissing>.Inner")]
+    public void should_warn_about_a_constructor_dependency_of_a_handler_that_does_not_exist(string dependency)
     {
         var driver = _Run(
-            $"public sealed class Saver(IMissing missing) : IRequestHandler<Save> {{ {_HandleSave} }}",
+            $"public static class Outer<T> {{ public sealed class Inner; }} public sealed class Saver({dependency} missing) : IRequestHandler<Save> {{ {_HandleSave} }}",
             out _
         );
 

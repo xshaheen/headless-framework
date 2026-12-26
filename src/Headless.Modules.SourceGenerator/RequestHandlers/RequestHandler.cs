@@ -89,19 +89,27 @@ internal sealed record RequestHandler(
         return (RequestHandlerKind.Registrable, type);
     }
 
-    // The type to change: for List<Hidden> that is Hidden, because nobody can change List.
+    // The type to change: for List<Hidden> and Outer<Hidden>.Inner that is Hidden, because changing the rest does not help.
     private static ITypeSymbol _InaccessiblePartOf(ITypeSymbol type)
     {
-        var part = type switch
+        if (type is IArrayTypeSymbol array)
         {
-            IArrayTypeSymbol array => array.ElementType,
-            INamedTypeSymbol named => named.TypeArguments.FirstOrDefault(argument =>
-                !GeneratedCodeAccessibility.IsAccessible(argument)
-            ),
-            _ => null,
-        };
+            return _InaccessiblePartOf(array.ElementType);
+        }
 
-        return part is null ? type : _InaccessiblePartOf(part);
+        for (var current = type as INamedTypeSymbol; current is not null; current = current.ContainingType)
+        {
+            var argument = current.TypeArguments.FirstOrDefault(argument =>
+                !GeneratedCodeAccessibility.IsAccessible(argument)
+            );
+
+            if (argument is not null)
+            {
+                return _InaccessiblePartOf(argument);
+            }
+        }
+
+        return type;
     }
 
     private static IEnumerable<string> _GenericBasesOf(INamedTypeSymbol type)

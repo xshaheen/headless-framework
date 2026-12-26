@@ -40,7 +40,9 @@ internal static class UnresolvedDependency
         {
             IErrorTypeSymbol => true,
             IArrayTypeSymbol array => HasErrorType(array.ElementType),
-            INamedTypeSymbol named => named.TypeArguments.Any(HasErrorType),
+            // A type nested in a generic one has the missing argument on its container.
+            INamedTypeSymbol named => named.TypeArguments.Any(HasErrorType)
+                || (named.ContainingType is { } container && HasErrorType(container)),
             _ => false,
         };
 }
