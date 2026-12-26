@@ -47,7 +47,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
     }
 
-    // The hybrid cache tells its peers about a clear before it writes the clear to Redis.
+    // The hybrid cache marks a clear on its own node and on its peers before it writes the clear to Redis.
     [Fact]
     public async Task should_keep_counters_and_sets_that_a_peer_writes_before_the_clear_reaches_redis()
     {
@@ -65,6 +65,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var clearedAt = clock.GetUtcNow();
 
         // when
+        ((ISeedableTagMarkerCache)origin).SeedClearMarker(clearedAt);
         ((ISeedableTagMarkerCache)peer).SeedClearMarker(clearedAt);
         var clearedCounter = await peer.GetAsync<long>(counterKey, AbortToken);
         var newCounter = await peer.IncrementAsync(counterKey, 1L, _Expiration, AbortToken);
@@ -78,14 +79,90 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         (await origin.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("after");
     }
 
+    // A node can know a flush or clear that Redis does not have, because the write failed or a peer has yet to send it.
+    // Counters and sets written since then carry its timestamp, and here the next clear gets the same one.
+    [Theory]
+    [InlineData("flush", "through the hybrid cache")]
+    [InlineData("flush", "directly")]
+    [InlineData("clear", "directly")]
+    public async Task should_clear_counters_and_sets_written_after_an_invalidation_that_redis_does_not_have(
+        string known,
+        string cleared
+    )
+    {
+        // given
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache($"{Faker.Random.AlphaNumeric(8)}:", timeProvider: clock);
+        var markers = (ISeedableTagMarkerCache)cache;
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        var now = clock.GetUtcNow();
+
+        if (known is "flush")
+        {
+            markers.SeedRemoveMarker(now);
+        }
+        else
+        {
+            markers.SeedClearMarker(now);
+        }
+
+        await cache.IncrementAsync(counterKey, 5L, _Expiration, AbortToken);
+        await cache.SetAddAsync(setKey, new[] { "before" }, _Expiration, AbortToken);
+
+        // when
+        if (cleared is "directly")
+        {
+            await cache.ClearAsync(AbortToken);
+        }
+        else
+        {
+            markers.SeedClearMarker(now);
+            await markers.WriteClearMarkerAsync(now, AbortToken);
+        }
+
+        // then
+        (await cache.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_keep_counters_and_sets_written_after_a_clear_when_an_older_clear_reaches_redis_late()
+    {
+        // given - this node knows both clears before Redis has either of them
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache($"{Faker.Random.AlphaNumeric(8)}:", timeProvider: clock);
+        var markers = (ISeedableTagMarkerCache)cache;
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        var older = clock.GetUtcNow();
+        markers.SeedClearMarker(older);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var newer = clock.GetUtcNow();
+        markers.SeedClearMarker(newer);
+        await cache.IncrementAsync(counterKey, 5L, _Expiration, AbortToken);
+        await cache.SetAddAsync(setKey, new[] { "after" }, _Expiration, AbortToken);
+
+        // when
+        await markers.WriteClearMarkerAsync(older, AbortToken);
+        await markers.WriteClearMarkerAsync(newer, AbortToken);
+
+        // then
+        (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(5L);
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("after");
+    }
+
     // Two flushes in one millisecond, or a flush by a host whose clock runs ahead, leave a generation that is not older
     // than the next clear.
     [Theory]
     [InlineData(2, 0)]
-    [InlineData(1, 5)]
+    [InlineData(1, 1)]
+    [InlineData(1, 5000)]
     public async Task should_clear_counters_and_sets_when_earlier_flushes_are_ahead_of_the_clear(
         int flushes,
-        int secondsAhead
+        int millisecondsAhead
     )
     {
         // given
@@ -93,7 +170,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var prefix = $"{Faker.Random.AlphaNumeric(8)}:";
         var clock = CreateFakeClock();
         var flushClock = CreateFakeClock();
-        flushClock.Advance(TimeSpan.FromSeconds(secondsAhead));
+        flushClock.Advance(TimeSpan.FromMilliseconds(millisecondsAhead));
         using var cache = CreateCache(prefix, timeProvider: clock);
         using var flushingHost = CreateCache(prefix, timeProvider: flushClock);
 
@@ -111,6 +188,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var markers = (ISeedableTagMarkerCache)cache;
 
         // when - this is how the hybrid cache clears its Redis tier
+        markers.SeedClearMarker(clearedAt);
         await markers.WriteClearMarkerAsync(clearedAt, AbortToken);
 
         // then

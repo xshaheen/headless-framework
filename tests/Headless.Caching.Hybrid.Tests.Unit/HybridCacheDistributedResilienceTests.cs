@@ -235,6 +235,55 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         await _AssertCircuitSkipsNextL2ReadAsync(cache, l2);
     }
 
+    // L2 still holds the entry, so this node reads it again unless its own view of L2 has the invalidation.
+    [Theory]
+    [InlineData("tag", true)]
+    [InlineData("tag", false)]
+    [InlineData("clear", true)]
+    [InlineData("clear", false)]
+    public async Task should_load_a_new_value_on_this_node_when_the_l2_marker_bump_fails(string kind, bool autoRecovery)
+    {
+        // given
+        var (cache, _, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = autoRecovery });
+        var key = Faker.Random.AlphaNumeric(10);
+        var tag = Faker.Random.AlphaNumeric(8);
+        await _UpsertTaggedAsync(cache, key, 42, tag);
+        l2.FailMarkerBumps = true;
+
+        // when
+        await (kind is "tag" ? cache.RemoveByTagAsync(tag, AbortToken) : cache.ClearAsync(AbortToken));
+
+        // then
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        var loaded = await cache.GetOrAddAsync(key, _ => new ValueTask<int>(43), TimeSpan.FromMinutes(5), AbortToken);
+        loaded.Value.Should().Be(43);
+    }
+
+    [Fact]
+    public async Task should_load_a_new_value_on_this_node_when_an_open_circuit_skipped_the_l2_marker_bump()
+    {
+        // given - a first failed invalidation opened the circuit, and L2 has recovered since
+        var breakerDuration = TimeSpan.FromSeconds(5);
+        var (cache, _, l2, _) = CreateTogglableCache(
+            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = breakerDuration }
+        );
+        var key = Faker.Random.AlphaNumeric(10);
+        var tag = Faker.Random.AlphaNumeric(8);
+        await _UpsertTaggedAsync(cache, key, 42, tag);
+        l2.FailMarkerBumps = true;
+        await cache.RemoveByTagAsync(Faker.Random.AlphaNumeric(9), AbortToken);
+        l2.FailMarkerBumps = false;
+
+        // when
+        await cache.RemoveByTagAsync(tag, AbortToken);
+        FakeTime.Advance(breakerDuration);
+
+        // then
+        var attempts = l2.ReadAttempts;
+        (await cache.GetAsync<int>(key, AbortToken)).HasValue.Should().BeFalse();
+        l2.ReadAttempts.Should().Be(attempts + 1, "the circuit is closed again, so the read reaches L2");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -415,6 +464,18 @@ public sealed class HybridCacheDistributedResilienceTests : HybridCacheTestBase
         (await cache.GetByPrefixAsync<int>(prefix, AbortToken)).Should().BeEmpty();
         (await cache.GetAllKeysByPrefixAsync(prefix, AbortToken)).Should().BeEmpty();
         (await cache.GetCountAsync(prefix, AbortToken)).Should().Be(0);
+    }
+
+    // The clock moves on, so an invalidation that follows is newer than the entry.
+    private async Task _UpsertTaggedAsync(HybridCache cache, string key, int value, string tag)
+    {
+        await cache.UpsertEntryAsync(
+            key,
+            value,
+            new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = [tag] },
+            AbortToken
+        );
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
     }
 
     private async ValueTask _AssertCircuitSkipsNextL2ReadAsync(HybridCache cache, TogglableRemoteCache l2)

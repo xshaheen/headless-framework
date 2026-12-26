@@ -85,6 +85,66 @@ public sealed class HybridCacheTagTests : HybridCacheTestBase
         }
     }
 
+    // A read that runs between the two steps misses L1. It would fill L1 with the old entry again if L2's view did not
+    // have the invalidation yet, and a wiped L1 has no marker left that could reject that entry.
+    [Theory]
+    [InlineData("tag", false)]
+    [InlineData("tag", true)]
+    [InlineData("clear", false)]
+    [InlineData("clear", true)]
+    [InlineData("flush", false)]
+    [InlineData("flush", true)]
+    public async Task should_seed_l2_marker_before_l1_when_invalidating(string kind, bool byPeer)
+    {
+        // given
+        var l1 = Substitute.For<IInMemoryCache, ISeedableTagMarkerCache>();
+        var l2 = CreateRemoteAdapter();
+        var cache = CreateHybridCache(l1, l2);
+        var tag = Faker.Random.AlphaNumeric(8);
+        var at = FakeTime.GetUtcNow();
+        var steps = new List<string>();
+        ((ISeedableTagMarkerCache)l1)
+            .When(x => x.SeedTagMarker(tag, at))
+            .Do(_ => steps.Add(l2.SeededTagMarkers.Contains((tag, at)) ? "l2, l1" : "l1"));
+        ((ISeedableTagMarkerCache)l1)
+            .When(x => x.SeedClearMarker(at))
+            .Do(_ => steps.Add(l2.SeededClearMarkers.Contains(at) ? "l2, l1" : "l1"));
+        l1.FlushAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                steps.Add(l2.SeededRemoveMarkers.Contains(at) ? "l2, l1" : "l1");
+                return ValueTask.CompletedTask;
+            });
+
+        // when
+        if (byPeer)
+        {
+            var message = new CacheInvalidationMessage
+            {
+                InstanceId = "other-instance",
+                Tag = kind is "tag" ? tag : null,
+                Clear = kind is "clear",
+                FlushAll = kind is "flush",
+                Timestamp = at,
+            };
+            await cache.HandleInvalidationAsync(message, AbortToken);
+        }
+        else
+        {
+            await (
+                kind switch
+                {
+                    "tag" => cache.RemoveByTagAsync(tag, AbortToken),
+                    "clear" => cache.ClearAsync(AbortToken),
+                    _ => cache.FlushAsync(AbortToken),
+                }
+            );
+        }
+
+        // then
+        steps.Should().Equal("l2, l1");
+    }
+
     [Fact]
     public async Task should_publish_clear_when_clearing()
     {

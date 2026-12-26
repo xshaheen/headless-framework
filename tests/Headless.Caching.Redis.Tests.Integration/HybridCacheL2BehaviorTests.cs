@@ -34,7 +34,7 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
     private HybridCache _CreateHybrid(
         string keyPrefix = "",
         HybridCacheOptions? hybridOptions = null,
-        CapturingBackplane? bus = null,
+        IHybridCacheBackplane? bus = null,
         TimeProvider? timeProvider = null
     )
     {
@@ -57,7 +57,7 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         );
         _tierCaches.Add(l2);
 
-        var publisher = (IHybridCacheBackplane?)bus ?? NoopBackplane.Instance;
+        var publisher = bus ?? NoopBackplane.Instance;
         hybridOptions ??= new HybridCacheOptions();
 
         return new HybridCache(l1, l2, publisher, hybridOptions, NullLogger<HybridCache>.Instance, clock);
@@ -347,6 +347,115 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         (await nodeA.GetAllSetMembersAsync<string>(setKey, AbortToken)).Value.Should().Equal("after");
     }
 
+    // Both nodes know about the clear before Redis does, so what they write in between belongs after it.
+    [Fact]
+    public async Task should_keep_counters_and_sets_that_both_nodes_write_before_the_clear_reaches_redis()
+    {
+        // given
+        await _FlushAsync();
+        var clock = new FakeTimeProvider();
+        var bus = new CapturingBackplane();
+        await using var nodeA = _CreateHybrid("hybrid-clear-window:", bus: bus, timeProvider: clock);
+        await using var nodeB = _CreateHybrid("hybrid-clear-window:", bus: bus, timeProvider: clock);
+        bus.Attach(nodeA);
+        bus.Attach(nodeB);
+        var counterKey = Faker.Random.AlphaNumeric(12);
+        var setKey = Faker.Random.AlphaNumeric(13);
+        await nodeA.IncrementAsync(counterKey, 5L, TimeSpan.FromMinutes(5), AbortToken);
+        await nodeA.SetAddAsync<string>(setKey, ["before"], TimeSpan.FromMinutes(5), AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        bus.ClearDelivered = async () =>
+        {
+            await nodeA.IncrementAsync(counterKey, 1L, TimeSpan.FromMinutes(5), AbortToken);
+            await nodeB.SetAddAsync<string>(setKey, ["after"], TimeSpan.FromMinutes(5), AbortToken);
+        };
+
+        // when
+        await nodeA.ClearAsync(AbortToken);
+
+        // then
+        (await nodeB.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1L);
+        (await nodeA.GetAllSetMembersAsync<string>(setKey, AbortToken)).Value.Should().Equal("after");
+    }
+
+    // The old values stay valid in Redis, so only the node's own view of the invalidation keeps them out.
+    [Theory]
+    [InlineData("tag")]
+    [InlineData("clear")]
+    [InlineData("flush")]
+    public async Task should_miss_the_old_values_on_the_node_that_invalidated_when_redis_refuses_the_marker(string kind)
+    {
+        // given
+        await _FlushAsync();
+        const string prefix = "hybrid-refused:";
+        var clock = new FakeTimeProvider();
+        await using var node = _CreateHybrid(prefix, timeProvider: clock);
+        await using var uninformedNode = _CreateHybrid(prefix, timeProvider: clock);
+        var key = Faker.Random.AlphaNumeric(12);
+        var counterKey = Faker.Random.AlphaNumeric(13);
+        var setKey = Faker.Random.AlphaNumeric(14);
+        var tag = Faker.Random.AlphaNumeric(8);
+        var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = [tag] };
+        await node.UpsertEntryAsync(key, "before", options, AbortToken);
+        await node.IncrementAsync(counterKey, 5L, TimeSpan.FromMinutes(5), AbortToken);
+        await node.SetAddAsync<string>(setKey, ["before"], TimeSpan.FromMinutes(5), AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+
+        // A hash under a marker's key fails the marker's write, and a read of the markers takes it for an absent marker.
+        var database = fixture.ConnectionMultiplexer.GetDatabase();
+        string[] markers = [$"\0__tag:{tag}", "\0__clear", "\0__remove"];
+
+        foreach (var marker in markers)
+        {
+            await database.HashSetAsync(prefix + marker, "refuses", "writes");
+        }
+
+        // when
+        await _InvalidateAsync(node, kind, tag);
+
+        // then - a tag does not cover counters and sets
+        (await node.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+        (await node.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().Be(kind is "tag");
+        (await node.GetAllSetMembersAsync<string>(setKey, AbortToken)).HasValue.Should().Be(kind is "tag");
+        (await uninformedNode.GetAsync<string>(key, AbortToken))
+            .Value.Should()
+            .Be("before", "Redis has no marker, and this node got no message");
+    }
+
+    // A flush wipes L1 first and reaches Redis last. An old entry that a read puts back into L1 in between would stay
+    // there after the flush, because the wipe leaves no marker in L1 to reject it.
+    [Fact]
+    public async Task should_not_put_an_old_value_back_into_l1_when_a_read_runs_during_a_flush()
+    {
+        // given
+        await _FlushAsync();
+        var clock = new FakeTimeProvider();
+        var bus = Substitute.For<IHybridCacheBackplane>();
+        await using var node = _CreateHybrid("hybrid-flush-read:", bus: bus, timeProvider: clock);
+        var key = Faker.Random.AlphaNumeric(12);
+        await node.UpsertAsync(key, "before", TimeSpan.FromMinutes(5), AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        bus.PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new ValueTask(node.GetAsync<string>(key, AbortToken).AsTask()));
+
+        // when
+        await node.FlushAsync(AbortToken);
+
+        // then
+        (await node.GetAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
+    private static ValueTask _InvalidateAsync(HybridCache node, string kind, string tag)
+    {
+        return kind switch
+        {
+            "tag" => node.RemoveByTagAsync(tag, AbortToken),
+            "clear" => node.ClearAsync(AbortToken),
+            "flush" => node.FlushAsync(AbortToken),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
+    }
+
     private async Task _FlushAsync()
     {
         await fixture.FlushAllAsync(AbortToken);
@@ -373,6 +482,9 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
     {
         private readonly List<HybridCache> _subscribers = [];
 
+        /// <summary>Runs once every node has a clear, and before the sender writes it to Redis.</summary>
+        public Func<Task>? ClearDelivered { get; set; }
+
         public void Attach(HybridCache cache)
         {
             _subscribers.Add(cache);
@@ -391,6 +503,11 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
                 );
                 var task = (ValueTask)method!.Invoke(subscriber, [message, cancellationToken])!;
                 await task.ConfigureAwait(false);
+            }
+
+            if (message.Clear && ClearDelivered is not null)
+            {
+                await ClearDelivered().ConfigureAwait(false);
             }
         }
     }

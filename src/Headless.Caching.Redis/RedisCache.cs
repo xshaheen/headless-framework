@@ -2412,14 +2412,21 @@ public sealed class RedisCache(
         }
 
         var ms = RedisCacheEntryFrame.ToUnixTimeMilliseconds(invalidatedAt.UtcDateTime);
-        await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
+        var stored = _RaiseNativeFlushGeneration(
+            await _database.StringGetAsync(_nativeFlushKeys.Value.Read, CommandFlags.DemandMaster).ConfigureAwait(false)
+        );
         var isNewClear = await _RaiseDurableMarkerAsync((RedisKey)_GetClearMarkerKey(), ms, cancellationToken)
             .ConfigureAwait(false);
 
         // The generation can already be at or past this timestamp, after a clear or flush in the same millisecond or on
         // a host whose clock runs ahead. Sets and counters written since then carry it, so a new clear moves past it. A
         // replayed clear finds its marker in place and must keep what was written after it.
-        var generation = isNewClear || advanceNativeGeneration ? Math.Max(ms, KnownNativeFlushGeneration + 1) : ms;
+        // The hybrid cache seeds a clear here before it writes it, so the generation this node knows can be that seed.
+        // Such a clear goes by what Redis stores and by the newest flush, which Redis may not have yet.
+        var previous = advanceNativeGeneration
+            ? KnownNativeFlushGeneration
+            : Math.Max(stored, Interlocked.Read(ref _removeMarkerMs));
+        var generation = isNewClear || advanceNativeGeneration ? Math.Max(ms, previous + 1) : ms;
 
         // The generation lives in another cluster slot, so it takes a second write. Entries are cleared by now, and a
         // caller who cancels must not keep the sets and counters.
@@ -2693,11 +2700,7 @@ public sealed class RedisCache(
         var markers = await _database
             .StringGetAsync(mayWriteNativeMetadata ? readBeforeMutation : read, CommandFlags.DemandMaster)
             .ConfigureAwait(false);
-        _removeMarkerMs.InterlockedRaiseTo(_ParseMarkerMs(markers[0]));
-        if (long.TryParse((string?)markers[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var native))
-        {
-            _nativeFlushGeneration.InterlockedRaiseTo(native);
-        }
+        _RaiseNativeFlushGeneration(markers);
 
         var generation = KnownNativeFlushGeneration;
         if (mayWriteNativeMetadata && generation != _MarkerAbsent)
@@ -2707,6 +2710,23 @@ public sealed class RedisCache(
         }
 
         return generation == _MarkerAbsent ? RedisValue.EmptyString : generation;
+    }
+
+    /// <summary>
+    /// Raises what this node knows to the flush marker and generation just read from Redis, and returns that generation.
+    /// </summary>
+    private long _RaiseNativeFlushGeneration(RedisValue[] markers)
+    {
+        _removeMarkerMs.InterlockedRaiseTo(_ParseMarkerMs(markers[0]));
+
+        if (!long.TryParse((string?)markers[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation))
+        {
+            generation = _MarkerAbsent;
+        }
+
+        _nativeFlushGeneration.InterlockedRaiseTo(generation);
+
+        return generation;
     }
 
     private long KnownNativeFlushGeneration =>
