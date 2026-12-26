@@ -24,19 +24,19 @@ public sealed class CustomerEndpoints : IEndpointGroup
             .RequireCors(HeadlessCorsConstants.RestrictedCors)
             .WithEntityTag();
 
-        customers.MapGetQuery<ListCustomers, CustomerPage>("");
+        customers.MapGetRequest<ListCustomers, CustomerPage>("");
         customers.MapGetLocaleValues<CustomerStatus>("/statuses");
-        customers.MapGetQuery<GetCustomer, CustomerView>("/{id:guid}").WithOperationId(_GetCustomerOperationId);
+        customers.MapGetRequest<GetCustomer, CustomerView>("/{id:guid}").WithOperationId(_GetCustomerOperationId);
 
-        customers.MapPostCommand<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
+        customers.MapPostRequest<CreateCustomer, CustomerView>("", customer => $"/customers/{customer.Id}");
 
         customers
-            .MapPutCommandFromParameters<UpdateCustomer, CustomerView>("/{id:guid}")
+            .MapPutRequestFromParameters<UpdateCustomer, CustomerView>("/{id:guid}")
             .RequireIfMatch()
             .WithEntityTagSource(_GetCustomerOperationId);
 
         // The archive must not stop halfway when the client goes away.
-        customers.MapPostCommandFromParameters<ArchiveCustomer>("/{id:guid}/archive").RunToCompletion();
+        customers.MapPostRequestFromParameters<ArchiveCustomer>("/{id:guid}/archive").RunToCompletion();
 
         // The client sends a bearer token, never a cookie, so the form needs no antiforgery token.
         customers
@@ -68,16 +68,16 @@ public sealed class CustomerEndpoints : IEndpointGroup
 }
 
 /// <summary><paramref name="Page"/> has a default, and the other values may be left out.</summary>
-public sealed record ListCustomers(string? Search, int? Size, string[] Tags, int Page = 1) : IQuery<CustomerPage>;
+public sealed record ListCustomers(string? Search, int? Size, string[] Tags, int Page = 1) : IRequest<CustomerPage>;
 
-public sealed record GetCustomer(Guid Id) : IQuery<CustomerView>;
+public sealed record GetCustomer(Guid Id) : IRequest<CustomerView>;
 
-public sealed record CreateCustomer(string Name, string[] Tags) : ICommand<CustomerView>;
+public sealed record CreateCustomer(string Name, string[] Tags) : IRequest<CustomerView>;
 
 /// <summary>The id comes from the route, and <paramref name="Details"/> is the JSON body.</summary>
-public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : ICommand<CustomerView>;
+public sealed record UpdateCustomer(Guid Id, CustomerDetails Details) : IRequest<CustomerView>;
 
-public sealed record ArchiveCustomer(Guid Id) : ICommand;
+public sealed record ArchiveCustomer(Guid Id) : IRequest;
 
 public sealed class CustomerDocument
 {

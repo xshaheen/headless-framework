@@ -29,10 +29,10 @@ public sealed class PlainDispatchDocumentTests : TestBase
                 var plain = app.MapGroup("/plain").AllowAnonymous();
                 plain.MapGetRequest<FindPlainItem, PlainItemView>("/{id}");
                 plain.MapPostRequest<CreatePlainItem, PlainItemView>("/items");
-                plain.MapPostCommand<CreatePlainItemCommand, PlainItemView>("/created", item => $"/plain/{item.Id}");
-                plain.MapDeleteCommand<DeletePlainItem>("/{id}");
+                plain.MapPostRequest<CreatePlainItem, PlainItemView>("/created", item => $"/plain/{item.Id}");
+                plain.MapDeleteRequest<DeletePlainItem>("/{id}");
                 plain.MapPutRequestFromParameters<RenamePlainItem, PlainItemView>("/{id}/name");
-                plain.MapPostCommandFromParameters<ClosePlainItem>("/{id}/close");
+                plain.MapPostRequestFromParameters<ClosePlainItem>("/{id}/close");
                 plain.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportPlainItem");
             },
             ["v1"],
@@ -64,7 +64,7 @@ public sealed class PlainDispatchDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_document_a_unit_command_as_204_without_a_body()
+    public async Task should_document_a_unit_request_as_204_without_a_body()
     {
         var document = await _GetDocumentAsync();
 
@@ -123,12 +123,10 @@ public sealed record FindPlainItem(string Id) : Mediator.IRequest<PlainItemView>
 
 public sealed record CreatePlainItem(string Name) : Mediator.IRequest<PlainItemView>;
 
-public sealed record CreatePlainItemCommand(string Name) : Mediator.ICommand<PlainItemView>;
-
-public sealed record DeletePlainItem(string Id) : Mediator.ICommand;
+public sealed record DeletePlainItem(string Id) : Mediator.IRequest;
 
 public sealed record PlainItemName(string Name);
 
 public sealed record RenamePlainItem(string Id, PlainItemName Body) : Mediator.IRequest<PlainItemView>;
 
-public sealed record ClosePlainItem(string Id) : Mediator.ICommand;
+public sealed record ClosePlainItem(string Id) : Mediator.IRequest;

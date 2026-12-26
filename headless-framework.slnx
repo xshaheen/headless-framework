@@ -480,6 +480,7 @@
         <Project Path="src\Headless.Mediator\Headless.Mediator.csproj" />
     </Folder>
     <Folder Name="/Mediator/Tests/">
+        <Project Path="benchmarks/Headless.Mediator.Benchmarks/Headless.Mediator.Benchmarks.csproj" />
         <Project Path="tests\Headless.Mediator.Tests.Unit\Headless.Mediator.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/Messaging/">
