@@ -5,6 +5,7 @@
     <RootNamespace>Headless.Permissions</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Permissions.Storage.SqlServer" />
