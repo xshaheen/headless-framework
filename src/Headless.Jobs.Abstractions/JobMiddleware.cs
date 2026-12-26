@@ -27,6 +27,11 @@ public static class JobMiddlewarePriority
 }
 
 /// <summary>Declares schedule middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
+/// <remarks>
+/// The generated module registers <typeparamref name="TMiddleware"/> as scoped when it belongs to the same project and that
+/// lifetime is safe for it. Otherwise register it in DI.
+/// </remarks>
+/// <typeparam name="TMiddleware">The middleware type, resolved as itself from the service scope.</typeparam>
 [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Class, AllowMultiple = true)]
 public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobScheduleMiddleware
@@ -42,6 +47,11 @@ public sealed class JobScheduleMiddlewareAttribute<TMiddleware> : Attribute
 }
 
 /// <summary>Declares execute middleware globally or on a <c>[Job]</c> class in the same assembly.</summary>
+/// <remarks>
+/// The generated module registers <typeparamref name="TMiddleware"/> as scoped when it belongs to the same project and that
+/// lifetime is safe for it. Otherwise register it in DI.
+/// </remarks>
+/// <typeparam name="TMiddleware">The middleware type, resolved as itself from the service scope.</typeparam>
 [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Class, AllowMultiple = true)]
 public sealed class JobExecuteMiddlewareAttribute<TMiddleware> : Attribute
     where TMiddleware : IJobExecuteMiddleware

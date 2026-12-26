@@ -534,6 +534,158 @@ public sealed partial class NeededClassSectionTests : TestBase
         _Registered(driver).Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData("[assembly: JobScheduleMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>]", "[JobExecuteMiddleware<Audit>]")]
+    [InlineData("", "[JobScheduleMiddleware<Audit>]")]
+    [InlineData("[assembly: JobScheduleMiddleware<Shop.Audit>, JobExecuteMiddleware<Shop.Audit>]")]
+    [InlineData("[assembly: JobExecuteMiddleware<Shop.Audit>, JobExecuteMiddleware<Shop.Audit>(Priority = 5)]")]
+    public void should_register_a_job_middleware_once_when_an_attribute_names_it(string onAssembly, string onJob = "")
+    {
+        var driver = _RunMiddleware(
+            onAssembly,
+            _Audit("") + "public sealed class Pricing;",
+            out var compilation,
+            onJob
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _Registered(driver).Should().Equal("global::Shop.Audit", "global::Shop.Pricing");
+    }
+
+    [Theory]
+    [InlineData("services.AddSingleton<Audit>();")]
+    [InlineData("services.AddTransient<Audit>();")]
+    [InlineData("services.AddScoped(provider => new Audit(null!));")]
+    public void should_leave_a_job_middleware_to_a_registration_written_by_hand(string registration)
+    {
+        // The counter breaks the rule, so a class that nobody registers would be reported here.
+        var driver = _RunMiddleware(
+            "[assembly: JobExecuteMiddleware<Shop.Audit>]",
+            _Audit("private int _count; public int Next() => ++_count;")
+                + "public sealed class Pricing;"
+                + _Setup(registration + " services.AddSingleton<Pricing>();"),
+            out var compilation
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _Registered(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_a_job_middleware_that_is_not_safe_to_register()
+    {
+        var driver = _RunMiddleware(
+            "[assembly: JobExecuteMiddleware<Shop.Audit>]",
+            _Audit("private int _count; public int Next() => ++_count;") + "public sealed class Pricing;",
+            out _
+        );
+
+        GeneratorTestHelper
+            .Reported(driver)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .StartWith(
+                "HA018 Audit: The class 'Shop.Audit' is needed by '[JobExecuteMiddleware<Shop.Audit>]' and nothing"
+            )
+            .And.EndWith(
+                "with 'services.AddSingleton<Audit>()' for one object or 'services.AddScoped<Audit>()' for one in each request"
+            );
+        _Registered(driver).Should().Equal("global::Shop.Pricing");
+    }
+
+    [Theory]
+    [InlineData(
+        "Shop.Hidden.Audit",
+        "public static class Hidden { private sealed class Audit : IJobExecuteMiddleware { private int _count; public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) { _count++; return n(t); } } }",
+        "HF"
+    )]
+    [InlineData("Shop.Audit", "public sealed class Audit { private int _count; public int Next() => ++_count; }")]
+    [InlineData("Shop.IAudit", "public interface IAudit : IJobExecuteMiddleware;")]
+    public void should_add_no_message_when_an_attribute_names_no_class_that_can_be_registered(
+        string middleware,
+        string declaration,
+        string? reported = null
+    )
+    {
+        // A Jobs rule rejects the first and the compiler the second. Which class answers an interface is the choice of the
+        // application.
+        var driver = _RunMiddleware($"[assembly: JobExecuteMiddleware<{middleware}>]", declaration, out _);
+
+        GeneratorTestHelper
+            .Reported(driver)
+            .Select(message => message[..2])
+            .Should()
+            .Equal(reported is null ? [] : [reported]);
+        _Registered(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_register_or_report_a_job_middleware_of_another_project()
+    {
+        // given - the counter makes it one that this project would report
+        GeneratorTestHelper.Run(
+            GeneratorTestHelper.CreateCompilation(
+                "Auditing",
+                [
+                    (
+                        "auditing.cs",
+                        _Usings
+                            + "namespace Auditing; public sealed class Pricing;"
+                            + _Audit("private int _count; public int Next() => ++_count;")
+                    ),
+                ]
+            ),
+            out var auditing
+        );
+        using var stream = new MemoryStream();
+        auditing.Emit(stream, cancellationToken: AbortToken).Success.Should().BeTrue();
+        stream.Position = 0;
+        var shop = GeneratorTestHelper
+            .CreateCompilation("Shop", [("shop.cs", _Usings + "[assembly: JobExecuteMiddleware<Auditing.Audit>]")])
+            .AddReferences(MetadataReference.CreateFromStream(stream));
+
+        // when
+        var driver = GeneratorTestHelper.Run(shop, out var output);
+
+        // then
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _Registered(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_leave_a_job_middleware_that_only_a_tune_names()
+    {
+        var driver = _RunMiddleware(
+            "",
+            _Audit("")
+                + "public sealed class Pricing; public static class Setup { public static void Tune(JobsContributionBuilder jobs) => jobs.Tune(\"shop.close\", job => job.UseExecuteMiddleware<Audit>()); }",
+            out var compilation
+        );
+
+        GeneratorTestHelper.Errors(compilation).Should().BeEmpty();
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _Registered(driver).Should().Equal("global::Shop.Pricing");
+    }
+
+    [Fact]
+    public void should_register_a_job_middleware_that_another_class_takes()
+    {
+        // The container holds a middleware as itself, so this is no class that is held only for its role.
+        var driver = _RunHandler(
+            _Audit("").Replace("Audit(Pricing pricing)", "Pricing", StringComparison.Ordinal),
+            out _
+        );
+
+        GeneratorTestHelper.Reported(driver).Should().BeEmpty();
+        _Registered(driver).Should().Equal("global::Shop.Pricing");
+    }
+
     [Fact]
     public void should_register_a_class_that_only_another_plain_class_needs()
     {
@@ -893,6 +1045,27 @@ public sealed partial class NeededClassSectionTests : TestBase
         "public static class Setup { public static void Add(IServiceCollection services) { "
         + registration
         + " } private static Pricing Create() => null!; public static void AddFeature<T>(this IServiceCollection services) { } public static void AddFromAssemblyContaining<T>(this IServiceCollection services) { } }";
+
+    private static string _Audit(string members) =>
+        "public sealed class Audit(Pricing pricing) : IJobScheduleMiddleware, IJobExecuteMiddleware { "
+        + members
+        + " public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t); }";
+
+    private static GeneratorDriver _RunMiddleware(
+        string onAssembly,
+        string declaration,
+        out ImmutableArray<Diagnostic> compilation,
+        string onJob = ""
+    ) =>
+        GeneratorTestHelper.Run(
+            _Usings
+                + onAssembly
+                + " namespace Shop; "
+                + onJob
+                + "[Job(\"shop.close\")] public sealed class CloseShop : IJob { public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default; } "
+                + declaration,
+            out compilation
+        );
 
     private static GeneratorDriver _RunHandler(string declaration, out ImmutableArray<Diagnostic> compilation) =>
         _Run(

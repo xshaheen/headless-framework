@@ -23,6 +23,7 @@ namespace Jobs.SourceGenerator.Tests
         static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
         {
             RegisterJobs(services);
+            RegisterNeededClasses(services);
         }
     }
 }

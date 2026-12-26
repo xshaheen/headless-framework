@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -142,6 +143,10 @@ internal static class MiddlewareParser
             middlewareType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             middlewareType.ToDisplayString(),
             _GetMetadataName(middlewareType),
+            middlewareType.TypeKind is TypeKind.Class
+            && SymbolEqualityComparer.Default.Equals(middlewareType.ContainingAssembly, compilation.Assembly)
+                ? ClassNames.MetadataNameOf(middlewareType)
+                : null,
             _IsAccessibleFromGeneratedCode(middlewareType),
             _ImplementsMiddlewareInterface(compilation, middlewareType, isSchedule),
             LocationInfo.From(_GetAttributeLocation(attribute))

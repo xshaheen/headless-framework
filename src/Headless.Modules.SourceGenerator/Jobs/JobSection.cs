@@ -44,26 +44,7 @@ internal sealed class JobSection : ModuleSection
             .WhereNotNull()
             .WithTrackingName(TrackingNames.Jobs);
 
-        var scheduleMiddleware = generator
-            .SyntaxProvider.ForAttributeWithMetadataName(
-                SourceGeneratorConstants.ScheduleMiddlewareAttributeMetadataName,
-                MiddlewareParser.IsCandidate,
-                MiddlewareParser.Parse
-            )
-            .WithTrackingName(TrackingNames.ScheduleMiddleware);
-
-        var executeMiddleware = generator
-            .SyntaxProvider.ForAttributeWithMetadataName(
-                SourceGeneratorConstants.ExecuteMiddlewareAttributeMetadataName,
-                MiddlewareParser.IsCandidate,
-                MiddlewareParser.Parse
-            )
-            .WithTrackingName(TrackingNames.ExecuteMiddleware);
-
-        var middleware = scheduleMiddleware
-            .Collect()
-            .Combine(executeMiddleware.Collect())
-            .Select(static (pair, _) => pair.Left.AddRange(pair.Right).ToEquatableArray());
+        var middleware = MiddlewareOf(generator);
 
         // The facts of the references are read only when some assembly middleware targets a job by identity, so an
         // edit in a project without such middleware never walks its references.
@@ -119,5 +100,35 @@ internal sealed class JobSection : ModuleSection
                         source.Right.Diagnostics
                     )
             );
+    }
+
+    /// <summary>
+    /// Every middleware attribute of the project, on the assembly or on a job. <c>NeededClassSection</c> reads it too, to
+    /// register the classes that the attributes name.
+    /// </summary>
+    internal static IncrementalValueProvider<EquatableArray<MiddlewareResult>> MiddlewareOf(
+        IncrementalGeneratorInitializationContext generator
+    )
+    {
+        var schedule = generator
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                SourceGeneratorConstants.ScheduleMiddlewareAttributeMetadataName,
+                MiddlewareParser.IsCandidate,
+                MiddlewareParser.Parse
+            )
+            .WithTrackingName(TrackingNames.ScheduleMiddleware);
+
+        var execute = generator
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                SourceGeneratorConstants.ExecuteMiddlewareAttributeMetadataName,
+                MiddlewareParser.IsCandidate,
+                MiddlewareParser.Parse
+            )
+            .WithTrackingName(TrackingNames.ExecuteMiddleware);
+
+        return schedule
+            .Collect()
+            .Combine(execute.Collect())
+            .Select(static (pair, _) => pair.Left.AddRange(pair.Right).ToEquatableArray());
     }
 }

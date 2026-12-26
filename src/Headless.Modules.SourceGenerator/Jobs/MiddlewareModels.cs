@@ -21,6 +21,10 @@ internal enum MiddlewarePlacement
 /// <c>[Job]</c> identity of the decorated class for class placement.
 /// </param>
 /// <param name="TypeIdentity">The middleware's metadata identity, prefixed with the assembly name when registered.</param>
+/// <param name="OwnClassName">
+/// The metadata name that finds the middleware in a later compilation, or <see langword="null"/> when it is an interface
+/// or belongs to another assembly.
+/// </param>
 /// <param name="ImplementsInterface">
 /// <see langword="false"/> when the type does not implement the stage interface; the generic constraint already
 /// reports that, so the declaration is dropped without a second diagnostic.
@@ -33,6 +37,7 @@ internal sealed record MiddlewareDeclarationModel(
     string TypeName,
     string TypeDisplayName,
     string TypeIdentity,
+    string? OwnClassName,
     bool IsAccessible,
     bool ImplementsInterface,
     LocationInfo? Location

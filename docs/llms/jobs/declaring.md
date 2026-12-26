@@ -110,7 +110,7 @@ Tune a declared job's deployment settings by identity with `Tune(identity, job =
 - `Timeout(TimeSpan)` and `NoTimeout()`: the per-attempt execution timeout, or explicit opt-out from a declared or host default timeout (see [Execution timeouts](execution.md#execution-timeouts)).
 - `FailurePolicy<TPolicy>()` or `FailurePolicy(p => ...)` (see [Failure policy](failures.md#failure-policy)).
 - `Options(...)`: the node-death override for that job.
-- `UseExecuteMiddleware<T>()` and `UseScheduleMiddleware<T>()`: per-job middleware resolved from DI.
+- `UseExecuteMiddleware<T>()` and `UseScheduleMiddleware<T>()`: per-job middleware resolved from DI. [Register it yourself](#middleware).
 
 Tuning never declares a job or changes its identity, argument type, or cron schedule.
 
@@ -181,22 +181,24 @@ To target a job a referenced assembly declares, set `Function` on an assembly-le
 [assembly: JobExecuteMiddleware<ExternalInvoiceMiddleware>(Function = "external.invoice.create")]
 ```
 
-Register each middleware type in DI with the lifetime it needs. It resolves from the scheduling or execution scope:
+The `AppModule` of the project registers the middleware that its attributes name, and the plain classes that a middleware takes, as scoped, [by the same rule as any other needed class](../core.md#classes-that-your-features-need). A middleware resolves from the scheduling or execution scope. Register it yourself in these cases:
+
+- **It breaks that rule**, such as one with a counter. [HA018](../diagnostics.md#ha018) reports it and names the line to add.
+- **It needs another lifetime.** Your registration wins, before or after the module. When another project registers it as a singleton, register the plain classes it takes as singletons there too, because the build does not see that line.
+- **It is declared in another project** than the attribute that names it, or the attribute names an interface. The build reports nothing, and the first job that runs through it throws.
+- **Only a `Tune` call names it.** The build does not read `UseExecuteMiddleware<T>()` or `UseScheduleMiddleware<T>()`.
 
 ```csharp
-builder.Services.AddScoped<AuditScheduleMiddleware>();
-builder.Services.AddScoped<ExternalInvoiceMiddleware>();
-builder.Services.AddScoped<InvoiceExecutionMiddleware>();
+builder.Services.AddSingleton<ExternalInvoiceMiddleware>();
 ```
 
-- The `AppModule` registers the plain classes that a middleware takes, [as it does for a job](../core.md#classes-that-your-features-need), but not the middleware itself. They are scoped, so when another project registers the middleware as a singleton, register them as singletons there too.
 - Schedule middleware implements `IJobScheduleMiddleware` and execute middleware `IJobExecuteMiddleware`. Each must call `next` to accept the operation.
 - Declarations run in ascending priority, then by middleware type identity.
 - The `AppModule` of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
 - Middleware cannot be added after the host's registry freezes. Runtime plugin discovery is unsupported.
 - `AddHeadlessJobs` always adds the tenancy schedule and execute middleware at `JobMiddlewarePriority.Tenancy`. They do nothing until tenancy is enabled ([tenancy.md](tenancy.md)).
 
-**Verify:** a test that schedules a job through `IJobScheduler` observes the schedule middleware's effect. A missing DI registration throws when the middleware first resolves.
+**Verify:** a test that schedules a job through `IJobScheduler` observes the schedule middleware's effect. A middleware that nobody registers throws when it first resolves.
 
 ## Trimming and native AOT
 

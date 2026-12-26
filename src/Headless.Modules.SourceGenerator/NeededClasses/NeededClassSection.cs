@@ -2,6 +2,7 @@
 
 using System.Collections.Immutable;
 using Headless.Modules.SourceGenerator.DefinitionProviders;
+using Headless.Modules.SourceGenerator.Jobs;
 using Headless.Modules.SourceGenerator.Registrations;
 using Headless.Modules.SourceGenerator.Validators;
 using Headless.SourceGenerators;
@@ -10,8 +11,8 @@ using Microsoft.CodeAnalysis;
 namespace Headless.Modules.SourceGenerator.NeededClasses;
 
 /// <summary>
-/// Registers the classes that have no role of their own and that a class with a role needs. Only a class that is safe as
-/// scoped is registered, and any other is reported.
+/// Registers the classes that have no role of their own and that a class with a role needs, and the job middleware that an
+/// attribute names. Only a class that is safe as scoped is registered, and any other is reported.
 /// </summary>
 internal sealed class NeededClassSection : ModuleSection
 {
@@ -28,8 +29,6 @@ internal sealed class NeededClassSection : ModuleSection
         _Role("Headless.Domain", "IDomainEventHandler`1"),
         _Role("Headless.Jobs", "IJob"),
         _Role("Headless.Jobs", "IJob`1"),
-        _Role("Headless.Jobs", "IJobScheduleMiddleware"),
-        _Role("Headless.Jobs", "IJobExecuteMiddleware"),
         _Role("Headless.Messaging", "IConsume`1"),
         _Role("Headless.Messaging", "IConsumeBatch`1"),
         _Role("Headless.Messaging", "IRespond`2"),
@@ -39,16 +38,24 @@ internal sealed class NeededClassSection : ModuleSection
         _Role("Headless.Features", "IFeatureDefinitionProvider", isSingleton: true),
     ];
 
+    // The pipeline asks the container for a middleware as itself, so to a class that takes one it is a class like any other.
+    private static readonly ImmutableArray<RoleInterface> _MiddlewareRoles =
+    [
+        _Role("Headless.Jobs", "IJobScheduleMiddleware"),
+        _Role("Headless.Jobs", "IJobExecuteMiddleware"),
+    ];
+
     /// <summary>Tracking names of the pipeline steps; tests assert these stay cached on unrelated edits.</summary>
     internal static class TrackingNames
     {
         public const string InjectedParameters = nameof(InjectedParameters);
+        public const string NamedMiddleware = nameof(NamedMiddleware);
         public const string NeededClasses = nameof(NeededClasses);
     }
 
     public override string Name => _Name;
 
-    public override ImmutableArray<RoleInterface> Roles => _Roles;
+    public override ImmutableArray<RoleInterface> Roles { get; } = [.. _Roles, .. _MiddlewareRoles];
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context)
     {
@@ -64,6 +71,12 @@ internal sealed class NeededClassSection : ModuleSection
             .WithTrackingName(TrackingNames.InjectedParameters)
             .Collect();
 
+        // The attribute asks for the middleware, so the class it names is needed like one that a constructor takes.
+        var middleware = JobSection
+            .MiddlewareOf(context.Generator)
+            .Select(static (results, _) => _ReadMiddleware(results))
+            .WithTrackingName(TrackingNames.NamedMiddleware);
+
         // These two roles register a class as itself too, so a constructor that takes the class gets it.
         var held = context
             .RolesOf<Validator>()
@@ -74,7 +87,10 @@ internal sealed class NeededClassSection : ModuleSection
         return context
             .RolesOf<ClassNeeds>()
             .Combine(parameters)
-            .Select(static (source, _) => source.Left.Concat(source.Right).ToEquatableArray())
+            .Combine(middleware)
+            .Select(
+                static (source, _) => source.Left.Left.Concat(source.Left.Right).Concat(source.Right).ToEquatableArray()
+            )
             .Combine(context.HandRegistrations)
             .Combine(held)
             .Combine(context.Generator.CompilationProvider)
@@ -136,6 +152,22 @@ internal sealed class NeededClassSection : ModuleSection
                 )
             )
         );
+
+    // A class that is not accessible, or that is no middleware, has an error of its own at the attribute.
+    private static EquatableArray<ClassNeeds> _ReadMiddleware(EquatableArray<MiddlewareResult> results) =>
+        results
+            .SelectMany(result => result.Declarations)
+            .Where(declaration =>
+                declaration is { IsAccessible: true, ImplementsInterface: true, OwnClassName: not null }
+            )
+            .Select(declaration => new ClassNeeds(
+                ClassName: "",
+                $"[Job{(declaration.IsSchedule ? "Schedule" : "Execute")}Middleware<{declaration.TypeDisplayName}>]",
+                IsSingleton: false,
+                new[] { declaration.OwnClassName! }.ToEquatableArray()
+            ))
+            .Distinct()
+            .ToEquatableArray();
 
     private static ClassNeeds? _ReadParameter(ISymbol symbol) =>
         symbol is IParameterSymbol parameter && ClassNeeds.IsNeed(parameter)

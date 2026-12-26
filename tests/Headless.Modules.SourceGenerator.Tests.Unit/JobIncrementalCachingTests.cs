@@ -28,6 +28,9 @@ public sealed class JobIncrementalCachingTests : TestBase
         "RegistrationSource",
         "JobsOutput",
         "JobsSource",
+        "NamedMiddleware",
+        "NeededClasses",
+        "NeededClassesSource",
         "Module",
         "Facts",
         "Diagnostics",
@@ -130,7 +133,7 @@ public sealed class JobIncrementalCachingTests : TestBase
             );
         IncrementalGeneratorAssertions.AssertStepsReused(
             result,
-            ["RegistrationSource", "JobsSource", "Module", "Facts"]
+            ["RegistrationSource", "JobsSource", "NamedMiddleware", "NeededClassesSource", "Module", "Facts"]
         );
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(result, _TrackedSteps);
     }
@@ -204,7 +207,7 @@ public sealed class JobIncrementalCachingTests : TestBase
         var initial = driver.GetRunResult().Results.Single();
         initial.Exception.Should().BeNull();
         initial.Diagnostics.Should().BeEmpty();
-        initial.GeneratedSources.Should().HaveCount(3);
+        initial.GeneratedSources.Should().HaveCount(4);
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(initial, _TrackedSteps);
         return (driver, compilation);
     }

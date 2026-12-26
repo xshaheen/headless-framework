@@ -1,13 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.Loader;
 using FluentValidation;
 using Headless.Hosting;
+using Headless.Jobs;
 using Headless.Mediator;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -70,6 +74,49 @@ public sealed class RegisteredClassModuleTests : TestBase
         }
 
         internal sealed class BillingPermissions : IPermissionDefinitionProvider { public void Define(IPermissionDefinitionContext context) { } }
+        """;
+
+    private const string _Jobs = """
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Headless.Jobs;
+        using Tests;
+
+        [assembly: JobScheduleMiddleware<Closing.Stamp>]
+        [assembly: JobExecuteMiddleware<Closing.Audit>]
+
+        namespace Closing;
+
+        public sealed class Ledger(CloseLog log) { public void Write(string entry) => log.Write(entry); }
+
+        internal sealed class Stamp(Ledger ledger) : IJobScheduleMiddleware
+        {
+            public Task InvokeAsync(JobScheduleContext context, JobScheduleNext next, CancellationToken cancellationToken)
+            {
+                ledger.Write("scheduled");
+                return next(cancellationToken);
+            }
+        }
+
+        internal sealed class Audit(Ledger ledger) : IJobExecuteMiddleware
+        {
+            public async Task InvokeAsync(JobExecuteContext context, JobExecuteNext next, CancellationToken cancellationToken)
+            {
+                ledger.Write("before");
+                await next(cancellationToken);
+                ledger.Write("after");
+            }
+        }
+
+        [Job("closing.day")]
+        internal sealed class CloseDayJob(CloseLog log) : IJob<CloseDay>
+        {
+            public ValueTask ExecuteAsync(JobContext<CloseDay> context, CancellationToken cancellationToken)
+            {
+                log.Write(context.Request.Day);
+                return default;
+            }
+        }
         """;
 
     private static readonly MethodInfo _AddModule = typeof(SetupModules).GetMethod(
@@ -247,6 +294,74 @@ public sealed class RegisteredClassModuleTests : TestBase
         services.Count(x => x.ServiceType == repository).Should().Be(isAfterModule ? 2 : 1);
     }
 
+    [Fact]
+    public async Task should_schedule_and_run_a_job_through_the_middleware_that_the_attributes_name()
+    {
+        // given - a host that registers neither the middleware nor what they take
+        using var projects = new Projects();
+        var closing = projects.Compile("Closing", _Jobs);
+        var log = new CloseLog();
+        using var host = _JobsHost(log, services => _Add(services, closing));
+        await host.StartAsync(AbortToken);
+
+        // when
+        await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(new CloseDay("monday"), AbortToken);
+        await log.Ended.WaitAsync(AbortToken);
+        await host.StopAsync(AbortToken);
+
+        // then
+        log.Entries.Should().Equal("scheduled", "before", "monday", "after");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_use_the_job_middleware_that_the_host_registers(bool isAfterModule)
+    {
+        // given
+        using var projects = new Projects();
+        var closing = projects.Compile("Closing", _Jobs);
+        var audit = closing.GetType("Closing.Audit", throwOnError: true)!;
+        var hand = ServiceDescriptor.Transient(audit, audit);
+        IServiceCollection services = new ServiceCollection();
+        services.AddSingleton<CloseLog>();
+
+        // when
+        if (!isAfterModule)
+        {
+            services.Add(hand);
+        }
+
+        _Add(services, closing);
+
+        if (isAfterModule)
+        {
+            services.Add(hand);
+        }
+
+        // then - transient gives two objects where the line of the module gives one
+        await using var provider = _Build(services);
+        await using var scope = provider.CreateAsyncScope();
+        scope
+            .ServiceProvider.GetRequiredService(audit)
+            .Should()
+            .NotBeSameAs(scope.ServiceProvider.GetRequiredService(audit));
+        services.Count(x => x.ServiceType == audit).Should().Be(isAfterModule ? 2 : 1);
+    }
+
+    // Development makes the host check every scope.
+    private static IHost _JobsHost(CloseLog log, Action<IServiceCollection> configure)
+    {
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development, DisableDefaults = true }
+        );
+        builder.Services.AddSingleton(log);
+        configure(builder.Services);
+        builder.Services.AddHeadlessJobs(options => options.DefaultFailurePolicy<NoRetryFailurePolicy>());
+
+        return builder.Build();
+    }
+
     private static void _Add(IServiceCollection services, params Assembly[] projects)
     {
         foreach (var project in projects)
@@ -287,6 +402,31 @@ public sealed class CallLog
 {
     public List<string> Entries { get; } = [];
 }
+
+/// <summary>Records what a compiled job and its middleware did, in order.</summary>
+public sealed class CloseLog
+{
+    private readonly ConcurrentQueue<string> _entries = new();
+    private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public IEnumerable<string> Entries => _entries;
+
+    /// <summary>Completes when the execute middleware has seen the job return.</summary>
+    public Task Ended => _ended.Task;
+
+    public void Write(string entry)
+    {
+        _entries.Enqueue(entry);
+
+        if (entry is "after")
+        {
+            _ended.TrySetResult();
+        }
+    }
+}
+
+/// <summary>The argument of the job that the compiled project runs.</summary>
+public sealed record CloseDay(string Day);
 
 /// <summary>The request that the compiled projects validate and handle.</summary>
 public sealed record PlaceCall(CallLog Log) : IRequest;
