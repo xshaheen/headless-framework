@@ -22,8 +22,7 @@ internal sealed class DefinitionKeySection : ModuleSection
 
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
-            .Generator.SyntaxProvider.CreateSyntaxProvider(DefinitionKey.IsCandidate, DefinitionKey.Parse)
-            .WhereNotNull()
+            .Syntax.Find(DefinitionKey.IsCandidate, DefinitionKey.Parse)
             .CollectEquatable()
             .Join(context.AssemblyName)
             .Select(static (source, _) => _Create(source.Right, source.Left));

@@ -270,8 +270,10 @@ internal sealed class NeededClassWalk
         }
     }
 
-    private static IEnumerable<string> _NeedsOf(INamedTypeSymbol type) =>
-        ClassNeeds.In(type).Select(ClassNames.MetadataNameOf);
+    private IEnumerable<string> _NeedsOf(INamedTypeSymbol type) =>
+        ClassNeeds
+            .In(type, new ClassConstructors(type, _compilation, _cancellationToken))
+            .Select(ClassNames.MetadataNameOf);
 
     private static NeededClass _Report(INamedTypeSymbol type, string neededBy, PlainClassRefusal refusal) =>
         new(

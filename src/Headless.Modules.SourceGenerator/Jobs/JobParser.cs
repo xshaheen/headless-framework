@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -91,7 +92,11 @@ internal static class JobParser
             argsTypeName,
             LocationInfo.From(attributeLocation),
             diagnostics.ToEquatableArray(),
-            UnresolvedDependency.Find(classSymbol, cancellationToken)
+            UnresolvedDependency.Find(
+                classSymbol,
+                new ClassConstructors(classSymbol, compilation, cancellationToken),
+                cancellationToken
+            )
         );
     }
 

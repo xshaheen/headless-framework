@@ -35,7 +35,7 @@ internal sealed record DefinitionProvider(
             return null;
         }
 
-        var problem = _ProblemOf(type);
+        var problem = _ProblemOf(type, candidate.Constructors);
 
         return new DefinitionProvider(
             family,
@@ -47,7 +47,7 @@ internal sealed record DefinitionProvider(
         );
     }
 
-    private static string? _ProblemOf(INamedTypeSymbol type)
+    private static string? _ProblemOf(INamedTypeSymbol type, ClassConstructors constructors)
     {
         if (type.IsValueType)
         {
@@ -60,7 +60,7 @@ internal sealed record DefinitionProvider(
         }
 
         return GeneratedCodeAccessibility.IsAccessible(type)
-            ? ConstructorParameters.WhyNeverConstructed(type)
+            ? constructors.WhyNeverConstructed()
             : $"generated code cannot name '{RoleTypeNames.InaccessiblePartOf(type).ToDisplayString()}'";
     }
 }

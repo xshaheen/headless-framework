@@ -57,7 +57,7 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
             return new($"it implements {contract}, so its lifetime decides more than who shares it", _Either(name));
         }
 
-        var constructors = ConstructorParameters.PublicConstructorsOf(type).ToList();
+        var constructors = new ClassConstructors(type, compilation, cancellationToken).Public.ToList();
 
         if (constructors.Count != 1)
         {
@@ -75,7 +75,7 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
             }
         }
 
-        return _StateOf(type, constructors[0]) is { } state ? new(state, _Either(name)) : null;
+        return _StateOf(type, constructors[0].Symbol) is { } state ? new(state, _Either(name)) : null;
     }
 
     private static string _OpenNameOf(INamedTypeSymbol type) =>
@@ -106,36 +106,35 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
             )
             .FirstOrDefault(contract => contract is not null);
 
-    private static PlainClassRefusal? _WhyNot(IParameterSymbol parameter, string name)
+    private static PlainClassRefusal? _WhyNot(ConstructorParameter parameter, string name)
     {
         var type = parameter.Type;
-        var takes = $"its constructor takes '{type.ToDisplayString()}'";
 
         if (UnresolvedDependency.HasErrorType(type))
         {
-            return new($"{takes}, which the build cannot find at this point", _Scoped(name));
+            return new($"{Takes()}, which the build cannot find at this point", _Scoped(name));
         }
 
-        if (ConstructorParameters.IsValue(type))
+        if (ClassConstructors.IsValue(type))
         {
-            return new($"{takes}, which is a value and not a service", _Factory(name));
+            return new($"{Takes()}, which is a value and not a service", _Factory(name));
         }
 
         if (type is not INamedTypeSymbol named || type.TypeKind is not (TypeKind.Class or TypeKind.Interface))
         {
-            return new($"{takes}, which the container does not hold by itself", _Scoped(name));
+            return new($"{Takes()}, which the container does not hold by itself", _Scoped(name));
         }
 
         if (type.TypeKind is TypeKind.Interface)
         {
             return _IsPlainCollection(named)
-                ? new($"{takes}, which the container does not hold by itself", _Scoped(name))
+                ? new($"{Takes()}, which the container does not hold by itself", _Scoped(name))
                 : null;
         }
 
-        if (ConstructorParameters.IsKeyed(parameter))
+        if (parameter.IsKeyed)
         {
-            return new($"{takes} under a key", _Scoped(name));
+            return new($"{Takes()} under a key", _Scoped(name));
         }
 
         var origin = named.ContainingNamespace.ToDisplayString() + "." + named.MetadataName;
@@ -143,11 +142,14 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
         return origin switch
         {
             // Only AddHttpClient gives it a client with a handler that is replaced in time.
-            "System.Net.Http.HttpClient" => new(takes, $"'services.AddHttpClient<{name}>()'"),
-            "System.Lazy`1" => new($"{takes}, which the container does not hold by itself", _Scoped(name)),
-            _ when named.IsRecord => new($"{takes}, which is a record and holds data", _Factory(name)),
+            "System.Net.Http.HttpClient" => new(Takes(), $"'services.AddHttpClient<{name}>()'"),
+            "System.Lazy`1" => new($"{Takes()}, which the container does not hold by itself", _Scoped(name)),
+            _ when named.IsRecord => new($"{Takes()}, which is a record and holds data", _Factory(name)),
             _ => null,
         };
+
+        // Most parameters are fine, and only a message needs the name.
+        string Takes() => $"its constructor takes '{type.ToDisplayString()}'";
     }
 
     // The container builds IEnumerable<T> from the services of T, and T is a service when it is an interface.
@@ -157,7 +159,7 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
             : type.ContainingNamespace.ToDisplayString().StartsWith("System.Collections", StringComparison.Ordinal);
 
     /// <summary>Says what an object of <paramref name="type"/> keeps beside its constructor parameters.</summary>
-    private string? _StateOf(INamedTypeSymbol type, IMethodSymbol constructor)
+    private string? _StateOf(INamedTypeSymbol type, IMethodSymbol? constructor)
     {
         for (var (current, called) = (type, constructor); ; )
         {
@@ -205,7 +207,8 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
         /// <summary>The base class's constructor that the one read last calls.</summary>
         public IMethodSymbol? BaseConstructor { get; private set; }
 
-        public string? Read(IMethodSymbol constructor)
+        /// <param name="constructor">The constructor the container calls, or null for one without a declaration of its own.</param>
+        public string? Read(IMethodSymbol? constructor)
         {
             if (_ReadConstructors(constructor) is { } reason)
             {
@@ -215,22 +218,18 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
             var primary = _parts.Find(part => part.ParameterList is not null)?.ParameterList;
             var parameters = _NamesOf(primary);
 
-            return type.GetMembers()
-                .Select(member => _StateOf(member, parameters))
-                .FirstOrDefault(state => state is not null)
-                ?? _WrittenParameterOf(parameters)
-                ?? _LockOf();
+            return _StateOfMembers(parameters) ?? _WrittenParameterOf(parameters) ?? _LockOf();
         }
 
         // Follows this(...) from the constructor the container calls to the one that calls the base class.
-        private string? _ReadConstructors(IMethodSymbol constructor)
+        private string? _ReadConstructors(IMethodSymbol? constructor)
         {
             // Two constructors that call each other are an error, and the generator still runs on the code that has it.
             HashSet<IMethodSymbol> followed = [with(SymbolEqualityComparer.Default)];
 
             for (var current = constructor; ; )
             {
-                var syntax = current.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken);
+                var syntax = current?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken);
 
                 if (syntax is ConstructorDeclarationSyntax declaration)
                 {
@@ -411,6 +410,31 @@ internal sealed class PlainClassRule(Compilation compilation, CancellationToken 
 
         private static bool _HasPlainAccessors(PropertyDeclarationSyntax syntax) =>
             syntax.AccessorList?.Accessors.All(accessor => accessor is { Body: null, ExpressionBody: null }) is true;
+
+        // To show the members of a class with a primary constructor, the compiler binds its whole body first. Most classes
+        // keep nothing but those parameters, and their source says so.
+        private string? _StateOfMembers(HashSet<string> parameters) =>
+            _parts.TrueForAll(part => part.Members.All(_KeepsNothing))
+                ? null
+                : type.GetMembers()
+                    .Select(member => _StateOf(member, parameters))
+                    .FirstOrDefault(state => state is not null);
+
+        private static bool _KeepsNothing(MemberDeclarationSyntax member) =>
+            member switch
+            {
+                BaseFieldDeclarationSyntax field => _BelongsToTheClass(field.Modifiers),
+                PropertyDeclarationSyntax property => _BelongsToTheClass(property.Modifiers)
+                    // An expression can keep its value in the field keyword.
+                    || (
+                        property.ExpressionBody is { } body
+                        && !body.DescendantTokens().Any(token => token.ValueText is "field")
+                    ),
+                _ => true,
+            };
+
+        private static bool _BelongsToTheClass(SyntaxTokenList modifiers) =>
+            modifiers.Any(SyntaxKind.StaticKeyword) || modifiers.Any(SyntaxKind.ConstKeyword);
 
         private string? _StateOf(ISymbol member, HashSet<string> parameters)
         {

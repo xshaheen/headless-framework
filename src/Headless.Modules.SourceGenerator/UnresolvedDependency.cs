@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 
@@ -13,25 +14,34 @@ namespace Headless.Modules.SourceGenerator;
 /// <remarks>The scan calls it for roles that are interfaces. A section that finds its classes by an attribute calls it itself.</remarks>
 internal static class UnresolvedDependency
 {
-    public static DiagnosticInfo? Find(INamedTypeSymbol type, CancellationToken cancellationToken)
+    public static DiagnosticInfo? Find(
+        INamedTypeSymbol type,
+        ClassConstructors constructors,
+        CancellationToken cancellationToken
+    )
     {
         if (type.IsAbstract)
         {
             return null;
         }
 
-        var parameter = type
-            .InstanceConstructors.SelectMany(constructor => constructor.Parameters)
-            .FirstOrDefault(parameter => HasErrorType(parameter.Type));
+        foreach (var constructor in constructors.All)
+        {
+            foreach (var parameter in constructor.Parameters)
+            {
+                if (HasErrorType(parameter.Type))
+                {
+                    return DiagnosticInfo.Create(
+                        DiagnosticDescriptors.UnresolvedDependency,
+                        parameter.FindLocation(cancellationToken),
+                        type.ToDisplayString(),
+                        parameter.Type.ToDisplayString()
+                    );
+                }
+            }
+        }
 
-        return parameter is null
-            ? null
-            : DiagnosticInfo.Create(
-                DiagnosticDescriptors.UnresolvedDependency,
-                parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken).GetLocation(),
-                type.ToDisplayString(),
-                parameter.Type.ToDisplayString()
-            );
+        return null;
     }
 
     /// <summary>Whether <paramref name="type"/> is, or contains, a type that does not exist at this point.</summary>

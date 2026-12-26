@@ -10,6 +10,7 @@ namespace Headless.Modules.SourceGenerator;
 /// <summary>The providers the sections share.</summary>
 internal sealed class ModuleSectionContext(
     IncrementalGeneratorInitializationContext generator,
+    SyntaxScan syntax,
     IncrementalValueProvider<string> assemblyName,
     IncrementalValuesProvider<RoleClass> roleClasses,
     IncrementalValueProvider<EquatableArray<HandRegistration>> handRegistrations
@@ -17,6 +18,9 @@ internal sealed class ModuleSectionContext(
 {
     /// <summary>The generator's own context, for a section that finds declarations by an attribute.</summary>
     public IncrementalGeneratorInitializationContext Generator { get; } = generator;
+
+    /// <summary>The walk over the project's syntax, for a section that finds declarations by their shape.</summary>
+    public SyntaxScan Syntax { get; } = syntax;
 
     public IncrementalValueProvider<string> AssemblyName { get; } = assemblyName;
 

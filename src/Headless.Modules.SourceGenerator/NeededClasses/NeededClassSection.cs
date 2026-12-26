@@ -137,7 +137,7 @@ internal sealed class NeededClassSection : ModuleSection
     // IsConstructed stays false: the section that registers a class reports a parameter the build cannot resolve.
     private static RoleInterface _Role(string @namespace, string metadataName, bool isSingleton = false) =>
         new(@namespace, metadataName, IsConstructed: false, (candidate, _) =>
-            ClassNeeds.Of(candidate.Type, isSingleton)
+            ClassNeeds.Of(candidate.Type, candidate.Constructors, isSingleton)
         );
 
     private static bool _HasRole(INamedTypeSymbol type) =>
@@ -170,7 +170,8 @@ internal sealed class NeededClassSection : ModuleSection
             .ToEquatableArray();
 
     private static ClassNeeds? _ReadParameter(ISymbol symbol) =>
-        symbol is IParameterSymbol parameter && ClassNeeds.IsNeed(parameter)
+        symbol is IParameterSymbol parameter
+        && ClassNeeds.IsNeed(new ConstructorParameter(parameter), parameter.ContainingAssembly)
             ? new ClassNeeds(
                 ClassName: "",
                 parameter.ContainingSymbol is IMethodSymbol { MethodKind: MethodKind.Ordinary } method

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -51,7 +52,8 @@ internal static class ConsumerParser
         var typeName = _Name(classSymbol);
 
         ConsumerValidator.ValidateClass(classSymbol, classIdentifier, diagnostics);
-        if (UnresolvedDependency.Find(classSymbol, cancellationToken) is { } unresolved)
+        var constructors = new ClassConstructors(classSymbol, compilation, cancellationToken);
+        if (UnresolvedDependency.Find(classSymbol, constructors, cancellationToken) is { } unresolved)
         {
             diagnostics.Add(unresolved);
         }
@@ -178,7 +180,7 @@ internal static class ConsumerParser
                 // startup, so only a single-message class gets the generated call.
                 everyInstance && implementsSubscriptionHook && messageTypes.Count > 0,
                 values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                _HasSingleActivationConstructor(compilation, classSymbol)
+                _HasSingleActivationConstructor(compilation, constructors)
             );
 
         return new(
@@ -195,13 +197,11 @@ internal static class ConsumerParser
     }
 
     // ActivatorUtilities only considers public instance constructors; an implicit default constructor counts as one.
-    private static bool _HasSingleActivationConstructor(Compilation compilation, INamedTypeSymbol classSymbol)
+    private static bool _HasSingleActivationConstructor(Compilation compilation, ClassConstructors constructors)
     {
-        var constructors = classSymbol
-            .InstanceConstructors.Where(constructor => constructor.DeclaredAccessibility == Accessibility.Public)
-            .ToList();
+        var called = constructors.Public.ToList();
 
-        if (constructors.Count == 1)
+        if (called.Count == 1)
         {
             return true;
         }
@@ -211,9 +211,10 @@ internal static class ConsumerParser
         );
 
         return preferredAttribute is not null
-            && constructors
+            && called
                 .Where(constructor =>
-                    constructor
+                    constructor.Symbol is { } symbol
+                    && symbol
                         .GetAttributes()
                         .Any(attribute =>
                             SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, preferredAttribute)

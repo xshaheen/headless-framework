@@ -15,6 +15,9 @@ public sealed partial class NeededClassSectionTests : TestBase
     [InlineData("internal sealed class Pricing;")]
     [InlineData("public class Pricing;")]
     [InlineData("public sealed class Pricing(IClock clock) { public object Now => clock; }")]
+    [InlineData(
+        "public sealed class Pricing(IClock clock) { public static int Count { get; set; } private const int Max = 1; public object Now => (clock, Max); }"
+    )]
     [InlineData("public sealed class Pricing(IClock clock) { private readonly IClock _clock = clock; }")]
     [InlineData("public sealed class Pricing(IClock clock) { private IClock Clock { get; } = clock; }")]
     [InlineData(

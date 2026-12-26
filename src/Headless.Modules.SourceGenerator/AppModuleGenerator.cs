@@ -85,20 +85,18 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         var assemblyName = context.CompilationProvider.SelectAssemblyName();
         var nameClash = context.CompilationProvider.Select(static (compilation, _) => NameClash.Find(compilation));
 
-        var scan = new RoleScan(_sections.SelectMany(section => section.Roles));
-        var roleClasses = context
-            .SyntaxProvider.CreateSyntaxProvider(RoleScan.IsCandidate, scan.Parse)
-            .WhereNotNull()
-            .WithTrackingName(TrackingNames.RoleClasses);
+        var syntax = new SyntaxScan(context);
+        var roles = new RoleScan(_sections.SelectMany(section => section.Roles));
+        var roleClasses = syntax.Find(RoleScan.IsCandidate, roles.Parse).WithTrackingName(TrackingNames.RoleClasses);
 
-        var handRegistrations = context
-            .SyntaxProvider.CreateSyntaxProvider(HandRegistrationScan.IsCandidate, HandRegistrationScan.Parse)
+        var handRegistrations = syntax
+            .Find(HandRegistrationScan.IsCandidate, HandRegistrationScan.Parse)
             .SelectMany(static (registrations, _) => registrations)
             .CollectEquatable()
             .Select(static (registrations, _) => registrations.Distinct().ToEquatableArray())
             .WithTrackingName(TrackingNames.HandRegistrations);
 
-        var sectionContext = new ModuleSectionContext(context, assemblyName, roleClasses, handRegistrations);
+        var sectionContext = new ModuleSectionContext(context, syntax, assemblyName, roleClasses, handRegistrations);
         var project = roleClasses
             .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
             .WhereNotNull()
@@ -133,9 +131,8 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             project = project.Join(output).Select((source, _) => source.Left.With(name, source.Right));
         }
 
-        var uses = context
-            .SyntaxProvider.CreateSyntaxProvider(ProjectUseScan.IsCandidate, ProjectUseScan.Parse)
-            .WhereNotNull()
+        var uses = syntax
+            .Find(ProjectUseScan.IsCandidate, ProjectUseScan.Parse)
             .CollectEquatable()
             .Join(request)
             .Select(

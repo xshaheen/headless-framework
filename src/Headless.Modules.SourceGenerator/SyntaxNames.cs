@@ -41,13 +41,17 @@ internal static class SyntaxNames
     /// It binds the name alone. <c>GetTypeInfo</c>, or a position inside a factory, would bind the method or the lambda
     /// first, for every call.
     /// </remarks>
-    public static ITypeSymbol? Bind(SemanticModel model, TypeSyntax type)
-    {
-        var body = type.FirstAncestorOrSelf<TypeDeclarationSyntax>()?.OpenBraceToken ?? default;
-        var position = body.Span.IsEmpty || body.SpanStart > type.SpanStart ? type.SpanStart : body.Span.End;
+    public static ITypeSymbol? Bind(SemanticModel model, TypeSyntax type) =>
+        model.GetSpeculativeTypeInfo(_PositionOf(type), type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type;
 
-        return model.GetSpeculativeTypeInfo(position, type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type;
-    }
+    /// <summary>
+    /// The type that <paramref name="type"/> names, as <see cref="Bind"/> finds it, or <see langword="null"/> when the code
+    /// cannot use the name here. <see cref="Bind"/> then answers with the nearest type, such as <c>Page&lt;T&gt;</c> for
+    /// <c>Page</c>, or one that is private.
+    /// </summary>
+    public static ITypeSymbol? BindUsable(SemanticModel model, TypeSyntax type) =>
+        model.GetSpeculativeSymbolInfo(_PositionOf(type), type, SpeculativeBindingOption.BindAsTypeOrNamespace).Symbol
+        as ITypeSymbol;
 
     /// <summary>
     /// The constant text of <paramref name="expression"/>, or <see langword="null"/>. Most names are literals, and a literal
@@ -61,4 +65,19 @@ internal static class SyntaxNames
         expression.IsKind(SyntaxKind.StringLiteralExpression)
             ? ((LiteralExpressionSyntax)expression).Token.ValueText
             : model.GetConstantValue(expression, cancellationToken).Value as string;
+
+    /// <summary>Whether <paramref name="expression"/> is the constant <see langword="true"/>.</summary>
+    public static bool IsTrue(SemanticModel model, ExpressionSyntax expression, CancellationToken cancellationToken) =>
+        expression.IsKind(SyntaxKind.TrueLiteralExpression)
+        || (
+            !expression.IsKind(SyntaxKind.FalseLiteralExpression)
+            && model.GetConstantValue(expression, cancellationToken).Value is true
+        );
+
+    private static int _PositionOf(TypeSyntax type)
+    {
+        var body = type.FirstAncestorOrSelf<TypeDeclarationSyntax>()?.OpenBraceToken ?? default;
+
+        return body.Span.IsEmpty || body.SpanStart > type.SpanStart ? type.SpanStart : body.Span.End;
+    }
 }

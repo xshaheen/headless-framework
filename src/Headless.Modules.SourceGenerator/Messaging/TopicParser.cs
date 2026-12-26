@@ -87,7 +87,7 @@ internal static class TopicParser
 
         var isConsumedElsewhere =
             _Argument(creation!, "consumedElsewhere", position: 1) is { } argument
-            && model.GetConstantValue(argument, cancellationToken).Value is true;
+            && SyntaxNames.IsTrue(model, argument, cancellationToken);
 
         return new TopicResult(
             diagnostics.Count > 0

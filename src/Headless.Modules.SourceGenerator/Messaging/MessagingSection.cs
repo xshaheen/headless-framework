@@ -73,8 +73,7 @@ internal sealed class MessagingSection : ModuleSection
             .WithTrackingName(TrackingNames.RegistrationModel);
 
         var declaredTopics = context
-            .Generator.SyntaxProvider.CreateSyntaxProvider(TopicParser.IsCandidate, TopicParser.Parse)
-            .WhereNotNull()
+            .Syntax.Find(TopicParser.IsCandidate, TopicParser.Parse)
             .WithTrackingName(TrackingNames.TopicFields)
             .CollectEquatable()
             .Select(static (topics, _) => TopicParser.Combine(topics))
@@ -92,7 +91,7 @@ internal sealed class MessagingSection : ModuleSection
 
         return registrations
             .Join(consumerDiagnostics)
-            .Join(_CheckRequestCalls(context.Generator, registrationModel))
+            .Join(_CheckRequestCalls(context, registrationModel))
             .Select(
                 static (source, _) =>
                     source.Left.Left with
@@ -173,13 +172,12 @@ internal sealed class MessagingSection : ModuleSection
     /// project makes such a call; the read is equal between edits, so the check after it stays cached.
     /// </remarks>
     private static IncrementalValueProvider<EquatableArray<DiagnosticInfo>> _CheckRequestCalls(
-        IncrementalGeneratorInitializationContext context,
+        ModuleSectionContext context,
         IncrementalValueProvider<MessagingRegistrationModel?> registrationModel
     )
     {
         var requestCalls = context
-            .SyntaxProvider.CreateSyntaxProvider(RequestCallParser.IsCandidate, RequestCallParser.Parse)
-            .WhereNotNull()
+            .Syntax.Find(RequestCallParser.IsCandidate, RequestCallParser.Parse)
             .WithTrackingName(TrackingNames.RequestCalls)
             .CollectEquatable();
 
@@ -195,7 +193,7 @@ internal sealed class MessagingSection : ModuleSection
             .WithTrackingName(TrackingNames.LocalResponders);
 
         var referencedResponders = requestCalls
-            .Join(context.CompilationProvider)
+            .Join(context.Generator.CompilationProvider)
             .Select(
                 static (source, cancellationToken) =>
                     source.Left.Count == 0

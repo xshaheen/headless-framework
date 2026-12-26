@@ -48,9 +48,9 @@ internal sealed record Validator(
             return null;
         }
 
-        var problem = _Wraps(type, candidate.Interface)
+        var problem = _Wraps(candidate.Constructors, candidate.Interface)
             ? "it takes another validator of the same type, and both would run"
-            : _ProblemOf(type);
+            : _ProblemOf(type, candidate.Constructors);
 
         // Nothing but the module can run the validator of a request, so a request without it is one nobody validates.
         // Any other class is validated by whoever makes the validator.
@@ -63,26 +63,26 @@ internal sealed record Validator(
             ClassNames.MetadataNameOf(type),
             RoleTypeNames.Of(type),
             RoleTypeNames.Of(validated),
-            ConstructorParameters.PublicConstructorsOf(type).All(constructor => constructor.Parameters.IsEmpty),
+            candidate.Constructors.Public.All(constructor => constructor.Parameters.IsEmpty),
             problem,
             RoleTypeNames.OwnBasesOf(type).ToEquatableArray(),
             problem is null ? null : LocationInfo.From(candidate.Location)
         );
     }
 
-    private static string? _ProblemOf(INamedTypeSymbol type) =>
+    private static string? _ProblemOf(INamedTypeSymbol type, ClassConstructors constructors) =>
         _IsHidden(type)
             ? $"generated code cannot name '{RoleTypeNames.InaccessiblePartOf(type).ToDisplayString()}'"
-            : ConstructorParameters.WhyNeverConstructed(type);
+            : constructors.WhyNeverConstructed();
 
     // A type that does not resolve yet is not inaccessible: the generated call names it, and compiles or fails.
     private static bool _IsHidden(ITypeSymbol type) =>
         !GeneratedCodeAccessibility.IsAccessible(type) && !UnresolvedDependency.HasErrorType(type);
 
     // A decorator takes the contract or the class behind it, and a composite takes all of them.
-    private static bool _Wraps(INamedTypeSymbol type, INamedTypeSymbol contract) =>
-        type
-            .InstanceConstructors.SelectMany(constructor => constructor.Parameters)
+    private static bool _Wraps(ClassConstructors constructors, INamedTypeSymbol contract) =>
+        constructors
+            .All.SelectMany(constructor => constructor.Parameters)
             .Any(parameter =>
                 _Is(parameter.Type, contract)
                 || (

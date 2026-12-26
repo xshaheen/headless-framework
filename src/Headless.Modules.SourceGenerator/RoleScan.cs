@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -33,6 +34,7 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
         }
 
         List<RoleModel>? roles = null;
+        var constructors = new ClassConstructors(type, context.SemanticModel.Compilation, cancellationToken);
         var isConstructed = false;
 
         foreach (var implemented in type.AllInterfaces)
@@ -44,7 +46,12 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
                     continue;
                 }
 
-                var candidate = new RoleCandidate(type, implemented, declaration.Identifier.GetLocation());
+                var candidate = new RoleCandidate(
+                    type,
+                    implemented,
+                    constructors,
+                    declaration.Identifier.GetLocation()
+                );
                 if (role.Parse(candidate, cancellationToken) is { } model)
                 {
                     (roles ??= []).Add(model);
@@ -57,7 +64,7 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
             ? null
             : new RoleClass(
                 roles.ToEquatableArray(),
-                isConstructed ? UnresolvedDependency.Find(type, cancellationToken) : null
+                isConstructed ? UnresolvedDependency.Find(type, constructors, cancellationToken) : null
             );
     }
 

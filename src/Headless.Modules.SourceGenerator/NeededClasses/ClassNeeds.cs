@@ -18,14 +18,14 @@ internal sealed record ClassNeeds(string ClassName, string DisplayName, bool IsS
     /// Reads a class with a role, or returns <see langword="null"/> when it takes no class of its project or when the
     /// container never constructs it.
     /// </summary>
-    public static ClassNeeds? Of(INamedTypeSymbol type, bool isSingleton)
+    public static ClassNeeds? Of(INamedTypeSymbol type, ClassConstructors constructors, bool isSingleton)
     {
-        if (type.IsAbstract || ConstructorParameters.WhyNeverConstructed(type) is not null)
+        if (type.IsAbstract || constructors.WhyNeverConstructed() is not null)
         {
             return null;
         }
 
-        var needs = In(type).Select(ClassNames.MetadataNameOf).ToEquatableArray();
+        var needs = In(type, constructors).Select(ClassNames.MetadataNameOf).ToEquatableArray();
 
         return needs.Count == 0
             ? null
@@ -37,24 +37,26 @@ internal sealed record ClassNeeds(string ClassName, string DisplayName, bool IsS
     /// With several constructors, what the container holds decides which one it calls, so nothing here can say what the
     /// class needs.
     /// </remarks>
-    public static IEnumerable<INamedTypeSymbol> In(INamedTypeSymbol type)
+    public static IEnumerable<INamedTypeSymbol> In(INamedTypeSymbol type, ClassConstructors constructors)
     {
-        var constructors = ConstructorParameters.PublicConstructorsOf(type).ToList();
+        var called = constructors.Public.ToList();
 
-        return constructors.Count == 1
-            ? constructors[0].Parameters.Where(IsNeed).Select(parameter => (INamedTypeSymbol)parameter.Type)
+        return called.Count == 1
+            ? called[0]
+                .Parameters.Where(parameter => IsNeed(parameter, type.ContainingAssembly))
+                .Select(parameter => (INamedTypeSymbol)parameter.Type)
             : [];
     }
 
     /// <summary>
-    /// Whether <paramref name="parameter"/> asks for a class of its own project. One with a default value is not needed,
+    /// Whether <paramref name="parameter"/> asks for a class of <paramref name="project"/>. One with a default value is not needed,
     /// and a keyed one is a registration under a name that only its author knows. One with a type argument that does not
     /// resolve is left to the message about that type.
     /// </summary>
-    public static bool IsNeed(IParameterSymbol parameter) =>
+    public static bool IsNeed(ConstructorParameter parameter, IAssemblySymbol project) =>
         parameter.Type is INamedTypeSymbol { TypeKind: TypeKind.Class } type
-        && SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, parameter.ContainingAssembly)
-        && !parameter.HasExplicitDefaultValue
-        && !ConstructorParameters.IsKeyed(parameter)
+        && SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, project)
+        && !parameter.HasDefaultValue
+        && !parameter.IsKeyed
         && !UnresolvedDependency.HasErrorType(type);
 }
