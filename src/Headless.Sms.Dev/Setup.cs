@@ -287,9 +287,9 @@ internal sealed record DevSmsRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
-        services.AddProductionGuardRule(
-            ProductionGuardRules.SmsDev,
-            "UseDevelopment() keeps SMS messages in a local capture store and never sends them. Register a real SMS provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.SmsDev,
+            "UseDevelopment() keeps SMS messages in a local capture store and never sends them. Register a real SMS provider instead."
         );
         configureOptions(services, name);
         services.AddSingleton(new DevSmsRegistration(name));

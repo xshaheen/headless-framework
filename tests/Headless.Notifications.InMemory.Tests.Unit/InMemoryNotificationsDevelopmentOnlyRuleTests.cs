@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
-using Headless.Idempotency;
+using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -9,14 +9,14 @@ using NSubstitute;
 
 namespace Tests;
 
-public sealed class InMemoryIdempotencyProductionGuardTests : TestBase
+public sealed class InMemoryNotificationsDevelopmentOnlyRuleTests : TestBase
 {
     [Fact]
-    public async Task should_fail_production_startup_validation_naming_the_in_memory_store_when_a_production_host_registers_it()
+    public async Task should_fail_staging_startup_validation_naming_the_in_memory_notification_ledger_when_a_staging_host_registers_it()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessIdempotency(static setup => setup.UseInMemory());
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
+        services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -24,26 +24,26 @@ public sealed class InMemoryIdempotencyProductionGuardTests : TestBase
 
         // then
         failures
-            .OfType<ProductionGuardException>()
+            .OfType<DevelopmentOnlyRuleException>()
             .Should()
             .ContainSingle()
             .Which.RuleIds.Should()
-            .Equal("Idempotency.InMemory");
+            .Equal("Notifications.InMemory");
     }
 
     [Fact]
-    public async Task should_pass_startup_validation_in_development_when_the_in_memory_store_is_registered()
+    public async Task should_pass_startup_validation_in_development_when_the_in_memory_notification_ledger_is_registered()
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Development);
-        services.AddHeadlessIdempotency(static setup => setup.UseInMemory());
+        services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
         await using var provider = services.BuildServiceProvider();
 
         // when
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     private static ServiceCollection _CreateServices(string environmentName)
@@ -58,7 +58,8 @@ public sealed class InMemoryIdempotencyProductionGuardTests : TestBase
         return services;
     }
 
-    // Collects every validator's failure, because the guard is one validator among the ones this feature registers.
+    // Collects every validator's failure, because the development-only check is one validator among the ones this feature
+    // registers.
     private static async Task<IReadOnlyList<Exception>> _RunStartupValidatorsAsync(IServiceProvider provider)
     {
         List<Exception> failures = [];

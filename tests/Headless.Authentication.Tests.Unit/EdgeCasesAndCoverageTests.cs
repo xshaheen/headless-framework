@@ -317,7 +317,9 @@ public sealed class EdgeCasesAndCoverageTests : TestBase
         // Stateless ASP.NET Core host (JWT tokens only, no ISessionStore registered) evaluates step-up from JWT claims!
         using var rsa = RSA.Create(2048);
         var pem = rsa.ExportPkcs8PrivateKeyPem();
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddAuthorization();

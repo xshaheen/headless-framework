@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.DistributedLocks;
+using Headless.Authentication;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,14 +9,14 @@ using NSubstitute;
 
 namespace Tests;
 
-public sealed class InMemoryDistributedLocksProductionGuardTests : TestBase
+public sealed class InMemoryAuthenticationDevelopmentOnlyRuleTests : TestBase
 {
     [Fact]
-    public async Task should_fail_production_startup_validation_naming_the_in_memory_locks_when_a_production_host_registers_them()
+    public async Task should_fail_staging_startup_validation_naming_the_in_memory_authentication_store_when_a_staging_host_registers_it()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
+        services.AddHeadlessAuthentication(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -24,26 +24,26 @@ public sealed class InMemoryDistributedLocksProductionGuardTests : TestBase
 
         // then
         failures
-            .OfType<ProductionGuardException>()
+            .OfType<DevelopmentOnlyRuleException>()
             .Should()
             .ContainSingle()
             .Which.RuleIds.Should()
-            .Equal("DistributedLocks.InMemory");
+            .Equal("Authentication.InMemory");
     }
 
     [Fact]
-    public async Task should_pass_startup_validation_in_development_when_the_in_memory_locks_are_registered()
+    public async Task should_pass_startup_validation_in_development_when_the_in_memory_authentication_store_is_registered()
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Development);
-        services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
+        services.AddHeadlessAuthentication(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     private static ServiceCollection _CreateServices(string environmentName)
@@ -58,7 +58,8 @@ public sealed class InMemoryDistributedLocksProductionGuardTests : TestBase
         return services;
     }
 
-    // Collects every validator's failure, because the guard is one validator among the ones this feature registers.
+    // Collects every validator's failure, because the development-only check is one validator among the ones this feature
+    // registers.
     private static async Task<IReadOnlyList<Exception>> _RunStartupValidatorsAsync(IServiceProvider provider)
     {
         List<Exception> failures = [];

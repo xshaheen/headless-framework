@@ -39,9 +39,9 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - Use `Headless.PhoneNumbers` for phone validation and formatting. `PhoneNumber.ToString()` returns the raw `+{CountryCode} {Number}`. Call `GetInternationalFormat()` for display.
 - End `Program.cs` with `return await app.RunHeadlessAsync(args);` instead of `app.Run()`. It adds the `describe`, `check`, `resources`, `seed`, and `deploy` verbs that deployments and verification steps run.
 - Run `dotnet <App>.dll deploy` (or `resources provision`, then `seed`) on every release. A starting host never creates tables, queues, or containers, and never runs seeders.
-- Use `AddDeployStepsOnStartup()` only in development and test hosts. A `Production` host that calls it fails to start. See [Production guard](#production-guard).
-- Do not acknowledge a production guard rule to make a `Production` start pass. Replace the development-only provider instead, and acknowledge a rule only for a deliberate single-instance or demo deployment.
-- Set `EnvironmentName = Environments.Development` or a test name on every test host you build with `Host.CreateApplicationBuilder` or `WebApplication.CreateBuilder`. A host with no environment runs as `Production`, so the production guard fails it when it registers an in-memory or development provider.
+- Use `AddDeployStepsOnStartup()` only in `Development` and `Test` hosts. A host in any other environment, `Staging` included, fails to start when it calls it. See [Development-only rules](#development-only-rules).
+- Do not allow a development-only rule to make a deployed host start. Replace the provider instead, and allow a rule only for a deliberate single-instance or demo deployment, in that environment's configuration.
+- Set `EnvironmentName` to `Development` or `Test` on every test host you build with `Host.CreateApplicationBuilder` or `WebApplication.CreateBuilder`. A host with no environment runs as `Production`, and a name such as `Testing` is neither, so either one fails when it registers an in-memory or development provider.
 - Set `DisableHealthChecks = true` on every Aspire client integration (`AddNpgsqlDataSource`, `AddRedisClient`, `AddNatsClient`, and the rest) whose dependency a Headless provider already checks, and add no `AspNetCore.HealthChecks.*` check for it either. Each one probes the same dependency again under another name, because only Headless checks collapse into one per dependency. See [Health checks](#health-checks).
 - Put a misconfiguration that must stop the host in an `IHeadlessStartupValidator`, not in a hosted service. Keep it to in-memory checks.
 - Put first-request preparation (cache loads, script loads) in an `IWarmup`, not in a startup validator or a hosted service's `StartAsync`. Make `WarmUpAsync` safe to repeat: a failed warm-up retries.
@@ -959,7 +959,7 @@ if (builder.Environment.IsDevelopment())
 - `o.Resources = ResourceStartupAction.None` keeps the seed step only. `o.Seed = false` keeps the resource step only.
 - `o.ResourceKinds = ["NatsJetStream"]` runs the resource step for those `Kind` values only, compared case-insensitively, as `resources provision --kind` does. The host still verifies every resource as it starts. A list that matches no registered resource fails the host start.
 - The resource step runs before every other hosted service, wherever the call sits. The seed step runs at the call's position.
-- In the `Production` environment, the host start and the `describe` and `check` verbs fail on the `Hosting.DeployStepsOnStartup` [production guard](#production-guard) rule before anything is provisioned or seeded.
+- Outside `Development` and `Test`, the host start and the `describe` and `check` verbs fail on the `Hosting.DeployStepsOnStartup` [development-only rule](#development-only-rules) before anything is provisioned or seeded.
 - A second call configures the same options again. `TryAddDeployStepsOnStartup(...)` registers the steps only when nothing registered them yet. `HeadlessTestServer` uses it, so an application that registers `ProvisionAndPurge` keeps it under the test server.
 
 Tests and tools call the same runner on a built host: `await host.Services.ProvisionResourcesAsync()`, `PurgeResourcesAsync()`, and `DeleteResourcesAsync()`. Each runs every resource, skips unsupported operations, and then throws one `ResourceProvisioningException` whose `Failures` holds each failed resource's error. `PurgeResourcesAsync` and `DeleteResourcesAsync` throw `InvalidOperationException` and touch nothing when the host's environment is outside `DestructiveEnvironments`. Services built without an `IHostEnvironment` are allowed.
@@ -1139,9 +1139,9 @@ services.RequireSingletonService(
 - **Also requires the registration.** A missing registration still fails with `MissingRequiredServiceException`.
 - The EF storage providers of `Headless.MultiTenancy`, `Headless.Settings`, `Headless.Features`, `Headless.Permissions`, `Headless.AuditLog`, and `Headless.Jobs` require a singleton `IDbContextFactory<TContext>` this way. If one of those features fails to start with `InvalidServiceLifetimeException`, register the factory at singleton lifetime.
 
-### Production guard
+### Development-only rules
 
-A host whose environment is `Production` refuses to start while it uses a setting that only suits development or tests. The `describe` and `check` verbs fail the same way. Each such setting declares a rule with a stable ID, and the host fails with one `ProductionGuardException` that lists every triggered rule, its reason, and the call that acknowledges it.
+A host whose environment is neither `Development` nor `Test` refuses to start while it uses a setting that only suits development or tests. This covers `Staging`, `Production`, and every custom name. The `describe` and `check` verbs fail the same way. Each such setting declares a rule with a stable ID, and the host fails with one `DevelopmentOnlyRuleException` that lists every triggered rule, its reason, and the call that allows it.
 
 | Rule ID | Triggered by | Replace it with |
 | --- | --- | --- |
@@ -1155,29 +1155,41 @@ A host whose environment is `Production` refuses to start while it uses a settin
 | `Idempotency.InMemory` | `UseInMemory()` on the idempotency builder | A shared idempotency store |
 | `DistributedLocks.InMemory` | `UseInMemory()` on the distributed-locks builder | A distributed lock provider |
 | `Fencing.InMemory` | `UseInMemory()` on the fencing builder | A shared fencing provider |
+| `Authentication.InMemory` | `UseInMemory()` on the authentication builder | A database authentication storage provider |
+| `Notifications.InMemory` | `UseInMemory()` on the notifications builder | A database notification storage provider |
+| `Tabular.Imports.InMemory` | `UseInMemory()` on the tabular imports builder | A database import storage provider |
 
-`ProductionGuardRules` holds each ID as a constant. `UseNoop()` senders, `Headless.Caching.InMemory`, and the in-memory tenant catalog declare no rule, because each is a valid production choice.
+`DevelopmentOnlyRules` holds each ID as a constant. `UseNoop()` senders, `Headless.Caching.InMemory`, and the in-memory tenant catalog declare no rule, because each is a valid choice in a deployed host.
 
-To keep a setting in `Production` on purpose, such as a single-instance demo, acknowledge its rule in code or in configuration:
+To keep a setting in a deployed host on purpose, such as a single-instance demo, allow its rule by ID. The list applies to the whole host, so put it in configuration that only that environment reads:
 
-```csharp
-builder.Services.ConfigureProductionGuard(options =>
-    options.AllowInProduction(ProductionGuardRules.FencingInMemory)
-);
-
-// or, from { "ProductionGuard": { "AllowedRules": [ "Fencing.InMemory" ] } }
-builder.Services.ConfigureProductionGuard(); // binds ProductionGuard (ProductionGuardOptions.SectionPath)
-builder.Services.ConfigureProductionGuard(builder.Configuration.GetSection("ProductionGuard"));
+```jsonc
+// appsettings.Staging.json
+{ "Headless": { "DevelopmentOnly": { "AllowedRules": ["Fencing.InMemory"] } } }
 ```
 
-**Verify:** run `DOTNET_ENVIRONMENT=Production dotnet MyApp.dll describe`. It exits `1` and lists each triggered rule ID, and it exits `0` once every listed rule is replaced or acknowledged.
+```csharp
+builder.Services.ConfigureDevelopmentOnlyRules(); // binds Headless:DevelopmentOnly (DevelopmentOnlyRuleOptions.SectionPath)
 
-- **`Production` only.** The guard checks `IHostEnvironment.IsProduction()`. `Development`, `Staging`, `Test`, and a custom name such as `prod` start unchanged, so a production deployment under another name is not guarded.
-- **No environment means `Production`.** A host built with `Host.CreateApplicationBuilder()` or `WebApplication.CreateBuilder()` and no `DOTNET_ENVIRONMENT` or `ASPNETCORE_ENVIRONMENT` runs as `Production`. Set the environment on test and tool hosts that register development providers. Services built without an `IHostEnvironment`, such as a bare `ServiceCollection` in a unit test, are not guarded.
+// or in code, for one environment:
+if (builder.Environment.IsStaging())
+{
+    builder.Services.ConfigureDevelopmentOnlyRules(options =>
+        options.AllowOutsideDevelopment(DevelopmentOnlyRules.FencingInMemory)
+    );
+}
+```
+
+The JSON alone does nothing: the host reads the section only after `ConfigureDevelopmentOnlyRules()` or `ConfigureDevelopmentOnlyRules(section)`.
+
+**Verify:** run `DOTNET_ENVIRONMENT=Staging dotnet MyApp.dll describe`. It exits `1` and lists each triggered rule ID, and it exits `0` once every listed rule is replaced or allowed.
+
+- **`Development` and `Test` only.** The names are compared without case. Every other name is refused, `Testing` and `Local` included.
+- **No environment means `Production`.** A host built with `Host.CreateApplicationBuilder()` or `WebApplication.CreateBuilder()` and no `DOTNET_ENVIRONMENT` or `ASPNETCORE_ENVIRONMENT` runs as `Production`. Services built without an `IHostEnvironment`, such as a bare `ServiceCollection` in a unit test, are not checked.
 - **Judges the final registration.** `Jobs.InMemoryPersistence` triggers only when the in-memory store is the registration that resolves, so a durable store configured through the Jobs options, or registered after `AddHeadlessJobs`, passes.
-- **Unknown IDs are ignored.** Acknowledging an ID that no rule declares does nothing and does not fail the start.
-- **Runs before deploy steps.** In `Production`, the guard fails the start before `AddDeployStepsOnStartup()` provisions or seeds anything, even with `ServicesStartConcurrently`.
-- **Declare a rule for your own provider** with `services.AddProductionGuardRule(ruleId, reason)`. The overload that takes `Func<IServiceCollection, bool>` reads the final registrations when the host starts and must not resolve services. Declaring an ID again adds nothing.
+- **Unknown IDs are ignored.** Allowing an ID that no rule declares does nothing and does not fail the start.
+- **Runs before deploy steps.** The check fails the start before `AddDeployStepsOnStartup()` provisions or seeds anything, even with `ServicesStartConcurrently`.
+- **Declare a rule for your own provider** with `services.AddDevelopmentOnlyRule(ruleId, reason)`. The overload that takes `Func<IServiceCollection, bool>` reads the final registrations when the host starts and must not resolve services. Declaring an ID again adds nothing.
 
 ### Options with validation
 
@@ -1203,7 +1215,7 @@ In a trimmed or native AOT application, use the `Action<TOptions>` overloads. Th
 
 ### Configuration schemas and IDE completion
 
-Packages that ship a generated `ConfigurationSchema.json` (including `Headless.Hosting` for `ProductionGuard` and `Headless:HealthChecks`, `Headless.Emails.Mailkit`, and other config-binding packages) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
+Packages that ship a generated `ConfigurationSchema.json` (including `Headless.Hosting` for `Headless:DevelopmentOnly` and `Headless:HealthChecks`, `Headless.Emails.Mailkit`, and other config-binding packages) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
 
 - **Rider and Visual Studio.** Completion, hover descriptions, defaults, enum values, and unknown-key warnings activate automatically in `appsettings.json` and `appsettings.*.json` after restore.
 - **VS Code.** Each build merges every referenced `<JsonSchemaSegment>` into `obj/headless.appsettings.schema.json` (under `$(BaseIntermediateOutputPath)` so the path stays stable across `Debug`/`Release` and target frameworks). Point `.vscode/settings.json` at that file:

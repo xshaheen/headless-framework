@@ -12,13 +12,13 @@ using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
-public sealed class JobsProductionGuardTests : TestBase
+public sealed class JobsDevelopmentOnlyRuleTests : TestBase
 {
     [Fact]
-    public async Task should_fail_production_startup_validation_when_jobs_keep_the_in_memory_store()
+    public async Task should_fail_staging_startup_validation_when_jobs_keep_the_in_memory_store()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
         await using var provider = services.BuildServiceProvider();
 
@@ -27,7 +27,7 @@ public sealed class JobsProductionGuardTests : TestBase
 
         // then
         failures
-            .OfType<ProductionGuardException>()
+            .OfType<DevelopmentOnlyRuleException>()
             .Should()
             .ContainSingle()
             .Which.RuleIds.Should()
@@ -35,10 +35,10 @@ public sealed class JobsProductionGuardTests : TestBase
     }
 
     [Fact]
-    public async Task should_pass_production_startup_validation_when_jobs_use_the_entity_framework_store()
+    public async Task should_pass_staging_startup_validation_when_jobs_use_the_entity_framework_store()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         // The durable store requires a membership provider that is not the null fallback; nothing here starts it.
         services.AddSingleton(Substitute.For<INodeMembership>());
         services.AddHeadlessJobs(static jobs =>
@@ -53,14 +53,14 @@ public sealed class JobsProductionGuardTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     [Fact]
-    public async Task should_pass_production_startup_validation_when_a_later_registration_replaces_the_in_memory_store()
+    public async Task should_pass_staging_startup_validation_when_a_later_registration_replaces_the_in_memory_store()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
         services.AddSingleton(_ => Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>());
         await using var provider = services.BuildServiceProvider();
@@ -69,14 +69,14 @@ public sealed class JobsProductionGuardTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     [Fact]
     public async Task should_list_the_jobs_rule_beside_another_provider_rule_in_one_failure()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
         services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
         await using var provider = services.BuildServiceProvider();
@@ -86,7 +86,7 @@ public sealed class JobsProductionGuardTests : TestBase
 
         // then
         failures
-            .OfType<ProductionGuardException>()
+            .OfType<DevelopmentOnlyRuleException>()
             .Should()
             .ContainSingle()
             .Which.RuleIds.Should()
@@ -94,16 +94,16 @@ public sealed class JobsProductionGuardTests : TestBase
     }
 
     [Fact]
-    public async Task should_pass_production_startup_validation_when_every_triggered_rule_is_acknowledged()
+    public async Task should_pass_staging_startup_validation_when_every_triggered_rule_is_allowed()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
         services.AddHeadlessDistributedLocks(static setup => setup.UseInMemory());
         services.AddHeadlessJobs<TimeJobEntity, CronJobEntity>();
-        services.ConfigureProductionGuard(static options =>
+        services.ConfigureDevelopmentOnlyRules(static options =>
         {
-            options.AllowInProduction(ProductionGuardRules.DistributedLocksInMemory);
-            options.AllowInProduction(ProductionGuardRules.JobsInMemoryPersistence);
+            options.AllowOutsideDevelopment(DevelopmentOnlyRules.DistributedLocksInMemory);
+            options.AllowOutsideDevelopment(DevelopmentOnlyRules.JobsInMemoryPersistence);
         });
         await using var provider = services.BuildServiceProvider();
 
@@ -111,7 +111,7 @@ public sealed class JobsProductionGuardTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     [Fact]
@@ -126,7 +126,7 @@ public sealed class JobsProductionGuardTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     private sealed class GuardJobsDbContext(DbContextOptions<GuardJobsDbContext> options)
@@ -144,7 +144,7 @@ public sealed class JobsProductionGuardTests : TestBase
         return services;
     }
 
-    // Collects every validator's failure, because the guard is one validator among the ones Jobs registers.
+    // Collects every validator's failure, because the development-only check is one validator among the ones Jobs registers.
     private static async Task<IReadOnlyList<Exception>> _RunStartupValidatorsAsync(IServiceProvider provider)
     {
         List<Exception> failures = [];

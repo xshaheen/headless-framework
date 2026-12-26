@@ -3,12 +3,12 @@
 namespace Headless.Hosting;
 
 /// <summary>
-/// The IDs of the production guard's rules. A host whose environment is <c>Production</c> fails to start while one of
-/// these rules is triggered, unless the application acknowledges the ID with
-/// <c>services.ConfigureProductionGuard(options =&gt; options.AllowInProduction(id))</c>.
+/// The IDs of the development-only rules. A host whose environment is neither <c>Development</c> nor <c>Test</c> fails
+/// to start while one of these rules is triggered, unless the application allows the ID with
+/// <c>services.ConfigureDevelopmentOnlyRules(options =&gt; options.AllowOutsideDevelopment(id))</c>.
 /// </summary>
 [PublicAPI]
-public static class ProductionGuardRules
+public static class DevelopmentOnlyRules
 {
     /// <summary>
     /// <c>AddDeployStepsOnStartup()</c> or <c>TryAddDeployStepsOnStartup()</c> creates resources and runs seeders on
@@ -47,4 +47,16 @@ public static class ProductionGuardRules
 
     /// <summary><c>Headless.Fencing.InMemory</c> issues fencing tokens per process and loses them on restart.</summary>
     public const string FencingInMemory = "Fencing.InMemory";
+
+    /// <summary>
+    /// <c>Headless.Authentication.InMemory</c> keeps challenges, sessions, and TOTP authenticators per process and loses
+    /// them on restart.
+    /// </summary>
+    public const string AuthenticationInMemory = "Authentication.InMemory";
+
+    /// <summary><c>Headless.Notifications.InMemory</c> keeps the send ledger per process and loses it on restart.</summary>
+    public const string NotificationsInMemory = "Notifications.InMemory";
+
+    /// <summary><c>Headless.Tabular.Imports.InMemory</c> keeps import runs per process and loses them on restart.</summary>
+    public const string TabularImportsInMemory = "Tabular.Imports.InMemory";
 }

@@ -135,7 +135,9 @@ public sealed class NotificationCallbackTokenTests : TestBase
         INotificationCallbackProcessor? processor = null
     )
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
         builder.Services.AddSingleton<INotificationWebhookVerifier, TokenCopyingVerifier>();
