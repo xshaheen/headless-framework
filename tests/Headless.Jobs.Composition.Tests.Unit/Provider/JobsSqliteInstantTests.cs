@@ -195,6 +195,47 @@ public sealed class JobsSqliteInstantTests : TestBase
     }
 
     [Fact]
+    public async Task the_sweep_claims_a_run_again_after_the_node_that_claimed_it_died()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var (job, _, occurrence) = await _AddRunsOfADeadNodeAsync(host);
+
+        // when
+        var jobs = await host.Store.QueueTimedOutTimeJobsAsync(AbortToken).ToListAsync(AbortToken);
+        var occurrences = await host.Store.QueueTimedOutCronJobOccurrencesAsync(AbortToken).ToListAsync(AbortToken);
+
+        // then
+        jobs.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        occurrences.Should().ContainSingle().Which.Id.Should().Be(occurrence.Id);
+    }
+
+    [Fact]
+    public async Task the_scheduler_claims_a_due_run_again_after_the_node_that_claimed_it_died()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var (job, cron, occurrence) = await _AddRunsOfADeadNodeAsync(host);
+        var candidate = await host.Store.GetTimeJobByIdAsync(job.Id, AbortToken);
+        var dispatch = new JobManagerDispatchContext(cron.Id)
+        {
+            FunctionName = cron.Function,
+            Expression = cron.Expression,
+            NextCronOccurrence = new NextCronOccurrence(occurrence.Id, occurrence.CreatedAt),
+        };
+
+        // when
+        var jobs = await host.Store.QueueTimeJobsAsync([candidate!], AbortToken).ToListAsync(AbortToken);
+        var occurrences = await host
+            .Store.QueueCronJobOccurrencesAsync((occurrence.ScheduledAt, [dispatch]), AbortToken)
+            .ToListAsync(AbortToken);
+
+        // then
+        jobs.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        occurrences.Should().ContainSingle().Which.Id.Should().Be(occurrence.Id);
+    }
+
+    [Fact]
     public async Task the_sweep_deletes_only_expired_reservations_from_an_application_context()
     {
         // given: SQLite takes no idempotent enqueue, but its hosts run the sweep over the mapped table
@@ -218,6 +259,50 @@ public sealed class JobsSqliteInstantTests : TestBase
         kept.IdempotencyKey.Should().Be("kept");
         kept.ExpiresAt.Should().Be(FixedInstants.FarFuture);
         kept.ExpiresAt.Offset.Should().Be(TimeSpan.Zero);
+    }
+
+    // A real claim stamps both runs from SQLite's clock. Its node then dies before it starts them, so they stay queued
+    // under a lease that has ended.
+    private static async Task<(
+        TimeJobEntity Job,
+        CronJobEntity Cron,
+        CronJobOccurrenceEntity<CronJobEntity> Occurrence
+    )> _AddRunsOfADeadNodeAsync(SqliteStore host)
+    {
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            ScheduledAt = FixedInstants.LongPast,
+        };
+        var cron = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "f",
+            Expression = "0 0 9 * * *",
+            ReconciledThrough = FixedInstants.LongPast,
+            NextDueAt = FixedInstants.FarFuture,
+        };
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            Function = "f",
+            ScheduledAt = FixedInstants.LongPast,
+        };
+        await host.Store.AddTimeJobsAsync([job], AbortToken);
+        await host.Store.InsertCronJobsAsync([cron], AbortToken);
+        await host.Store.InsertCronJobOccurrencesAsync([occurrence], AbortToken);
+        await host.Store.QueueTimedOutTimeJobsAsync(AbortToken).SingleAsync(AbortToken);
+        await host.Store.QueueTimedOutCronJobOccurrencesAsync(AbortToken).SingleAsync(AbortToken);
+        await using var command = host.Connection.CreateCommand();
+        command.CommandText = """
+            UPDATE TimeJobs SET LeaseHolder = 'node-b', LeaseExpiresAt = '2000-01-01 00:00:00+00:00';
+            UPDATE CronJobOccurrences SET LeaseHolder = 'node-b', LeaseExpiresAt = '2000-01-01 00:00:00+00:00';
+            """;
+        (await command.ExecuteNonQueryAsync(AbortToken)).Should().Be(2);
+
+        return (job, cron, occurrence);
     }
 
     private static JobIdempotencyReservationEntity _Reservation(string key, DateTimeOffset expiresAt) =>
