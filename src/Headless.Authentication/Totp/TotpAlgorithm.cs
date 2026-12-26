@@ -20,6 +20,8 @@ public static class TotpAlgorithm
     /// <summary>Duration of each TOTP time step (30 seconds).</summary>
     public static readonly TimeSpan Step = TimeSpan.FromSeconds(30);
 
+    internal const int MaxAllowedDriftSteps = 3;
+
     // 160 bits matches the HMAC-SHA1 block size recommended by RFC 4226 / RFC 6238 and standard authenticator apps.
     private const int _KeyBytes = 20;
 
@@ -52,10 +54,12 @@ public static class TotpAlgorithm
     /// <c>[-<paramref name="allowedDriftSteps"/>, +<paramref name="allowedDriftSteps"/>]</c> in constant time.
     /// Returns the matching time step (highest on rare collision), or <see langword="null"/> when no step matches.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="allowedDriftSteps"/> is outside 0–3.</exception>
     public static long? Verify(string sharedKey, string code, DateTimeOffset now, int allowedDriftSteps = 1)
     {
         Argument.IsNotNullOrWhiteSpace(sharedKey);
         Argument.IsPositiveOrZero(allowedDriftSteps);
+        Argument.IsLessThanOrEqualTo(allowedDriftSteps, MaxAllowedDriftSteps);
 
         if (string.IsNullOrWhiteSpace(code))
         {

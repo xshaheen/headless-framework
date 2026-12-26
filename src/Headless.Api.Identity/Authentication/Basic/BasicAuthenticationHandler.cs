@@ -144,10 +144,7 @@ public sealed class BasicAuthenticationHandler<TUser, TUserId>(
         }
         catch (Exception e)
         {
-            if (logger.IsEnabled(LogLevel.Trace))
-            {
-                logger.LogFailedToDecodeCredentials(e);
-            }
+            logger.LogFailedToDecodeCredentials(e);
         }
 
         return credentials is not null && userName is not null && password is not null;
@@ -161,7 +158,7 @@ internal static partial class BasicAuthenticationHandlerLoggerExtensions
     [LoggerMessage(
         EventId = 1,
         EventName = "FailedToDecodeCredentials",
-        Level = LogLevel.Error,
+        Level = LogLevel.Trace,
         Message = "Failed to decode credentials."
     )]
     internal static partial void LogFailedToDecodeCredentials(this ILogger logger, Exception exception);

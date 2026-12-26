@@ -77,8 +77,8 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider, I
             !_schemes.TryGetValue(scheme, out var cache)
             || !cache.TryGetValue(hash, out Entry? entry)
             || entry is null
-            // A version outlives every entry only while entries end on time, whatever the wall clock does.
-            || timeProvider.GetElapsedTime(entry.FilledTimestamp) > MaxDuration
+            // A version must outlive every entry, and entries must end on time whatever the wall clock does.
+            || timeProvider.GetElapsedTime(entry.FilledTimestamp) >= entry.Duration
         )
         {
             return (new CacheKey(hash, UserId: null, Version: null, startedTimestamp), null);
@@ -144,14 +144,11 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider, I
         var version = string.Equals(key.UserId, userId, StringComparison.Ordinal) ? key.Version : null;
 
         // Store a copy: the caller hands the original to its request, which may add claims to it.
-        var entry = new Entry(userId, version, _Copy(principal), key.StartedTimestamp);
+        var duration = options.CredentialCacheDuration!.Value;
+        var entry = new Entry(userId, version, _Copy(principal), key.StartedTimestamp, duration);
 
         _GetOrCreate(scheme, options)
-            .Set(
-                key.Hash,
-                entry,
-                new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(options.CredentialCacheDuration!.Value)
-            );
+            .Set(key.Hash, entry, new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(duration));
     }
 
     public void Dispose()
@@ -205,7 +202,13 @@ internal sealed class CredentialAuthenticationCache(TimeProvider timeProvider, I
     /// </summary>
     public readonly record struct CacheKey(string Hash, string? UserId, Guid? Version, long StartedTimestamp);
 
-    private sealed record Entry(string UserId, Guid? Version, ClaimsPrincipal Principal, long FilledTimestamp);
+    private sealed record Entry(
+        string UserId,
+        Guid? Version,
+        ClaimsPrincipal Principal,
+        long FilledTimestamp,
+        TimeSpan Duration
+    );
 
     private sealed class TimeProviderClock(TimeProvider timeProvider) : ISystemClock
     {

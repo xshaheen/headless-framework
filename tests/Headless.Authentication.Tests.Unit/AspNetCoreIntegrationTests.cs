@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -766,5 +767,22 @@ public sealed class AspNetCoreIntegrationTests : TestBase
 
         await app.StartAsync();
         return app;
+    }
+
+    [Fact]
+    public async Task should_reject_undefined_step_up_validation_mode_on_options_validation()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddHeadlessAuthentication(auth =>
+            auth.AddAspNetCore(options => options.StepUpValidationMode = (StepUpValidationMode)99)
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IOptions<HeadlessAuthenticationAspNetCoreOptions>>().Value;
+
+        // then
+        act.Should().Throw<OptionsValidationException>();
     }
 }

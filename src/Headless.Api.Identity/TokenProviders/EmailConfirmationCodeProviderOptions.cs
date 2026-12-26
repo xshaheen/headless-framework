@@ -1,6 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
+
 namespace Headless.Api.Identity;
+
+#pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
 /// <summary>
 /// Options for <see cref="EmailConfirmationCodeProvider{TUser}"/>.
@@ -16,5 +20,14 @@ public sealed class EmailConfirmationCodeProviderOptions : TotpTokenProviderOpti
     public EmailConfirmationCodeProviderOptions()
     {
         Name = DefaultName;
+    }
+}
+
+internal sealed class EmailConfirmationCodeProviderOptionsValidator
+    : AbstractValidator<EmailConfirmationCodeProviderOptions>
+{
+    public EmailConfirmationCodeProviderOptionsValidator()
+    {
+        Include(new TotpTokenProviderOptionsValidator());
     }
 }

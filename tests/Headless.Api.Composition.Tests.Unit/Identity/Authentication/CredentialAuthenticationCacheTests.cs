@@ -372,10 +372,27 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
     public async Task should_run_the_full_check_when_an_entry_outlives_the_longest_lifetime_on_a_stalled_wall_clock()
     {
         // given — the wall clock that expires entries stands still while an hour passes
-        var stalled = new StalledWallClock();
+        var stalled = new AdjustableWallClock();
         await using var host = _BuildProvider(_Duration, timeProvider: stalled);
         await _WarmApiKeyAsync(host, _ApiKey);
         stalled.Elapsed = TimeSpan.FromHours(1) + TimeSpan.FromSeconds(1);
+
+        // when
+        (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
+
+        // then
+        await _apiKeyStore.Received(2).GetActiveApiKeyUserAsync(_ApiKey, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_expire_cached_entry_after_configured_duration_when_wall_clock_jumps_backward()
+    {
+        // given — the wall clock steps backward by 10 minutes while monotonic time advances past the 5-minute lifetime
+        var clock = new AdjustableWallClock();
+        await using var host = _BuildProvider(_Duration, timeProvider: clock);
+        await _WarmApiKeyAsync(host, _ApiKey);
+        clock.UtcNow = clock.UtcNow.AddMinutes(-10);
+        clock.Elapsed = _Duration;
 
         // when
         (await _AuthenticateApiKeyAsync(host, _ApiKey)).Succeeded.Should().BeTrue();
@@ -799,7 +816,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
                 options.CredentialCacheDuration = cacheDuration;
                 options.CredentialCacheMaxEntries = maxEntries;
             });
-        services.AddSingleton(_apiKeyStore);
+        services.AddKeyedSingleton(ApiKeyAuthenticationSchemeOptions.DefaultScheme, _apiKeyStore);
 
         return services.BuildServiceProvider();
     }
@@ -855,9 +872,9 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
 
     public sealed class CacheUser : IdentityUser<string>;
 
-    private sealed class StalledWallClock : TimeProvider
+    private sealed class AdjustableWallClock : TimeProvider
     {
-        private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         public TimeSpan Elapsed { get; set; }
 
@@ -865,7 +882,7 @@ public sealed class CredentialAuthenticationCacheTests : TestBase
 
         public override DateTimeOffset GetUtcNow()
         {
-            return _Now;
+            return UtcNow;
         }
 
         public override long GetTimestamp()

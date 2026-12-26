@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.Http;
 using Headless.Security;
+using Headless.Validators;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -111,5 +112,14 @@ internal sealed class ApiKeyAuthenticationSchemeOptionsValidator : AbstractValid
     public ApiKeyAuthenticationSchemeOptionsValidator(IServiceProviderIsService services)
     {
         Include(new CredentialCacheOptionsValidator(services));
+
+        RuleFor(x => x.ApiKeyHeaderName)
+            .Must(HttpTokenValidator.IsValid)
+            .WithMessage(
+                static (_, name) =>
+                    $"{nameof(ApiKeyAuthenticationSchemeOptions.ApiKeyHeaderName)} '{name}' is not a valid HTTP token: only ASCII letters, digits, and !#$%&'*+-.^_`|~ are allowed."
+            );
+
+        RuleFor(x => x.ApiKeyParamName).NotEmpty().When(static x => x.AllowApiKeyInQueryString);
     }
 }

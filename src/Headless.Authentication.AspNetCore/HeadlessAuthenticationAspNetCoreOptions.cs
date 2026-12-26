@@ -28,9 +28,6 @@ public enum StepUpValidationMode
 /// </summary>
 public sealed class HeadlessAuthenticationAspNetCoreOptions
 {
-    /// <summary>Default authentication scheme configured for Headless JWT bearer tokens. Defaults to <c>"Bearer"</c>.</summary>
-    public string AuthenticationScheme { get; set; } = AuthenticationConstants.Schemes.Bearer;
-
     /// <summary>Optional default JWT realm name registered via <c>AddJwtRealm</c>. <see langword="null"/> uses the default realm.</summary>
     public string? Realm { get; set; }
 
@@ -71,7 +68,6 @@ public sealed class HeadlessAuthenticationAspNetCoreOptions
     internal HeadlessAuthenticationAspNetCoreOptions Clone() =>
         new()
         {
-            AuthenticationScheme = AuthenticationScheme,
             Realm = Realm,
             ValidateImpersonationLiveness = ValidateImpersonationLiveness,
             ValidateSessionLivenessOnAllRequests = ValidateSessionLivenessOnAllRequests,
@@ -87,7 +83,7 @@ internal sealed class HeadlessAuthenticationAspNetCoreOptionsValidator
 {
     public HeadlessAuthenticationAspNetCoreOptionsValidator()
     {
-        RuleFor(x => x.AuthenticationScheme).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
+        RuleFor(x => x.StepUpValidationMode).IsInEnum();
         RuleFor(x => x.NameClaimType).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
         RuleFor(x => x.Transport).NotNull().SetValidator(new JwtTransportOptionsValidator());
     }

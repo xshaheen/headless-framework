@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
-using Headless.Authentication.AspNetCore.Internal;
+using Headless.Validators;
 using Microsoft.AspNetCore.Http;
 
 namespace Headless.Authentication.AspNetCore;
@@ -46,7 +46,7 @@ internal sealed class RefreshTokenCookieOptionsValidator : AbstractValidator<Ref
     public RefreshTokenCookieOptionsValidator()
     {
         RuleFor(x => x.Name)
-            .Must(HttpSyntax.IsToken)
+            .Must(HttpTokenValidator.IsValid)
             .WithMessage(
                 "The refresh-token cookie Name must be a valid HTTP token: only ASCII letters, digits, and !#$%&'*+-.^_`|~ are allowed."
             );

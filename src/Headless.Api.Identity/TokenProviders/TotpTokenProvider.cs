@@ -69,14 +69,17 @@ public class TotpTokenProvider<TUser> : IUserTwoFactorTokenProvider<TUser>
     /// <param name="user">The user whose TOTP is being validated.</param>
     /// <returns>
     /// <see langword="true"/> if the code is valid within the configured timestep variance;
-    /// <see langword="false"/> if the code is invalid, expired, or non-numeric.
+    /// <see langword="false"/> if the code is invalid, expired, or not a 6-digit numeric string.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="manager"/> is <see langword="null"/>.</exception>
     public async Task<bool> ValidateAsync(string purpose, string token, UserManager<TUser> manager, TUser user)
     {
         Argument.IsNotNull(manager);
 
-        if (!int.TryParse(token, CultureInfo.InvariantCulture, out var code))
+        if (
+            token is not { Length: 6 }
+            || !int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code)
+        )
         {
             return false;
         }

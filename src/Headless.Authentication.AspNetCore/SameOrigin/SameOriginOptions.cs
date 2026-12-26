@@ -3,6 +3,7 @@
 using FluentValidation;
 using Headless.Authentication.AspNetCore.Internal;
 using Headless.Primitives;
+using Headless.Validators;
 
 namespace Headless.Authentication.AspNetCore;
 
@@ -57,7 +58,7 @@ internal sealed class SameOriginOptionsValidator : AbstractValidator<SameOriginO
         RuleForEach(x => x.AllowedOrigins).Custom(_ValidateOrigin);
 
         RuleFor(x => x.RequiredHeaderName)
-            .Must(HttpSyntax.IsToken)
+            .Must(HttpTokenValidator.IsValid)
             .When(static x => x.RequiredHeaderName is not null)
             .WithMessage(
                 static (_, name) =>
