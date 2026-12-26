@@ -61,6 +61,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor RawResultEndpoint = new(
+        "HE004",
+        _Resource("RawResultEndpointTitle"),
+        _Resource("RawResultEndpointMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("RawResultEndpointMessage"),
+        helpLinkUri: _HelpLinkBase + "he004",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

@@ -5,12 +5,14 @@ using System.Diagnostics.CodeAnalysis;
 namespace Headless.Primitives;
 
 /// <summary>
-/// The outcome of a <see cref="Result"/> or a <see cref="Result{T}"/>, for code that receives either one and does not
-/// know which, such as a transaction runner that rolls back when its block returned a failure.
+/// The outcome of a <see cref="Result"/>, a <see cref="Result{T}"/>, or a Headless Minimal API result converted from one,
+/// for code that receives any of them and does not know which, such as a transaction runner that rolls back when its
+/// block returned a failure.
 /// </summary>
 /// <remarks>
-/// Test a value with <c>value is IResultOutcome outcome &amp;&amp; outcome.TryGetError(out var error)</c>. A result inside
-/// a tuple, a record, or an HTTP response is not seen.
+/// Test a value with <c>value is IResultOutcome outcome &amp;&amp; outcome.TryGetError(out var error)</c>. A failure
+/// inside a tuple, a record, an MVC action result, or one of ASP.NET Core's own HTTP results, <c>Results&lt;...&gt;</c>
+/// included, is not seen.
 /// </remarks>
 [PublicAPI]
 public interface IResultOutcome
