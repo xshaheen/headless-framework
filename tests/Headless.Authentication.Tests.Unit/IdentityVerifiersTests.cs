@@ -2,6 +2,7 @@
 
 using Headless.Authentication;
 using Headless.Authentication.Identity;
+using Headless.Encryption;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -26,7 +28,7 @@ public sealed class IdentityVerifiersTests : TestBase
     private sealed class TestPasskeyIdentityDbContext(DbContextOptions<TestPasskeyIdentityDbContext> options)
         : IdentityDbContext<TestIdentityUser, TestIdentityRole, Guid>(options);
 
-    private sealed class TestAuthenticatorTokenProvider : IUserTwoFactorTokenProvider<TestIdentityUser>
+    private sealed class LongNumericTokenProvider : IUserTwoFactorTokenProvider<TestIdentityUser>
     {
         public Task<bool> CanGenerateTwoFactorTokenAsync(
             UserManager<TestIdentityUser> manager,
@@ -37,7 +39,7 @@ public sealed class IdentityVerifiersTests : TestBase
             string purpose,
             UserManager<TestIdentityUser> manager,
             TestIdentityUser user
-        ) => Task.FromResult("654321");
+        ) => Task.FromResult("123456789012");
 
         public Task<bool> ValidateAsync(
             string purpose,
@@ -46,7 +48,8 @@ public sealed class IdentityVerifiersTests : TestBase
             TestIdentityUser user
         ) =>
             Task.FromResult(
-                int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code) && code == 654321
+                long.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code)
+                    && code == 123_456_789_012L
             );
     }
 
@@ -93,7 +96,7 @@ public sealed class IdentityVerifiersTests : TestBase
             })
             .AddRoles<TestIdentityRole>()
             .AddEntityFrameworkStores<TestIdentityDbContext>()
-            .AddTokenProvider<TestAuthenticatorTokenProvider>(TokenOptions.DefaultAuthenticatorProvider);
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
 
         services.AddHeadlessAuthentication(auth =>
         {
@@ -169,10 +172,7 @@ public sealed class IdentityVerifiersTests : TestBase
         await userManager.SetLockoutEndDateAsync(user, null);
         await userManager.ResetAccessFailedCountAsync(user);
 
-        var totpCode = await userManager.GenerateTwoFactorTokenAsync(
-            user,
-            userManager.Options.Tokens.AuthenticatorTokenProvider
-        );
+        var totpCode = await _ComputeCurrentIdentityTotpCodeAsync(userManager, user);
 
         // Standalone TOTP proves one possession factor (AAL1), NOT MFA; combining it with password elevates to AAL2.
         var totpFirst = await totpVerifier.VerifyAsync(
@@ -338,7 +338,7 @@ public sealed class IdentityVerifiersTests : TestBase
             })
             .AddRoles<TestIdentityRole>()
             .AddEntityFrameworkStores<TestIdentityDbContext>()
-            .AddTokenProvider<TestAuthenticatorTokenProvider>(TokenOptions.DefaultAuthenticatorProvider);
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
 
         services.AddHeadlessAuthentication(auth =>
         {
@@ -356,6 +356,7 @@ public sealed class IdentityVerifiersTests : TestBase
         var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
         var adminUser = new TestIdentityUser { Id = Guid.NewGuid(), UserName = "realm-admin" };
         (await userManager.CreateAsync(adminUser, "Password123")).Succeeded.Should().BeTrue();
+        await userManager.ResetAuthenticatorKeyAsync(adminUser);
 
         var keyedPwd = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<PasswordCredential>>("admin");
         var keyedTotp = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<TotpCredential>>("admin");
@@ -370,10 +371,12 @@ public sealed class IdentityVerifiersTests : TestBase
             .Succeeded.Should()
             .BeTrue();
 
+        var totpCode = await _ComputeCurrentIdentityTotpCodeAsync(userManager, adminUser);
+
         // First TOTP succeeds, second within 60s fails via ChallengeStoreTotpReplayGuard, after 61s succeeds again!
         (
             await keyedTotp.VerifyAsync(
-                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = totpCode },
                 CredentialVerificationContext.Empty,
                 AbortToken
             )
@@ -382,7 +385,7 @@ public sealed class IdentityVerifiersTests : TestBase
             .BeTrue();
 
         var replayed = await keyedTotp.VerifyAsync(
-            new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+            new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = totpCode },
             CredentialVerificationContext.Empty,
             AbortToken
         );
@@ -391,12 +394,699 @@ public sealed class IdentityVerifiersTests : TestBase
         clock.Advance(TimeSpan.FromSeconds(61));
         (
             await keyedTotp.VerifyAsync(
-                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = "654321" },
+                new TotpCredential { SubjectId = adminUser.Id.ToString(), Code = totpCode },
                 CredentialVerificationContext.Empty,
                 AbortToken
             )
         )
             .Succeeded.Should()
             .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_keep_access_failed_count_on_password_success_when_two_factor_is_enabled_and_reach_lockout()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Lockout.MaxFailedAccessAttempts = 3;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                o.Password.RequireNonAlphanumeric = false;
+                o.Password.RequireUppercase = false;
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
+
+        services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var user = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "mfa-flag-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(user, "Password123")).Succeeded.Should().BeTrue();
+        (await userManager.SetTwoFactorEnabledAsync(user, true)).Succeeded.Should().BeTrue();
+
+        var pwdVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasswordCredential>>();
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+
+        // Alternating valid password and wrong second-factor codes must accumulate failures and reach lockout.
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var pwd = await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "mfa-flag-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            );
+            pwd.Succeeded.Should().BeTrue();
+
+            var badTotp = await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = "000000" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            );
+            badTotp.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+            (await userManager.GetAccessFailedCountAsync(user)).Should().Be(attempt);
+        }
+
+        // Valid password must not clear the two prior failed attempts.
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "mfa-flag-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(2);
+
+        // Third wrong second-factor code locks out the account.
+        var locked = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = "000000" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        locked.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        locked.RetryAfter.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_access_failed_count_on_password_success_when_encrypted_totp_is_confirmed()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Lockout.MaxFailedAccessAttempts = 2;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                o.Password.RequireNonAlphanumeric = false;
+                o.Password.RequireUppercase = false;
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>();
+
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddTotp();
+            auth.AddIdentityVerifiers<TestIdentityUser>();
+            auth.AddIdentityVerifiers<TestIdentityUser>("admin");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var totpService = scope.ServiceProvider.GetRequiredService<ITotpService>();
+
+        var user = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "encrypted-totp-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(user, "Password123")).Succeeded.Should().BeTrue();
+
+        // Pending (unconfirmed) encrypted TOTP setup does not count as an enrolled second factor.
+        var setup = await totpService.BeginSetupAsync(
+            new TotpSetupRequest { SubjectId = user.Id.ToString(), AccountLabel = "encrypted@example.com" },
+            AbortToken
+        );
+
+        var pwdVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasswordCredential>>();
+        var keyedPwdVerifier = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<PasswordCredential>>(
+            "admin"
+        );
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+
+        await userManager.AccessFailedAsync(user);
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "encrypted-totp-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(0);
+
+        // Confirm encrypted TOTP without setting Identity's TwoFactorEnabled flag.
+        var confirmCode = TotpAlgorithm.ComputeCode(setup.SharedKey, clock.GetUtcNow());
+        (await totpService.ConfirmSetupAsync(user.Id.ToString(), confirmCode, AbortToken)).Succeeded.Should().BeTrue();
+
+        var wrongCode = string.Equals(confirmCode, "000001", StringComparison.Ordinal) ? "000002" : "000001";
+        var bad1 = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = wrongCode },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        bad1.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        // Neither the default nor the keyed realm password verifier clears the failure counter.
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "encrypted-totp-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        (
+            await keyedPwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "encrypted-totp-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        // Next wrong encrypted TOTP locks out the account.
+        var bad2 = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = wrongCode },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        bad2.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        bad2.RetryAfter.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_keep_access_failed_count_when_authenticator_key_exists_without_encrypted_totp_and_reset_without_second_factor()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Lockout.MaxFailedAccessAttempts = 2;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                o.Password.RequireNonAlphanumeric = false;
+                o.Password.RequireUppercase = false;
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
+
+        // Even with UseInMemory() registered for sessions/challenges, AddTotp() is not enabled so the plain Identity
+        // TOTP verifier is active and accepts codes for every user with an authenticator key.
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddIdentityVerifiers<TestIdentityUser>();
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var pwdVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasswordCredential>>();
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+
+        // Account with an authenticator key (and TwoFactorEnabled == false) must keep its failures across password login.
+        var keyUser = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "key-only-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(keyUser, "Password123")).Succeeded.Should().BeTrue();
+        await userManager.ResetAuthenticatorKeyAsync(keyUser);
+
+        var validCode = await _ComputeCurrentIdentityTotpCodeAsync(userManager, keyUser);
+        var wrongCode = string.Equals(validCode, "000001", StringComparison.Ordinal) ? "000002" : "000001";
+
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = keyUser.Id.ToString(), Code = wrongCode },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.InvalidCredentials);
+        (await userManager.GetAccessFailedCountAsync(keyUser)).Should().Be(1);
+
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "key-only-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(keyUser)).Should().Be(1);
+
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = keyUser.Id.ToString(), Code = wrongCode },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.LockedOut);
+
+        // Account with no second factor still clears its failure counter on a correct password.
+        var singleFactorUser = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "single-factor-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(singleFactorUser, "Password123")).Succeeded.Should().BeTrue();
+
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "single-factor-user", Password = "wrong" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.InvalidCredentials);
+        (await userManager.GetAccessFailedCountAsync(singleFactorUser)).Should().Be(1);
+
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "single-factor-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(singleFactorUser)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_reject_non_digit_totp_variants_and_block_whitespace_replay_with_real_authenticator_provider()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Lockout.MaxFailedAccessAttempts = 5;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
+
+        services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var user = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "totp-replay-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(user)).Succeeded.Should().BeTrue();
+        await userManager.ResetAuthenticatorKeyAsync(user);
+
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        var code = await _ComputeCurrentIdentityTotpCodeAsync(userManager, user);
+
+        // First use succeeds.
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+
+        // A leading '+' is accepted by Identity's AuthenticatorTokenProvider (NumberStyles.Integer) and must be
+        // refused before Identity sees it, counting as a wrong code.
+        var plusVariant = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = "+" + code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        plusVariant.Succeeded.Should().BeFalse();
+        plusVariant.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        // Tabs, newlines, and hyphens normalize to the same digits and hit ReplayDetected without incrementing failures.
+        foreach (var variant in new[] { "\t" + code, code + "\n", code[..3] + "-" + code[3..] })
+        {
+            var replayed = await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = variant },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            );
+            replayed.Succeeded.Should().BeFalse();
+            replayed.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+        }
+
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        // Default TotpReplayWindow is 150s; replay is still blocked at 100s and expires after 151s.
+        sp.GetRequiredService<IOptions<IdentityVerifierOptions>>()
+            .Value.TotpReplayWindow.Should()
+            .Be(TimeSpan.FromSeconds(150));
+
+        clock.Advance(TimeSpan.FromSeconds(100));
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.ReplayDetected);
+
+        clock.Advance(TimeSpan.FromSeconds(51));
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_canonicalize_long_numeric_totp_codes_for_replay_protection()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>()
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<LongNumericTokenProvider>(TokenOptions.DefaultAuthenticatorProvider);
+
+        services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var user = new TestIdentityUser { Id = Guid.NewGuid(), UserName = "long-code-user" };
+        (await userManager.CreateAsync(user)).Succeeded.Should().BeTrue();
+
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = "123456789012" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+
+        var replayed = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = "00123456789012" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        replayed.Succeeded.Should().BeFalse();
+        replayed.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+    }
+
+    [Fact]
+    public async Task should_enforce_sign_in_eligibility_trim_subject_id_reset_failures_and_return_retry_after_on_identity_totp_verifier()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddHttpContextAccessor();
+        services.AddAuthentication();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.SignIn.RequireConfirmedEmail = true;
+                o.Lockout.MaxFailedAccessAttempts = 2;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddSignInManager()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
+
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddIdentityVerifiers<TestIdentityUser>();
+            auth.AddIdentityVerifiers<TestIdentityUser>("admin");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var user = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "totp-eligibility-user",
+            Email = "totp-eligibility@example.com",
+            EmailConfirmed = false,
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(user)).Succeeded.Should().BeTrue();
+        await userManager.ResetAuthenticatorKeyAsync(user);
+
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        var keyedTotpVerifier = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<TotpCredential>>(
+            "admin"
+        );
+        var code = await _ComputeCurrentIdentityTotpCodeAsync(userManager, user);
+
+        // Unconfirmed email fails CanSignInAsync with NotAllowed on both default and keyed realm verifiers.
+        var unconfirmed = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        unconfirmed.FailureReason.Should().Be(CredentialVerificationFailureReason.NotAllowed);
+
+        var keyedUnconfirmed = await keyedTotpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        keyedUnconfirmed.FailureReason.Should().Be(CredentialVerificationFailureReason.NotAllowed);
+
+        // Confirm email; one wrong code increments AccessFailedCount, then a valid code with padded SubjectId succeeds
+        // and resets AccessFailedCount to 0.
+        user.EmailConfirmed = true;
+        (await userManager.UpdateAsync(user)).Succeeded.Should().BeTrue();
+
+        var wrongCode = string.Equals(code, "000001", StringComparison.Ordinal) ? "000002" : "000001";
+        var bad1 = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = $"  {user.Id}  ", Code = wrongCode },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        bad1.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        var ok = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = $"  {user.Id}  ", Code = code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        ok.Succeeded.Should().BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(0);
+
+        // Two wrong codes trigger lockout and populate RetryAfter both on transition and on subsequent attempts.
+        (
+            await totpVerifier.VerifyAsync(
+                new TotpCredential { SubjectId = user.Id.ToString(), Code = wrongCode },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+        var lockedOnFailure = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = wrongCode },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        lockedOnFailure.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        lockedOnFailure.RetryAfter.Should().NotBeNull();
+
+        var lockedWhileActive = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        lockedWhileActive.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        lockedWhileActive.RetryAfter.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_return_retry_after_on_locked_out_passkey_and_preserve_access_failed_count_on_success()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        TestIdentityUser? targetUser = null;
+        UserPasskeyInfo? verifiedPasskey = null;
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddDbContext<TestPasskeyIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o => o.Stores.SchemaVersion = IdentitySchemaVersions.Version3)
+            .AddEntityFrameworkStores<TestPasskeyIdentityDbContext>();
+
+        services.AddScoped<IPasskeyHandler<TestIdentityUser>>(_ => new StubPasskeyHandler(_ =>
+            PasskeyAssertionResult.Success(verifiedPasskey!, targetUser!)
+        ));
+
+        services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestPasskeyIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        targetUser = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "passkey-lockout-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(targetUser)).Succeeded.Should().BeTrue();
+
+        var credId = new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 };
+        verifiedPasskey = new UserPasskeyInfo(
+            credId,
+            [9, 10, 11, 12],
+            clock.GetUtcNow(),
+            signCount: 1,
+            transports: ["internal"],
+            isUserVerified: false,
+            isBackupEligible: false,
+            isBackedUp: false,
+            attestationObject: [1],
+            clientDataJson: [2]
+        );
+        (await userManager.AddOrUpdatePasskeyAsync(targetUser, verifiedPasskey)).Succeeded.Should().BeTrue();
+
+        var verifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasskeyCredential>>();
+
+        // Passkey success does not clear prior AccessFailedCount.
+        await userManager.AccessFailedAsync(targetUser);
+        (await userManager.GetAccessFailedCountAsync(targetUser)).Should().Be(1);
+
+        var ok = await verifier.VerifyAsync(
+            new PasskeyCredential { CredentialJson = """{"id":"ChQeKDI8RlA"}""", AssertionState = "state" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        ok.Succeeded.Should().BeTrue();
+        (await userManager.GetAccessFailedCountAsync(targetUser)).Should().Be(1);
+
+        // Locked-out user returns LockedOut with RetryAfter populated.
+        await userManager.SetLockoutEndDateAsync(targetUser, clock.GetUtcNow().AddMinutes(5));
+        var locked = await verifier.VerifyAsync(
+            new PasskeyCredential { CredentialJson = """{"id":"ChQeKDI8RlA"}""", AssertionState = "state" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        locked.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
+        locked.RetryAfter.Should().Be(TimeSpan.FromMinutes(5));
+    }
+
+    private static async Task<string> _ComputeCurrentIdentityTotpCodeAsync(
+        UserManager<TestIdentityUser> userManager,
+        TestIdentityUser user
+    )
+    {
+        var key = await userManager.GetAuthenticatorKeyAsync(user);
+        key.Should().NotBeNullOrWhiteSpace();
+        // wall-clock: ASP.NET Core Identity's AuthenticatorTokenProvider validates TOTP codes against the system clock.
+        return TotpAlgorithm.ComputeCode(key!, DateTimeOffset.UtcNow);
     }
 }

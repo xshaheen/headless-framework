@@ -122,14 +122,23 @@ public static class SetupAuthenticationIdentity
                     );
             });
 
+            var hasEncryptedTotp = _HasStandaloneVerifier<TotpCredentialVerifier>(services);
+
             if (string.IsNullOrWhiteSpace(realm))
             {
                 services.TryAddScoped<IIdentityUserLookup<TUser>, DefaultIdentityUserLookup<TUser>>();
                 services.TryAddScoped<IIdentitySubjectMapper<TUser>, DefaultIdentitySubjectMapper<TUser>>();
-                services.TryAddScoped<
-                    ICredentialVerifier<PasswordCredential>,
-                    IdentityPasswordCredentialVerifier<TUser>
-                >();
+                services.TryAddScoped<ICredentialVerifier<PasswordCredential>>(
+                    sp => new IdentityPasswordCredentialVerifier<TUser>(
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        sp.GetRequiredService<IIdentityUserLookup<TUser>>(),
+                        sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                        sp.GetService<SignInManager<TUser>>(),
+                        totpStore: hasEncryptedTotp ? sp.GetService<ITotpStore>() : null
+                    )
+                );
                 services.TryAddScoped<
                     ICredentialVerifier<PasskeyCredential>,
                     IdentityPasskeyCredentialVerifier<TUser>
@@ -137,7 +146,7 @@ public static class SetupAuthenticationIdentity
 
                 // When AddTotp() registered the standalone encrypted verifiers, wrap them with Identity account
                 // eligibility, lockout accounting, and subject mapping; preserve custom app-registered verifiers.
-                if (_HasStandaloneVerifier<TotpCredentialVerifier>(services))
+                if (hasEncryptedTotp)
                 {
                     _ReplaceIfDefaultVerifier<TotpCredential>(
                         services,
@@ -152,7 +161,16 @@ public static class SetupAuthenticationIdentity
                 }
                 else
                 {
-                    services.TryAddScoped<ICredentialVerifier<TotpCredential>, IdentityTotpCredentialVerifier<TUser>>();
+                    services.TryAddScoped<ICredentialVerifier<TotpCredential>>(
+                        static sp => new IdentityTotpCredentialVerifier<TUser>(
+                            sp.GetRequiredService<UserManager<TUser>>(),
+                            sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                            sp.GetRequiredService<ITotpReplayGuard>(),
+                            sp.GetRequiredService<TimeProvider>(),
+                            sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                            sp.GetService<SignInManager<TUser>>()
+                        )
+                    );
                 }
 
                 if (_HasStandaloneVerifier<RecoveryCodeCredentialVerifier>(services))
@@ -194,7 +212,8 @@ public static class SetupAuthenticationIdentity
                     sp.GetRequiredService<TimeProvider>(),
                     sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
                     sp.GetService<SignInManager<TUser>>(),
-                    optionsName: realm
+                    optionsName: realm,
+                    totpStore: hasEncryptedTotp ? sp.GetService<ITotpStore>() : null
                 )
             );
 
@@ -217,6 +236,7 @@ public static class SetupAuthenticationIdentity
                         sp.GetRequiredService<ITotpReplayGuard>(),
                         sp.GetRequiredService<TimeProvider>(),
                         sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                        sp.GetService<SignInManager<TUser>>(),
                         optionsName: realm
                     );
             });

@@ -16,6 +16,7 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
     ITotpReplayGuard replayGuard,
     TimeProvider timeProvider,
     IOptionsMonitor<IdentityVerifierOptions> optionsMonitor,
+    SignInManager<TUser>? signInManager = null,
     string? optionsName = null
 ) : ICredentialVerifier<TotpCredential>
     where TUser : class
@@ -25,9 +26,10 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
     private readonly ITotpReplayGuard _replayGuard = Argument.IsNotNull(replayGuard);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly IOptionsMonitor<IdentityVerifierOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
+    private readonly SignInManager<TUser>? _signInManager = signInManager;
     private readonly string _optionsName = string.IsNullOrWhiteSpace(optionsName) ? Options.DefaultName : optionsName;
 
-    public async Task<CredentialVerificationResult> VerifyAsync(
+    public Task<CredentialVerificationResult> VerifyAsync(
         TotpCredential credential,
         CredentialVerificationContext context,
         CancellationToken cancellationToken
@@ -39,24 +41,38 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
 
         if (string.IsNullOrWhiteSpace(credential.SubjectId) || string.IsNullOrWhiteSpace(credential.Code))
         {
-            return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
+            return Task.FromResult(
+                CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials)
+            );
         }
 
-        var user = await _userManager.FindByIdAsync(credential.SubjectId).ConfigureAwait(false);
+        return IdentitySecondFactorHelper.VerifyAsync(
+            credential.SubjectId,
+            (user, resolvedUserId) => _VerifyTotpCoreAsync(user, resolvedUserId, credential.Code, cancellationToken),
+            _userManager,
+            _subjectMapper,
+            _timeProvider,
+            _signInManager,
+            context,
+            cancellationToken
+        );
+    }
 
-        if (user is null)
+    private async Task<CredentialVerificationResult> _VerifyTotpCoreAsync(
+        TUser user,
+        string resolvedUserId,
+        string code,
+        CancellationToken cancellationToken
+    )
+    {
+        var normalizedCode = TotpAlgorithm.NormalizeCode(code);
+
+        // Refuse non-digit variants before Identity sees them because AuthenticatorTokenProvider parses with
+        // NumberStyles.Integer (accepting signs and whitespace that would otherwise bypass replay canonicalization).
+        if (normalizedCode.Length == 0 || !_IsAllAsciiDigits(normalizedCode))
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
-
-        if (_userManager.SupportsUserLockout && await _userManager.IsLockedOutAsync(user).ConfigureAwait(false))
-        {
-            return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.LockedOut);
-        }
-
-        var normalizedCode = credential
-            .Code.Replace(" ", "", StringComparison.Ordinal)
-            .Replace("-", "", StringComparison.Ordinal);
 
         var valid = await _userManager
             .VerifyTwoFactorTokenAsync(user, _userManager.Options.Tokens.AuthenticatorTokenProvider, normalizedCode)
@@ -64,19 +80,6 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
 
         if (!valid)
         {
-            if (
-                _userManager.SupportsUserLockout
-                && await _userManager.GetLockoutEnabledAsync(user).ConfigureAwait(false)
-            )
-            {
-                await _userManager.AccessFailedAsync(user).ConfigureAwait(false);
-
-                if (await _userManager.IsLockedOutAsync(user).ConfigureAwait(false))
-                {
-                    return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.LockedOut);
-                }
-            }
-
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
 
@@ -84,15 +87,7 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
 
         if (options.EnableTotpReplayProtection)
         {
-            var resolvedUserId = await _userManager.GetUserIdAsync(user).ConfigureAwait(false);
-            var canonicalCode = int.TryParse(
-                normalizedCode,
-                NumberStyles.None,
-                CultureInfo.InvariantCulture,
-                out var numericCode
-            )
-                ? numericCode.ToString("D6", CultureInfo.InvariantCulture)
-                : normalizedCode;
+            var canonicalCode = _CanonicalizeReplayCode(normalizedCode);
             var replaySubject = string.IsNullOrEmpty(_optionsName)
                 ? resolvedUserId
                 : $"{_optionsName}:{resolvedUserId}";
@@ -124,7 +119,32 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
             },
         ];
 
-        var subject = await _subjectMapper.MapAsync(user, proofs, context, cancellationToken).ConfigureAwait(false);
-        return CredentialVerificationResult.Success(subject);
+        return CredentialVerificationResult.Success(
+            new VerifiedSubject { SubjectId = resolvedUserId, Proofs = proofs }
+        );
+    }
+
+    private static bool _IsAllAsciiDigits(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (!char.IsAsciiDigit(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string _CanonicalizeReplayCode(string digits)
+    {
+        if (int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var numericCode))
+        {
+            return numericCode.ToString("D6", CultureInfo.InvariantCulture);
+        }
+
+        var trimmed = digits.TrimStart('0');
+        return trimmed.Length == 0 ? "0" : trimmed;
     }
 }

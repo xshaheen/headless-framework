@@ -18,8 +18,8 @@ public sealed class IdentityVerifierOptions
     /// <summary>Whether TOTP verification guards against code replay inside the validity window. Defaults to <see langword="true"/>.</summary>
     public bool EnableTotpReplayProtection { get; set; } = true;
 
-    /// <summary>Window during which an accepted TOTP code cannot be replayed for the same subject. Defaults to 90 seconds.</summary>
-    public TimeSpan TotpReplayWindow { get; set; } = TimeSpan.FromSeconds(90);
+    /// <summary>Window during which an accepted TOTP code cannot be replayed for the same subject. Defaults to 150 seconds.</summary>
+    public TimeSpan TotpReplayWindow { get; set; } = TimeSpan.FromSeconds(150);
 
     /// <summary>Maximum number of replay entries retained in the default in-memory TOTP replay guard. Defaults to 50,000.</summary>
     public int MaxInMemoryTotpReplayEntries { get; set; } = 50_000;

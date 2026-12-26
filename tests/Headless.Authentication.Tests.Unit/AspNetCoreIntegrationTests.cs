@@ -785,4 +785,328 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         // then
         act.Should().Throw<OptionsValidationException>();
     }
+
+    [Fact]
+    public async Task should_fail_closed_in_stateless_step_up_when_max_age_comes_from_default_step_up_max_age()
+    {
+        using var rsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        StepUpAuthorizationFailureReason? capturedReason = null;
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler>(
+            new CapturingAuthorizationResultHandler(reason => capturedReason = reason)
+        );
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://default-maxage.test";
+                j.Audiences = ["api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(10);
+                j.AddRsaPemKey("k1", rsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddFlowPolicy(f => f.DefaultStepUpMaxAge = TimeSpan.FromMinutes(5));
+            auth.AddAspNetCore(a => a.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly);
+        });
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/stepup-default-maxage", () => Results.Ok())
+            .RequireStepUp(AssuranceLevel.Aal2, requiredMethods: [AuthenticationMethodNames.Totp]);
+        await app.StartAsync(AbortToken);
+
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var key = new RsaSecurityKey(rsa) { KeyId = "k1" };
+        var multiMethodJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://default-maxage.test",
+                Audience = "api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "user-1",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal2",
+                    [JwtClaimTypes.AuthenticationMethod] = new[]
+                    {
+                        AuthenticationMethodNames.Password,
+                        AuthenticationMethodNames.Totp,
+                        AuthenticationMethodNames.MultiFactor,
+                    },
+                    [JwtClaimTypes.AuthenticationTime] = clock.GetUtcNow().ToUnixTimeSeconds(),
+                },
+                SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+            }
+        );
+
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", multiMethodJwt);
+
+        var response = await client.GetAsync("/stepup-default-maxage", AbortToken);
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        capturedReason.Should().NotBeNull();
+        capturedReason!.ErrorCode.Should().Be(AuthenticationErrors.Codes.StepUpRequired);
+        capturedReason.EvaluationResult.Should().NotBeNull();
+        capturedReason.EvaluationResult!.MaxAge.Should().Be(TimeSpan.FromMinutes(5));
+
+        // Inline evaluation (without IAuthenticationFlowEvaluator) also enforces DefaultStepUpMaxAge.
+        StepUpAuthorizationFailureReason? inlineReason = null;
+        var inlineBuilder = WebApplication.CreateBuilder();
+        inlineBuilder.WebHost.UseTestServer();
+        inlineBuilder.Services.AddSingleton<TimeProvider>(clock);
+        inlineBuilder.Services.AddAuthorization();
+        inlineBuilder.Services.Configure<SignInFlowPolicyOptions>(o => o.DefaultStepUpMaxAge = TimeSpan.FromMinutes(5));
+        inlineBuilder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler>(
+            new CapturingAuthorizationResultHandler(reason => inlineReason = reason)
+        );
+        inlineBuilder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://default-maxage.test";
+                j.Audiences = ["api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(15);
+                j.AddRsaPemKey("k1", rsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddAspNetCore(a => a.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly);
+        });
+        inlineBuilder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
+
+        await using var inlineApp = inlineBuilder.Build();
+        inlineApp.UseRouting();
+        inlineApp.UseAuthentication();
+        inlineApp.UseAuthorization();
+        inlineApp.MapGet("/inline-stepup", () => Results.Ok()).RequireStepUp(AssuranceLevel.Aal1);
+        await inlineApp.StartAsync(AbortToken);
+
+        var staleSingleFactorJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://default-maxage.test",
+                Audience = "api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "user-1",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal1",
+                    [JwtClaimTypes.AuthenticationMethod] = new[] { AuthenticationMethodNames.Password },
+                    [JwtClaimTypes.AuthenticationTime] = clock.GetUtcNow().AddMinutes(-6).ToUnixTimeSeconds(),
+                },
+                SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+            }
+        );
+
+        using var inlineClient = inlineApp.GetTestClient();
+        inlineClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            staleSingleFactorJwt
+        );
+        var inlineResponse = await inlineClient.GetAsync("/inline-stepup", AbortToken);
+        inlineResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        inlineReason.Should().NotBeNull();
+        inlineReason!.EvaluationResult!.MaxAge.Should().Be(TimeSpan.FromMinutes(5));
+    }
+
+    [Fact]
+    public async Task should_return_403_session_inactive_instead_of_500_when_step_up_session_realm_is_not_configured()
+    {
+        using var adminRsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        StepUpAuthorizationFailureReason? capturedReason = null;
+
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler>(
+            new CapturingAuthorizationResultHandler(reason => capturedReason = reason)
+        );
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "named-realm-only-session-pepper-at-least-32-chars-001");
+            auth.AddJwtRealm("admin", j =>
+            {
+                j.Issuer = "https://admin-only.test";
+                j.Audiences = ["admin-api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(10);
+                j.AddRsaPemKey("admin-k1", adminRsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddAspNetCore();
+        });
+        builder.Services.AddAuthentication("AdminBearer").AddHeadlessJwtBearer("AdminBearer", realm: "admin");
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/admin/stepup", () => Results.Ok())
+            .RequireAuthorization(p => p.AddAuthenticationSchemes("AdminBearer").RequireAuthenticatedUser())
+            .RequireStepUp(AssuranceLevel.Aal2);
+        await app.StartAsync(AbortToken);
+
+        var store = app.Services.GetRequiredService<ISessionStore>();
+        var now = clock.GetUtcNow();
+
+        // Store two active sessions from realms not configured on this host: default (null) and retired ("retired").
+        var defaultRealmSession = new SessionStoreCreateRequest
+        {
+            SessionId = Guid.NewGuid(),
+            SubjectId = "admin-1",
+            Realm = null,
+            SessionSalt = new byte[32],
+            KeyId = "v1",
+            IdleLifetime = TimeSpan.FromHours(1),
+            AbsoluteLifetime = TimeSpan.FromHours(8),
+            LifetimeClass = SessionLifetimeClass.Standard,
+            AllowRefresh = true,
+            FactorProofs =
+            [
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Password,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = now,
+                    Category = AuthenticationFactorCategory.Knowledge,
+                },
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Totp,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = now,
+                    Category = AuthenticationFactorCategory.Possession,
+                },
+            ],
+        };
+        var retiredRealmSession = defaultRealmSession with { SessionId = Guid.NewGuid(), Realm = "retired" };
+        await store.CreateAsync(defaultRealmSession, AbortToken);
+        await store.CreateAsync(retiredRealmSession, AbortToken);
+
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var adminKey = new RsaSecurityKey(adminRsa) { KeyId = "admin-k1" };
+
+        using var client = app.GetTestClient();
+
+        foreach (var session in new[] { defaultRealmSession, retiredRealmSession })
+        {
+            capturedReason = null;
+            var token = handler.CreateToken(
+                new SecurityTokenDescriptor
+                {
+                    Issuer = "https://admin-only.test",
+                    Audience = "admin-api",
+                    TokenType = JwtTokenOptions.DefaultTokenType,
+                    Expires = now.AddMinutes(10).UtcDateTime,
+                    Subject = new ClaimsIdentity([
+                        new Claim(JwtClaimTypes.Subject, "admin-1"),
+                        new Claim(JwtClaimTypes.SessionId, session.SessionId.ToString("D")),
+                    ]),
+                    SigningCredentials = new SigningCredentials(adminKey, SecurityAlgorithms.RsaSha256),
+                }
+            );
+
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var response = await client.GetAsync("/admin/stepup", AbortToken);
+            response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            capturedReason.Should().NotBeNull();
+            capturedReason!.ErrorCode.Should().Be(AuthenticationErrors.Codes.SessionInactive);
+        }
+    }
+
+    [Fact]
+    public async Task should_fail_closed_with_403_instead_of_500_when_stateless_auth_time_exceeds_datetimeoffset_range()
+    {
+        using var rsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddAuthorization();
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://authtime-range.test";
+                j.Audiences = ["api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(10);
+                j.AddRsaPemKey("k1", rsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddAspNetCore(a => a.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly);
+        });
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/stateless-maxage", () => Results.Ok())
+            .RequireStepUp(
+                AssuranceLevel.Aal2,
+                maxAge: TimeSpan.FromMinutes(5),
+                requiredMethods: [AuthenticationMethodNames.Totp]
+            );
+        await app.StartAsync(AbortToken);
+
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var key = new RsaSecurityKey(rsa) { KeyId = "k1" };
+        using var client = app.GetTestClient();
+
+        foreach (var outOfRangeEpoch in new[] { 1_766_690_000_000L, long.MaxValue })
+        {
+            var token = handler.CreateToken(
+                new SecurityTokenDescriptor
+                {
+                    Issuer = "https://authtime-range.test",
+                    Audience = "api",
+                    TokenType = JwtTokenOptions.DefaultTokenType,
+                    Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                    Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        [JwtClaimTypes.Subject] = "user-1",
+                        [JwtClaimTypes.AuthenticationContextClassReference] = "aal2",
+                        [JwtClaimTypes.AuthenticationMethod] = new[] { AuthenticationMethodNames.Totp },
+                        [JwtClaimTypes.AuthenticationTime] = outOfRangeEpoch,
+                    },
+                    SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+                }
+            );
+
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var response = await client.GetAsync("/stateless-maxage", AbortToken);
+            response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+    }
+
+    private sealed class CapturingAuthorizationResultHandler(Action<StepUpAuthorizationFailureReason?> onFailure)
+        : IAuthorizationMiddlewareResultHandler
+    {
+        private readonly Microsoft.AspNetCore.Authorization.Policy.AuthorizationMiddlewareResultHandler _fallback =
+            new();
+
+        public Task HandleAsync(
+            RequestDelegate next,
+            HttpContext context,
+            AuthorizationPolicy policy,
+            Microsoft.AspNetCore.Authorization.Policy.PolicyAuthorizationResult authorizeResult
+        )
+        {
+            var reason = authorizeResult
+                .AuthorizationFailure?.FailureReasons.OfType<StepUpAuthorizationFailureReason>()
+                .FirstOrDefault();
+            onFailure(reason);
+            return _fallback.HandleAsync(next, context, policy, authorizeResult);
+        }
+    }
 }

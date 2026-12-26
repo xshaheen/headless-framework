@@ -57,9 +57,11 @@ internal sealed class RefreshTokenCookieOptionsValidator : AbstractValidator<Ref
 
         RuleFor(x => x.Domain).NotEmpty().When(static x => x.Domain is not null);
 
-        // Browsers silently discard a __Host- cookie that sets any Domain or a Path other than '/'.
+        // Browsers silently discard a __Host- cookie (matched case-insensitively per RFC 6265bis) that sets any
+        // Domain or a Path other than '/'.
         When(
-            static x => x.Name?.StartsWith(RefreshTokenCookieOptions.HostPrefix, StringComparison.Ordinal) == true,
+            static x =>
+                x.Name?.StartsWith(RefreshTokenCookieOptions.HostPrefix, StringComparison.OrdinalIgnoreCase) == true,
             () =>
             {
                 RuleFor(x => x.Path).Equal("/").WithMessage("A cookie named with the __Host- prefix needs Path '/'.");

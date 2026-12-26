@@ -613,6 +613,34 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         queryResp.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Theory]
+    [InlineData("__host-session")]
+    [InlineData("__HOST-session")]
+    [InlineData("__HoSt-session")]
+    public async Task should_reject_case_varied_host_prefix_cookies_with_custom_path_or_domain_at_startup(string name)
+    {
+        await using var pathApp = _BuildCookieApp(auth =>
+            auth.AddRefreshTokenCookie(options =>
+            {
+                options.Name = name;
+                options.Path = "/auth/refresh";
+            })
+        );
+        await using var domainApp = _BuildCookieApp(auth =>
+            auth.AddRefreshTokenCookie(options =>
+            {
+                options.Name = name;
+                options.Domain = "example.com";
+            })
+        );
+
+        var pathAct = () => pathApp.StartAsync(AbortToken);
+        var domainAct = () => domainApp.StartAsync(AbortToken);
+
+        await pathAct.Should().ThrowAsync<OptionsValidationException>();
+        await domainAct.Should().ThrowAsync<OptionsValidationException>();
+    }
+
     [Fact]
     public void should_validate_cookie_same_origin_and_jwt_transport_options()
     {
