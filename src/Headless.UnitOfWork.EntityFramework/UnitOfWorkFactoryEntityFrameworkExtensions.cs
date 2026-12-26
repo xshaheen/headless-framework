@@ -109,6 +109,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </exception>
         public IUnitOfWork Enlist(DbContext db, IDbContextTransaction transaction)
         {
+            Argument.IsNotNull(factory);
             Argument.IsNotNull(db);
             Argument.IsNotNull(transaction);
 
@@ -507,6 +508,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNull(factory);
         Argument.IsNotNull(db);
 
         // An owning begin on a context (or connection) that already carries a live unit is refused: RunAsync is the
@@ -531,11 +533,22 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         }
 
         var transaction = await db.Database.BeginTransactionAsync(isolation, cancellationToken).ConfigureAwait(false);
-        var unit = factory.Enlist(new EfUnitOfWorkResource(db, transaction, owned: true));
+        var resource = new EfUnitOfWorkResource(db, transaction, owned: true);
 
-        DbContextUnitOfWorkBinding.Bind(db, unit);
+        try
+        {
+            var unit = factory.Enlist(resource);
+            DbContextUnitOfWorkBinding.Bind(db, unit);
 
-        return unit;
+            return unit;
+        }
+        catch
+        {
+            // No unit owns the transaction yet, so an app's own factory that throws would leave it open on the context.
+            await resource.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+
+            throw;
+        }
     }
 
     private static void _ThrowIfInTransaction(DbContext db)
@@ -556,6 +569,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         CancellationToken cancellationToken
     )
     {
+        Argument.IsNotNull(factory);
         Argument.IsNotNull(db);
 
         var strategy = db.Database.CreateExecutionStrategy();

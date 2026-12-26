@@ -57,6 +57,51 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         unit.State.Should().Be(UnitOfWorkState.Completed);
     }
 
+    [Theory]
+    [InlineData(ConnectionState.Closed)]
+    [InlineData(ConnectionState.Open)]
+    public async Task should_roll_back_and_leave_the_connection_as_it_was_when_the_factory_cannot_enlist(
+        ConnectionState state
+    )
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+
+        if (state is ConnectionState.Open)
+        {
+            await connection.OpenAsync(AbortToken);
+        }
+
+        var driver = new DbConnectionUnitOfWorkDriver<SqliteConnection>();
+        var refused = new InvalidOperationException("refused");
+        DbTransaction? begun = null;
+        var factory = Substitute.For<IUnitOfWorkFactory>();
+        factory
+            .Enlist(Arg.Any<IUnitOfWorkResource>())
+            .Returns(call =>
+            {
+                begun = call.Arg<IUnitOfWorkResource>()
+                    .Should()
+                    .BeAssignableTo<IRelationalUnitOfWorkResource>()
+                    .Which.Transaction;
+
+                throw refused;
+            });
+
+        var act = async () =>
+            await driver.RunAsync(
+                factory,
+                connection,
+                (_, _) => Task.FromResult(true),
+                UnitOfWorkScopeOption.JoinIfActive,
+                IsolationLevel.Unspecified,
+                AbortToken
+            );
+
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>()).Which.Should().BeSameAs(refused);
+        begun!.Connection.Should().BeNull("the rollback ends the transaction");
+        connection.State.Should().Be(state);
+    }
+
     [Fact]
     public async Task should_roll_back_a_faulted_attempt_before_replaying_it_on_a_fresh_unit()
     {
