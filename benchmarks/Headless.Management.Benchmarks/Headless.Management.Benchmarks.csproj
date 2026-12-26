@@ -1,0 +1,16 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Headless.Management.Benchmarks</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features\Headless.Features.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings\Headless.Settings.csproj" />
+  </ItemGroup>
+</Project>

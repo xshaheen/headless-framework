@@ -645,6 +645,7 @@
         <Project Path="src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
         <Project Path="src\Headless.Permissions.Storage.SqlServer\Headless.Permissions.Storage.SqlServer.csproj" />
         <Project Path="src\Headless.Permissions.Testing\Headless.Permissions.Testing.csproj" />
+        <Project Path="benchmarks\Headless.Management.Benchmarks\Headless.Management.Benchmarks.csproj" />
     </Folder>
     <Folder Name="/Permissions/Demo/">
         <Project Path="demo\Headless.Permissions.Api.Demo\Headless.Permissions.Api.Demo.csproj" />
