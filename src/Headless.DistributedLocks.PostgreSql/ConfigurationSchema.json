@@ -10,7 +10,7 @@
           "properties": {
             "PostgreSql": {
               "type": "object",
-              "description": "Configuration options for the PostgreSQL advisory-lock distributed-lock provider. Exactly one of ConnectionString or DataSource must be set; an injected DataSource is used as-is and is never disposed by the provider.",
+              "description": "Configuration options for the PostgreSQL advisory-lock distributed-lock provider. Exactly one of ConnectionString or DataSource must be set; an injected DataSource is used as-is and is never disposed by the provider. The prefix of the lock names is not set here but once for every provider, in DistributedLockOptions.",
               "properties": {
                 "CommandTimeout": {
                   "type": "string",
@@ -35,11 +35,6 @@
                   "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "TCP keepalive interval applied when the provider builds its own NpgsqlDataSource from ConnectionString and the connection string does not already specify one. Connection-scoped locks detect a silently-dropped idle holder through Npgsql's StateChange event, which only fires promptly when keepalive probes are enabled. Set to TimeSpan.Zero to leave keepalive disabled (the Npgsql default). Ignored when an DataSource is injected — configure keepalive on that data source yourself.",
                   "default": "00:00:30"
-                },
-                "KeyPrefix": {
-                  "type": "string",
-                  "description": "Gets or sets the prefix prepended to every resource name before it is encoded into an advisory-lock key. Defaults to DistributedLockOptions.DefaultKeyPrefix. Must not be empty.",
-                  "default": "distributed-lock:"
                 },
                 "PollingFallback": {
                   "type": "string",

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.DistributedLocks.InMemory;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,57 +11,61 @@ namespace Tests;
 
 public sealed class HeadlessPrefixSetupTests : TestBase
 {
-    [Fact]
-    public void should_put_the_host_prefix_in_front_of_the_lock_key_prefix()
+    [Theory]
+    [InlineData(null, null, "distributed-lock:orders")]
+    [InlineData("wt1", null, "wt1:distributed-lock:orders")]
+    [InlineData("wt1", "locks:", "wt1:locks:orders")]
+    public async Task should_put_the_host_prefix_once_in_front_of_the_stored_lock_name(
+        string? hostPrefix,
+        string? keyPrefix,
+        string expected
+    )
     {
         // given
-        var services = new ServiceCollection();
-        services.ConfigureHeadlessPrefix("wt1");
+        await using var provider = _BuildProvider(hostPrefix, keyPrefix);
 
         // when
-        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
-        using var provider = services.BuildServiceProvider();
+        await using var lease = await provider
+            .GetRequiredService<IDistributedLock>()
+            .AcquireAsync("orders", cancellationToken: AbortToken);
 
-        // then - a lock on "orders" reaches the store as wt1:distributed-lock:orders
-        provider
-            .GetRequiredService<IOptions<DistributedLockOptions>>()
-            .Value.KeyPrefix.Should()
-            .Be("wt1:distributed-lock:");
+        // then
+        var stored = await provider
+            .GetRequiredService<InMemoryDistributedLockStorage>()
+            .GetAllByPrefixAsync(prefix: "", AbortToken);
+        stored.Keys.Should().Equal(expected);
     }
 
     [Fact]
-    public void should_put_the_host_prefix_in_front_of_a_configured_lock_key_prefix()
+    public async Task should_keep_the_host_prefix_out_of_the_key_prefix_option()
     {
-        // given
-        var services = new ServiceCollection();
-        services.ConfigureHeadlessPrefix("wt1");
+        // given: the database providers read this option and must not see the host prefix
+        await using var provider = _BuildProvider(hostPrefix: "wt1", keyPrefix: "locks:");
 
-        // when
+        // then
+        provider.GetRequiredService<IOptions<DistributedLockOptions>>().Value.KeyPrefix.Should().Be("locks:");
+    }
+
+    private static ServiceProvider _BuildProvider(string? hostPrefix, string? keyPrefix)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+
+        if (hostPrefix is not null)
+        {
+            services.ConfigureHeadlessPrefix(hostPrefix);
+        }
+
         services.AddHeadlessDistributedLocks(setup =>
         {
-            setup.ConfigureOptions(options => options.KeyPrefix = "locks:");
+            if (keyPrefix is not null)
+            {
+                setup.ConfigureOptions(options => options.KeyPrefix = keyPrefix);
+            }
+
             setup.UseInMemory();
         });
-        using var provider = services.BuildServiceProvider();
 
-        // then
-        provider.GetRequiredService<IOptions<DistributedLockOptions>>().Value.KeyPrefix.Should().Be("wt1:locks:");
-    }
-
-    [Fact]
-    public void should_leave_the_lock_key_prefix_unchanged_when_the_host_has_no_prefix()
-    {
-        // given
-        var services = new ServiceCollection();
-
-        // when
-        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
-        using var provider = services.BuildServiceProvider();
-
-        // then
-        provider
-            .GetRequiredService<IOptions<DistributedLockOptions>>()
-            .Value.KeyPrefix.Should()
-            .Be(DistributedLockOptions.DefaultKeyPrefix);
+        return services.BuildServiceProvider();
     }
 }

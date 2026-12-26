@@ -163,12 +163,13 @@ public sealed class PostgreSqlLockHolderChaosTests(PostgreSqlLockChaosFixture fi
         return LockNodes.StartAsync(
             ChaosRunSettings.Current.Pick(2, 4),
             setup =>
-                setup.UsePostgreSql(options =>
-                {
-                    options.ConnectionString = connectionString;
-                    options.KeyPrefix = keyPrefix;
-                    options.KeepAlive = TimeSpan.FromSeconds(1);
-                }),
+                setup
+                    .ConfigureOptions(options => options.KeyPrefix = keyPrefix)
+                    .UsePostgreSql(options =>
+                    {
+                        options.ConnectionString = connectionString;
+                        options.KeepAlive = TimeSpan.FromSeconds(1);
+                    }),
             null,
             AbortToken
         );

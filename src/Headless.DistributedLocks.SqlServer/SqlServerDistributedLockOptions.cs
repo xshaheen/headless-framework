@@ -9,7 +9,8 @@ namespace Headless.DistributedLocks.SqlServer;
 /// <summary>
 /// Configuration options for the SQL Server distributed-lock provider. Bound via the options pattern;
 /// validated on application startup by <c>SqlServerDistributedLockOptionsValidator</c> when registered
-/// through the <see cref="SetupDistributedLocksSqlServer"/> extension members.
+/// through the <see cref="SetupDistributedLocksSqlServer"/> extension members. The prefix of the lock names and of the
+/// fence sequence is not set here but once for every provider, in <see cref="DistributedLockOptions"/>.
 /// </summary>
 [PublicAPI]
 [ConfigurationSchema(SectionPath)]
@@ -26,13 +27,6 @@ public sealed class SqlServerDistributedLockOptions
     /// sequence. Must not be <see langword="null"/> or empty; validated on startup.
     /// </summary>
     public string? ConnectionString { get; set; }
-
-    /// <summary>
-    /// Prefix prepended to every resource name before encoding. Allows multiple logical namespaces to
-    /// coexist under the same SQL Server instance without colliding on <c>sp_getapplock</c> resources.
-    /// Defaults to <see cref="DistributedLockOptions.DefaultKeyPrefix"/>. Must not be empty; validated on startup.
-    /// </summary>
-    public string KeyPrefix { get; set; } = DistributedLockOptions.DefaultKeyPrefix;
 
     /// <summary>
     /// ADO.NET command timeout applied to lock acquisition, release, and liveness-probe commands.
@@ -69,7 +63,6 @@ internal sealed class SqlServerDistributedLockOptionsValidator : AbstractValidat
     public SqlServerDistributedLockOptionsValidator()
     {
         RuleFor(x => x.ConnectionString).NotEmpty();
-        RuleFor(x => x.KeyPrefix).NotEmpty();
         RuleFor(x => x.CommandTimeout).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
         RuleFor(x => x.ConnectionProbeInterval).GreaterThan(TimeSpan.Zero).LessThanOrEqualTo(TimeSpan.FromMinutes(10));
     }

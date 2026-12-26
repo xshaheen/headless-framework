@@ -100,8 +100,8 @@ public sealed class PostgreSqlDistributedLockTests(PostgreSqlDistributedLockFixt
         var keyPrefix = $"test:inspect:{Faker.Random.AlphaNumeric(6)}:";
         var resource = Faker.Random.AlphaNumeric(12);
 
-        await using var ownerProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
-        await using var observerProvider = _CreateProvider(options => options.KeyPrefix = keyPrefix);
+        await using var ownerProvider = _CreateProvider(keyPrefix: keyPrefix);
+        await using var observerProvider = _CreateProvider(keyPrefix: keyPrefix);
 
         var owner = ownerProvider.GetRequiredService<IDistributedLock>();
         var observer = observerProvider.GetRequiredService<IDistributedLock>();
@@ -237,18 +237,22 @@ public sealed class PostgreSqlDistributedLockTests(PostgreSqlDistributedLockFixt
             .Be(true, "the first holder's backend must be found and ended");
     }
 
-    private ServiceProvider _CreateProvider(Action<PostgreSqlDistributedLockOptions>? configure = null)
+    private ServiceProvider _CreateProvider(
+        Action<PostgreSqlDistributedLockOptions>? configure = null,
+        string keyPrefix = "test:"
+    )
     {
         var services = new ServiceCollection();
 
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = "test:";
-                configure?.Invoke(options);
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = keyPrefix)
+                .UsePostgreSql(options =>
+                {
+                    options.ConnectionString = fixture.ConnectionString;
+                    configure?.Invoke(options);
+                })
         );
 
         return services.BuildServiceProvider();

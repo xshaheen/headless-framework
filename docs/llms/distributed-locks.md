@@ -161,7 +161,7 @@ Every release on the in-memory and Redis providers is announced through the regi
 
 - **Default.** `Headless.DistributedLocks` registers an in-process signal (with `TryAdd`) that wakes waiters in the releasing process only. On the Redis provider it logs `CrossHostReleaseSignalAbsent` (`EventId = 16`, Information) once.
 - **Bus.** `setup.UseMessagingReleaseSignal()` from `Headless.DistributedLocks.Messaging` publishes `DistributedLockReleased` through `IBus` with `DeliveryMode.Direct`. See [Headless.DistributedLocks.Messaging](#headlessdistributedlocksmessaging).
-- **Redis pub/sub.** `setup.UseRedisReleaseSignal()` from `Headless.DistributedLocks.Redis` publishes each release on the channel `{KeyPrefix}released` (`DistributedLockOptions.KeyPrefix`) and subscribes every host. It needs a registered `IConnectionMultiplexer` and no messaging, so it works on transports without every-instance delivery, such as AWS SNS/SQS. A publish failure logs `RedisLockReleasePublishFailed` (`EventId = 40`). The subscription starts in the background, retries with a jittered back-off while Redis is unreachable (`RedisLockReleaseSubscribeRetrying`, `EventId = 41`), and is re-established after a reconnect; the host never waits for it. Hosts with different key prefixes on one Redis server do not wake each other.
+- **Redis pub/sub.** `setup.UseRedisReleaseSignal()` from `Headless.DistributedLocks.Redis` publishes each release on the channel `{KeyPrefix}released` (`DistributedLockOptions.KeyPrefix`, with `Headless:Prefix` and a colon in front when the host sets one) and subscribes every host. Pair it with `UseRedis()`: a PostgreSQL or SQL Server lock never waits on it, because those providers wake their own waiters. It needs a registered `IConnectionMultiplexer` and no messaging, so it works on transports without every-instance delivery, such as AWS SNS/SQS. A publish failure logs `RedisLockReleasePublishFailed` (`EventId = 40`). The subscription starts in the background, retries with a jittered back-off while Redis is unreachable (`RedisLockReleaseSubscribeRetrying`, `EventId = 41`), and is re-established after a reconnect; the host never waits for it. Hosts with different prefixes on one Redis server do not wake each other.
 - Whichever `Use*ReleaseSignal()` call runs last wins. A signal registered before `AddHeadlessDistributedLocks(...)` wins over the default. A replacement signal also owns local wake-ups: the Redis and bus transports deliver a release back to the host that sent it.
 - A release never waits for the transport, and a publish failure never fails the release.
 - Delivery is at most once and reaches only connected subscribers. A waiter that misses a release wakes on its next backoff poll (capped at 3 seconds plus up to 25% jitter).
@@ -467,7 +467,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 
 | `DistributedLockOptions` | Default | Notes |
 | --- | --- | --- |
-| `KeyPrefix` | `distributed-lock:` | Prefix of every lock key and of the Redis release channel. |
+| `KeyPrefix` | `distributed-lock:` | Prefix of every lock name on every provider, of the Redis release channel, and of the SQL Server fence sequence. Must not be empty. See [The lock prefix](#the-lock-prefix). |
 | `MaxResourceNameLength` | 1024 | |
 | `MaxConcurrentWaitingResources` | 10,000 | Distinct resources with waiters. |
 | `MaxWaitersPerResource` | 1,000 | |
@@ -484,6 +484,33 @@ options.MaxWaitersPerResource = 1_000;
 options.PollingCadenceFraction = 0.5;
 options.AutoExtensionCadenceFraction = 1.0 / 3.0;
 ```
+
+#### The lock prefix
+
+`DistributedLockOptions.KeyPrefix` names the locks of every provider and of `unit.TransactionLocks`. `PostgreSqlDistributedLockOptions` and `SqlServerDistributedLockOptions` have no prefix of their own. Hosts that must exclude each other on a resource need the same value. The static `SqlServerDistributedLock` helpers read no options: pass them the value as `keyPrefix`.
+
+To set it in configuration, write the key and call `setup.ConfigureOptions()`. Without that call nothing reads `Headless:DistributedLocks`: the host starts without a warning and uses the default prefix.
+
+```json
+{ "Headless": { "DistributedLocks": { "KeyPrefix": "billing:" } } }
+```
+
+```csharp
+builder.Services.AddHeadlessDistributedLocks(setup =>
+{
+    setup.ConfigureOptions(); // reads Headless:DistributedLocks
+    setup.UsePostgreSql(); // or any other provider
+});
+```
+
+A host that registers only `AddHeadlessPostgreSqlTransactionLocks()` or `AddHeadlessSqlServerTransactionLocks()` has no `ConfigureOptions()` to call, so that method reads the section itself. Beside `AddHeadlessDistributedLocks`, in either order, only `ConfigureOptions()` reads it.
+
+- **First, when you upgrade from a version with a provider `KeyPrefix`, move the value.** The host ignores a `KeyPrefix` left in `Headless:DistributedLocks:PostgreSql`, in `Headless:DistributedLocks:SqlServer`, or in a section you bind by hand, and reports no error. It uses the shared prefix, or the default when none is set, so its lock names change and it does not exclude a host that still runs the old version. Only SQL Server with fencing can stop such a host: the start fails until `resources provision` creates the fence sequence of the new name, and the error does not mention the key. Move the value to `Headless:DistributedLocks:KeyPrefix` as shown above before the rolling deployment.
+- **Changing the prefix renames every lock.** A host with the old prefix and one with the new prefix do not exclude each other, so stop every old host before you start a new one. On SQL Server a new prefix also means a new fence sequence, which starts at 1: run `resources provision` before the hosts start, and when you store fencing tokens, restart the new sequence above the highest token the old one issued.
+
+**Verify:** no startup signal shows the prefix. Hold a lock on one host and call `TryAcquireAsync` with `AcquireTimeout = TimeSpan.Zero` for the same resource on another: it returns `null` only when both hosts use the same prefix.
+
+#### Storage schema
 
 `DistributedLocksStorageOptions.Schema` (default `"headless"`, the schema every Headless feature shares) names the database schema that holds the fence sequence. Set it on the setup builder, not on a provider:
 
@@ -538,7 +565,7 @@ The Messaging retry processor uses this shape: a try-once acquire with a lease e
 
 ### For store authors
 
-Every storage method must be safe to call concurrently. Keys and resources arrive already scoped by `KeyPrefix`. Cancellation does not prove a write did not land, so the provider cleans up after a cancelled acquire; your store only has to make each operation atomic. A provider-agnostic lock also implements `IDistributedLockEnvironment`; see [Design constraints](#design-constraints).
+Every storage method must be safe to call concurrently. Keys and resources arrive already scoped by `KeyPrefix`, with `Headless:Prefix` and a colon in front when the host sets one. Cancellation does not prove a write did not land, so the provider cleans up after a cancelled acquire; your store only has to make each operation atomic. A provider-agnostic lock also implements `IDistributedLockEnvironment`; see [Design constraints](#design-constraints).
 
 **Mutex storage: `IDistributedLockStorage`.**
 
@@ -739,10 +766,8 @@ dotnet add package Headless.DistributedLocks.PostgreSql
 ```csharp
 builder.Services.AddHeadlessDistributedLocks(setup =>
     setup.UsePostgreSql(options =>
-    {
-        options.ConnectionString = builder.Configuration.GetConnectionString("Postgres");
-        options.KeyPrefix = "distributed-lock:";
-    })
+        options.ConnectionString = builder.Configuration.GetConnectionString("Postgres")
+    )
 );
 // or reuse the application's NpgsqlDataSource, else the AddPostgreSqlSql connection: setup.UsePostgreSql()
 
@@ -799,20 +824,20 @@ PostgreSqlDistributedLock.AcquireWithTransaction(
 
 The SQL Server helper has the same four shapes with a string resource name.
 
-When the save runs inside a unit of work, use the unit instead of the static helpers. An interceptor reads it with `db.UnitOfWork()`, and the unit applies the provider's `KeyPrefix`, so you build no advisory key and cast no transaction. The context carries a unit inside `RunAsync(db, …)`, `BeginAsync(db)`, or `Enlist(db, tx)`, and when a `HeadlessDbContext` save opens its own transaction because it carries audit entries or domain or integration events. A plain save outside all of these runs `SavingChanges` before any transaction exists, so `db.UnitOfWork()` returns `null`: run that save inside `RunAsync(db, …)`. `db.UnitOfWork()` also returns `null` for a transaction no unit owns, such as one begun with `db.Database.BeginTransactionAsync(ct)` alone; use the static helpers there.
+When the save runs inside a unit of work, use the unit instead of the static helpers. An interceptor reads it with `db.UnitOfWork()`, and the unit applies `DistributedLockOptions.KeyPrefix`, so you build no advisory key and cast no transaction. The context carries a unit inside `RunAsync(db, …)`, `BeginAsync(db)`, or `Enlist(db, tx)`, and when a `HeadlessDbContext` save opens its own transaction because it carries audit entries or domain or integration events. A plain save outside all of these runs `SavingChanges` before any transaction exists, so `db.UnitOfWork()` returns `null`: run that save inside `RunAsync(db, …)`. `db.UnitOfWork()` also returns `null` for a transaction no unit owns, such as one begun with `db.Database.BeginTransactionAsync(ct)` alone; use the static helpers there.
 
 On both engines the transaction owns the lock: asking again for a lock the transaction holds succeeds, so an interceptor that runs on each `SaveChanges` of one transaction can take its lock every time. A failed or cancelled acquire leaves the transaction usable and holding nothing new.
 
 #### Locks inside a unit of work
 
-`unit.TransactionLocks` takes a lock owned by the unit's transaction. `Headless.DistributedLocks.Abstractions` adds the accessor to `IUnitOfWork`, and the calling code needs no driver reference. `UsePostgreSql` and `UseSqlServer` register the feature behind it alongside the session provider. When the host uses another `IDistributedLock` provider (such as Redis or InMemory) or no lease provider at all, call `services.AddHeadlessPostgreSqlTransactionLocks()` (from `Headless.DistributedLocks.PostgreSql`) or `services.AddHeadlessSqlServerTransactionLocks()` (from `Headless.DistributedLocks.SqlServer`) to register `IUnitOfWorkTransactionLocks` alone, with no connection pool, release signal, or fence-sequence schema contribution. Combining `AddHeadlessPostgreSqlTransactionLocks` with `UsePostgreSql` (or `AddHeadlessSqlServerTransactionLocks` with `UseSqlServer`) is harmless and keeps the provider's `KeyPrefix` (and SQL Server `CommandTimeout`). Registering two different transaction-lock providers on the same host throws `InvalidOperationException`.
+`unit.TransactionLocks` takes a lock owned by the unit's transaction. `Headless.DistributedLocks.Abstractions` adds the accessor to `IUnitOfWork`, and the calling code needs no driver reference. `UsePostgreSql` and `UseSqlServer` register the feature behind it alongside the session provider. When the host uses another `IDistributedLock` provider (such as Redis or InMemory) or no lease provider at all, call `services.AddHeadlessPostgreSqlTransactionLocks()` (from `Headless.DistributedLocks.PostgreSql`) or `services.AddHeadlessSqlServerTransactionLocks()` (from `Headless.DistributedLocks.SqlServer`) to register `IUnitOfWorkTransactionLocks` alone, with no connection pool, release signal, or fence-sequence schema contribution. Combining `AddHeadlessPostgreSqlTransactionLocks` with `UsePostgreSql` (or `AddHeadlessSqlServerTransactionLocks` with `UseSqlServer`) is harmless; on SQL Server the transaction locks then keep the `CommandTimeout` you set on `UseSqlServer`. Registering two different transaction-lock providers on the same host throws `InvalidOperationException`.
 
 ```csharp
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 builder.Services.AddHeadlessPostgreSqlTransactionLocks(); // or AddHeadlessSqlServerTransactionLocks()
 ```
 
-Standalone registration reads `KeyPrefix` from `Headless:DistributedLocks:PostgreSql` or `Headless:DistributedLocks:SqlServer`, just like parameterless `UsePostgreSql()` or `UseSqlServer()`. SQL Server also reads `CommandTimeout`. The unit supplies the connection, so you can configure just the prefix. Keep the same effective prefix on every host that must contend for a resource. If an older standalone host ignored a custom prefix, drain it before switching keys.
+The lock names use the shared [lock prefix](#the-lock-prefix), as every lease provider does. In the sample above, set it with `setup.ConfigureOptions()`; on a host without `AddHeadlessDistributedLocks`, the standalone method reads `Headless:DistributedLocks` itself. On SQL Server the standalone method also reads `CommandTimeout` from `Headless:DistributedLocks:SqlServer`; on PostgreSQL the unit's connection decides the command timeout. The unit supplies the connection, so no connection string is needed.
 
 With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports `IDistributedLock` (`AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`) and `IDistributedReadWriteLock` (`AcquireReadLockAsync`, `TryAcquireReadLockAsync`, `AcquireWriteLockAsync`, `TryAcquireWriteLockAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`, `AcquireAllReadAsync`, `TryAcquireAllReadAsync`, `AcquireAllWriteAsync`, `TryAcquireAllWriteAsync`) calls made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
 
@@ -915,13 +940,12 @@ public sealed class AuditChainInterceptor : SaveChangesInterceptor
 ```csharp
 options.ConnectionString = "..."; // required unless DataSource is set
 options.DataSource = dataSource; // preferred when already registered
-options.KeyPrefix = "distributed-lock:";
 options.PollingFallback = TimeSpan.FromMilliseconds(100);
 options.EnablePushWakeup = true;
 options.KeepAlive = TimeSpan.FromSeconds(30); // applied only to a provider-built DataSource (explicit ConnectionString)
 ```
 
-`CommandTimeout` defaults to 30 seconds. Parameterless `setup.UsePostgreSql()` binds `Headless:DistributedLocks:PostgreSql` (`PostgreSqlDistributedLockOptions.SectionPath`) when present and falls back to the registered `NpgsqlDataSource` or `AddPostgreSqlSql` connection when neither `ConnectionString` nor `DataSource` is set there. `Headless.DistributedLocks.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
+`CommandTimeout` defaults to 30 seconds. The prefix of the lock names is the shared `DistributedLockOptions.KeyPrefix`; see [The lock prefix](#the-lock-prefix). Parameterless `setup.UsePostgreSql()` binds `Headless:DistributedLocks:PostgreSql` (`PostgreSqlDistributedLockOptions.SectionPath`) when present and falls back to the registered `NpgsqlDataSource` or `AddPostgreSqlSql` connection when neither `ConnectionString` nor `DataSource` is set there. `Headless.DistributedLocks.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The provider never registers its data source as the container's `NpgsqlDataSource`, so an application or EF `UseNpgsql()` that resolves that service gets its own. To share the application's pool explicitly, pass it as `DataSource`.
 
 Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (default `"headless"`). The sequence is `headless_distributed_locks_fence`, a schema step (`DistributedLocks/1`) that `resources provision` creates in that schema, creating the schema when absent. The provider names it schema-qualified, so `search_path` does not matter, and validates the schema against PostgreSQL's unquoted-identifier rules at startup.
 
@@ -1017,10 +1041,8 @@ dotnet add package Headless.DistributedLocks.SqlServer
 ```csharp
 builder.Services.AddHeadlessDistributedLocks(setup =>
     setup.UseSqlServer(options =>
-    {
-        options.ConnectionString = builder.Configuration.GetConnectionString("SqlServer");
-        options.KeyPrefix = "distributed-lock:";
-    })
+        options.ConnectionString = builder.Configuration.GetConnectionString("SqlServer")
+    )
 );
 // or reuse the connection from services.AddSqlServerSql(connectionString): setup.UseSqlServer()
 
@@ -1037,7 +1059,7 @@ await using var lease = await lockProvider.AcquireAsync(
 
 The parameterless overload and the shared `headless` schema are described in [sql.md § Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features).
 
-**Verify:** with `EnableFencing` on, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for the `SqlServer/headless/DistributedLocks` resource (a non-default `KeyPrefix` adds the sequence name), and a host started before that fails naming it. A lease from `AcquireAsync` has a non-null `FencingToken`.
+**Verify:** with `EnableFencing` on, `dotnet MyApp.dll resources provision -k Schema` reports `Ok` for the `SqlServer/headless/DistributedLocks` resource (a non-default `DistributedLockOptions.KeyPrefix` adds the sequence name), and a host started before that fails naming it. A lease from `AcquireAsync` has a non-null `FencingToken`.
 
 Transaction-coupled locking:
 
@@ -1056,13 +1078,12 @@ await transaction.CommitAsync(ct);
 
 ```csharp
 options.ConnectionString = "..."; // required
-options.KeyPrefix = "distributed-lock:";
 options.CommandTimeout = TimeSpan.FromSeconds(30);
 options.ConnectionProbeInterval = TimeSpan.FromSeconds(30); // how soon a monitored lock notices a silently-dead session
 options.EnableFencing = true;
 ```
 
-Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (or parameterless `setup.ConfigureStorage()`). Parameterless `setup.UseSqlServer()` binds `Headless:DistributedLocks:SqlServer` (`SqlServerDistributedLockOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.DistributedLocks.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}`, with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
+Set the fence sequence's schema on the feature with `setup.ConfigureStorage(storage => storage.Schema = "app_locks")` (or parameterless `setup.ConfigureStorage()`). Parameterless `setup.UseSqlServer()` binds `Headless:DistributedLocks:SqlServer` (`SqlServerDistributedLockOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.DistributedLocks.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. The default is `"headless"`, not `dbo`, and `resources provision` creates the schema when absent. The provider validates it against SQL Server's regular-identifier rules at startup. The sequence is `DistributedLocksFence_{KeyPrefix}` (the shared [lock prefix](#the-lock-prefix), without `Headless:Prefix`), with every run of characters outside `A-Za-z0-9_` in the prefix collapsed to `_` and the name truncated to 128 characters, so the default prefix `distributed-lock:` gives `DistributedLocksFence_distributed_lock`. Replicas that share a key prefix share a fence.
 
 ### Runtime behavior
 

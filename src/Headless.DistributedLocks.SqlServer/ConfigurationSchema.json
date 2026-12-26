@@ -10,7 +10,7 @@
           "properties": {
             "SqlServer": {
               "type": "object",
-              "description": "Configuration options for the SQL Server distributed-lock provider. Bound via the options pattern; validated on application startup by SqlServerDistributedLockOptionsValidator when registered through the SetupDistributedLocksSqlServer extension members.",
+              "description": "Configuration options for the SQL Server distributed-lock provider. Bound via the options pattern; validated on application startup by SqlServerDistributedLockOptionsValidator when registered through the SetupDistributedLocksSqlServer extension members. The prefix of the lock names and of the fence sequence is not set here but once for every provider, in DistributedLockOptions.",
               "properties": {
                 "CommandTimeout": {
                   "type": "string",
@@ -35,11 +35,6 @@
                   "type": "boolean",
                   "description": "When true (the default), the provider creates and uses a SQL Server sequence object to stamp each exclusive acquisition with a strictly-increasing fencing token. Set to false to disable sequence creation and token issuance entirely — handles will carry no fencing token.",
                   "default": true
-                },
-                "KeyPrefix": {
-                  "type": "string",
-                  "description": "Prefix prepended to every resource name before encoding. Allows multiple logical namespaces to coexist under the same SQL Server instance without colliding on sp_getapplock resources. Defaults to DistributedLockOptions.DefaultKeyPrefix. Must not be empty; validated on startup.",
-                  "default": "distributed-lock:"
                 }
               },
               "additionalProperties": false

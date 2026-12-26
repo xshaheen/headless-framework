@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Hosting;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
@@ -57,16 +58,14 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
     }
 
     [Theory]
-    [InlineData("", "prefix:", 30, 30)] // empty connection string
-    [InlineData("Server=localhost;", "", 30, 30)] // empty prefix
-    [InlineData("Server=localhost;", "prefix:", 0, 30)] // zero timeout
-    [InlineData("Server=localhost;", "prefix:", -5, 30)] // negative timeout
-    [InlineData("Server=localhost;", "prefix:", 30, 0)] // zero probe interval
-    [InlineData("Server=localhost;", "prefix:", 30, -1)] // negative probe interval
-    [InlineData("Server=localhost;", "prefix:", 30, 601)] // probe interval above ten minutes
+    [InlineData("", 30, 30)] // empty connection string
+    [InlineData("Server=localhost;", 0, 30)] // zero timeout
+    [InlineData("Server=localhost;", -5, 30)] // negative timeout
+    [InlineData("Server=localhost;", 30, 0)] // zero probe interval
+    [InlineData("Server=localhost;", 30, -1)] // negative probe interval
+    [InlineData("Server=localhost;", 30, 601)] // probe interval above ten minutes
     public void should_fail_validation_when_options_are_invalid(
         string connectionString,
-        string keyPrefix,
         int commandTimeoutSeconds,
         int probeIntervalSeconds
     )
@@ -78,7 +77,6 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
             setup.UseSqlServer(options =>
             {
                 options.ConnectionString = connectionString;
-                options.KeyPrefix = keyPrefix;
                 options.CommandTimeout = TimeSpan.FromSeconds(commandTimeoutSeconds);
                 options.ConnectionProbeInterval = TimeSpan.FromSeconds(probeIntervalSeconds);
             })
@@ -146,7 +144,6 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
         // given
         using var configuration = new ConfigurationManager
         {
-            [$"{SqlServerDistributedLockOptions.SectionPath}:KeyPrefix"] = "ignored:",
             [$"{SqlServerDistributedLockOptions.SectionPath}:CommandTimeout"] = "invalid",
         };
         var services = new ServiceCollection();
@@ -162,7 +159,7 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
             setup.UseSqlServer(options =>
             {
                 options.ConnectionString = "Server=localhost;Database=headless;User Id=sa;Password=Password1!";
-                options.KeyPrefix = "custom:";
+                options.CommandTimeout = TimeSpan.FromSeconds(45);
                 options.EnableFencing = false;
             })
         );
@@ -181,36 +178,107 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
             .Should()
             .BeOfType<SqlServerUnitOfWorkTransactionLocks>();
         provider.GetRequiredService<IDistributedLock>().Should().BeOfType<ConnectionScopedDistributedLock>();
-        provider.GetRequiredService<IOptions<SqlServerDistributedLockOptions>>().Value.KeyPrefix.Should().Be("custom:");
+        provider
+            .GetRequiredService<IOptions<SqlServerDistributedLockOptions>>()
+            .Value.CommandTimeout.Should()
+            .Be(TimeSpan.FromSeconds(45));
+    }
+
+    [Fact]
+    public async Task should_read_the_command_timeout_from_the_provider_section_when_only_transaction_locks_are_registered()
+    {
+        // given
+        await using var provider = _BuildWithConfiguration(
+            services => services.AddHeadlessSqlServerTransactionLocks(),
+            ($"{SqlServerDistributedLockOptions.SectionPath}:CommandTimeout", "00:00:45")
+        );
+
+        // then
+        provider
+            .GetRequiredService<IOptions<SqlServerDistributedLockOptions>>()
+            .Value.CommandTimeout.Should()
+            .Be(TimeSpan.FromSeconds(45));
     }
 
     [Theory]
-    [InlineData("", 30)] // empty prefix
-    [InlineData("   ", 30)] // whitespace prefix
-    [InlineData("prefix:", 0)] // zero command timeout
-    [InlineData("prefix:", -5)] // negative command timeout
-    [InlineData("prefix:", 601)] // command timeout above ten minutes
-    public void should_fail_validation_when_standalone_transaction_locks_options_are_invalid(
-        string keyPrefix,
-        int commandTimeoutSeconds
+    [InlineData("00:00:00")]
+    [InlineData("-00:00:05")]
+    [InlineData("00:10:01")] // above ten minutes
+    public async Task should_stop_a_host_with_only_transaction_locks_when_the_configured_command_timeout_is_out_of_range(
+        string commandTimeout
+    )
+    {
+        // given
+        await using var provider = _BuildWithConfiguration(
+            services => services.AddHeadlessSqlServerTransactionLocks(),
+            ($"{SqlServerDistributedLockOptions.SectionPath}:CommandTimeout", commandTimeout)
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*CommandTimeout*");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task should_stop_a_host_with_only_transaction_locks_when_the_shared_key_prefix_is_empty(
+        string keyPrefix
+    )
+    {
+        // given
+        await using var provider = _BuildWithConfiguration(
+            services => services.AddHeadlessSqlServerTransactionLocks(),
+            ($"{DistributedLockOptions.SectionPath}:KeyPrefix", keyPrefix)
+        );
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*KeyPrefix*");
+    }
+
+    [Theory]
+    [InlineData(null, null, "DistributedLocks", "DistributedLocksFence_distributed_lock")]
+    [InlineData(null, "wt1", "DistributedLocks", "DistributedLocksFence_distributed_lock")]
+    [InlineData("billing:", null, "DistributedLocks:DistributedLocksFence_billing", "DistributedLocksFence_billing")]
+    [InlineData("billing:", "wt1", "DistributedLocks:DistributedLocksFence_billing", "DistributedLocksFence_billing")]
+    public async Task should_name_the_fence_sequence_and_its_history_row_with_the_shared_key_prefix(
+        string? keyPrefix,
+        string? hostPrefix,
+        string expectedFeature,
+        string expectedSequence
     )
     {
         // given
         var services = new ServiceCollection();
-        services.AddHeadlessSqlServerTransactionLocks();
-        services.Configure<SqlServerDistributedLockOptions>(options =>
-        {
-            options.KeyPrefix = keyPrefix;
-            options.CommandTimeout = TimeSpan.FromSeconds(commandTimeoutSeconds);
-        });
+        services.AddLogging();
 
-        using var provider = services.BuildServiceProvider();
+        if (hostPrefix is not null)
+        {
+            services.ConfigureHeadlessPrefix(hostPrefix);
+        }
+
+        services.AddHeadlessDistributedLocks(setup =>
+        {
+            if (keyPrefix is not null)
+            {
+                setup.ConfigureOptions(options => options.KeyPrefix = keyPrefix);
+            }
+
+            setup.UseSqlServer("Server=localhost;Database=headless");
+        });
+        await using var provider = services.BuildServiceProvider();
 
         // when
-        var act = () => provider.GetRequiredService<IOptions<SqlServerDistributedLockOptions>>().Value;
+        var contribution = provider.GetServices<SchemaContribution>().Single();
 
         // then
-        act.Should().Throw<OptionsValidationException>();
+        contribution.Feature.Should().Be(expectedFeature);
+        contribution.Objects.Should().Equal(SchemaObject.Sequence(expectedSequence));
     }
 
     [Fact]
@@ -225,5 +293,21 @@ public sealed class SqlServerDistributedLockSetupTests : TestBase
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
+    }
+
+    private static ServiceProvider _BuildWithConfiguration(
+        Action<IServiceCollection> register,
+        params (string Key, string Value)[] settings
+    )
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings.Select(setting => KeyValuePair.Create(setting.Key, (string?)setting.Value)))
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        register(services);
+
+        return services.BuildServiceProvider();
     }
 }

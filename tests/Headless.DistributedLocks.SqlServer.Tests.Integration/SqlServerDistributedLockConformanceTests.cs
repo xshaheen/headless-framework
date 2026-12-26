@@ -37,15 +37,16 @@ public sealed class SqlServerDistributedLockConformanceTests : DistributedLockTe
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UseSqlServer(options =>
-            {
-                options.ConnectionString = _connectionString;
-                // Fencing needs the fence sequence the schema runner creates, so only the token cases turn it on.
-                options.EnableFencing = enableFencing;
-                options.KeyPrefix = $"conformance:{Faker.Random.AlphaNumeric(6)}:";
-                // A killed session raises no StateChange, so the connection-death cases wait for the probe.
-                options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = $"conformance:{Faker.Random.AlphaNumeric(6)}:")
+                .UseSqlServer(options =>
+                {
+                    options.ConnectionString = _connectionString;
+                    // Fencing needs the fence sequence the schema runner creates, so only the token cases turn it on.
+                    options.EnableFencing = enableFencing;
+                    // A killed session raises no StateChange, so the connection-death cases wait for the probe.
+                    options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
+                })
         );
 
         return services.BuildServiceProvider();

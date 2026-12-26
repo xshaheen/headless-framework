@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Hosting;
 using Headless.Sql;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -849,36 +850,48 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("rolling:")]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData("rolling:", true)]
+    [InlineData("rolling:", false)]
     public async Task should_interoperate_between_use_sql_server_host_and_standalone_transaction_locks_host(
-        string? keyPrefix
+        string? keyPrefix,
+        bool besideLeaseProvider
     )
     {
         // Only the full provider needs a connection string. Both hosts must derive the same key.
         using var configuration = new ConfigurationManager();
         if (keyPrefix is not null)
         {
-            configuration[$"{SqlServerDistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
+            configuration[$"{DistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
         }
+
+        // The lease below needs no token, and only a schema run creates the prefix's fence sequence.
+        configuration[$"{SqlServerDistributedLockOptions.SectionPath}:EnableFencing"] = "false";
 
         var fullServices = new ServiceCollection();
         fullServices.AddLogging();
         fullServices.AddSingleton<IConfiguration>(configuration);
         fullServices.AddSqlServerSql(fixture.ConnectionString);
-        fullServices.AddHeadlessDistributedLocks(setup => setup.UseSqlServer());
+        fullServices.AddHeadlessDistributedLocks(setup => setup.ConfigureOptions().UseSqlServer());
         fullServices.AddUnitOfWork();
         await using var fullProvider = fullServices.BuildServiceProvider();
         var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
         fullProvider
-            .GetRequiredService<IOptions<SqlServerDistributedLockOptions>>()
+            .GetRequiredService<IOptions<DistributedLockOptions>>()
             .Value.KeyPrefix.Should()
             .Be(keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix);
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+
+        // Beside a lease provider only ConfigureOptions() binds the shared section; alone, the transaction locks do.
+        if (besideLeaseProvider)
+        {
+            services.AddHeadlessDistributedLocks(setup => setup.ConfigureOptions().UseInMemory());
+        }
+
         services.AddHeadlessSqlServerTransactionLocks();
         services.AddUnitOfWork();
 
@@ -901,7 +914,42 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
             .Should()
             .Be(new TransactionLockHandle(resource));
+
+        // and the name carries the shared prefix
+        (await _TryContendAsync(resource, keyPrefix)).Should().BeFalse();
+
+        // and the full host's lease shares the name with the standalone host's transaction lock
+        var leases = fullProvider.GetRequiredService<IDistributedLock>();
+        var noWait = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero };
+        (await leases.TryAcquireAsync(resource, noWait, AbortToken)).Should().BeNull();
         await contender.CompleteAsync(AbortToken);
+        await using var lease = await leases.TryAcquireAsync(resource, noWait, AbortToken);
+        lease.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_ignore_the_host_prefix_in_transaction_lock_names_beside_another_lease_provider()
+    {
+        // given: the host prefix names the leases of the other provider only
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureHeadlessPrefix("env-one");
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessSqlServerTransactionLocks();
+        services.AddUnitOfWork();
+        await using var provider = services.BuildServiceProvider();
+        var resource = _CreateResourceName();
+
+        // when
+        await using var connection = new SqlConnection(fixture.ConnectionString);
+        await using var unit = await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .BeginAsync(connection, AbortToken);
+        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+        // then
+        (await _TryContendAsync(resource)).Should().BeFalse();
+        await unit.CompleteAsync(AbortToken);
     }
 
     private static (string First, string Second) _CreateOrderedPair()
@@ -950,7 +998,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         return "uow-transaction-lock-tests:" + Guid.NewGuid();
     }
 
-    private async Task<bool> _TryContendAsync(string resource)
+    private async Task<bool> _TryContendAsync(string resource, string? keyPrefix = null)
     {
         // The static helper encodes KeyPrefix + resource exactly as the feature does, so both address one app lock.
         await using var connection = new SqlConnection(fixture.ConnectionString);
@@ -961,6 +1009,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
             resource,
             transaction,
             TimeSpan.Zero,
+            keyPrefix: keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix,
             cancellationToken: AbortToken
         );
 

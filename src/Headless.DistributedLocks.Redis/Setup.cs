@@ -54,14 +54,14 @@ public static class SetupDistributedLocksRedis
         /// <remarks>
         /// <para>
         /// Needs no message broker, so it works with any messaging transport or none. Requires a registered
-        /// <see cref="IConnectionMultiplexer"/>; it is usually combined with <c>UseRedis()</c> but works with any lock
-        /// storage provider whose hosts share the Redis server.
+        /// <see cref="IConnectionMultiplexer"/>. Combine it with <c>UseRedis()</c>. A PostgreSQL or SQL Server lock never
+        /// waits on this signal: those providers wake their waiters themselves.
         /// </para>
         /// <para>
-        /// The channel is <c>{KeyPrefix}released</c> (<see cref="DistributedLockOptions.KeyPrefix"/>), so hosts with
-        /// different key prefixes do not wake each other. Delivery is at most once; a waiter that misses a release
-        /// still wakes on its next poll. Replaces any release signal registered earlier, and a later
-        /// <c>Use*ReleaseSignal</c> call replaces this one.
+        /// The channel is <c>{KeyPrefix}released</c> (<see cref="DistributedLockOptions.KeyPrefix"/>), with
+        /// <c>Headless:Prefix</c> and a colon in front when the host sets one, so hosts with different prefixes do not
+        /// wake each other. Delivery is at most once; a waiter that misses a release still wakes on its next poll.
+        /// Replaces any release signal registered earlier, and a later <c>Use*ReleaseSignal</c> call replaces this one.
         /// </para>
         /// </remarks>
         /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>

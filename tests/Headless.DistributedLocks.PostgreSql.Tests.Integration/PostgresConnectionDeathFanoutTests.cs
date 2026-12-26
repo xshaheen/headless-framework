@@ -149,13 +149,14 @@ public sealed class PostgresConnectionDeathFanoutTests(PostgreSqlDistributedLock
 
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = builder.ConnectionString;
-                options.KeyPrefix = _KeyPrefix;
-                options.CommandTimeout = TimeSpan.FromSeconds(2);
-                options.KeepAlive = TimeSpan.FromSeconds(1);
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = _KeyPrefix)
+                .UsePostgreSql(options =>
+                {
+                    options.ConnectionString = builder.ConnectionString;
+                    options.CommandTimeout = TimeSpan.FromSeconds(2);
+                    options.KeepAlive = TimeSpan.FromSeconds(1);
+                })
         );
 
         return services.BuildServiceProvider();

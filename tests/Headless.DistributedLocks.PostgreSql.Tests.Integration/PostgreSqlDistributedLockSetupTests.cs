@@ -35,14 +35,12 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
     }
 
     [Theory]
-    [InlineData("", "prefix:", 100, 30, 30)] // empty connection string (and null DataSource)
-    [InlineData("Host=localhost;", "", 100, 30, 30)] // empty prefix
-    [InlineData("Host=localhost;", "prefix:", 0, 30, 30)] // zero polling fallback
-    [InlineData("Host=localhost;", "prefix:", 100, 0, 30)] // zero command timeout
-    [InlineData("Host=localhost;", "prefix:", 100, 30, -5)] // negative keep alive
+    [InlineData("", 100, 30, 30)] // empty connection string (and null DataSource)
+    [InlineData("Host=localhost;", 0, 30, 30)] // zero polling fallback
+    [InlineData("Host=localhost;", 100, 0, 30)] // zero command timeout
+    [InlineData("Host=localhost;", 100, 30, -5)] // negative keep alive
     public void should_fail_validation_when_options_are_invalid(
         string connectionString,
-        string keyPrefix,
         int pollingFallbackMs,
         int commandTimeoutSeconds,
         int keepAliveSeconds
@@ -55,7 +53,6 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
             setup.UsePostgreSql(options =>
             {
                 options.ConnectionString = connectionString;
-                options.KeyPrefix = keyPrefix;
                 options.PollingFallback = TimeSpan.FromMilliseconds(pollingFallbackMs);
                 options.CommandTimeout = TimeSpan.FromSeconds(commandTimeoutSeconds);
                 options.KeepAlive = TimeSpan.FromSeconds(keepAliveSeconds);
@@ -125,7 +122,6 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
         // given
         using var configuration = new ConfigurationManager
         {
-            [$"{PostgreSqlDistributedLockOptions.SectionPath}:KeyPrefix"] = "ignored:",
             [$"{PostgreSqlDistributedLockOptions.SectionPath}:CommandTimeout"] = "invalid",
         };
         var services = new ServiceCollection();
@@ -141,7 +137,7 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
             setup.UsePostgreSql(options =>
             {
                 options.ConnectionString = "Host=localhost;Database=headless";
-                options.KeyPrefix = "custom:";
+                options.CommandTimeout = TimeSpan.FromSeconds(45);
                 options.EnablePushWakeup = false;
             })
         );
@@ -162,27 +158,28 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
         provider.GetRequiredService<IDistributedLock>().Should().BeOfType<ConnectionScopedDistributedLock>();
         provider
             .GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>()
-            .Value.KeyPrefix.Should()
-            .Be("custom:");
+            .Value.CommandTimeout.Should()
+            .Be(TimeSpan.FromSeconds(45));
     }
 
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void should_fail_validation_when_standalone_transaction_locks_key_prefix_is_empty(string keyPrefix)
+    public async Task should_stop_a_host_with_only_transaction_locks_when_the_shared_key_prefix_is_empty(
+        string keyPrefix
+    )
     {
         // given
-        var services = new ServiceCollection();
-        services.AddHeadlessPostgreSqlTransactionLocks();
-        services.Configure<PostgreSqlDistributedLockOptions>(options => options.KeyPrefix = keyPrefix);
-
-        using var provider = services.BuildServiceProvider();
+        await using var provider = _BuildWithConfiguration(
+            services => services.AddHeadlessPostgreSqlTransactionLocks(),
+            ($"{DistributedLockOptions.SectionPath}:KeyPrefix", keyPrefix)
+        );
 
         // when
-        var act = () => provider.GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>().Value;
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        act.Should().Throw<OptionsValidationException>();
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*KeyPrefix*");
     }
 
     [Fact]
@@ -197,5 +194,21 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
+    }
+
+    private static ServiceProvider _BuildWithConfiguration(
+        Action<IServiceCollection> register,
+        params (string Key, string Value)[] settings
+    )
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings.Select(setting => KeyValuePair.Create(setting.Key, (string?)setting.Value)))
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        register(services);
+
+        return services.BuildServiceProvider();
     }
 }

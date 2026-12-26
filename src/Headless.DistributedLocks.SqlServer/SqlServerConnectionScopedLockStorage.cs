@@ -34,21 +34,24 @@ namespace Headless.DistributedLocks.SqlServer;
 /// resolved <see cref="SqlServerDistributedLockOptions"/> and the supplied <see cref="TimeProvider"/>.
 /// </remarks>
 /// <param name="options">Resolved options; validated on startup.</param>
+/// <param name="lockOptions">Supplies the key prefix in front of every resource name and in the fence sequence name.</param>
 /// <param name="storageOptions">Supplies the schema that holds the fence sequence.</param>
 /// <param name="timeProvider">Time provider used for liveness-probe timer scheduling.</param>
 internal sealed class SqlServerConnectionScopedLockStorage(
     IOptions<SqlServerDistributedLockOptions> options,
+    IOptions<DistributedLockOptions> lockOptions,
     IOptions<DistributedLocksStorageOptions> storageOptions,
     TimeProvider timeProvider
 ) : IConnectionScopedLockStorage, IAsyncDisposable
 {
     private readonly SqlServerDistributedLockOptions _options = options.Value;
+    private readonly string _keyPrefix = lockOptions.Value.KeyPrefix;
 
     // Exclusive acquires draw their fencing token in the grant batch, on the session that holds the lock.
     private readonly string? _fenceSequence = options.Value.EnableFencing
         ? SqlServerDistributedLocksSchemaContribution.QualifiedSequence(
             storageOptions.Value.Schema,
-            options.Value.KeyPrefix
+            lockOptions.Value.KeyPrefix
         )
         : null;
 
@@ -438,7 +441,7 @@ internal sealed class SqlServerConnectionScopedLockStorage(
 
     private string _CreateResource(string resource)
     {
-        return SqlServerResourceName.Encode(_options.KeyPrefix + resource);
+        return SqlServerResourceName.Encode(_keyPrefix + resource);
     }
 
     private async ValueTask<bool> _IsLockedInDatabaseAsync(

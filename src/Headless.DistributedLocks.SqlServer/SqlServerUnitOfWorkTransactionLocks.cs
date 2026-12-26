@@ -17,8 +17,10 @@ namespace Headless.DistributedLocks.SqlServer;
 /// locks the call newly granted are released with <c>sp_releaseapplock</c> in reverse order. A savepoint would not
 /// do here, because rolling back to one does not release the locks taken after it.
 /// </remarks>
-internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDistributedLockOptions> options)
-    : IUnitOfWorkTransactionLocks
+internal sealed class SqlServerUnitOfWorkTransactionLocks(
+    IOptions<SqlServerDistributedLockOptions> options,
+    IOptions<DistributedLockOptions> lockOptions
+) : IUnitOfWorkTransactionLocks
 {
     private const string _Operation = "transaction-scoped SQL Server lock";
 
@@ -29,15 +31,14 @@ internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDist
         CancellationToken cancellationToken
     )
     {
-        var value = options.Value;
-        var resources = _Encode(canonicalRequests, value.KeyPrefix);
+        var resources = _Encode(canonicalRequests, lockOptions.Value.KeyPrefix);
         var transaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unitOfWork, _Operation);
 
         return SqlServerApplicationLock.TryAcquireTransactionSetAsync(
             transaction,
             resources,
             acquireTimeout,
-            value.CommandTimeout,
+            options.Value.CommandTimeout,
             cancellationToken
         );
     }
@@ -48,15 +49,14 @@ internal sealed class SqlServerUnitOfWorkTransactionLocks(IOptions<SqlServerDist
         TimeSpan acquireTimeout
     )
     {
-        var value = options.Value;
-        var resources = _Encode(canonicalRequests, value.KeyPrefix);
+        var resources = _Encode(canonicalRequests, lockOptions.Value.KeyPrefix);
         var transaction = UnitOfWorkTransactions.RequireTransaction<SqlTransaction>(unitOfWork, _Operation);
 
         return SqlServerApplicationLock.TryAcquireTransactionSet(
             transaction,
             resources,
             acquireTimeout,
-            value.CommandTimeout
+            options.Value.CommandTimeout
         );
     }
 

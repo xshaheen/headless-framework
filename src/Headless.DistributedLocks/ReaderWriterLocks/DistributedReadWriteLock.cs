@@ -34,7 +34,7 @@ internal sealed class DistributedReadWriteLock(
     private static readonly TimeSpan _LongLockWarningThreshold = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan _NonBlockingAcquireDeadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan _WaitingMarkerCleanupTimeout = TimeSpan.FromSeconds(5);
-    private readonly ScopedDistributedReadWriteLockStorage _storage = new(storage, lockOptions.KeyPrefix);
+    private readonly ScopedDistributedReadWriteLockStorage _storage = new(storage, lockOptions.HostScopedKeyPrefix);
     private readonly LeaseMonitorRegistry _monitorRegistry = new(logger);
     private readonly ReleaseWaiterRegistry _releaseWaiters = new();
     private readonly int _maxResourceNameLength = lockOptions.MaxResourceNameLength;

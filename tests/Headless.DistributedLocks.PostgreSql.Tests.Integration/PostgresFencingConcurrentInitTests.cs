@@ -90,11 +90,9 @@ public sealed class PostgresFencingConcurrentInitTests(PostgreSqlDistributedLock
 
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = $"fence-init:{Faker.Random.AlphaNumeric(6)}:";
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = $"fence-init:{Faker.Random.AlphaNumeric(6)}:")
+                .UsePostgreSql(options => options.ConnectionString = fixture.ConnectionString)
         );
 
         return services.BuildServiceProvider();

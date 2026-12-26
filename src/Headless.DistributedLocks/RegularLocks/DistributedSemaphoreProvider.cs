@@ -54,7 +54,7 @@ internal sealed class DistributedSemaphoreProvider(
     private readonly LeaseMonitorRegistry _monitorRegistry = new(logger);
     private readonly int _maxResourceNameLength = lockOptions.MaxResourceNameLength;
     private readonly TimeSpan _disposeTimeout = lockOptions.DisposeTimeout;
-    private readonly string _keyPrefix = lockOptions.KeyPrefix;
+    private readonly string _keyPrefix = lockOptions.HostScopedKeyPrefix;
 
     /// <inheritdoc />
     public TimeProvider TimeProvider => timeProvider;

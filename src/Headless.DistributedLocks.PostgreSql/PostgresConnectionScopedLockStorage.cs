@@ -21,6 +21,7 @@ namespace Headless.DistributedLocks.PostgreSql;
 internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLockStorage, IAsyncDisposable
 {
     private readonly PostgreSqlDistributedLockOptions _options;
+    private readonly string _keyPrefix;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, HeldLock> _heldByLockId = new(StringComparer.Ordinal);
     private readonly PostgresLockDataSource _dataSource;
@@ -39,7 +40,8 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
     /// Initializes the connection-scoped lock storage over the shared Npgsql data source, wiring the
     /// advisory-lock engines, multiplexed connection pool, and keepalive cadence from the resolved options.
     /// </summary>
-    /// <param name="options">Resolved provider options (polling fallback, command timeout, keepalive, key prefix).</param>
+    /// <param name="options">Resolved provider options (polling fallback, command timeout, keepalive).</param>
+    /// <param name="lockOptions">Supplies the key prefix in front of every resource name.</param>
     /// <param name="storageOptions">Supplies the schema that holds the fence sequence.</param>
     /// <param name="dataSource">
     /// The provider's <see cref="PostgresLockDataSource"/> connection source, never the application's unkeyed
@@ -49,12 +51,14 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
     /// <param name="timeProvider">Time source used for monitoring sleeps and keepalive cadence.</param>
     public PostgresConnectionScopedLockStorage(
         IOptions<PostgreSqlDistributedLockOptions> options,
+        IOptions<DistributedLockOptions> lockOptions,
         IOptions<DistributedLocksStorageOptions> storageOptions,
         PostgresLockDataSource dataSource,
         TimeProvider timeProvider
     )
     {
         _options = options.Value;
+        _keyPrefix = lockOptions.Value.KeyPrefix;
         _timeProvider = timeProvider;
         // The data source is owned and disposed by the DI registration (a single shared instance across the
         // Postgres consumers), so this storage never disposes it.
@@ -99,7 +103,7 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
         CancellationToken cancellationToken = default
     )
     {
-        var name = _options.KeyPrefix + resource;
+        var name = _keyPrefix + resource;
         var strategy = isShared ? _sharedLock : _exclusiveLock;
 
         // Built per acquire: the engine is a thin readonly wrapper whose shared state lives in the pool, and caching it
@@ -387,7 +391,7 @@ internal sealed class PostgresConnectionScopedLockStorage : IConnectionScopedLoc
 
     private PostgreSqlAdvisoryLockKey _CreateKey(string resource)
     {
-        return PostgreSqlAdvisoryLockKey.FromString(_options.KeyPrefix + resource, allowHashing: true);
+        return PostgreSqlAdvisoryLockKey.FromString(_keyPrefix + resource, allowHashing: true);
     }
 
     /// <summary>
