@@ -80,9 +80,14 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         const string value = "Enabled";
 
         // when
-        await settingManager.SetForUserAsync(_SettingName, value, providerKey, cancellationToken: AbortToken);
+        await settingManager.SetForUserAsync(
+            Setting.FromRuntimeName<string?>(_SettingName),
+            value,
+            providerKey,
+            cancellationToken: AbortToken
+        );
         var storedValue = await settingManager.GetForUserAsync(
-            _SettingName,
+            Setting.FromRuntimeName<string?>(_SettingName),
             providerKey,
             cancellationToken: AbortToken
         );
@@ -224,7 +229,7 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
     {
         public void Define(ISettingDefinitionContext context)
         {
-            var definition = context.Add(new() { Name = _SettingName, DefaultValue = "Disabled" });
+            var definition = context.Add(Setting.FromRuntimeName<string?>(_SettingName), "Disabled");
             definition.Providers.Add(UserSettingValueProvider.ProviderName);
         }
     }

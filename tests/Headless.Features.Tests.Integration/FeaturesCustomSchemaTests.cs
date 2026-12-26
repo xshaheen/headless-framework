@@ -100,11 +100,20 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         const string value = "true";
 
         // when
-        await featureManager.SetForEditionAsync(_FeatureName, value, editionId);
-        var storedValue = await featureManager.GetForEditionAsync(_FeatureName, editionId);
+        await featureManager.SetForEditionAsync(
+            Feature.FromRuntimeName<string?>(_FeatureName),
+            value,
+            editionId,
+            cancellationToken: AbortToken
+        );
+        var storedValue = await featureManager.GetForEditionAsync(
+            Feature.FromRuntimeName<string?>(_FeatureName),
+            editionId,
+            cancellationToken: AbortToken
+        );
 
         // then
-        storedValue.Value.Should().Be(value);
+        storedValue.Should().Be(value);
         (await _TableHasRowsAsync(_Schema, _ValuesTableName)).Should().BeTrue();
         (await _TableHasRowsAsync(_Schema, _ScopesTableName)).Should().BeTrue();
         (await _TableHasRowsAsync("headless", "feature_values")).Should().BeFalse();
@@ -260,7 +269,7 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
     {
         public void Define(IFeatureDefinitionContext context)
         {
-            context.AddGroup("CustomSchemaGroup").AddChild(new() { Name = _FeatureName, DefaultValue = "false" });
+            context.AddGroup("CustomSchemaGroup").AddChild(Feature.FromRuntimeName<string?>(_FeatureName), "false");
         }
     }
 }

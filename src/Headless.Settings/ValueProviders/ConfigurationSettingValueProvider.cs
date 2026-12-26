@@ -17,6 +17,9 @@ public sealed class ConfigurationSettingValueProvider(IConfiguration configurati
     public string Name => ProviderName;
 
     /// <inheritdoc/>
+    public SettingScope Scope => SettingScope.Global;
+
+    /// <inheritdoc/>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     public Task<string?> GetOrDefaultAsync(
         SettingDefinition setting,

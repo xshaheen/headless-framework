@@ -61,7 +61,12 @@ public sealed class FeatureRegistrationTests : TestBase
         // when
         var value = await provider
             .GetRequiredService<IFeatureManager>()
-            .GetAsync("Reports", FeatureValueProviderNames.Tenant, "tenant-1", cancellationToken: AbortToken);
+            .GetValueAsync(
+                Feature.FromRuntimeName<string?>("Reports"),
+                FeatureValueProviderNames.Tenant,
+                "tenant-1",
+                cancellationToken: AbortToken
+            );
         var visible = await provider
             .GetRequiredService<IClientVisibleFeaturesReader>()
             .GetAsync(new PrincipalContext(new ClaimsPrincipal(), "tenant-1"), AbortToken);
@@ -112,15 +117,15 @@ public sealed class FeatureRegistrationTests : TestBase
     private sealed class ValidProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context) =>
-            context.AddGroup("Reports").AddChild(new FeatureDefinitionCreateOptions { Name = "Reports.Export" });
+            context.AddGroup("Reports").AddChild(Feature.FromRuntimeName<string?>("Reports.Export"), null);
     }
 
     private sealed class DuplicateFeatureProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context)
         {
-            context.AddGroup("Reports").AddChild(new FeatureDefinitionCreateOptions { Name = "Reports.Export" });
-            context.AddGroup("Billing").AddChild(new FeatureDefinitionCreateOptions { Name = "Reports.Export" });
+            context.AddGroup("Reports").AddChild(Feature.FromRuntimeName<string?>("Reports.Export"), null);
+            context.AddGroup("Billing").AddChild(Feature.FromRuntimeName<string?>("Reports.Export"), null);
         }
     }
 

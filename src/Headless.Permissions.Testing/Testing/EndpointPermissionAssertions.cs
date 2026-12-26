@@ -146,8 +146,8 @@ public static class EndpointPermissionAssertions
                 + $"{undeclared.Count} endpoint(s) declare none:{Environment.NewLine}"
                 + string.Join(Environment.NewLine, undeclared)
                 + Environment.NewLine
-                + "Protect each one with a permission name as its policy, such as [Authorize(\"Orders.Edit\")] or "
-                + "RequireAuthorization(\"Orders.Edit\"), allow anonymous callers with [AllowAnonymous], or, for an "
+                + "Protect each one with a permission, such as RequirePermission(OrderPermissions.Edit) on a Minimal API "
+                + "endpoint or [Authorize(\"Orders.Edit\")] on an MVC action, allow anonymous callers with [AllowAnonymous], or, for an "
                 + "endpoint any signed-in user may call, add [ExemptFromPermissions(\"<reason>\")] beside [Authorize]."
         );
     }
@@ -180,6 +180,20 @@ public static class EndpointPermissionAssertions
             }
         }
 
+        var permissionNames = _GetRequiredPermissionNames(metadata);
+
+        if (permissionNames.Count > 0)
+        {
+            var definitions = services.GetRequiredService<IPermissionDefinitionManager>();
+            foreach (var permissionName in permissionNames)
+            {
+                if (await definitions.FindAsync(permissionName).ConfigureAwait(false) is null)
+                {
+                    return $"permission '{permissionName}' is not defined, so no caller is ever granted it";
+                }
+            }
+        }
+
         if (_FindVoidedPolicy(metadata) is { } voided)
         {
             return $"[AllowAnonymous] applied before it, by an outer scope or earlier on this endpoint, voids {voided}; "
@@ -196,6 +210,12 @@ public static class EndpointPermissionAssertions
             || metadata.GetOrderedMetadata<IAuthorizationRequirementData>().Any(data => data.GetRequirements().Any());
 
         if (!requirePermissionName && hasAttachedAuthorization)
+        {
+            return null;
+        }
+
+        // RequirePermission attaches the permission itself, and the check above proved that each one is defined.
+        if (permissionNames.Count > 0)
         {
             return null;
         }
@@ -249,6 +269,29 @@ public static class EndpointPermissionAssertions
         return authorizeData.Any(data => !string.IsNullOrWhiteSpace(data.Roles))
             ? "[Authorize] names roles but no policy"
             : "[Authorize] names no policy, so only the default policy applies";
+    }
+
+    private static List<string> _GetRequiredPermissionNames(EndpointMetadataCollection metadata)
+    {
+        var requirements = metadata
+            .GetOrderedMetadata<AuthorizationPolicy>()
+            .SelectMany(policy => policy.Requirements)
+            .Concat(metadata.GetOrderedMetadata<IAuthorizationRequirementData>().SelectMany(x => x.GetRequirements()));
+
+        return
+        [
+            .. requirements
+                .SelectMany(requirement =>
+                    requirement switch
+                    {
+                        PermissionRequirement single => [single.Permission],
+                        PermissionsRequirement several => several.Permissions,
+                        _ => (IReadOnlyList<Permission>)[],
+                    }
+                )
+                .Select(permission => permission.Name)
+                .Distinct(StringComparer.Ordinal),
+        ];
     }
 
     // The authorization middleware skips every policy once any IAllowAnonymous is present, so a policy declared nearer

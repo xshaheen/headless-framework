@@ -235,7 +235,9 @@ public abstract class PermissionGrantSeedConformanceTests<TFixture>(TFixture fix
         // The storage-only host does not register the definition manager's dependencies. The store caches a status only
         // for a defined permission.
         var definitions = Substitute.For<IPermissionDefinitionManager>();
-        var permission = new PermissionDefinitionContext().AddGroup("Users").AddChild("Users.Create");
+        var permission = new PermissionDefinitionContext()
+            .AddGroup("Users")
+            .AddChild(Permission.FromRuntimeName("Users.Create"));
         definitions.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns([permission]);
 
         return new PermissionGrantStore(

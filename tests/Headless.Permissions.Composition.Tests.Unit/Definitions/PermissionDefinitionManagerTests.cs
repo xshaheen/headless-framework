@@ -178,7 +178,7 @@ public sealed class PermissionDefinitionManagerTests : TestBase
     private static PermissionDefinition _CreatePermission(string name)
     {
         var group = new PermissionGroupDefinition("TestGroup");
-        return group.AddChild(name);
+        return group.AddChild(Permission.FromRuntimeName(name));
     }
 
     #endregion

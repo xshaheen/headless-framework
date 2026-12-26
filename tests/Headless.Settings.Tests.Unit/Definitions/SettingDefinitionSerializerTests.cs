@@ -32,7 +32,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             description: "A test setting description",
             isVisibleToClients: true,
             isInherited: false,
-            isEncrypted: true
+            isEncrypted: true,
+            scope: SettingScope.Tenant
         );
 
         // when
@@ -91,7 +92,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             providers: "Provider1,Provider2",
             isVisibleToClients: true,
             isInherited: false,
-            isEncrypted: true
+            isEncrypted: true,
+            scope: SettingScope.Tenant
         );
 
         // when
@@ -105,6 +107,7 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         definition.IsVisibleToClients.Should().BeTrue();
         definition.IsInherited.Should().BeFalse();
         definition.IsEncrypted.Should().BeTrue();
+        definition.Scope.Should().Be(SettingScope.Tenant);
         definition.Providers.Should().BeEquivalentTo(["Provider1", "Provider2"]);
     }
 
@@ -119,7 +122,8 @@ public sealed class SettingDefinitionSerializerTests : TestBase
             description: "Round trip description",
             isVisibleToClients: true,
             isInherited: true,
-            isEncrypted: false
+            isEncrypted: false,
+            scope: SettingScope.Global
         );
         original.Providers.AddRange(["Provider1", "Provider2", "Provider3"]);
         original["CustomKey"] = "CustomValue";
@@ -136,6 +140,7 @@ public sealed class SettingDefinitionSerializerTests : TestBase
         deserialized.DefaultValue.Should().Be(original.DefaultValue);
         deserialized.IsVisibleToClients.Should().Be(original.IsVisibleToClients);
         deserialized.IsInherited.Should().Be(original.IsInherited);
+        deserialized.Scope.Should().Be(original.Scope);
         deserialized.IsEncrypted.Should().Be(original.IsEncrypted);
         deserialized.Providers.Should().BeEquivalentTo(original.Providers);
         deserialized["CustomKey"].Should().Be("CustomValue");

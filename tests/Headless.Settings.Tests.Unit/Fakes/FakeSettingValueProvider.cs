@@ -10,6 +10,8 @@ public sealed class FakeSettingValueProvider : ISettingValueProvider
 
     public string Name { get; init; } = "Fake";
 
+    public SettingScope Scope { get; init; } = SettingScope.Global;
+
     /// <summary>Number of batch reads served, so tests can assert the manager does not fan out per definition.</summary>
     public int GetAllCallCount { get; private set; }
 

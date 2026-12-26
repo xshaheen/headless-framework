@@ -12,6 +12,14 @@ namespace Tests.Values;
 
 public sealed class FeatureManagerExtensionsTests : TestBase
 {
+    private static readonly Feature<bool> _A = new("A");
+    private static readonly Feature<bool> _B = new("B");
+    private static readonly Feature<bool> _F1 = new("F1");
+    private static readonly Feature<bool> _F2 = new("F2");
+    private static readonly Feature<bool> _Missing = new("Missing");
+    private static readonly Feature<int> _Seats = new("Seats");
+    private static readonly Feature<string?> _Plan = new("Plan");
+
     private readonly IFeatureManager _featureManager = Substitute.For<IFeatureManager>();
 
     private static ErrorDescriptor _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
@@ -22,19 +30,19 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     private void _SetupValues(params (string Name, string? Value)[] values)
     {
         _featureManager
-            .GetAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), AbortToken)
+            .GetValueAsync(Arg.Any<Feature>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), AbortToken)
             .Returns(call =>
             {
-                var name = call.ArgAt<string>(0);
+                var name = call.ArgAt<Feature>(0).Name;
                 var value = values.FirstOrDefault(v => string.Equals(v.Name, name, StringComparison.Ordinal)).Value;
 
                 return new FeatureValue(name, value, Provider: null);
             });
         _featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), AbortToken)
             .Returns(call =>
             {
-                var names = call.ArgAt<IReadOnlyCollection<string>>(0);
+                var names = call.ArgAt<IReadOnlyCollection<Feature>>(0).Select(feature => feature.Name);
 
                 return names.ToDictionary(
                     name => name,
@@ -57,15 +65,15 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "true"), ("B", "false"));
 
         // when
-        var result = await _featureManager.IsEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
+        var result = await _featureManager.IsEnabledAsync(requiresAll: false, [_A, _B], AbortToken);
 
-        // then — one GetAllAsync carries both names; no per-name GetAsync ran
+        // then — one GetAllAsync carries both names; no per-name GetValueAsync ran
         result.Should().BeTrue();
-        await _featureManager.Received(1).GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken);
+        await _featureManager.Received(1).GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), AbortToken);
         await _featureManager
             .DidNotReceive()
-            .GetAsync(
-                Arg.Any<string>(),
+            .GetValueAsync(
+                Arg.Any<Feature>(),
                 Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<bool>(),
@@ -80,8 +88,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "true"), ("B", "false"));
 
         // when
-        var all = await _featureManager.IsEnabledAsync(requiresAll: true, ["A", "B"], AbortToken);
-        var any = await _featureManager.IsEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
+        var all = await _featureManager.IsEnabledAsync(requiresAll: true, [_A, _B], AbortToken);
+        var any = await _featureManager.IsEnabledAsync(requiresAll: false, [_A, _B], AbortToken);
 
         // then
         all.Should().BeFalse();
@@ -95,8 +103,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", null));
 
         // when
-        var all = await _featureManager.IsEnabledAsync(requiresAll: true, ["A"], AbortToken);
-        var any = await _featureManager.IsEnabledAsync(requiresAll: false, ["A"], AbortToken);
+        var all = await _featureManager.IsEnabledAsync(requiresAll: true, [_A], AbortToken);
+        var any = await _featureManager.IsEnabledAsync(requiresAll: false, [_A], AbortToken);
 
         // then
         all.Should().BeFalse();
@@ -109,18 +117,24 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         // given — the batch omits the name, which is what GetAllAsync does for an undefined feature, and the
         // manager's single-name read reports it as not defined
         _featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), Arg.Any<CancellationToken>())
             .Returns((Dictionary<string, FeatureValue>)[with(StringComparer.Ordinal)]);
         _featureManager
-            .GetAsync("Missing", Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            .GetValueAsync(
+                _Missing,
+                Arg.Any<string?>(),
+                Arg.Any<string?>(),
+                Arg.Any<bool>(),
+                Arg.Any<CancellationToken>()
+            )
             .ThrowsAsync(Error.Conflict(FeatureErrors.Codes.FeatureNotDefined, "The feature 'Missing' is undefined."));
 
         // when
-        var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, ["Missing"], AbortToken);
+        var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, [_Missing], AbortToken);
 
-        // then — GetAsync reproduces the manager's not-defined error, as the per-name loop did
+        // then — GetValueAsync reproduces the manager's not-defined error, as the per-name loop did
         await act.Should().ThrowAsync<ConflictException>();
-        await _featureManager.Received(1).GetAsync("Missing", null, null, true, AbortToken);
+        await _featureManager.Received(1).GetValueAsync(_Missing, null, null, true, AbortToken);
     }
 
     [Fact]
@@ -130,7 +144,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "yes-please"));
 
         // when
-        var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, ["A"], AbortToken);
+        var act = async () => await _featureManager.IsEnabledAsync(requiresAll: true, [_A], AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>();
@@ -147,15 +161,15 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "true"), ("B", "true"));
 
         // when
-        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, ["A", "B"], AbortToken);
+        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, [_A, _B], AbortToken);
 
         // then
         await act.Should().NotThrowAsync();
-        await _featureManager.Received(1).GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken);
+        await _featureManager.Received(1).GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), AbortToken);
         await _featureManager
             .DidNotReceive()
-            .GetAsync(
-                Arg.Any<string>(),
+            .GetValueAsync(
+                Arg.Any<Feature>(),
                 Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<bool>(),
@@ -170,7 +184,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "false"));
 
         // when
-        var act = () => _featureManager.EnsureEnabledAsync("A", AbortToken);
+        var act = () => _featureManager.EnsureEnabledAsync(_A, AbortToken);
 
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
@@ -186,7 +200,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "true"), ("B", "false"));
 
         // when
-        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, ["A", "B"], AbortToken);
+        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: true, [_A, _B], AbortToken);
 
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
@@ -202,7 +216,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "false"), ("B", "false"));
 
         // when
-        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
+        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, [_A, _B], AbortToken);
 
         // then
         var error = _DescriptorOf(await act.Should().ThrowAsync<ConflictException>());
@@ -216,7 +230,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         _SetupValues(("A", "false"), ("B", "true"));
 
         // when
-        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, ["A", "B"], AbortToken);
+        var act = () => _featureManager.EnsureEnabledAsync(requiresAll: false, [_A, _B], AbortToken);
 
         // then
         await act.Should().NotThrowAsync();
@@ -224,30 +238,160 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
     #endregion EnsureEnabledAsync (multi-name)
 
+    #region Typed values
+
+    [Theory]
+    [InlineData("TRUE", true)]
+    [InlineData("False", false)]
+    [InlineData("", false)]
+    [InlineData("  ", false)]
+    [InlineData(null, false)]
+    public async Task should_read_a_boolean_in_any_letter_case_and_a_blank_as_disabled(string? stored, bool expected)
+    {
+        // given
+        _SetupValues(("A", stored));
+
+        // when
+        var single = await _featureManager.IsEnabledAsync(_A, AbortToken);
+        var batch = await _featureManager.IsEnabledAsync(requiresAll: true, [_A], AbortToken);
+
+        // then
+        single.Should().Be(expected);
+        batch.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task should_read_a_string_raw_and_every_other_type_from_json()
+    {
+        // given
+        _SetupValues(("Seats", "25"), ("Plan", "\"gold\""));
+
+        // when
+        var seats = await _featureManager.GetAsync(_Seats, AbortToken);
+        var plan = await _featureManager.GetForTenantAsync(_Plan, "t1", AbortToken);
+
+        // then
+        seats.Should().Be(25);
+        plan.Should().Be("\"gold\"");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_missing_owner_id_instead_of_using_the_current_one()
+    {
+        // given
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "1" };
+
+        // when
+        Func<Task>[] acts =
+        [
+            async () => await _featureManager.GetAllForTenantAsync(null!, cancellationToken: AbortToken),
+            async () => await _featureManager.GetAllForTenantAsync([_A], null!, cancellationToken: AbortToken),
+            async () => await _featureManager.SetAllForTenantAsync(values, null!, AbortToken),
+            async () => await _featureManager.DeleteForTenantAsync(null!, AbortToken),
+            async () => await _featureManager.GrantToTenantAsync(_A, null!, AbortToken),
+            async () => await _featureManager.GrantToTenantAsync([_A], null!, AbortToken),
+            async () => await _featureManager.RevokeFromTenantAsync(_A, null!, AbortToken),
+            async () => await _featureManager.RevokeFromTenantAsync([_A], null!, AbortToken),
+            async () => await _featureManager.GetAllForEditionAsync(null!, cancellationToken: AbortToken),
+            async () => await _featureManager.GetAllForEditionAsync([_A], null!, cancellationToken: AbortToken),
+            async () => await _featureManager.SetAllForEditionAsync(values, null!, AbortToken),
+            async () => await _featureManager.DeleteForEditionAsync(null!, AbortToken),
+            async () => await _featureManager.GrantToEditionAsync(_A, null!, AbortToken),
+            async () => await _featureManager.GrantToEditionAsync([_A], null!, AbortToken),
+            async () => await _featureManager.RevokeFromEditionAsync(_A, null!, AbortToken),
+            async () => await _featureManager.RevokeFromEditionAsync([_A], null!, AbortToken),
+        ];
+
+        // then
+        foreach (var act in acts)
+        {
+            await act.Should().ThrowAsync<ArgumentNullException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_refuse_a_missing_value_and_one_of_another_type()
+    {
+        // given
+        _SetupValues(("Seats", null), ("A", "many"));
+
+        // when
+        var readMissing = async () => await _featureManager.GetAsync(_Seats, AbortToken);
+        var readInvalid = async () => await _featureManager.GetAsync(_A, AbortToken);
+
+        // then
+        await readMissing
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage(
+                "The feature 'Seats' has no stored value and no default it may use. Define it with a default value, and list 'DefaultValue' when the definition limits its providers."
+            );
+        await readInvalid
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("The stored value of the feature 'A' is not a valid Boolean.");
+    }
+
+    [Fact]
+    public async Task should_write_a_string_raw_and_every_other_type_as_json_and_remove_with_null()
+    {
+        // when
+        await _featureManager.SetForTenantAsync(_Plan, "gold", "t1", AbortToken);
+        await _featureManager.SetForEditionAsync(_Seats, 25, "e1", AbortToken);
+        await _featureManager.UnsetForTenantAsync(_Seats, "t1", AbortToken);
+
+        // then
+        await receivedAsync("Plan", "gold", FeatureValueProviderNames.Tenant, "t1");
+        await receivedAsync("Seats", "25", FeatureValueProviderNames.Edition, "e1");
+        await receivedAsync("Seats", text: null, FeatureValueProviderNames.Tenant, "t1");
+
+        Task receivedAsync(string name, string? text, string providerName, string providerKey) =>
+            _featureManager
+                .Received(1)
+                .SetAsync(
+                    Arg.Is<IReadOnlyDictionary<string, string?>>(d => d.Count == 1 && d[name] == text),
+                    providerName,
+                    providerKey,
+                    AbortToken
+                );
+    }
+
+    #endregion Typed values
+
     #region GrantAsync / RevokeAsync
 
     [Fact]
     public async Task should_grant_and_revoke_single_feature_with_cancellation_token()
     {
         // when
-        await _featureManager.GrantAsync("Reports", FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAsync("Billing", FeatureValueProviderNames.Edition, "e1", AbortToken);
+        await _featureManager.GrantAsync(_A, FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAsync(_B, FeatureValueProviderNames.Edition, "e1", AbortToken);
 
         // then
         await _featureManager
             .Received(1)
-            .SetAsync("Reports", "true", FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d => d.Count == 1 && d["A"] == "true"),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                AbortToken
+            );
         await _featureManager
             .Received(1)
-            .SetAsync("Billing", "false", FeatureValueProviderNames.Edition, "e1", cancellationToken: AbortToken);
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(static d => d.Count == 1 && d["B"] == "false"),
+                FeatureValueProviderNames.Edition,
+                "e1",
+                AbortToken
+            );
     }
 
     [Fact]
     public async Task should_grant_and_revoke_batch_of_features_folding_duplicates()
     {
         // when
-        await _featureManager.GrantAsync(["A", "B", "A"], FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAsync(["C", "D", "C"], FeatureValueProviderNames.Edition, "e1", AbortToken);
+        await _featureManager.GrantAsync([_A, _B, _A], FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAsync([_F1, _F2, _F1], FeatureValueProviderNames.Edition, "e1", AbortToken);
 
         // then
         await _featureManager
@@ -264,7 +408,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             .Received(1)
             .SetAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
-                    d.Count == 2 && d["C"] == "false" && d["D"] == "false"
+                    d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
                 ),
                 FeatureValueProviderNames.Edition,
                 "e1",
@@ -277,11 +421,11 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     {
         // when / then
         var nullGrant = () =>
-            _featureManager.GrantAsync((IReadOnlyCollection<string>)null!, "Tenant", "t1", AbortToken);
-        var nullGrantElement = () => _featureManager.GrantAsync(["A", null!], "Tenant", "t1", AbortToken);
+            _featureManager.GrantAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
+        var nullGrantElement = () => _featureManager.GrantAsync([_A, null!], "Tenant", "t1", AbortToken);
         var nullRevoke = () =>
-            _featureManager.RevokeAsync((IReadOnlyCollection<string>)null!, "Tenant", "t1", AbortToken);
-        var nullRevokeElement = () => _featureManager.RevokeAsync(["A", null!], "Tenant", "t1", AbortToken);
+            _featureManager.RevokeAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
+        var nullRevokeElement = () => _featureManager.RevokeAsync([_A, null!], "Tenant", "t1", AbortToken);
 
         await nullGrant.Should().ThrowAsync<ArgumentNullException>();
         await nullGrantElement.Should().ThrowAsync<ArgumentNullException>();
@@ -297,16 +441,18 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_delegate_tenant_batch_extensions()
     {
         // given
-        string[] names = ["F1", "F2"];
+        Feature<bool>[] features = [_F1, _F2];
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["F1"] = "1", ["F2"] = null };
         IReadOnlyList<FeatureValue> expected = [new("F1", "1")];
-        _featureManager.GetAllAsync(names, FeatureValueProviderNames.Tenant, "t1", false, AbortToken).Returns(expected);
+        _featureManager
+            .GetAllAsync(features, FeatureValueProviderNames.Tenant, "t1", false, AbortToken)
+            .Returns(expected);
 
         // when
-        var read = await _featureManager.GetAllForTenantAsync(names, "t1", fallback: false, AbortToken);
+        var read = await _featureManager.GetAllForTenantAsync(features, "t1", fallback: false, AbortToken);
         await _featureManager.SetAllForTenantAsync(values, "t1", cancellationToken: AbortToken);
-        await _featureManager.GrantToTenantAsync(names, "t1", AbortToken);
-        await _featureManager.RevokeFromTenantAsync(names, "t1", AbortToken);
+        await _featureManager.GrantToTenantAsync(features, "t1", AbortToken);
+        await _featureManager.RevokeFromTenantAsync(features, "t1", AbortToken);
 
         // then
         read.Should().BeSameAs(expected);
@@ -339,18 +485,18 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_delegate_edition_batch_extensions()
     {
         // given
-        string[] names = ["F1", "F2"];
+        Feature<bool>[] features = [_F1, _F2];
         Dictionary<string, string?> values = new(StringComparer.Ordinal) { ["F1"] = "10" };
         IReadOnlyList<FeatureValue> expected = [new("F1", "10")];
         _featureManager
-            .GetAllAsync(names, FeatureValueProviderNames.Edition, "ed-1", false, AbortToken)
+            .GetAllAsync(features, FeatureValueProviderNames.Edition, "ed-1", false, AbortToken)
             .Returns(expected);
 
         // when
-        var read = await _featureManager.GetAllForEditionAsync(names, "ed-1", fallback: false, AbortToken);
+        var read = await _featureManager.GetAllForEditionAsync(features, "ed-1", fallback: false, AbortToken);
         await _featureManager.SetAllForEditionAsync(values, "ed-1", cancellationToken: AbortToken);
-        await _featureManager.GrantToEditionAsync(names, "ed-1", AbortToken);
-        await _featureManager.RevokeFromEditionAsync(names, "ed-1", AbortToken);
+        await _featureManager.GrantToEditionAsync(features, "ed-1", AbortToken);
+        await _featureManager.RevokeFromEditionAsync(features, "ed-1", AbortToken);
 
         // then
         read.Should().BeSameAs(expected);
@@ -377,26 +523,6 @@ public sealed class FeatureManagerExtensionsTests : TestBase
                 "ed-1",
                 cancellationToken: AbortToken
             );
-    }
-
-    [Fact]
-    public async Task should_delegate_default_value_named_batch_extension()
-    {
-        // given
-        string[] names = ["F1", "F2"];
-        IReadOnlyList<FeatureValue> expected = [new("F1", "true")];
-        _featureManager
-            .GetAllAsync(names, FeatureValueProviderNames.DefaultValue, null, false, AbortToken)
-            .Returns(expected);
-
-        // when
-        var read = await _featureManager.GetAllDefaultAsync(names, fallback: false, AbortToken);
-
-        // then
-        read.Should().BeSameAs(expected);
-        await _featureManager
-            .Received(1)
-            .GetAllAsync(names, FeatureValueProviderNames.DefaultValue, null, false, AbortToken);
     }
 
     #endregion Scoped batch extensions

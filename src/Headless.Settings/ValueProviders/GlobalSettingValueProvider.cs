@@ -11,6 +11,9 @@ public sealed class GlobalSettingValueProvider(ISettingValueStore store) : Store
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    /// <inheritdoc/>
+    public override SettingScope Scope => SettingScope.Global;
+
     /// <summary>Always returns <see langword="null"/> — global settings are not scoped to a key.</summary>
     /// <param name="providerKey">Ignored.</param>
     /// <returns><see langword="null"/>.</returns>

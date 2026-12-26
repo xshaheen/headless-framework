@@ -5,6 +5,7 @@
     "setting_provider_not_found": "لا يوجد مزوّد إعدادات باسم {@providerName}.",
     "setting_provider_readonly": "مزوّد الإعدادات {@providerKey} للقراءة فقط ولا يمكن تعديله.",
     "setting_provider_not_allowed": "الإعداد {@settingName} لا يسمح للمزوّد {@providerName}.",
+    "setting_scope_not_allowed": "الإعداد {@settingName} لا يقبل قيمة أضيق من المستوى {@settingScope} والمزوّد يحفظ قيم المستوى {@providerScope}.",
     "setting_user_not_available": "لا يوجد مستخدم متاح للاستخدام مع مزوّد الإعدادات.",
     "setting_tenant_not_available": "لا توجد جهة متاحة للاستخدام مع مزوّد الإعدادات.",
     "setting_decryption_failed": "تعذّر فك تشفير قيمة الإعداد {@settingName}."

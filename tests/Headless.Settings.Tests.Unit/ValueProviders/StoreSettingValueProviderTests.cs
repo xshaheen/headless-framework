@@ -141,5 +141,7 @@ public sealed class StoreSettingValueProviderTests : TestBase
     private sealed class TestStoreSettingValueProvider(ISettingValueStore store) : StoreSettingValueProvider(store)
     {
         public override string Name => "Test";
+
+        public override SettingScope Scope => SettingScope.Global;
     }
 }

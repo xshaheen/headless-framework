@@ -17,6 +17,7 @@ packages: Checks, Domain
 
 ## Agent Rules
 
+- When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error.
 - When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
@@ -102,6 +103,7 @@ The package adds analyzers to every C# project that reaches it, through any numb
 | <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
 | <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
 | <a id="hf3003"></a>HF3003 | A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one would commit. | Return the `Result` from the block, and call `ToHttpResult()` or `ToActionResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block). |
+| <a id="hf3006"></a>HF3006 | A `Permission`, `Setting<T>`, or `Feature<T>` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too. | Declare the key once in a `static readonly` field and use the field. For a name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. |
 
 All are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
 
@@ -110,7 +112,7 @@ await orders.CancelAsync(id);                      // HF3001: a refused cancel l
 (await orders.CancelAsync(id)).ThrowIfFailed();    // a job or consumer: the retry policy sees the error
 ```
 
-The rules do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, or code in a `.razor` or `.cshtml` file. Check those yourself.
+HF3001 and HF3002 do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, or code in a `.razor` or `.cshtml` file. Check those yourself.
 
 In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
 

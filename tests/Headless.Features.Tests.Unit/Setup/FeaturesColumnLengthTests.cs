@@ -142,10 +142,8 @@ public sealed class FeaturesColumnLengthTests : TestBase
         // given — a feature name one character past the default column
         var group = new FeatureGroupDefinition("Group");
         var feature = group.AddChild(
-            new FeatureDefinitionCreateOptions
-            {
-                Name = new string('f', FeatureDefinitionRecordConstants.NameMaxLength + 1),
-            }
+            Feature.FromRuntimeName<string?>(new string('f', FeatureDefinitionRecordConstants.NameMaxLength + 1)),
+            null
         );
 
         // when

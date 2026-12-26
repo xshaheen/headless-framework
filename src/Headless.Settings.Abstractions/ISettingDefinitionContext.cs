@@ -14,9 +14,14 @@ public interface ISettingDefinitionContext
     /// <returns>A read-only list of all <see cref="SettingDefinition"/> instances registered in this context.</returns>
     IReadOnlyList<SettingDefinition> GetAll();
 
-    /// <summary>Creates, registers, and returns a setting definition with the specified metadata.</summary>
-    /// <param name="options">The setting name and optional metadata.</param>
-    /// <returns>The newly created and registered <see cref="SettingDefinition"/>, for further mutation (e.g. <see cref="SettingDefinition.Providers"/>).</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <see langword="null"/>.</exception>
-    SettingDefinition Add(SettingDefinitionCreateOptions options);
+    /// <summary>Defines a setting.</summary>
+    /// <typeparam name="T">The type of the value.</typeparam>
+    /// <param name="setting">The key, which gives the definition its name and its scope.</param>
+    /// <param name="defaultValue">
+    /// The value a read returns when no level holds one. Only a nullable <typeparamref name="T"/> can have none.
+    /// </param>
+    /// <param name="options">The optional metadata.</param>
+    /// <returns>The registered <see cref="SettingDefinition"/>, for further changes such as <see cref="SettingDefinition.Providers"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+    SettingDefinition Add<T>(Setting<T> setting, T defaultValue, SettingDefinitionCreateOptions? options = null);
 }

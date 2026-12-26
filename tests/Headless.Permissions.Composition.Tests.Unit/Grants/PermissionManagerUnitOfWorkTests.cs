@@ -386,7 +386,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Delete"]);
 
         // when — autonomous unset publishes immediately
-        await _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(Permission.FromRuntimeName("Users.Create"), _ProviderName, _ProviderKey, AbortToken);
 
         // then
         await _bus.Received(1)
@@ -437,7 +437,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Read"]);
 
         // when the autonomous batch runs, it announces only the removed name, immediately
-        await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync([.. names.Select(Permission.FromRuntimeName)], _ProviderName, _ProviderKey, AbortToken);
 
         // then
         await _bus.Received(1)
@@ -487,7 +487,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Retired"]);
 
         // when
-        await _sut.UnsetAsync("Users.Retired", _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync(Permission.FromRuntimeName("Users.Retired"), _ProviderName, _ProviderKey, AbortToken);
         await _sut.UnsetAsync(_unit, "Users.Retired", _ProviderName, _ProviderKey, AbortToken);
         await _CommitAsync();
 
@@ -518,7 +518,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(["Users.Retired"]);
 
         // when
-        await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
+        await _sut.UnsetAsync([.. names.Select(Permission.FromRuntimeName)], _ProviderName, _ProviderKey, AbortToken);
         await _sut.UnsetAsync(_unit, names, _ProviderName, _ProviderKey, AbortToken);
 
         // then the provider was asked to remove both names on each path
@@ -549,7 +549,8 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(new ErrorDescriptor("g:provider_missing", "missing"));
 
         // when
-        var autonomous = () => _sut.UnsetAsync("Users.Retired", "Missing", _ProviderKey, AbortToken);
+        var autonomous = () =>
+            _sut.UnsetAsync(Permission.FromRuntimeName("Users.Retired"), "Missing", _ProviderKey, AbortToken);
         var enlisted = () => _sut.UnsetAsync(_unit, "Users.Retired", "Missing", _ProviderKey, AbortToken);
 
         // then
@@ -570,7 +571,8 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             .Returns(new ErrorDescriptor("g:permission_disabled", "disabled"));
 
         // when
-        var act = () => _sut.UnsetAsync("Users.Create", _ProviderName, _ProviderKey, AbortToken);
+        var act = () =>
+            _sut.UnsetAsync(Permission.FromRuntimeName("Users.Create"), _ProviderName, _ProviderKey, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();

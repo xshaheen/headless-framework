@@ -204,7 +204,7 @@ public sealed class GrantedPoliciesReaderTests : TestBase
 
     private void _Define(string name)
     {
-        var permission = new PermissionGroupDefinition("TestGroup").AddChild(name);
+        var permission = new PermissionGroupDefinition("TestGroup").AddChild(Permission.FromRuntimeName(name));
         _definitionManager.FindAsync(name, Arg.Any<CancellationToken>()).Returns(permission);
     }
 

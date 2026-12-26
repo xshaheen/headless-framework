@@ -60,30 +60,6 @@
         "resolved": "5.6.0",
         "contentHash": "Kcobt3pnOdO0A+6CKiMHZdTEluJpsfxiV20axtZdmfBQnDmiWTKPJADlgAfdTuKNAnVarrkJa0UEGwuOo91muw=="
       },
-      "Microsoft.Extensions.Hosting": {
-        "type": "Direct",
-        "requested": "[11.0.1, )",
-        "resolved": "11.0.1",
-        "contentHash": "AwYoi4WHTDQ+oY6hQllukVmLXYnlPa3pJ3PEm7D8qOqL86xzYQUcraoZNzfD9JkVQCO0/cmtXusZa06saIlijg==",
-        "dependencies": {
-          "Microsoft.Extensions.Configuration": "11.0.1",
-          "Microsoft.Extensions.Configuration.Binder": "11.0.1",
-          "Microsoft.Extensions.Configuration.CommandLine": "11.0.1",
-          "Microsoft.Extensions.Configuration.EnvironmentVariables": "11.0.1",
-          "Microsoft.Extensions.Configuration.FileExtensions": "11.0.1",
-          "Microsoft.Extensions.Configuration.Json": "11.0.1",
-          "Microsoft.Extensions.Configuration.UserSecrets": "11.0.1",
-          "Microsoft.Extensions.DependencyInjection": "11.0.1",
-          "Microsoft.Extensions.Diagnostics": "11.0.1",
-          "Microsoft.Extensions.FileProviders.Physical": "11.0.1",
-          "Microsoft.Extensions.Logging": "11.0.1",
-          "Microsoft.Extensions.Logging.Configuration": "11.0.1",
-          "Microsoft.Extensions.Logging.Console": "11.0.1",
-          "Microsoft.Extensions.Logging.Debug": "11.0.1",
-          "Microsoft.Extensions.Logging.EventLog": "11.0.1",
-          "Microsoft.Extensions.Logging.EventSource": "11.0.1"
-        }
-      },
       "Microsoft.Sbom.Targets": {
         "type": "Direct",
         "requested": "[4.1.13, 4.1.13]",
@@ -661,6 +637,14 @@
           "Headless.Hosting": "[1.0.0, )"
         }
       },
+      "headless.caching.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Caching": "[1.0.0, )",
+          "Headless.Caching.Abstractions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )"
+        }
+      },
       "headless.caching.redis": {
         "type": "Project",
         "dependencies": {
@@ -943,7 +927,8 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.Context.Abstractions": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
-          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )",
+          "Microsoft.AspNetCore.Authorization": "[11.0.1, )"
         }
       },
       "headless.permissions.storage.entityframework": {
@@ -952,6 +937,30 @@
           "Headless.EntityFramework": "[1.0.0, )",
           "Headless.Permissions": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )"
+        }
+      },
+      "headless.permissions.testing": {
+        "type": "Project",
+        "dependencies": {
+          "AwesomeAssertions": "[9.6.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Permissions": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
+        }
+      },
+      "headless.permissions.tests.harness": {
+        "type": "Project",
+        "dependencies": {
+          "AwesomeAssertions": "[9.6.0, )",
+          "AwesomeAssertions.Json": "[9.0.0, )",
+          "Bogus": "[35.6.5, )",
+          "Headless.Caching.InMemory": "[1.0.0, )",
+          "Headless.Permissions": "[1.0.0, )",
+          "Headless.Permissions.Storage.EntityFramework": "[1.0.0, )",
+          "Headless.Permissions.Testing": "[1.0.0, )",
+          "Headless.Testing": "[1.0.0, )",
+          "Microsoft.Extensions.Hosting": "[11.0.1, )",
+          "NSubstitute": "[6.2.0, )"
         }
       },
       "headless.primitives": {
@@ -1196,6 +1205,30 @@
           "Microsoft.EntityFrameworkCore.Relational": "11.0.1",
           "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
           "Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions": "11.0.1"
+        }
+      },
+      "Microsoft.Extensions.Hosting": {
+        "type": "CentralTransitive",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "AwYoi4WHTDQ+oY6hQllukVmLXYnlPa3pJ3PEm7D8qOqL86xzYQUcraoZNzfD9JkVQCO0/cmtXusZa06saIlijg==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.Configuration.Binder": "11.0.1",
+          "Microsoft.Extensions.Configuration.CommandLine": "11.0.1",
+          "Microsoft.Extensions.Configuration.EnvironmentVariables": "11.0.1",
+          "Microsoft.Extensions.Configuration.FileExtensions": "11.0.1",
+          "Microsoft.Extensions.Configuration.Json": "11.0.1",
+          "Microsoft.Extensions.Configuration.UserSecrets": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics": "11.0.1",
+          "Microsoft.Extensions.FileProviders.Physical": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1",
+          "Microsoft.Extensions.Logging.Configuration": "11.0.1",
+          "Microsoft.Extensions.Logging.Console": "11.0.1",
+          "Microsoft.Extensions.Logging.Debug": "11.0.1",
+          "Microsoft.Extensions.Logging.EventLog": "11.0.1",
+          "Microsoft.Extensions.Logging.EventSource": "11.0.1"
         }
       },
       "Microsoft.Extensions.Logging": {

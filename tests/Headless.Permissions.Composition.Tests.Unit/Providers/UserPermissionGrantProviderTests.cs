@@ -140,7 +140,7 @@ public sealed class UserPermissionGrantProviderTests : TestBase
     private static PermissionDefinition _CreatePermission(string name)
     {
         var group = new PermissionGroupDefinition("TestGroup");
-        return group.AddChild(name);
+        return group.AddChild(Permission.FromRuntimeName(name));
     }
 
     private static ICurrentUser _CreateCurrentUser(UserId? userId)

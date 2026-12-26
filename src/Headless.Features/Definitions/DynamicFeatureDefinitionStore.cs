@@ -4,6 +4,7 @@ using System.Text.Json.Serialization.Metadata;
 using Headless.Caching;
 using Headless.Context;
 using Headless.DistributedLocks;
+using Headless.Serializer;
 using Headless.Serializer.Modifiers;
 using Microsoft.Extensions.Options;
 using Nito.AsyncEx;
@@ -199,7 +200,7 @@ internal sealed class DynamicFeatureDefinitionStore(
         var newGroupCache = ImmutableDictionary.CreateBuilder<string, FeatureGroupDefinition>(StringComparer.Ordinal);
         var newFeatureCache = ImmutableDictionary.CreateBuilder<string, FeatureDefinition>(StringComparer.Ordinal);
 
-        var context = new FeatureDefinitionContext();
+        var context = new FeatureDefinitionContext(JsonConstants.DefaultStorageJsonOptions);
 
         // Pre-group once: the per-group scans and the recursive per-record ParentName scans over the full
         // record list are O(records²) for large feature sets. Lookups preserve source order per key.
@@ -251,10 +252,11 @@ internal sealed class DynamicFeatureDefinitionStore(
     )
     {
         var feature = featureContainer.AddChild(
+            // The record holds stored text, which a string key takes as it is.
+            Feature.FromRuntimeName<string?>(featureRecord.Name),
+            featureRecord.DefaultValue,
             new()
             {
-                Name = featureRecord.Name,
-                DefaultValue = featureRecord.DefaultValue,
                 DisplayName = featureRecord.DisplayName,
                 Description = featureRecord.Description,
                 IsVisibleToClients = featureRecord.IsVisibleToClients,

@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
+    <ProjectReference Include="..\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None

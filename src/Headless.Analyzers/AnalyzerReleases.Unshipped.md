@@ -5,3 +5,4 @@ Rule ID | Category | Severity | Notes
 HF3001  | Headless.Analyzers | Error | Result ignored
 HF3002  | Headless.Analyzers | Error | Email, SMS, or push send outcome ignored
 HF3003  | Headless.Analyzers | Error | Unit-of-work block hides its failure
+HF3006  | Headless.Analyzers | Error | Typed key declared outside a static readonly field

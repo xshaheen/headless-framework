@@ -17,6 +17,7 @@ namespace Tests.Values;
 public sealed class SettingManagerUserScopeTests : TestBase
 {
     private const string _Setting = "Theme";
+    private static readonly Setting<string?> _SettingKey = new(_Setting, SettingScope.User);
     private const string _Tenant = "acme";
     private const string _UserId = "user-1";
 
@@ -94,7 +95,13 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_keep_a_host_write_for_a_user_whose_tenant_it_cannot_see()
     {
         // when a host administrator sets the user's theme to "dark", which equals the global value
-        await _sut.SetAsync(_Setting, "dark", SettingValueProviderNames.User, _UserId, cancellationToken: AbortToken);
+        await _sut.SetAsync(
+            _SettingKey,
+            "dark",
+            SettingValueProviderNames.User,
+            _UserId,
+            cancellationToken: AbortToken
+        );
 
         // then it is stored: the user would otherwise inherit acme's "light"
         (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be("dark");
@@ -107,7 +114,13 @@ public sealed class SettingManagerUserScopeTests : TestBase
         using var tenant = _currentTenant.Change(_Tenant);
 
         // when the value equals acme's override
-        await _sut.SetAsync(_Setting, "light", SettingValueProviderNames.User, _UserId, cancellationToken: AbortToken);
+        await _sut.SetAsync(
+            _SettingKey,
+            "light",
+            SettingValueProviderNames.User,
+            _UserId,
+            cancellationToken: AbortToken
+        );
 
         // then the user holds its own value
         (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be("light");
@@ -118,7 +131,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
     {
         // when the current user (no explicit key) writes the global value from host scope
         await _sut.SetAsync(
-            _Setting,
+            _SettingKey,
             "dark",
             SettingValueProviderNames.User,
             providerKey: null,
@@ -133,8 +146,8 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_read_a_host_scope_user_value_through_the_host_chain_without_a_resolver()
     {
         // when a host administrator reads the user's theme with no way to tell the user's tenant
-        var value = await _sut.GetAsync(
-            _Setting,
+        var value = await _sut.GetValueAsync(
+            _SettingKey,
             SettingValueProviderNames.User,
             _UserId,
             cancellationToken: AbortToken
@@ -149,9 +162,9 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_read_a_host_scope_user_value_through_the_users_tenant()
     {
         // when a host administrator reads the theme of a user the resolver places in acme
-        var value = await _sutWithResolver.GetForUserAsync(_Setting, _UserId, cancellationToken: AbortToken);
-        var attributed = await _sutWithResolver.GetAsync(
-            _Setting,
+        var value = await _sutWithResolver.GetForUserAsync(_SettingKey, _UserId, cancellationToken: AbortToken);
+        var attributed = await _sutWithResolver.GetValueAsync(
+            _SettingKey,
             SettingValueProviderNames.User,
             _UserId,
             cancellationToken: AbortToken
@@ -211,7 +224,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
 
         // when a host administrator reads the user's group with fallback
         var values = await sut.GetVersionedAsync(
-            [_Setting],
+            [_SettingKey],
             SettingValueProviderNames.User,
             _UserId,
             fallback: true,
@@ -229,7 +242,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         _resolver.GetTenantIdAsync(_UserId, Arg.Any<CancellationToken>()).Returns((string?)null);
 
         // when
-        var value = await _sutWithResolver.GetForUserAsync(_Setting, _UserId, cancellationToken: AbortToken);
+        var value = await _sutWithResolver.GetForUserAsync(_SettingKey, _UserId, cancellationToken: AbortToken);
 
         // then a host user inherits the host's chain
         value.Should().Be("dark");
@@ -241,10 +254,10 @@ public sealed class SettingManagerUserScopeTests : TestBase
         // when a read names the user inside a tenant, and another reads for the current user from host scope
         using (_currentTenant.Change("other"))
         {
-            await _sutWithResolver.GetForUserAsync(_Setting, _UserId, cancellationToken: AbortToken);
+            await _sutWithResolver.GetForUserAsync(_SettingKey, _UserId, cancellationToken: AbortToken);
         }
 
-        await _sutWithResolver.GetForCurrentUserAsync(_Setting, cancellationToken: AbortToken);
+        await _sutWithResolver.GetAsync(_SettingKey, cancellationToken: AbortToken);
 
         // then the ambient tenant answers both
         await _resolver.DidNotReceiveWithAnyArgs().GetTenantIdAsync(default!, AbortToken);
@@ -256,7 +269,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_store_a_host_write_for_a_named_user_without_asking_for_the_tenant(string value)
     {
         // when a host administrator sets the user's theme
-        await _sutWithResolver.SetForUserAsync(_Setting, value, _UserId, cancellationToken: AbortToken);
+        await _sutWithResolver.SetForUserAsync(_SettingKey, value, _UserId, cancellationToken: AbortToken);
 
         // then the value is stored as given, and no lookup of the user's tenant was needed
         (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be(value);

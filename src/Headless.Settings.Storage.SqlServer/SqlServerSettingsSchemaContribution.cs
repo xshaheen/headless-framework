@@ -15,6 +15,7 @@ internal static class SqlServerSettingsSchemaContribution
     public const string IndexesStepVersion = "2";
     private const string _OrdinalScopeStepVersion = "3";
     private const string _ScopesStepVersion = "4";
+    private const string _DefinitionScopeStepVersion = "5";
 
     private static readonly RelationalSettingsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -111,6 +112,12 @@ internal static class SqlServerSettingsSchemaContribution
             """
         );
 
+        // 3 is the user level, which allows a value at every level, as every definition did before this column.
+        var definitionScopeSql = $"""
+            IF COL_LENGTH(N'{definitionsObject}', N'Scope') IS NULL
+                ALTER TABLE {definitionsTable} ADD [Scope] int NOT NULL CONSTRAINT [DF_{definitionsName}_Scope] DEFAULT 3;
+            """;
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Settings",
@@ -135,6 +142,11 @@ internal static class SqlServerSettingsSchemaContribution
                     ordinalScopeSql
                 ),
                 new SchemaStep(_ScopesStepVersion, "Create the setting value scope lock table.", scopesSql),
+                new SchemaStep(
+                    _DefinitionScopeStepVersion,
+                    "Add the scope of a setting definition.",
+                    definitionScopeSql
+                ),
             ],
             hostStateTables: [definitionsName],
             objects:

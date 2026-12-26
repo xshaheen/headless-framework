@@ -35,6 +35,15 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_report_an_undeclared_key_as_an_error()
+    {
+        var descriptor = new KeyDeclarationAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
+
+        descriptor.Id.Should().Be("HF3006");
+        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
+    }
+
     [Theory]
     [MemberData(nameof(DiagnosticIds))]
     public async Task should_read_text_from_resources_and_link_to_the_rule_row(string id)

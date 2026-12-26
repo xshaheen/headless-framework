@@ -16,13 +16,16 @@ public sealed class FeatureRequirementHandlerTests : TestBase
     private const string _Reports = "Reports";
     private const string _Exports = "Exports";
 
+    private static readonly Feature<bool> _ReportsFeature = new(_Reports);
+    private static readonly Feature<bool> _ExportsFeature = new(_Exports);
+
     [Fact]
     public async Task should_succeed_when_the_required_feature_is_enabled()
     {
         // given
         await using var provider = _CreateProvider(_Reports);
         var policy = new AuthorizationPolicyBuilder()
-            .AddRequirements(new FeatureRequirement([_Reports], false))
+            .AddRequirements(new FeatureRequirement([_ReportsFeature], false))
             .Build();
 
         // when
@@ -37,7 +40,7 @@ public sealed class FeatureRequirementHandlerTests : TestBase
     {
         // given
         await using var provider = _CreateProvider();
-        var requirement = new FeatureRequirement([_Reports], requiresAll: false);
+        var requirement = new FeatureRequirement([_ReportsFeature], requiresAll: false);
         var policy = new AuthorizationPolicyBuilder().AddRequirements(requirement).Build();
 
         // when
@@ -62,7 +65,7 @@ public sealed class FeatureRequirementHandlerTests : TestBase
         // given - one of the two features is on
         await using var provider = _CreateProvider(_Reports);
         var policy = new AuthorizationPolicyBuilder()
-            .AddRequirements(new FeatureRequirement([_Reports, _Exports], requiresAll))
+            .AddRequirements(new FeatureRequirement([_ReportsFeature, _ExportsFeature], requiresAll))
             .Build();
 
         // when
@@ -96,8 +99,8 @@ public sealed class FeatureRequirementHandlerTests : TestBase
         await using var provider = _CreateProvider(_Reports);
         var featureManager = provider.GetRequiredService<IFeatureManager>();
         var policy = new AuthorizationPolicyBuilder()
-            .AddRequirements(new FeatureRequirement([_Reports], requiresAll: false))
-            .AddRequirements(new FeatureRequirement([_Reports, _Exports], requiresAll: true))
+            .AddRequirements(new FeatureRequirement([_ReportsFeature], requiresAll: false))
+            .AddRequirements(new FeatureRequirement([_ReportsFeature, _ExportsFeature], requiresAll: true))
             .Build();
 
         // when
@@ -110,12 +113,14 @@ public sealed class FeatureRequirementHandlerTests : TestBase
         await featureManager
             .Received(1)
             .GetAllAsync(
-                Arg.Is<IReadOnlyCollection<string>>(names =>
-                    names.ToHashSet(StringComparer.Ordinal).SetEquals(new[] { _Reports, _Exports })
+                Arg.Is<IReadOnlyCollection<Feature>>(keys =>
+                    keys.Select(key => key.Name)
+                        .ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(new[] { _Reports, _Exports })
                 ),
                 Arg.Any<CancellationToken>()
             );
-        await featureManager.DidNotReceiveWithAnyArgs().GetAsync(default!, default, default, default, AbortToken);
+        await featureManager.DidNotReceiveWithAnyArgs().GetValueAsync(default!, default, default, default, AbortToken);
     }
 
     [Fact]
@@ -159,7 +164,7 @@ public sealed class FeatureRequirementHandlerTests : TestBase
             .Subject;
 
         // then
-        requirement.FeatureNames.Should().Equal(_Reports, _Exports);
+        requirement.Features.Select(feature => feature.Name).Should().Equal(_Reports, _Exports);
         requirement.RequiresAll.Should().BeTrue();
     }
 
@@ -198,8 +203,8 @@ public sealed class FeatureRequirementHandlerTests : TestBase
     {
         var featureManager = Substitute.For<IFeatureManager>();
         featureManager
-            .GetAsync(
-                Arg.Any<string>(),
+            .GetValueAsync(
+                Arg.Any<Feature>(),
                 Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<bool>(),
@@ -207,16 +212,16 @@ public sealed class FeatureRequirementHandlerTests : TestBase
             )
             .Returns(call =>
             {
-                var name = call.ArgAt<string>(0);
+                var name = call.ArgAt<Feature>(0).Name;
                 var value = enabledFeatures.Contains(name, StringComparer.Ordinal) ? "true" : "false";
 
                 return new FeatureValue(name, value, Provider: null);
             });
         featureManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Feature>>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                var names = call.ArgAt<IReadOnlyCollection<string>>(0);
+                var names = call.ArgAt<IReadOnlyCollection<Feature>>(0).Select(key => key.Name);
 
                 return names.ToDictionary(
                     name => name,

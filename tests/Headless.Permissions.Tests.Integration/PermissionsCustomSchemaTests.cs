@@ -21,6 +21,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
     private const string _GroupDefinitionsTableName = "tbl_permission_group_definitions";
     private const string _ScopesTableName = "tbl_permission_grant_scopes";
     private const string _PermissionName = "CustomSchemaPermission";
+    private static readonly Permission _PermissionNameKey = new(_PermissionName);
 
     protected override void ConfigurePermissionsStorage(PermissionsStorageOptions options)
     {
@@ -87,7 +88,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
         var userId = Guid.NewGuid().ToString();
 
         // when
-        await permissionManager.GrantToUserAsync(_PermissionName, userId, AbortToken);
+        await permissionManager.GrantToUserAsync(_PermissionNameKey, userId, AbortToken);
 
         // then
         (await _TableHasRowsAsync(_Schema, _GrantsTableName)).Should().BeTrue();
@@ -230,7 +231,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("CustomSchemaGroup").AddChild(_PermissionName);
+            context.AddGroup("CustomSchemaGroup").AddChild(_PermissionNameKey);
         }
     }
 }

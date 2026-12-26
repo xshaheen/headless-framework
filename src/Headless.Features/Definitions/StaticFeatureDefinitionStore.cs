@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -65,7 +66,7 @@ internal sealed class StaticFeatureDefinitionStore : IStaticFeatureDefinitionSto
 
     private Dictionary<string, FeatureGroupDefinition> _CreateFeatureGroupDefinitions()
     {
-        var context = new FeatureDefinitionContext();
+        var context = new FeatureDefinitionContext(StorageJson.ForHost(_serviceProvider));
 
         using var scope = _serviceProvider.CreateScope();
 

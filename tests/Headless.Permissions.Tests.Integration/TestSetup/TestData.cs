@@ -43,7 +43,7 @@ public static class TestData
 
     private static void _ReplayPermission(ICanAddChildPermission parent, PermissionDefinition source)
     {
-        var permission = parent.AddChild(source.Name, source.DisplayName, source.IsEnabled);
+        var permission = parent.AddChild(Permission.FromRuntimeName(source.Name), source.DisplayName, source.IsEnabled);
         permission.IsSecurityCritical = source.IsSecurityCritical;
 
         if (source.Providers.Count != 0)
@@ -53,7 +53,7 @@ public static class TestData
 
         foreach (var dependency in source.DependsOn)
         {
-            permission.AddDependency(dependency);
+            permission.AddDependency(Permission.FromRuntimeName(dependency));
         }
 
         foreach (var (key, value) in source.ExtraProperties)
@@ -70,7 +70,7 @@ public static class TestData
     public static PermissionDefinition AddGeneratedDefinition(this PermissionGroupDefinition group)
     {
         return group.AddChild(
-            name: _UniqueName(PermissionDefinitionRecordConstants.NameMaxLength),
+            Permission.FromRuntimeName(_UniqueName(PermissionDefinitionRecordConstants.NameMaxLength)),
             displayName: Faker.Random.String2(1, PermissionDefinitionRecordConstants.DisplayNameMaxLength),
             isEnabled: true
         );

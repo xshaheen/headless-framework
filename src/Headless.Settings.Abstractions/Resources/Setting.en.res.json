@@ -9,6 +9,7 @@
       "setting_provider_not_found": "Setting provider not found for provider name: {@providerName}.",
       "setting_provider_readonly": "Setting provider is readonly for provider key: {@providerKey} and can't be modified.",
       "setting_provider_not_allowed": "Setting {@settingName} does not allow the {@providerName} provider.",
+      "setting_scope_not_allowed": "Setting {@settingName} allows no value narrower than the {@settingScope} level, and the provider holds {@providerScope} values.",
       "setting_user_not_available": "User is not available to use with setting provider.",
       "setting_tenant_not_available": "Tenant is not available to use with setting provider.",
       "setting_decryption_failed": "Failed to decrypt setting value for setting name: {@settingName}."

@@ -74,7 +74,8 @@ public sealed class SettingsCommandTimeoutTests(SettingsTestFixture fixture) : S
                                 null,
                                 isVisibleToClients: false,
                                 isInherited: false,
-                                isEncrypted: false
+                                isEncrypted: false,
+                                SettingScope.User
                             ),
                         ],
                         [],

@@ -110,6 +110,6 @@ public sealed class AuthorizationPolicyCatalogTests : TestBase
     {
         var group = new PermissionGroupDefinition("TestGroup");
 
-        return [.. names.Select(name => group.AddChild(name))];
+        return [.. names.Select(name => group.AddChild(Permission.FromRuntimeName(name)))];
     }
 }

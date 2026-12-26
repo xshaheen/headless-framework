@@ -56,7 +56,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_unset_through_the_provider()
     {
         // when
-        await _sut.UnsetAsync("Orders.Write", _ProviderName, "ws_1:u1", AbortToken);
+        await _sut.UnsetAsync(Permission.FromRuntimeName("Orders.Write"), _ProviderName, "ws_1:u1", AbortToken);
 
         // then
         _provider.Records.Should().HaveCount(3).And.NotContain(("ws_1:u1", "Orders.Write"));
@@ -78,8 +78,14 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
         _provider.Records.Add((providerKey, name));
 
         // when
-        var one = () => _sut.UnsetAsync(name, _ProviderName, providerKey, AbortToken);
-        var batch = () => _sut.UnsetAsync([name, "Orders.Read"], _ProviderName, providerKey, AbortToken);
+        var one = () => _sut.UnsetAsync(Permission.FromRuntimeName(name), _ProviderName, providerKey, AbortToken);
+        var batch = () =>
+            _sut.UnsetAsync(
+                [Permission.FromRuntimeName(name), Permission.FromRuntimeName("Orders.Read")],
+                _ProviderName,
+                providerKey,
+                AbortToken
+            );
         var none = () => _sut.UnsetAsync([], _ProviderName, "ws_1:u1", AbortToken);
 
         // then

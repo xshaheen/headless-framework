@@ -29,7 +29,10 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        var act = () => services.AddSettingsSnapshot<string>(snapshot => snapshot.Names("App.Theme"));
+        var act = () =>
+            services.AddSettingsSnapshot<string>(snapshot =>
+                snapshot.Settings(Setting.FromRuntimeName<string?>("App.Theme"))
+            );
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*Bind*");
@@ -46,7 +49,10 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         // when
         var act = () =>
             services.AddSettingsSnapshot<string>(snapshot =>
-                snapshot.Names("App.Theme").Bind(_ => "x").Backstop(TimeSpan.FromSeconds(seconds))
+                snapshot
+                    .Settings(Setting.FromRuntimeName<string?>("App.Theme"))
+                    .Bind(_ => "x")
+                    .Backstop(TimeSpan.FromSeconds(seconds))
             );
 
         // then
@@ -62,7 +68,10 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         // when
         var act = () =>
             services.AddSettingsSnapshot<string>(snapshot =>
-                snapshot.Names("App.Theme").Bind(_ => "x").Backstop(TimeSpan.FromDays(60))
+                snapshot
+                    .Settings(Setting.FromRuntimeName<string?>("App.Theme"))
+                    .Bind(_ => "x")
+                    .Backstop(TimeSpan.FromDays(60))
             );
 
         // then
@@ -78,7 +87,10 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         var services = new ServiceCollection();
 
         // when
-        var act = () => services.AddSettingsSnapshot<string>(snapshot => snapshot.Names(name).Bind(_ => "x"));
+        var act = () =>
+            services.AddSettingsSnapshot<string>(snapshot =>
+                snapshot.Settings(Setting.FromRuntimeName<string?>(name)).Bind(_ => "x")
+            );
 
         // then
         act.Should().Throw<ArgumentException>();
@@ -89,10 +101,15 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddSettingsSnapshot<string>(snapshot => snapshot.Names("App.Theme").Bind(_ => "x"));
+        services.AddSettingsSnapshot<string>(snapshot =>
+            snapshot.Settings(Setting.FromRuntimeName<string?>("App.Theme")).Bind(_ => "x")
+        );
 
         // when
-        var act = () => services.AddSettingsSnapshot<string>(snapshot => snapshot.Names("App.Other").Bind(_ => "y"));
+        var act = () =>
+            services.AddSettingsSnapshot<string>(snapshot =>
+                snapshot.Settings(Setting.FromRuntimeName<string?>("App.Other")).Bind(_ => "y")
+            );
 
         // then
         act.Should().Throw<InvalidOperationException>().WithMessage("*already registered*");
@@ -106,8 +123,12 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         services.AddLogging();
         services.AddSingleton(Substitute.For<ISettingManager>());
         services.AddSingleton(Substitute.For<ISettingDefinitionManager>());
-        services.AddSettingsSnapshot<string>(snapshot => snapshot.Names("App.Theme").Bind(_ => "x"));
-        services.AddSettingsSnapshot<int>(snapshot => snapshot.Names("App.Limit").Bind(_ => 1));
+        services.AddSettingsSnapshot<string>(snapshot =>
+            snapshot.Settings(Setting.FromRuntimeName<string?>("App.Theme")).Bind(_ => "x")
+        );
+        services.AddSettingsSnapshot<int>(snapshot =>
+            snapshot.Settings(Setting.FromRuntimeName<string?>("App.Limit")).Bind(_ => 1)
+        );
         using var provider = services.BuildServiceProvider();
 
         // when

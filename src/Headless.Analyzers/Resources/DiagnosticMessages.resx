@@ -39,4 +39,13 @@
   <data name="HiddenBlockFailureDescription" xml:space="preserve">
     <value>A unit of work rolls back when its block returns a failed Result, or a Headless Minimal API result converted from one. Results&lt;...&gt; and MVC action results carry the error where the unit cannot read it, so the unit commits. Return the Result from the block, and call ToHttpResult or ToActionResult on it after the call.</value>
   </data>
+  <data name="UndeclaredKeyTitle" xml:space="preserve">
+    <value>Typed key declared outside a static readonly field</value>
+  </data>
+  <data name="UndeclaredKeyMessage" xml:space="preserve">
+    <value>This '{0}' is created {1}; declare it once in a 'static readonly' field with a constant name, or call '{2}.FromRuntimeName' when the name exists only at run time</value>
+  </data>
+  <data name="UndeclaredKeyDescription" xml:space="preserve">
+    <value>A permission, setting, or feature is a name that its definition, its readers, and its writers share. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. Call FromRuntimeName for a name that comes from data, such as one an administrator picks from a list.</value>
+  </data>
 </root>

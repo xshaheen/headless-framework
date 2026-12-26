@@ -14,6 +14,9 @@ public sealed class TenantSettingValueProvider(ISettingValueStore store, ICurren
     /// <inheritdoc/>
     public override string Name => ProviderName;
 
+    /// <inheritdoc/>
+    public override SettingScope Scope => SettingScope.Tenant;
+
     /// <summary>Returns <paramref name="providerKey"/> when explicitly supplied, otherwise falls back to the current tenant identifier.</summary>
     /// <param name="providerKey">An explicit tenant key, or <see langword="null"/> to use the ambient tenant.</param>
     /// <returns>The resolved tenant key.</returns>

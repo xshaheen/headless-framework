@@ -295,7 +295,7 @@ public sealed class PermissionGrantBulkDeleteTests : TestBase
         var definitionManager = Substitute.For<IPermissionDefinitionManager>();
         var group = new PermissionGroupDefinition("Orders");
         IReadOnlyList<PermissionDefinition> definitions = definedPermissions
-            .Select(name => group.AddChild(name))
+            .Select(name => group.AddChild(Permission.FromRuntimeName(name)))
             .ToArray();
         definitionManager.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns(definitions);
 

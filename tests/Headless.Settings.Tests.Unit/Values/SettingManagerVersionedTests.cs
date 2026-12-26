@@ -191,7 +191,13 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeSettingValueProvider { Name = "Store" }]);
 
         // when
-        var act = () => _sut.GetVersionedAsync(["App.Theme"], "Store", "t1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.GetVersionedAsync(
+                [Setting.FromRuntimeName<string?>("App.Theme")],
+                "Store",
+                "t1",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowExactlyAsync<NotSupportedException>();

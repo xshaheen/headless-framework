@@ -134,7 +134,9 @@ public sealed class SettingChangedMessageContractTests : TestBase
             .Select(static x => x.GetProperty("name").GetString())
             .ToArray();
 
-        await provider.GetRequiredService<ISettingManager>().SetGlobalAsync("App.Theme", "dark", AbortToken);
+        await provider
+            .GetRequiredService<ISettingManager>()
+            .SetGlobalAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         var unit = Substitute.For<IUnitOfWork>();
         await provider
@@ -167,7 +169,9 @@ public sealed class SettingChangedMessageContractTests : TestBase
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessSettings(static setup => setup.UseEntityFramework<ContractTestDbContext>());
         services.AddSettingsSnapshot<SnapshotPolicy>(static snapshot =>
-            snapshot.Names("App.Theme").Bind(static values => new SnapshotPolicy(values["App.Theme"] ?? "light"))
+            snapshot
+                .Settings(Setting.FromRuntimeName<string?>("App.Theme"))
+                .Bind(static values => new SnapshotPolicy(values["App.Theme"] ?? "light"))
         );
         services.AddHeadlessMessaging(static setup =>
         {
@@ -237,7 +241,9 @@ public sealed class SettingChangedMessageContractTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await provider.GetRequiredService<ISettingManager>().SetGlobalAsync("App.Theme", "dark", AbortToken);
+        await provider
+            .GetRequiredService<ISettingManager>()
+            .SetGlobalAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         // then
         await spyBus
@@ -323,7 +329,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
     private sealed class ContractSettingDefinitionProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) =>
-            context.Add(new() { Name = "App.Theme", DefaultValue = "light" });
+            context.Add(Setting.FromRuntimeName<string?>("App.Theme"), "light");
     }
 
     private sealed class RecordingProvisioner : ITransportTopologyProvisioner

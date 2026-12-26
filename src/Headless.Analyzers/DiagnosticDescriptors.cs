@@ -60,6 +60,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor UndeclaredKey = new(
+        "HF3006",
+        _Resource("UndeclaredKeyTitle"),
+        _Resource("UndeclaredKeyMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("UndeclaredKeyDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3006",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string name) =>
         new(name, _Resources, typeof(DiagnosticDescriptors));
 }

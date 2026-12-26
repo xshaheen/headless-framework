@@ -13,7 +13,7 @@ Install `Headless.Features.Abstractions`, `Headless.Features`, and exactly one s
 
 | Package | Role |
 | --- | --- |
-| `Headless.Features.Abstractions` | `IFeatureManager`, `IFeatureDefinitionProvider`, `IFeatureDefinitionManager`, `unit.Features` |
+| `Headless.Features.Abstractions` | `Feature<T>`, `IFeatureManager`, `IFeatureDefinitionProvider`, `IFeatureDefinitionManager`, `unit.Features` |
 | `Headless.Features` | The implementation, caching, value providers, the definitions seeder, and the HTTP gate (`[RequiresFeature]`) |
 | `Headless.Features.Storage.EntityFramework` | Storage in your own `DbContext`, tables created by EF migrations |
 | `Headless.Features.Storage.PostgreSql` | Raw ADO.NET storage for PostgreSQL, tables created by `resources provision` |
@@ -33,12 +33,13 @@ builder.Services.AddFeatureDefinitionProvider<MyFeatureDefinitionProvider>();
 builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());
 ```
 
-**Verify:** the host starts. A missing cache fails the start with `MissingRequiredServiceException`. A `DbContext` without the feature entities fails it with `InvalidOperationException` naming `modelBuilder.ConfigureHeadlessFeatures(this)`. In a test, `await features.GetAsync("MaxUsers")` returns the definition's `DefaultValue`.
+**Verify:** the host starts. A missing cache fails the start with `MissingRequiredServiceException`. A `DbContext` without the feature entities fails it with `InvalidOperationException` naming `modelBuilder.ConfigureHeadlessFeatures(this)`. In a test, `await features.GetAsync(AppFeatures.MaxUsers)` returns the definition's default.
 
 ## Agent Rules
 
 - Inject `IFeatureManager` to read and write feature values. Do not use `Microsoft.FeatureManagement`. It is a separate system with a different model.
-- Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(...)`. Register it with `services.AddFeatureDefinitionProvider<T>()`.
+- Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](core.md#hf3006). For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
+- Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Register it with `services.AddFeatureDefinitionProvider<T>()`.
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
@@ -48,16 +49,37 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
 - Write through `IFeatureManager` or `unit.Features`. Both update the value cache. A write through raw SQL, a direct `DbContext`, or the PostgreSQL or SQL Server repository leaves the cache stale until it expires.
 - To commit a feature value with your other writes, write on the unit you hold: `unit.Features.SetForTenantAsync(...)`. The injected `IFeatureManager` never joins a unit. See [Writing feature values inside a unit of work](#writing-feature-values-inside-a-unit-of-work).
-- A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a tenant or an edition inherit, write `null`, not a copy of the inherited value. See [Writing values](#writing-values).
+- A write stores the value you pass, also when it equals the inherited one, and the scope then stops following later changes to the inherited value. To make a tenant or an edition inherit, call `UnsetForTenantAsync` or `UnsetForEditionAsync`, or write `null` in a dictionary. Do not write a copy of the inherited value. See [Writing values](#writing-values).
 - To write several features atomically, call `SetAsync(values, providerName, providerKey)` with an `IReadOnlyDictionary<string, string?>`. See [Writing values](#writing-values).
-- For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:feature_version_mismatch` (`FeatureErrors.Codes.FeatureVersionMismatch`, namespace `Headless.Features.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:feature_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
+- For an edit form that must not overwrite another admin's save, read with `GetVersionedAsync(keys, providerName, providerKey)` and save with `SetVersionedAsync(values, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:feature_version_mismatch` (`FeatureErrors.Codes.FeatureVersionMismatch`, namespace `Headless.Features.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:feature_version_mismatch` otherwise. See [Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency).
 - `DeleteAsync(providerName, providerKey)` removes every value each writable provider stores for one provider key in a single batch (including values whose definition no longer exists), for example every override of a deleted tenant. It skips read-only providers. For a name no provider is registered under, the values left in the feature store are deleted, so you can clean up after a provider you removed. Always pass the key: `null` throws `ArgumentNullException` and never means the current tenant or edition. A key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate throws `ArgumentException`.
-- `FeatureDefinition.Providers` limits which providers may hold a value. An empty list allows all. A write through another provider throws `ConflictException` with error code `g:feature_provider_not_allowed` (`FeatureErrors.Codes.FeatureProviderNotAllowed`), and reads ignore a value another provider holds. A feature limited to `Edition` cannot be overridden by a tenant value.
-- Gate HTTP endpoints with `[RequiresFeature("Name")]`, `.WithMetadata(new RequiresFeatureAttribute("Name"))`, or `.RequireAuthorization(policy => policy.RequireFeatures("Name"))`. A disabled feature returns 403 (401 for an anonymous caller). `IFeatureManager.EnsureEnabledAsync` in application code throws `ConflictException` instead, returned as 409. See [Gating HTTP endpoints](#gating-http-endpoints).
+- `FeatureDefinition.Providers` limits which providers may hold a value. An empty list allows all. A write through another provider throws `ConflictException` with error code `g:feature_provider_not_allowed` (`FeatureErrors.Codes.FeatureProviderNotAllowed`), and reads ignore a value another provider holds. A feature limited to `Edition` cannot be overridden by a tenant value. The list covers the default too: add `DefaultValue` to it, or a typed read with nothing stored throws `InvalidOperationException` (a nullable type reads `null`, and `IsEnabledAsync` reads `false`).
+- Gate HTTP endpoints with `[RequiresFeature("Name")]`, `.WithMetadata(new RequiresFeatureAttribute("Name"))`, or `.RequireAuthorization(policy => policy.RequireFeatures(AppFeatures.Reports))`. The attribute takes the name, because an attribute argument must be a constant. A disabled feature returns 403 (401 for an anonymous caller). `IFeatureManager.EnsureEnabledAsync` in application code throws `ConflictException` instead, returned as 409. See [Gating HTTP endpoints](#gating-http-endpoints).
 - Never combine `[AllowAnonymous]` with a feature gate. `[AllowAnonymous]` skips all authorization, feature requirements included.
 - Keep feature names, provider names, and provider keys free of leading or trailing white space, NUL characters, and lone UTF-16 surrogates. Every read and write throws `ArgumentException` for such a key instead of trimming it, because SQL Server ignores trailing spaces when it compares keys and would merge `"acme "` with `"acme"`. Normalize keys at your own boundary.
 
 ## Core Concepts
+
+### Feature keys
+
+A `Feature<T>` names one feature and fixes its value type. Declare it once and use the field everywhere, so a wrong value type does not compile. An on/off feature is a `Feature<bool>`, and only that type fits `IsEnabledAsync`, `GrantToTenantAsync`, and `RequireFeatures`:
+
+```csharp
+public static class AppFeatures
+{
+    public const string ReportsName = "Reports"; // [RequiresFeature(AppFeatures.ReportsName)]
+
+    public static readonly Feature<bool> Reports = new(ReportsName);
+    public static readonly Feature<bool> ReportsExport = new("Reports.Export");
+    public static readonly Feature<int> MaxExports = new("Reports.MaxExports");
+    public static readonly Feature<int> MaxUsers = new("MaxUsers");
+}
+```
+
+- **Name.** `Name` is what the store, the cache, and `FeatureChangedMessage` use. Changing it orphans the stored values. An empty or white-space name throws `ArgumentException`.
+- **Run-time names.** `Feature.FromRuntimeName<T>(name)` makes a key for a name that is only known at run time, such as one an administrator picked. `Feature.FromRuntimeName<string?>(name)` reads and writes the stored text of any feature.
+- **Attributes keep names.** `[RequiresFeature]` takes a string because an attribute cannot take a field. Declare the name as a `const string` and build the field from it.
+- **One key type per name.** The library does not compare the types of two keys with one name. Declare each name once.
 
 ### Definitions and values
 
@@ -70,21 +92,17 @@ public sealed class MyFeatureDefinitionProvider : IFeatureDefinitionProvider
     {
         var group = context.AddGroup("App.Features");
 
-        group.AddChild(new FeatureDefinitionCreateOptions { Name = "MaxUsers", DefaultValue = "10" });
-        group.AddChild(new FeatureDefinitionCreateOptions { Name = "EnableReports", DefaultValue = "false" });
+        group.AddChild(AppFeatures.MaxUsers, 10);
 
         // Nested child features
-        var billingFeature = group.AddChild(
-            new FeatureDefinitionCreateOptions { Name = "Billing", DefaultValue = "false" }
-        );
-        billingFeature.AddChild(
-            new FeatureDefinitionCreateOptions { Name = "Billing.Invoices", DefaultValue = "false" }
-        );
+        var reports = group.AddChild(AppFeatures.Reports, false, new() { DisplayName = "Reports" });
+        reports.AddChild(AppFeatures.ReportsExport, false);
+        reports.AddChild(AppFeatures.MaxExports, 100);
     }
 }
 ```
 
-`AddGroup` takes a name. You cannot construct a `FeatureGroupDefinition` yourself.
+`AddChild` requires a default value, so a read of a defined feature always has one, unless `Providers` leaves out `DefaultValue`. For a feature that may have none, use a nullable type and pass `null`. `AddGroup` takes a name. You cannot construct a `FeatureGroupDefinition` yourself.
 
 ### Resolution order
 
@@ -95,7 +113,7 @@ Place a custom provider with one of two calls. Both work whether they run before
 - `services.AddFeatureValueProvider<T>()` adds `T` above `Tenant`, so it has the highest priority of all. Among several such calls, the last one wins.
 - `services.AddFeatureValueProviderBelow<T, THigher>()` adds `T` directly below `THigher`. A read at `THigher` falls back to `T`, and a read at `T` falls back to the providers below it. For example, `AddFeatureValueProviderBelow<PlanFeatureValueProvider, TenantFeatureValueProvider>()` gives `Tenant`, `Plan`, `Edition`, `DefaultValue`. It moves a provider already in the chain, and throws `InvalidOperationException` when the feature options are first resolved if `THigher` is not in the chain.
 
-`Tenant` and `Edition` resolve their key as the explicit provider key when you pass one (`GetForTenantAsync(name, tenantId)`), else the ambient tenant or its edition. Reads and writes use the same rule, so a value written for one tenant reads back for that tenant only.
+`Tenant` and `Edition` resolve their key as the explicit provider key when you pass one (`GetForTenantAsync(key, tenantId)`), else the ambient tenant or its edition. Reads and writes use the same rule, so a value written for one tenant reads back for that tenant only.
 
 ### Edition resolution outside a request
 
@@ -109,7 +127,7 @@ builder.Services.AddSingleton<ITenantEditionResolver, MyEditionResolver>();
 
 `ITenantEditionResolver.GetEditionIdAsync(tenantId, cancellationToken)` maps a tenant id to its edition id. Without a resolver, those reads see no edition value. The framework calls the resolver when a requested feature still needs an edition value. Cache its answer if resolving the edition requires I/O.
 
-`GetForTenantAsync(name, tenantId)` and `GetAllForTenantAsync(tenantId)` with fallback read the edition of `tenantId`, not the caller's. A write for a named tenant stores the value it receives and never asks for that tenant's edition.
+`GetForTenantAsync(key, tenantId)` and `GetAllForTenantAsync(tenantId)` read the edition of `tenantId`, not the caller's. A write for a named tenant stores the value it receives and never asks for that tenant's edition.
 
 ### Static and dynamic definition stores
 
@@ -186,10 +204,13 @@ public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<Fe
 
 ### Writing values
 
-`SetAsync(name, value, providerName, providerKey)` writes one value. `SetAsync(values, providerName, providerKey)` writes a batch from an `IReadOnlyDictionary<string, string?>` keyed by feature name. The single-name call is the one-entry batch.
+`SetAsync(key, value, providerName, providerKey)` writes one value. `SetAsync(values, providerName, providerKey)` writes a batch from an `IReadOnlyDictionary<string, string?>` of stored texts keyed by feature name. The one-key call is the one-entry batch.
 
 - A write stores the value it receives, also when the value equals what the scope inherits. The scope then keeps that value when the default or its edition changes. An empty string is a value and does not clear. With `SetAsync`, write only the values a user changed, because writing back every value a form displayed fixes all of them at that scope. A versioned save takes every name you read, with `null` for a name the scope does not set ([Editing a group with optimistic concurrency](#editing-a-group-with-optimistic-concurrency)).
-- A `null` value makes the scope inherit again: it clears that feature's row under the exact provider key the provider resolves. It does not clear the feature under other keys.
+- **Stored text.** A typed write stores a string as it is and every other type as JSON: `gold`, `30`, `true`. To put a value that is not a string in a dictionary, serialize it with `JsonSerializer.Serialize(value, StorageJson.For(featureManager))`.
+- **Reading the text back.** A `bool` accepts any letter case, and blank text reads `false`. For other types, blank text and the JSON text `null` hold no value, so the read returns the definition's default. Text that is not a value of the type throws `InvalidOperationException` naming the feature and never the text.
+- **A string stored with quotation marks.** A string that was stored as JSON (`"gold"`, with the quotation marks) reads back with them, because a string feature is raw text. Write such a value again.
+- A `null` value, or an `Unset*` call, makes the scope inherit again: it clears that feature's row under the exact provider key the provider resolves. It does not clear the feature under other keys.
 - Every name, the provider, and its writability are checked before anything is written. An undefined name or a read-only provider rejects the whole batch with `ConflictException` and changes nothing.
 - The built-in stores write the batch in one transaction. A failed write leaves every value unchanged. A successful one publishes a single `FeatureChangedMessage` listing every name.
 - An empty dictionary writes and publishes nothing.
@@ -202,7 +223,7 @@ public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<Fe
 An edit form reads a group of features for one scope (an edition or a tenant), lets an admin change them, and saves them back. `GetVersionedAsync` returns the values and the group's version. `SetVersionedAsync` saves only while the group still has that version. Otherwise it throws `VersionMismatchException` (a subclass of `ConflictException`) with the error code `g:feature_version_mismatch` and writes nothing. Over HTTP, the version is the `ETag`, and the save takes it in `If-Match` through `.RequireIfMatch()` (or `[RequireIfMatch]` on MVC). When the endpoint's `If-Match` check accepted the tag, the Headless API exception handler answers a stale save with 412 `g:precondition_failed`; without an accepted `If-Match` tag (for example when the version travels in the request body), it answers 409 with `g:feature_version_mismatch`.
 
 ```csharp
-HashSet<string> reporting = ["Reports", "Reports.MaxExports"];
+Feature[] reporting = [AppFeatures.Reports, AppFeatures.MaxExports];
 
 app.MapGet("/editions/{editionId}/features/reporting", async (string editionId, IFeatureManager features, HttpResponse response, CancellationToken ct) =>
 {
@@ -217,7 +238,7 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
     var version = ifMatch.GetRequiredEntityTag().OpaqueValue;
 
     // Every name of the group, so an omitted name clears its value instead of failing the version check.
-    var values = reporting.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
+    var values = reporting.ToDictionary(key => key.Name, key => body.GetValueOrDefault(key.Name), StringComparer.Ordinal);
     var savedVersion = await features.SetVersionedAsync(values, FeatureValueProviderNames.Edition, editionId, version, ct);
     response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
@@ -278,14 +299,14 @@ Every write locks its scope until its transaction ends: one provider name and pr
 
 ### Writing feature values inside a unit of work
 
-`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one name or a dictionary batch), `SetForTenantAsync`, `GrantToTenantAsync`, `RevokeFromTenantAsync`, `SetForEditionAsync`, `SetVersionedAsync` ([a group with optimistic concurrency](#saving-a-versioned-group-with-your-own-writes)), and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
+`unit.Features` is the write that joins your unit. `Headless.Features.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetForTenantAsync`, `GrantToTenantAsync`, `RevokeFromTenantAsync`, `SetForEditionAsync`, `SetVersionedAsync` ([a group with optimistic concurrency](#saving-a-versioned-group-with-your-own-writes)), and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with your other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
 {
     db.Subscriptions.Add(subscription);
     await db.SaveChangesAsync(ct);
-    await unit.Features.GrantToTenantAsync("Reports", subscription.TenantId, ct);
+    await unit.Features.GrantToTenantAsync(AppFeatures.Reports, subscription.TenantId, ct);
 }, ct);
 ```
 
@@ -339,46 +360,41 @@ dotnet add package Headless.Features.Abstractions
 ```
 
 ```csharp
-public sealed class BillingService(IFeatureManager features)
+public sealed class ReportService(IFeatureManager features)
 {
     public async Task ProcessAsync(string tenantId, CancellationToken ct)
     {
-        // Check a boolean flag (defaults to false when value is absent)
-        if (await features.IsEnabledAsync("EnableReports", ct))
+        // The current tenant's value
+        if (await features.IsEnabledAsync(AppFeatures.Reports, ct))
         {
             // report logic
         }
 
-        // Read a typed value for a specific tenant
-        var maxUsers = await features.GetAsync<int>(
-            "MaxUsers",
-            providerName: FeatureValueProviderNames.Tenant,
-            providerKey: tenantId,
-            fallback: true,
-            cancellationToken: ct
-        );
+        // A named tenant's value, as an int
+        var maxUsers = await features.GetForTenantAsync(AppFeatures.MaxUsers, tenantId, ct);
     }
 }
 
-// Shorter form using scoped extension members
 public sealed class TenantOnboardingService(IFeatureManager features)
 {
-    public Task GrantPremiumAsync(string tenantId) => features.GrantToTenantAsync("EnableReports", tenantId);
+    public Task GrantReportsAsync(string tenantId) => features.GrantToTenantAsync(AppFeatures.Reports, tenantId);
 
-    public Task RevokeAsync(string tenantId) => features.RevokeFromTenantAsync("EnableReports", tenantId);
+    public Task RevokeReportsAsync(string tenantId) => features.RevokeFromTenantAsync(AppFeatures.Reports, tenantId);
+
+    public Task SetSeatsAsync(string tenantId, int seats) => features.SetForTenantAsync(AppFeatures.MaxUsers, seats, tenantId);
 }
 ```
 
-**Verify:** in a test with no stored value, `IsEnabledAsync("EnableReports")` returns `false` and `GetAsync<int>("MaxUsers")` returns `10`, the definition defaults.
+**Verify:** in a test with no stored value, `IsEnabledAsync(AppFeatures.Reports)` returns `false` and `GetAsync(AppFeatures.MaxUsers)` returns `10`, the definition defaults.
 
 ### API and behavior
 
-- `IFeatureManager.GetAsync(name, …)` returns a `FeatureValue` with the resolved string value and the `FeatureValueProvider` that supplied it.
-- `IFeatureManager.GetAllAsync(IReadOnlyCollection<string> featureNames)` resolves a list, array, or set of names through the full chain in one call and returns a `Dictionary<string, FeatureValue>`. A feature with no value maps to a `FeatureValue` whose `Value` is `null`. Undefined names are omitted. Each provider is asked once for the whole set, so prefer it over a loop of `GetAsync`.
-- `GetAllAsync(providerName, …)`, `GetAllAsync(featureNames, providerName, …)`, `GetAllForTenantAsync`, `GetAllForEditionAsync`, and `GetAllDefaultAsync` read one provider's values (all definitions or a named batch) and return `IReadOnlyList<FeatureValue>`.
-- Extension members on `IFeatureManager`: `IsEnabledAsync`, `GetAsync<T>`, `EnsureEnabledAsync`, `GrantAsync`, `RevokeAsync` (single name or batch). The multi-name `IsEnabledAsync(requiresAll, featureNames)` and `EnsureEnabledAsync(requiresAll, featureNames)` read every name in one `GetAllAsync` call.
+- `GetAsync(key)` returns the typed value, resolved through the whole chain. `IFeatureManager.GetValueAsync(key, providerName, providerKey, fallback)` returns a `FeatureValue` with the stored text and the `FeatureValueProvider` that supplied it. Both throw `ConflictException` for an undefined feature.
+- `GetAllAsync(keys)` takes an `IReadOnlyCollection<Feature>`, resolves it through the full chain in one call, and returns a `Dictionary<string, FeatureValue>`. A feature with no value maps to a `FeatureValue` whose `Value` is `null`. Undefined names are omitted. Each provider is asked once for the whole set, so prefer it over a loop of `GetAsync`.
+- `GetAllAsync(providerName, …)`, `GetAllAsync(keys, providerName, …)`, `GetAllForTenantAsync`, and `GetAllForEditionAsync` read one provider's values (all definitions or a named batch) and return `IReadOnlyList<FeatureValue>`.
+- Other extension members on `IFeatureManager`: `IsEnabledAsync`, `EnsureEnabledAsync`, `SetAsync`, `UnsetAsync`, `GrantAsync`, `RevokeAsync`. `IsEnabledAsync(requiresAll, keys)` and `EnsureEnabledAsync(requiresAll, keys)` read every key in one `GetAllAsync` call. An undefined feature in such a set throws `ConflictException`, unless an earlier key already decided the answer.
 - `EnsureEnabledAsync` throws `ConflictException` for a disabled feature. The Headless exception handler returns it as 409 with error code `g:feature_currently_not_available` (`FeatureErrors.Codes.FeatureCurrentlyNotAvailable`).
-- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` (single or batch), `RevokeFromTenantAsync` (single or batch), `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`, `*FromEditionAsync`). Default members: `GetDefaultAsync`, `GetAllDefaultAsync` (all or named batch).
+- Tenant members: `GetForTenantAsync`, `GetAllForTenantAsync` (all or named batch), `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync`, `GrantToTenantAsync` (one key or several), `RevokeFromTenantAsync` (one key or several), `DeleteForTenantAsync`. Edition members follow the same pattern (`*ForEditionAsync`, `*ToEditionAsync`, `*FromEditionAsync`).
 - `FeatureValueProviderNames` holds the constants `Tenant`, `Edition`, and `DefaultValue`.
 - `FeatureGroupDefinition.GetFlatFeatures()` lists a group's features depth first.
 
@@ -551,7 +567,7 @@ It resolves for the principal and tenant in the `PrincipalContext`, not the ambi
 
 A feature gate is an ASP.NET Core authorization requirement. `AddHeadlessFeatures` plus the host's ordinary `AddAuthorization()` and `UseAuthorization()` enforce it. No other registration exists.
 
-- **Declare a gate.** Use `[RequiresFeature]` on a controller, an action, or a Minimal API handler. Use `.WithMetadata(new RequiresFeatureAttribute(...))` on an endpoint, a route group, or `MapControllers()`. Or use a policy: `.RequireAuthorization(policy => policy.RequireFeatures(...))`, or `options.AddPolicy("Reports", policy => policy.RequireFeatures("Reports"))`.
+- **Declare a gate.** Use `[RequiresFeature]` on a controller, an action, or a Minimal API handler. Use `.WithMetadata(new RequiresFeatureAttribute(...))` on an endpoint, a route group, or `MapControllers()`. Or use a policy: `.RequireAuthorization(policy => policy.RequireFeatures(...))`, or `options.AddPolicy("Reports", policy => policy.RequireFeatures(AppFeatures.Reports))`.
 - **Several names.** `RequiresFeatureAttribute` passes when any listed feature is on. Set `IsAnd = true` to require all. `RequireFeatures(requiresAll: true, ...)` does the same for a policy. An attribute with no names adds no requirement. A `FeatureRequirement` with no names throws `ArgumentException`.
 - **Stacking.** Each attribute or policy adds its own requirement. A controller gate and an action gate, or a group gate and an endpoint gate, must both pass.
 - **Opt out.** `[DisableFeatureCheck]` on an action or handler, or `.WithMetadata(new DisableFeatureCheckAttribute())`, skips every feature requirement on that endpoint, however it was declared. Other policies still apply.
@@ -579,11 +595,11 @@ app.MapControllers();
 
 var reports = app.MapGroup("/api/reports")
     .RequireAuthorization("Reports.View")
-    .RequireAuthorization(policy => policy.RequireFeatures("Reports"));
+    .RequireAuthorization(policy => policy.RequireFeatures(AppFeatures.Reports));
 reports.MapGet("/", () => Results.Ok());
 reports.MapGet("/export", () => Results.Ok())
-    .RequireAuthorization(policy => policy.RequireFeatures(requiresAll: true, "Reports.Export", "Exports"));
-app.MapGet("/api/catalog", () => Results.Ok()).WithMetadata(new RequiresFeatureAttribute("Catalog")); // keeps the fallback policy
+    .RequireAuthorization(policy => policy.RequireFeatures(requiresAll: true, AppFeatures.Reports, AppFeatures.ReportsExport));
+app.MapGet("/api/catalog", () => Results.Ok()).WithMetadata(new RequiresFeatureAttribute(AppFeatures.ReportsName)); // keeps the fallback policy
 reports.MapGet("/status", () => Results.Ok()).WithMetadata(new DisableFeatureCheckAttribute()); // reachable while "Reports" is off
 
 [ApiController]

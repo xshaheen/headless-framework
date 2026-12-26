@@ -320,7 +320,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
             var group = context.AddGroup(groupName);
             foreach (var name in permissionNames)
             {
-                group.AddChild(name);
+                group.AddChild(Permission.FromRuntimeName(name));
             }
         }
     }
@@ -336,7 +336,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
             var group = context.AddGroup(groupName);
             foreach (var name in permissionNames)
             {
-                group.AddChild(name);
+                group.AddChild(Permission.FromRuntimeName(name));
             }
         }
     }
@@ -346,9 +346,9 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("GroupWithChildren");
-            var parent = group.AddChild("Parent");
-            parent.AddChild("Child1");
-            parent.AddChild("Child2");
+            var parent = group.AddChild(Permission.FromRuntimeName("Parent"));
+            parent.AddChild(Permission.FromRuntimeName("Child1"));
+            parent.AddChild(Permission.FromRuntimeName("Child2"));
         }
     }
 
@@ -357,7 +357,9 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Orders");
-            group.AddChild("Orders.Refund").AddDependency("Payments.Missing");
+            group
+                .AddChild(Permission.FromRuntimeName("Orders.Refund"))
+                .AddDependency(Permission.FromRuntimeName("Payments.Missing"));
         }
     }
 
@@ -366,7 +368,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Cycle");
-            group.AddChild("A").AddDependency("A");
+            group.AddChild(Permission.FromRuntimeName("A")).AddDependency(Permission.FromRuntimeName("A"));
         }
     }
 
@@ -375,10 +377,10 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Cycle");
-            group.AddChild("X").AddDependency("A");
-            group.AddChild("A").AddDependency("B");
-            group.AddChild("B").AddDependency("C");
-            group.AddChild("C").AddDependency("A");
+            group.AddChild(Permission.FromRuntimeName("X")).AddDependency(Permission.FromRuntimeName("A"));
+            group.AddChild(Permission.FromRuntimeName("A")).AddDependency(Permission.FromRuntimeName("B"));
+            group.AddChild(Permission.FromRuntimeName("B")).AddDependency(Permission.FromRuntimeName("C"));
+            group.AddChild(Permission.FromRuntimeName("C")).AddDependency(Permission.FromRuntimeName("A"));
         }
     }
 
@@ -387,10 +389,13 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Dag");
-            var a = group.AddChild("A");
-            a.AddChild("B").AddDependency("A");
-            group.AddChild("C").AddDependency("A");
-            group.AddChild("D").AddDependencies("B", "C").WithSecurityCritical();
+            var a = group.AddChild(Permission.FromRuntimeName("A"));
+            a.AddChild(Permission.FromRuntimeName("B")).AddDependency(Permission.FromRuntimeName("A"));
+            group.AddChild(Permission.FromRuntimeName("C")).AddDependency(Permission.FromRuntimeName("A"));
+            group
+                .AddChild(Permission.FromRuntimeName("D"))
+                .AddDependencies(Permission.FromRuntimeName("B"), Permission.FromRuntimeName("C"))
+                .WithSecurityCritical();
         }
     }
 
@@ -399,8 +404,8 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         public void Define(IPermissionDefinitionContext context)
         {
             var group = context.AddGroup("Orders");
-            group.AddChild("Orders.View");
-            group.AddChild("Orders.View");
+            group.AddChild(Permission.FromRuntimeName("Orders.View"));
+            group.AddChild(Permission.FromRuntimeName("Orders.View"));
         }
     }
 

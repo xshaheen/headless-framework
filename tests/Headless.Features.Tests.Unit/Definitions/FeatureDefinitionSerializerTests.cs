@@ -28,7 +28,7 @@ public sealed class FeatureDefinitionSerializerTests : TestBase
         var group = new FeatureGroupDefinition("Billing");
         group["Order"] = 5;
         group["Kind"] = DayOfWeek.Monday;
-        var feature = group.AddChild(new FeatureDefinitionCreateOptions { Name = "Invoices" });
+        var feature = group.AddChild(Feature.FromRuntimeName<string?>("Invoices"), null);
         feature["Group"] = "Billing";
         feature["Tags"] = new[] { "a", "b" };
         var groupRecord = _sut.Serialize(group);

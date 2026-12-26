@@ -11,6 +11,9 @@ public abstract class StoreSettingValueProvider(ISettingValueStore store) : IEnl
     public abstract string Name { get; }
 
     /// <inheritdoc/>
+    public abstract SettingScope Scope { get; }
+
+    /// <inheritdoc/>
     public bool StoresEncryptedValues => true;
 
     internal ISettingValueStore Store { get; } = store;

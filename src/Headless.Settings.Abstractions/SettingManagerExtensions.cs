@@ -1,102 +1,130 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Serializer;
 
 namespace Headless.Settings;
 
-/// <summary>General-purpose convenience extensions on <see cref="ISettingManager"/>.</summary>
+/// <summary>The typed reads and writes of <see cref="ISettingManager"/>.</summary>
 [PublicAPI]
 public static class SettingManagerExtensions
 {
     extension(ISettingManager settingManager)
     {
-        /// <summary>Returns <see langword="true"/> when the named setting value equals <c>"true"</c> (case-insensitive).</summary>
-        /// <param name="settingName">The unique name of the setting.</param>
-        /// <param name="providerName">Provider to query; <see langword="null"/> queries all providers in order.</param>
-        /// <param name="providerKey">Provider-specific discriminator; <see langword="null"/> uses the provider's default.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found.</param>
+        /// <summary>Reads the value in effect for the current user, tenant, and host.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to read.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the stored value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsTrueAsync(
-            string settingName,
-            string? providerName = null,
-            string? providerKey = null,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
+        /// <returns>
+        /// The stored value of the narrowest level that has one, or else the default the setting was defined with. A
+        /// boolean accepts any letter case, and a blank one is <see langword="false"/>.
+        /// </returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+        /// <exception cref="InvalidOperationException">The stored text is not a <typeparamref name="T"/>.</exception>
+        public Task<T> GetAsync<T>(Setting<T> setting, CancellationToken cancellationToken = default)
         {
-            var settingValue = await settingManager
-                .GetAsync(settingName, providerName, providerKey, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return string.Equals(settingValue.Value, "true", StringComparison.OrdinalIgnoreCase);
+            return settingManager.ReadTypedAsync(setting, providerName: null, providerKey: null, cancellationToken);
         }
 
-        /// <summary>Returns <see langword="true"/> when the named setting value equals <c>"false"</c> (case-insensitive).</summary>
-        /// <param name="settingName">The unique name of the setting.</param>
-        /// <param name="providerName">Provider to query; <see langword="null"/> queries all providers in order.</param>
-        /// <param name="providerKey">Provider-specific discriminator; <see langword="null"/> uses the provider's default.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found.</param>
+        /// <summary>Stores a value through one provider, also when it equals the inherited value.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to write.</param>
+        /// <param name="value">The value. A <see langword="null"/> clears the stored value, so the level inherits again.</param>
+        /// <param name="providerName">The provider that stores the value, such as <see cref="SettingValueProviderNames.Tenant"/>.</param>
+        /// <param name="providerKey">The tenant or user id, or <see langword="null"/> for the provider's current one.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the stored value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsFalseAsync(
-            string settingName,
-            string? providerName = null,
-            string? providerKey = null,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var settingValue = await settingManager
-                .GetAsync(settingName, providerName, providerKey, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return string.Equals(settingValue.Value, "false", StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>Gets a setting value and deserializes it to <typeparamref name="T"/>.</summary>
-        /// <typeparam name="T">The target type to deserialize the stored JSON value into.</typeparam>
-        /// <param name="settingName">The unique name of the setting.</param>
-        /// <param name="providerName">Provider to query; <see langword="null"/> queries all providers in order.</param>
-        /// <param name="providerKey">Provider-specific discriminator; <see langword="null"/> uses the provider's default.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The deserialized value, or <see langword="default"/> when the setting has no value.</returns>
-        public async Task<T?> GetAsync<T>(
-            string settingName,
-            string? providerName = null,
-            string? providerKey = null,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var settingValue = await settingManager
-                .GetAsync(settingName, providerName, providerKey, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return string.IsNullOrEmpty(settingValue.Value)
-                ? default
-                : JsonSerializer.Deserialize<T>(settingValue.Value, StorageJson.For(settingManager));
-        }
-
-        /// <summary>Serializes <paramref name="value"/> to JSON and persists it through a specific provider.</summary>
-        /// <typeparam name="T">The type of the value to serialize.</typeparam>
-        /// <param name="settingName">The unique name of the setting to update.</param>
-        /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="providerName">The name of the provider that will store the value.</param>
-        /// <param name="providerKey">Provider-specific discriminator; pass <see langword="null"/> for the provider's default key.</param>
-        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">
+        /// The setting is not defined, the provider's level is narrower than the setting's <see cref="Setting.Scope"/>, or
+        /// the provider is not registered or is read-only.
+        /// </exception>
         public Task SetAsync<T>(
-            string settingName,
-            T? value,
+            Setting<T> setting,
+            T value,
             string providerName,
             string? providerKey,
             CancellationToken cancellationToken = default
         )
         {
-            var valueJson = JsonSerializer.Serialize(value, StorageJson.For(settingManager));
+            Argument.IsNotNull(setting);
 
-            return settingManager.SetAsync(settingName, valueJson, providerName, providerKey, cancellationToken);
+            var values = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                [setting.Name] = StoredValueText.Write(value, StorageJson.For(settingManager)),
+            };
+
+            return settingManager.SetAsync(values, providerName, providerKey, cancellationToken);
+        }
+
+        /// <summary>
+        /// Removes the value one provider stores, so the level inherits again. It also removes a value at a level the
+        /// setting no longer allows.
+        /// </summary>
+        /// <param name="setting">The setting to clear.</param>
+        /// <param name="providerName">The provider that stores the value, such as <see cref="SettingValueProviderNames.Tenant"/>.</param>
+        /// <param name="providerKey">The tenant or user id, or <see langword="null"/> for the provider's current one.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">
+        /// The setting is not defined, or the provider is not registered or is read-only.
+        /// </exception>
+        public Task UnsetAsync(
+            Setting setting,
+            string providerName,
+            string? providerKey,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Argument.IsNotNull(setting);
+
+            var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [setting.Name] = null };
+
+            return settingManager.SetAsync(values, providerName, providerKey, cancellationToken);
+        }
+
+        internal async Task<T> ReadTypedAsync<T>(
+            Setting<T> setting,
+            string? providerName,
+            string? providerKey,
+            CancellationToken cancellationToken
+        )
+        {
+            Argument.IsNotNull(setting);
+
+            var options = StorageJson.For(settingManager);
+            var stored = await settingManager
+                .GetValueAsync(setting, providerName, providerKey, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+
+            if (StoredValueText.TryRead(stored.Value, options, "setting", setting.Name, out T? value))
+            {
+                return value!;
+            }
+
+            // A setting that does not inherit, or whose stored text is blank, stops the walk above its default.
+            var declared = await settingManager
+                .GetValueAsync(
+                    setting,
+                    SettingValueProviderNames.DefaultValue,
+                    providerKey: null,
+                    fallback: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (StoredValueText.TryRead(declared.Value, options, "setting", setting.Name, out value))
+            {
+                return value!;
+            }
+
+            // Only a nullable T can be defined with no default, and its null is the value.
+            return default(T) is null
+                ? value!
+                : throw new InvalidOperationException(
+                    $"The setting '{setting.Name}' has no stored value and no default it may use. "
+                        + $"Define it with a default value, and list '{SettingValueProviderNames.DefaultValue}' when the definition limits its providers."
+                );
         }
     }
 }

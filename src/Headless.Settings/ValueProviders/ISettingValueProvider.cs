@@ -119,6 +119,16 @@ public interface ISettingValueReadProvider
     string Name { get; }
 
     /// <summary>
+    /// Gets the level whose values this provider holds. A read of a setting skips the provider when its level is narrower
+    /// than the setting's <see cref="SettingDefinition.Scope"/>, and a write through it is refused.
+    /// </summary>
+    /// <remarks>
+    /// A source every caller shares, such as a configuration file, is <see cref="SettingScope.Global"/>. A custom level
+    /// takes the level of whoever it varies by: a value for each region of a tenant is <see cref="SettingScope.Tenant"/>.
+    /// </remarks>
+    SettingScope Scope { get; }
+
+    /// <summary>
     /// Whether values this provider returns for encrypted definitions are ciphertext produced by the
     /// manager's encryption pipeline. The manager encrypts before every provider write, so writable
     /// providers default to <see langword="true"/> while read-only sources that surface plaintext the

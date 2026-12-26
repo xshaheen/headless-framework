@@ -5,8 +5,11 @@ using System.Data.Common;
 using Headless.Analyzers;
 using Headless.Api;
 using Headless.Emails;
+using Headless.Features;
+using Headless.Permissions;
 using Headless.Primitives;
 using Headless.PushNotifications;
+using Headless.Settings;
 using Headless.Sms;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Http;
@@ -28,8 +31,11 @@ internal static class AnalyzerHarness
         using System.Threading;
         using System.Threading.Tasks;
         using Headless.Emails;
+        using Headless.Features;
+        using Headless.Permissions;
         using Headless.Primitives;
         using Headless.PushNotifications;
+        using Headless.Settings;
         using Headless.Sms;
         using NSubstitute;
 
@@ -44,6 +50,9 @@ internal static class AnalyzerHarness
             typeof(IPushNotificationService).Assembly,
             typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
             typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
+            typeof(Permission).Assembly,
+            typeof(Setting).Assembly,
+            typeof(Feature).Assembly,
             typeof(NSubstitute.Substitute).Assembly,
             typeof(IUnitOfWork).Assembly,
             typeof(UnitOfWorkFactorySqliteExtensions).Assembly,
@@ -104,11 +113,14 @@ internal static class AnalyzerHarness
 
     public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
         string source,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        DiagnosticAnalyzer? analyzer = null
     )
     {
         var diagnostics = await Compile(source, cancellationToken)
-            .WithAnalyzers([new IgnoredResultAnalyzer(), new HiddenBlockFailureAnalyzer()])
+            .WithAnalyzers(
+                analyzer is null ? [new IgnoredResultAnalyzer(), new HiddenBlockFailureAnalyzer()] : [analyzer]
+            )
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];

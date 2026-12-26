@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Serializer;
 using Headless.Settings;
 using Headless.Testing.Tests;
 
@@ -8,275 +7,308 @@ namespace Tests.Values;
 
 public sealed class SettingManagerExtensionsTests : TestBase
 {
-    private readonly ISettingManager _settingManager = Substitute.For<ISettingManager>();
+    private static readonly Setting<int> _Limit = new("Orders.Limit", SettingScope.User);
+    private static readonly Setting<bool> _Enabled = new("Orders.Enabled", SettingScope.User);
+    private static readonly Setting<string?> _Currency = new("Orders.Currency", SettingScope.User);
+    private static readonly Setting<Window?> _Window = new("Orders.Window", SettingScope.User);
 
-    #region IsTrueAsync
+    private readonly ISettingManager _manager = Substitute.For<ISettingManager>();
+
+    #region Reads
 
     [Fact]
-    public async Task should_return_true_when_value_is_true()
+    public async Task should_ask_the_provider_that_each_read_names()
     {
         // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "true"));
+        _Store(_Limit, "1");
+        _Store(_Limit, "2", SettingValueProviderNames.Global);
+        _Store(_Limit, "3", SettingValueProviderNames.Tenant, "t1");
+        _Store(_Limit, "4", SettingValueProviderNames.User, "u1");
 
         // when
-        var result = await _settingManager.IsTrueAsync(settingName, cancellationToken: AbortToken);
+        int[] values =
+        [
+            await _manager.GetAsync(_Limit, AbortToken),
+            await _manager.GetGlobalAsync(_Limit, AbortToken),
+            await _manager.GetForTenantAsync(_Limit, "t1", AbortToken),
+            await _manager.GetForUserAsync(_Limit, "u1", AbortToken),
+        ];
 
         // then
-        result.Should().BeTrue();
+        values.Should().Equal(1, 2, 3, 4);
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData("False", false)]
+    [InlineData("", false)]
+    [InlineData("  ", false)]
+    public async Task should_read_a_boolean_in_any_letter_case_and_a_blank_as_false(string stored, bool expected)
+    {
+        // given a default that would turn a blank value on
+        _Store(_Enabled, stored);
+        _Store(_Enabled, "true", SettingValueProviderNames.DefaultValue, fallback: false);
+
+        // when
+        var value = await _manager.GetAsync(_Enabled, AbortToken);
+
+        // then
+        value.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("USD")]
+    [InlineData("\"USD\"")]
+    [InlineData("")]
+    public async Task should_read_a_string_as_it_is_stored(string stored)
+    {
+        // given
+        _Store(_Currency, stored);
+
+        // when
+        var value = await _manager.GetAsync(_Currency, AbortToken);
+
+        // then
+        value.Should().Be(stored);
     }
 
     [Fact]
-    public async Task should_return_true_when_value_is_true_case_insensitive()
+    public async Task should_read_an_object_from_json()
     {
         // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "TRUE"));
+        _Store(_Window, """{"From":1,"To":5}""");
 
         // when
-        var result = await _settingManager.IsTrueAsync(settingName, cancellationToken: AbortToken);
+        var value = await _manager.GetAsync(_Window, AbortToken);
 
         // then
-        result.Should().BeTrue();
+        value.Should().Be(new Window(1, 5));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    [InlineData("null")]
+    public async Task should_read_the_default_when_nothing_usable_is_stored(string? stored)
+    {
+        // given
+        _Store(_Window, stored);
+        _Store(_Window, """{"From":0,"To":9}""", SettingValueProviderNames.DefaultValue, fallback: false);
+
+        // when
+        var value = await _manager.GetAsync(_Window, AbortToken);
+
+        // then
+        value.Should().Be(new Window(0, 9));
     }
 
     [Fact]
-    public async Task should_return_false_when_value_is_not_true()
+    public async Task should_read_null_only_for_a_nullable_type_with_no_default()
     {
         // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "false"));
+        _Store(_Limit, stored: null);
+        _Store(_Limit, stored: null, SettingValueProviderNames.DefaultValue, fallback: false);
+        _Store(_Currency, stored: null);
+        _Store(_Currency, stored: null, SettingValueProviderNames.DefaultValue, fallback: false);
 
         // when
-        var result = await _settingManager.IsTrueAsync(settingName, cancellationToken: AbortToken);
+        var currency = await _manager.GetAsync(_Currency, AbortToken);
+        var readLimit = async () => await _manager.GetAsync(_Limit, AbortToken);
 
         // then
-        result.Should().BeFalse();
+        currency.Should().BeNull();
+        await readLimit
+            .Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage(
+                "The setting 'Orders.Limit' has no stored value and no default it may use. Define it with a default value, and list 'DefaultValue' when the definition limits its providers."
+            );
     }
 
     [Fact]
-    public async Task should_pass_provider_name_and_key_to_is_true()
+    public async Task should_refuse_a_missing_owner_id_instead_of_using_the_current_one()
     {
         // given
-        const string settingName = "TestSetting";
-        const string providerName = "TestProvider";
-        const string providerKey = "test-key";
-
-        _settingManager
-            .GetAsync(settingName, providerName, providerKey, false, AbortToken)
-            .Returns(new SettingValue(settingName, "true"));
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "1" };
 
         // when
-        var result = await _settingManager.IsTrueAsync(
-            settingName,
-            providerName,
-            providerKey,
-            fallback: false,
-            cancellationToken: AbortToken
-        );
+        Func<Task>[] acts =
+        [
+            async () => await _manager.GetAllForTenantAsync(null!, cancellationToken: AbortToken),
+            async () => await _manager.GetAllForTenantAsync([_Limit], null!, cancellationToken: AbortToken),
+            async () => await _manager.SetAllForTenantAsync(values, null!, AbortToken),
+            async () => await _manager.GetAllForUserAsync(null!, cancellationToken: AbortToken),
+            async () => await _manager.GetAllForUserAsync([_Limit], null!, cancellationToken: AbortToken),
+            async () => await _manager.SetAllForUserAsync(values, null!, AbortToken),
+        ];
 
         // then
-        result.Should().BeTrue();
-        await _settingManager.Received(1).GetAsync(settingName, providerName, providerKey, false, AbortToken);
-    }
-
-    #endregion
-
-    #region IsFalseAsync
-
-    [Fact]
-    public async Task should_return_true_when_value_is_false()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "false"));
-
-        // when
-        var result = await _settingManager.IsFalseAsync(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().BeTrue();
+        foreach (var act in acts)
+        {
+            await act.Should().ThrowAsync<ArgumentNullException>();
+        }
     }
 
     [Fact]
-    public async Task should_return_true_when_value_is_false_case_insensitive()
+    public async Task should_refuse_a_value_of_another_type_without_showing_it()
     {
         // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "FALSE"));
+        _Store(_Limit, "top-secret");
+        _Store(_Enabled, "top-secret");
 
         // when
-        var result = await _settingManager.IsFalseAsync(settingName, cancellationToken: AbortToken);
+        var readLimit = async () => await _manager.GetAsync(_Limit, AbortToken);
+        var readEnabled = async () => await _manager.GetAsync(_Enabled, AbortToken);
 
         // then
-        result.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task should_return_false_when_value_is_not_false()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "true"));
-
-        // when
-        var result = await _settingManager.IsFalseAsync(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().BeFalse();
-    }
-
-    #endregion
-
-    #region GetAsync<T>
-
-    [Fact]
-    public async Task should_deserialize_typed_value()
-    {
-        // given
-        const string settingName = "TestSetting";
-        var testObj = new TestSettings { Name = "Test", Count = 42 };
-        var json = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
-
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, json));
-
-        // when
-        var result = await _settingManager.GetAsync<TestSettings>(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().NotBeNull();
-        result!.Name.Should().Be("Test");
-        result.Count.Should().Be(42);
-    }
-
-    [Fact]
-    public async Task should_return_default_when_value_is_null()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, null));
-
-        // when
-        var result = await _settingManager.GetAsync<TestSettings>(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_return_default_when_value_is_empty()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, string.Empty));
-
-        // when
-        var result = await _settingManager.GetAsync<TestSettings>(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().BeNull();
-    }
-
-    [Fact]
-    public async Task should_deserialize_int_value()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "42"));
-
-        // when
-        var result = await _settingManager.GetAsync<int>(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().Be(42);
-    }
-
-    [Fact]
-    public async Task should_deserialize_bool_value()
-    {
-        // given
-        const string settingName = "TestSetting";
-        _settingManager
-            .GetAsync(settingName, null, null, true, AbortToken)
-            .Returns(new SettingValue(settingName, "true"));
-
-        // when
-        var result = await _settingManager.GetAsync<bool>(settingName, cancellationToken: AbortToken);
-
-        // then
-        result.Should().BeTrue();
+        (await readLimit.Should().ThrowAsync<InvalidOperationException>())
+            .WithMessage("The stored value of the setting 'Orders.Limit' is not a valid Int32.")
+            .Which.ToString()
+            .Should()
+            .NotContain("top-secret");
+        (await readEnabled.Should().ThrowAsync<InvalidOperationException>())
+            .WithMessage("The stored value of the setting 'Orders.Enabled' is not a valid Boolean.")
+            .Which.ToString()
+            .Should()
+            .NotContain("top-secret");
     }
 
     #endregion
 
-    #region SetAsync<T>
+    #region Writes
 
     [Fact]
-    public async Task should_serialize_and_set_typed_value()
+    public async Task should_write_a_string_raw_and_every_other_type_as_json()
     {
-        // given
-        const string settingName = "TestSetting";
-        const string providerName = "TestProvider";
-        const string providerKey = "key-123";
-        var testObj = new TestSettings { Name = "Test", Count = 42 };
-        var expectedJson = JsonSerializer.Serialize(testObj, JsonConstants.DefaultInternalJsonOptions);
-
         // when
-        await _settingManager.SetAsync(settingName, testObj, providerName, providerKey, cancellationToken: AbortToken);
+        await _manager.SetGlobalAsync(_Currency, "USD", AbortToken);
+        await _manager.SetGlobalAsync(_Limit, 5, AbortToken);
+        await _manager.SetGlobalAsync(_Enabled, value: true, AbortToken);
+        await _manager.SetGlobalAsync(_Window, new Window(1, 5), AbortToken);
 
         // then
-        await _settingManager
+        await _ReceivedAsync(_Currency, "USD", SettingValueProviderNames.Global);
+        await _ReceivedAsync(_Limit, "5", SettingValueProviderNames.Global);
+        await _ReceivedAsync(_Enabled, "true", SettingValueProviderNames.Global);
+        await _ReceivedAsync(_Window, """{"From":1,"To":5}""", SettingValueProviderNames.Global);
+    }
+
+    [Fact]
+    public async Task should_write_and_remove_through_the_provider_that_each_call_names()
+    {
+        // when
+        await _manager.SetForTenantAsync(_Limit, 3, "t1", AbortToken);
+        await _manager.SetForUserAsync(_Limit, 4, "u1", AbortToken);
+        await _manager.SetAsync(_Limit, 5, "Account", "a1", AbortToken);
+        await _manager.UnsetGlobalAsync(_Limit, AbortToken);
+        await _manager.UnsetForTenantAsync(_Limit, "t1", AbortToken);
+        await _manager.UnsetForUserAsync(_Limit, "u1", AbortToken);
+
+        // then
+        await _ReceivedAsync(_Limit, "3", SettingValueProviderNames.Tenant, "t1");
+        await _ReceivedAsync(_Limit, "4", SettingValueProviderNames.User, "u1");
+        await _ReceivedAsync(_Limit, "5", "Account", "a1");
+        await _ReceivedAsync(_Limit, text: null, SettingValueProviderNames.Global);
+        await _ReceivedAsync(_Limit, text: null, SettingValueProviderNames.Tenant, "t1");
+        await _ReceivedAsync(_Limit, text: null, SettingValueProviderNames.User, "u1");
+    }
+
+    [Fact]
+    public async Task should_pass_a_raw_batch_to_the_provider_that_each_call_names()
+    {
+        // given
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "1", ["B"] = null };
+
+        // when
+        await _manager.SetAllGlobalAsync(values, AbortToken);
+        await _manager.SetAllForTenantAsync(values, "t1", AbortToken);
+        await _manager.SetAllForUserAsync(values, "u1", AbortToken);
+
+        // then
+        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.Global, null, AbortToken);
+        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.Tenant, "t1", AbortToken);
+        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.User, "u1", AbortToken);
+    }
+
+    [Fact]
+    public async Task should_refuse_a_null_tenant_or_user_instead_of_using_the_current_one()
+    {
+        // when
+        Func<Task>[] calls =
+        [
+            async () => _ = await _manager.GetForTenantAsync(_Limit, null!, AbortToken),
+            async () => _ = await _manager.GetForUserAsync(_Limit, null!, AbortToken),
+            () => _manager.SetForTenantAsync(_Limit, 1, null!, AbortToken),
+            () => _manager.SetForUserAsync(_Limit, 1, null!, AbortToken),
+            () => _manager.UnsetForTenantAsync(_Limit, null!, AbortToken),
+            () => _manager.UnsetForUserAsync(_Limit, null!, AbortToken),
+        ];
+
+        // then
+        foreach (var call in calls)
+        {
+            await call.Should().ThrowAsync<ArgumentNullException>();
+        }
+
+        _manager.ReceivedCalls().Should().BeEmpty();
+    }
+
+    #endregion
+
+    #region Raw reads of a scope
+
+    [Fact]
+    public async Task should_read_every_value_of_the_provider_that_each_call_names()
+    {
+        // given
+        Setting[] settings = [_Limit, _Currency];
+
+        // when
+        await _manager.GetAllGlobalAsync(fallback: false, AbortToken);
+        await _manager.GetAllForTenantAsync("t1", fallback: false, AbortToken);
+        await _manager.GetAllForUserAsync("u1", fallback: false, AbortToken);
+        await _manager.GetAllForTenantAsync(settings, "t1", fallback: false, AbortToken);
+        await _manager.GetAllForUserAsync(settings, "u1", fallback: false, AbortToken);
+
+        // then
+        await _manager.Received(1).GetAllAsync(SettingValueProviderNames.Global, null, false, AbortToken);
+        await _manager.Received(1).GetAllAsync(SettingValueProviderNames.Tenant, "t1", false, AbortToken);
+        await _manager.Received(1).GetAllAsync(SettingValueProviderNames.User, "u1", false, AbortToken);
+        await _manager.Received(1).GetAllAsync(settings, SettingValueProviderNames.Tenant, "t1", false, AbortToken);
+        await _manager.Received(1).GetAllAsync(settings, SettingValueProviderNames.User, "u1", false, AbortToken);
+    }
+
+    #endregion
+
+    #region Helpers
+
+    private void _Store(
+        Setting setting,
+        string? stored,
+        string? providerName = null,
+        string? providerKey = null,
+        bool fallback = true
+    )
+    {
+        _manager
+            .GetValueAsync(setting, providerName, providerKey, fallback, AbortToken)
+            .Returns(new SettingValue(setting.Name, stored));
+    }
+
+    private Task _ReceivedAsync(Setting setting, string? text, string providerName, string? providerKey = null)
+    {
+        return _manager
             .Received(1)
-            .SetAsync(settingName, expectedJson, providerName, providerKey, cancellationToken: AbortToken);
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(x => x.Count == 1 && x[setting.Name] == text),
+                providerName,
+                providerKey,
+                AbortToken
+            );
     }
 
-    [Fact]
-    public async Task should_serialize_null_value()
-    {
-        // given
-        const string settingName = "TestSetting";
-        const string providerName = "TestProvider";
-
-        // when
-        await _settingManager.SetAsync<TestSettings>(
-            settingName,
-            null,
-            providerName,
-            providerKey: null,
-            cancellationToken: AbortToken
-        );
-
-        // then
-        await _settingManager
-            .Received(1)
-            .SetAsync(settingName, "null", providerName, null, cancellationToken: AbortToken);
-    }
+    private sealed record Window(int From, int To);
 
     #endregion
-
-    private sealed class TestSettings
-    {
-        public string Name { get; init; } = "";
-        public int Count { get; init; }
-    }
 }

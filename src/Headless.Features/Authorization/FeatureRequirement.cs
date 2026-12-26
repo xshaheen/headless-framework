@@ -28,22 +28,23 @@ namespace Headless.Features;
 public sealed class FeatureRequirement : IAuthorizationRequirement
 {
     /// <summary>Initializes the requirement.</summary>
-    /// <param name="featureNames">The feature names to evaluate, at least one.</param>
+    /// <param name="features">The features to evaluate, at least one.</param>
     /// <param name="requiresAll">
     /// <see langword="true"/> to require every feature; <see langword="false"/> to require at least one.
     /// </param>
-    /// <exception cref="ArgumentNullException"><paramref name="featureNames"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="featureNames"/> is empty.</exception>
-    public FeatureRequirement(string[] featureNames, bool requiresAll)
+    /// <exception cref="ArgumentNullException"><paramref name="features"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="features"/> is empty.</exception>
+    public FeatureRequirement(IReadOnlyCollection<Feature<bool>> features, bool requiresAll)
     {
-        Argument.IsNotNullOrEmpty(featureNames);
+        Argument.IsNotNullOrEmpty(features);
+        Argument.HasNoNulls(features);
 
-        FeatureNames = featureNames;
+        Features = [.. features];
         RequiresAll = requiresAll;
     }
 
-    /// <summary>The feature names to evaluate.</summary>
-    public string[] FeatureNames { get; }
+    /// <summary>The features to evaluate.</summary>
+    public IReadOnlyList<Feature<bool>> Features { get; }
 
     /// <summary>
     /// When <see langword="true"/>, all listed features must be enabled (AND).
@@ -53,7 +54,7 @@ public sealed class FeatureRequirement : IAuthorizationRequirement
 
     public override string ToString()
     {
-        return $"FeatureRequirement: {string.Join(RequiresAll ? " and " : " or ", FeatureNames)}";
+        return $"FeatureRequirement: {string.Join(RequiresAll ? " and " : " or ", Features)}";
     }
 }
 

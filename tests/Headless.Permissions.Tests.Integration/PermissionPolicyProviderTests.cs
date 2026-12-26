@@ -13,6 +13,7 @@ namespace Tests;
 public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture) : PermissionsTestBase(fixture)
 {
     private const string _PermissionName = "Orders.Edit";
+    private static readonly Permission _PermissionNameKey = new(_PermissionName);
 
     [Fact]
     public async Task should_authorize_user_by_permission_name_when_user_is_granted()
@@ -23,7 +24,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         await using var scope = host.Services.CreateAsyncScope();
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToUserAsync(_PermissionName, "1001", AbortToken);
+        await permissionManager.GrantToUserAsync(_PermissionNameKey, "1001", AbortToken);
 
         // when
         var granted = await authorization.AuthorizeAsync(_User("1001"), _PermissionName);
@@ -43,7 +44,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         await using var scope = host.Services.CreateAsyncScope();
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToRoleAsync(_PermissionName, "editor", AbortToken);
+        await permissionManager.GrantToRoleAsync(_PermissionNameKey, "editor", AbortToken);
 
         // when
         var result = await authorization.AuthorizeAsync(_User("1003", role: "editor"), _PermissionName);
@@ -62,7 +63,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var definitionManager = scope.ServiceProvider.GetRequiredService<IPermissionDefinitionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToUserAsync(_PermissionName, "1004", AbortToken);
+        await permissionManager.GrantToUserAsync(_PermissionNameKey, "1004", AbortToken);
         var definition = await definitionManager.FindAsync(_PermissionName, AbortToken);
         definition!.IsEnabled = false;
 
@@ -99,7 +100,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Orders").AddChild(_PermissionName);
+            context.AddGroup("Orders").AddChild(_PermissionNameKey);
         }
     }
 }

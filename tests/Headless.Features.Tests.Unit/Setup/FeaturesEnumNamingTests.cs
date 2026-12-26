@@ -37,14 +37,15 @@ public sealed class FeaturesEnumNamingTests : TestBase
     public async Task should_read_a_typed_value_with_the_options_of_the_manager()
     {
         // given
+        var tier = Feature.FromRuntimeName<PlanTier>("tier");
         var manager = Substitute.For<IFeatureManager, IStorageJsonOptionsSource>();
         ((IStorageJsonOptionsSource)manager).StorageJsonOptions.Returns(
             new EnumNaming(JsonNamingPolicy.SnakeCaseLower).StorageJsonOptions
         );
-        manager.GetAsync("tier", null, null, true, AbortToken).Returns(new FeatureValue("tier", "\"top_tier\""));
+        manager.GetValueAsync(tier, null, null, true, AbortToken).Returns(new FeatureValue("tier", "\"top_tier\""));
 
         // when
-        var read = await manager.GetAsync<PlanTier>("tier", cancellationToken: AbortToken);
+        var read = await manager.GetAsync(tier, AbortToken);
 
         // then
         read.Should().Be(PlanTier.TopTier);

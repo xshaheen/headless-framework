@@ -149,7 +149,9 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         var permissionManager = Substitute.For<IPermissionManager>();
         permissionManager
             .GetAllAsync(
-                Arg.Is<IReadOnlyCollection<string>>(names => names.SequenceEqual(new[] { "Orders.Edit" })),
+                Arg.Is<IReadOnlyCollection<Permission>>(keys =>
+                    keys.Select(key => key.Name).SequenceEqual(new[] { "Orders.Edit" })
+                ),
                 Arg.Any<ICurrentUser>(),
                 Arg.Any<string?>(),
                 Arg.Any<CancellationToken>()
@@ -190,7 +192,7 @@ public sealed class PermissionPolicyRegistrationTests : TestBase
         var definitionManager = Substitute.For<IPermissionDefinitionManager>();
         definitionManager
             .FindAsync("Orders.Edit", Arg.Any<CancellationToken>())
-            .Returns(new PermissionGroupDefinition("Orders").AddChild("Orders.Edit"));
+            .Returns(new PermissionGroupDefinition("Orders").AddChild(Permission.FromRuntimeName("Orders.Edit")));
 
         var services = new ServiceCollection();
         services.AddLogging();

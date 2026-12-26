@@ -92,11 +92,14 @@ public sealed class DynamicPermissionDefinitionStoreTests(PermissionsTestFixture
         public void Define(IPermissionDefinitionContext context)
         {
             var orders = context.AddGroup("Orders", "Orders");
-            var manage = orders.AddChild("Orders.Manage", "Manage Orders");
-            orders.AddChild("Payments.View", "View Payments");
+            var manage = orders.AddChild(Permission.FromRuntimeName("Orders.Manage"), "Manage Orders");
+            orders.AddChild(Permission.FromRuntimeName("Payments.View"), "View Payments");
             manage
-                .AddChild("Orders.Refund", "Refund Orders")
-                .AddDependencies("Orders.Manage", "Payments.View")
+                .AddChild(Permission.FromRuntimeName("Orders.Refund"), "Refund Orders")
+                .AddDependencies(
+                    Permission.FromRuntimeName("Orders.Manage"),
+                    Permission.FromRuntimeName("Payments.View")
+                )
                 .WithSecurityCritical();
         }
     }

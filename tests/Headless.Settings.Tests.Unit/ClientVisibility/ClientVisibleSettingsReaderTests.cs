@@ -29,9 +29,10 @@ public sealed class ClientVisibleSettingsReaderTests : TestBase
         var hidden = new SettingDefinition("Smtp.Password");
         _definitionManager.GetAllAsync(AbortToken).Returns([visible, hidden]);
         _settingManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Setting>>(), AbortToken)
             .Returns(call =>
-                call.Arg<IReadOnlyCollection<string>>()
+                call.Arg<IReadOnlyCollection<Setting>>()
+                    .Select(key => key.Name)
                     .ToDictionary(name => name, name => new SettingValue(name, "ar"), StringComparer.Ordinal)
             );
 
@@ -47,8 +48,10 @@ public sealed class ClientVisibleSettingsReaderTests : TestBase
         await _settingManager
             .Received(1)
             .GetAllAsync(
-                Arg.Is<IReadOnlyCollection<string>>(names =>
-                    names.ToHashSet(StringComparer.Ordinal).SetEquals(new[] { "Localization.DefaultLanguage" })
+                Arg.Is<IReadOnlyCollection<Setting>>(keys =>
+                    keys.Select(key => key.Name)
+                        .ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(new[] { "Localization.DefaultLanguage" })
                 ),
                 AbortToken
             );
@@ -67,7 +70,7 @@ public sealed class ClientVisibleSettingsReaderTests : TestBase
         values.Should().BeEmpty();
         await _settingManager
             .DidNotReceive()
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>());
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Setting>>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -85,7 +88,7 @@ public sealed class ClientVisibleSettingsReaderTests : TestBase
         ClaimsPrincipal? principalDuringRead = null;
         string? tenantDuringRead = null;
         _settingManager
-            .GetAllAsync(Arg.Any<IReadOnlyCollection<string>>(), AbortToken)
+            .GetAllAsync(Arg.Any<IReadOnlyCollection<Setting>>(), AbortToken)
             .Returns(_ =>
             {
                 principalDuringRead = _principalAccessor.Principal;

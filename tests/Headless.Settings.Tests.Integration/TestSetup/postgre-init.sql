@@ -27,6 +27,7 @@ BEGIN
         is_visible_to_clients boolean NOT NULL,
         is_inherited boolean NOT NULL,
         is_encrypted boolean NOT NULL,
+        scope integer NOT NULL DEFAULT 3,
         providers character varying(1024),
         extra_properties text NOT NULL,
         CONSTRAINT pk_setting_definitions PRIMARY KEY (id)

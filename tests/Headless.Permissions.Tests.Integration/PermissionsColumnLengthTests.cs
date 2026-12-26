@@ -95,7 +95,7 @@ public sealed class PermissionsColumnLengthTests(PermissionsTestFixture fixture)
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("ColumnLengthGroup").AddChild(_PermissionName);
+            context.AddGroup("ColumnLengthGroup").AddChild(Permission.FromRuntimeName(_PermissionName));
         }
     }
 }

@@ -49,7 +49,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         // when
         var value = await provider
             .GetRequiredService<ISettingManager>()
-            .GetAsync("App.Theme", cancellationToken: AbortToken);
+            .GetValueAsync(Setting.FromRuntimeName<string?>("App.Theme"), cancellationToken: AbortToken);
 
         // then the User level holds nothing, and the read falls through to the value below it
         value.Value.Should().Be("dark");
@@ -123,7 +123,7 @@ public sealed class CoreSettingsSetupTests : TestBase
     private sealed class ValidProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) =>
-            context.Add(new SettingDefinitionCreateOptions { Name = "App.Theme" });
+            context.Add(Setting.FromRuntimeName<string?>("App.Theme"), null);
     }
 
     private sealed class ThrowingProvider : ISettingDefinitionProvider

@@ -29,6 +29,7 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         "IsVisibleToClients",
         "IsInherited",
         "IsEncrypted",
+        "Scope",
         "ExtraProperties",
     ];
 
@@ -68,10 +69,11 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
                 await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(5),
                 reader.GetBoolean(6),
                 reader.GetBoolean(7),
-                reader.GetBoolean(8)
+                reader.GetBoolean(8),
+                (SettingScope)reader.GetInt32(9)
             );
 
-            foreach (var (key, value) in _ReadExtraProperties(reader.GetString(9)))
+            foreach (var (key, value) in _ReadExtraProperties(reader.GetString(10)))
             {
                 record.ExtraProperties[key] = value;
             }
@@ -132,6 +134,7 @@ internal sealed class RelationalSettingDefinitionRecordRepository(
         _dialect.AddParameter(command, "IsVisibleToClients", SqlColumnType.Boolean, record.IsVisibleToClients);
         _dialect.AddParameter(command, "IsInherited", SqlColumnType.Boolean, record.IsInherited);
         _dialect.AddParameter(command, "IsEncrypted", SqlColumnType.Boolean, record.IsEncrypted);
+        _dialect.AddParameter(command, "Scope", SqlColumnType.Int32, (int)record.Scope);
         _dialect.AddParameter(
             command,
             "ExtraProperties",

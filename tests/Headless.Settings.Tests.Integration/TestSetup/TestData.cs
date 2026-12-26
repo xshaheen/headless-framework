@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Serializer;
 using Headless.Settings;
 
 namespace Tests.TestSetup;
@@ -11,7 +12,10 @@ public static class TestData
     /// <summary>Builds <paramref name="count"/> randomly-populated setting definitions through the definition-context factory.</summary>
     public static List<SettingDefinition> CreateDefinitions(int count)
     {
-        var context = new SettingDefinitionContext([with(StringComparer.Ordinal)]);
+        var context = new SettingDefinitionContext(
+            [with(StringComparer.Ordinal)],
+            JsonConstants.DefaultStorageJsonOptions
+        );
 
         for (var i = 0; i < count; i++)
         {
@@ -25,10 +29,10 @@ public static class TestData
     public static SettingDefinition AddGenerated(this ISettingDefinitionContext context)
     {
         return context.Add(
+            Setting.FromRuntimeName<string?>(Faker.Random.Guid().ToString("N")),
+            Faker.Random.String2(1, SettingDefinitionRecordConstants.DefaultValueMaxLength),
             new()
             {
-                Name = Faker.Random.Guid().ToString("N"),
-                DefaultValue = Faker.Random.String2(1, SettingDefinitionRecordConstants.DefaultValueMaxLength),
                 DisplayName = Faker.Random.String2(1, SettingDefinitionRecordConstants.DisplayNameMaxLength),
                 Description = Faker.Random.String2(1, SettingDefinitionRecordConstants.DescriptionMaxLength),
                 IsVisibleToClients = Faker.Random.Bool(),
@@ -46,10 +50,10 @@ public static class TestData
     public static SettingDefinition Add(this ISettingDefinitionContext context, SettingDefinition definition)
     {
         var added = context.Add(
+            Setting.FromRuntimeName<string?>(definition.Name),
+            definition.DefaultValue,
             new()
             {
-                Name = definition.Name,
-                DefaultValue = definition.DefaultValue,
                 DisplayName = definition.DisplayName,
                 Description = definition.Description,
                 IsVisibleToClients = definition.IsVisibleToClients,

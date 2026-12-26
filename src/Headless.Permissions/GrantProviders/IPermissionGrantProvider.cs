@@ -19,7 +19,7 @@ public interface IPermissionGrantProvider
     /// <summary>
     /// Unique name that identifies this provider (e.g. <c>"User"</c> or <c>"Role"</c>).
     /// Used as the <c>providerName</c> argument to <see cref="IPermissionGrantStore"/> and
-    /// <see cref="IPermissionManager.SetAsync(string,string,string,bool,CancellationToken)"/>.
+    /// <see cref="IPermissionManager.SetAsync(Permission, string, string, bool, CancellationToken)"/>.
     /// Two registered providers must not share the same name.
     /// </summary>
     string Name { get; }

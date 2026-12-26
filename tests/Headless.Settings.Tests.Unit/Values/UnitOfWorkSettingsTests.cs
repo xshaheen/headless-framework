@@ -35,12 +35,34 @@ public sealed class UnitOfWorkSettingsTests : TestBase
         var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["App.Locale"] = "ar" };
 
         // when
-        await settings.SetAsync("App.Theme", "dark", "Global", null, cancellationToken: AbortToken);
-        await settings.SetAsync("App.Count", 3, "Global", null, cancellationToken: AbortToken);
+        await settings.SetAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "dark",
+            "Global",
+            null,
+            cancellationToken: AbortToken
+        );
+        await settings.SetAsync(
+            Setting.FromRuntimeName<int>("App.Count"),
+            3,
+            "Global",
+            null,
+            cancellationToken: AbortToken
+        );
         await settings.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
-        await settings.SetGlobalAsync("App.Mode", "on", AbortToken);
-        await settings.SetForTenantAsync("App.Theme", "light", "t1", cancellationToken: AbortToken);
-        await settings.SetForUserAsync("App.Theme", "blue", "u1", cancellationToken: AbortToken);
+        await settings.SetGlobalAsync(Setting.FromRuntimeName<string>("App.Mode"), "on", AbortToken);
+        await settings.SetForTenantAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "light",
+            "t1",
+            cancellationToken: AbortToken
+        );
+        await settings.SetForUserAsync(
+            Setting.FromRuntimeName<string>("App.Theme"),
+            "blue",
+            "u1",
+            cancellationToken: AbortToken
+        );
         await settings.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await settings.DeleteAsync("User", "u1", AbortToken);
 

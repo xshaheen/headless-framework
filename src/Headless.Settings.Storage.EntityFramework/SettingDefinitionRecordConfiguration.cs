@@ -32,6 +32,10 @@ internal sealed class SettingDefinitionRecordConfiguration(SettingsStorageOption
         b.Property(x => x.DefaultValue).HasMaxLength(options.SettingDefinitionsDefaultValueMaxLength);
         b.Property(x => x.Providers).HasMaxLength(options.SettingDefinitionsProvidersMaxLength);
 
+        // Without a default, a migration that adds the column gives saved rows 0, which is no level, so nothing could hold
+        // a value for them. The database default also matches the PostgreSQL and SQL Server stores.
+        b.Property(x => x.Scope).HasDefaultValue(SettingScope.User).HasSentinel(default);
+
         b.HasIndex(x => new { x.Name })
             .IsUnique()
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, SettingsStorageNames.DefinitionsByName));

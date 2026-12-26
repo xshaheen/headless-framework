@@ -2,87 +2,34 @@
 
 namespace Headless.Settings;
 
-/// <summary>Extensions on <see cref="ISettingManager"/> that scope queries to the <see cref="SettingValueProviderNames.Global"/> provider.</summary>
+/// <summary>The reads and writes of <see cref="ISettingManager"/> at the global level.</summary>
 [PublicAPI]
 public static class GlobalSettingManagerExtensions
 {
     extension(ISettingManager settingManager)
     {
-        /// <summary>Returns <see langword="true"/> when the global setting value equals <c>"true"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no global value is found.</param>
+        /// <summary>Reads the value in effect at the global level, whoever the current user and tenant are.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to read.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the global value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsTrueGlobalAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
+        /// <returns>The stored value, or what the level inherits, or the default the setting was defined with.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+        /// <exception cref="InvalidOperationException">The stored text is not a <typeparamref name="T"/>.</exception>
+        public Task<T> GetGlobalAsync<T>(Setting<T> setting, CancellationToken cancellationToken = default)
         {
-            return await settingManager
-                .IsTrueAsync(name, SettingValueProviderNames.Global, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <summary>Returns <see langword="true"/> when the global setting value equals <c>"false"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no global value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the global value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsFalseGlobalAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return await settingManager
-                .IsFalseAsync(name, SettingValueProviderNames.Global, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <summary>Gets the global setting value and deserializes it to <typeparamref name="T"/>.</summary>
-        /// <typeparam name="T">The target type to deserialize the stored JSON value into.</typeparam>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no global value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The deserialized value, or <see langword="default"/> when no global value is present.</returns>
-        public Task<T?> GetGlobalAsync<T>(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.GetAsync<T>(
-                name,
+            return settingManager.ReadTypedAsync(
+                setting,
                 SettingValueProviderNames.Global,
                 providerKey: null,
-                fallback,
                 cancellationToken
             );
         }
 
-        /// <summary>Returns the raw string global value for the named setting.</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no global value is found.</param>
+        /// <summary>Returns the stored text of every setting at the global level.</summary>
+        /// <param name="fallback">When <see langword="true"/>, a setting with no value there shows what it inherits.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The global value string, or <see langword="null"/> if no global value is set.</returns>
-        public async Task<string?> GetGlobalAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var settingValue = await settingManager
-                .GetAsync(name, SettingValueProviderNames.Global, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return settingValue.Value;
-        }
-
-        /// <summary>Returns all setting values from the <see cref="SettingValueProviderNames.Global"/> provider.</summary>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a global value.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for all settings served by the global provider.</returns>
+        /// <returns>One <see cref="SettingValue"/> for each setting that has a value.</returns>
         public Task<IReadOnlyList<SettingValue>> GetAllGlobalAsync(
             bool fallback = true,
             CancellationToken cancellationToken = default
@@ -96,24 +43,19 @@ public static class GlobalSettingManagerExtensions
             );
         }
 
-        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.Global"/> provider.</summary>
-        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a global value.</param>
+        /// <summary>Returns the stored text of a set of settings at the global level.</summary>
+        /// <param name="settings">The settings to resolve. Duplicate names resolve once.</param>
+        /// <param name="fallback">When <see langword="true"/>, a setting with no value there shows what it inherits.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
-        /// <remarks>
-        /// The scope is what makes this different from the name-only batch read, not just the cost. A
-        /// value that is application-wide policy must resolve at the global scope, or the signed-in
-        /// user's own value shadows it on the read path.
-        /// </remarks>
+        /// <returns>One <see cref="SettingValue"/> for each requested setting that has a value.</returns>
         public Task<IReadOnlyList<SettingValue>> GetAllGlobalAsync(
-            IReadOnlyCollection<string> settingNames,
+            IReadOnlyCollection<Setting> settings,
             bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
             return settingManager.GetAllAsync(
-                settingNames,
+                settings,
                 SettingValueProviderNames.Global,
                 providerKey: null,
                 fallback,
@@ -121,55 +63,42 @@ public static class GlobalSettingManagerExtensions
             );
         }
 
-        /// <summary>Persists a string setting value at the global scope.</summary>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
+        /// <summary>Stores a value at the global level.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to write.</param>
+        /// <param name="value">The value. A <see langword="null"/> clears the stored value, so the level inherits again.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetGlobalAsync(string name, string? value, CancellationToken cancellationToken = default)
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">
+        /// The setting is not defined or does not allow a value at this level, or no writable provider serves the level.
+        /// </exception>
+        public Task SetGlobalAsync<T>(Setting<T> setting, T value, CancellationToken cancellationToken = default)
         {
             return settingManager.SetAsync(
-                name,
+                setting,
                 value,
                 SettingValueProviderNames.Global,
                 providerKey: null,
-                cancellationToken: cancellationToken
-            );
-        }
-
-        /// <summary>Serializes <paramref name="value"/> to JSON and persists it at the global scope.</summary>
-        /// <typeparam name="T">The type of the value to serialize.</typeparam>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        public Task SetGlobalAsync<T>(string name, T? value, CancellationToken cancellationToken = default)
-        {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.Global,
-                providerKey: null,
-                cancellationToken: cancellationToken
+                cancellationToken
             );
         }
 
         /// <summary>
-        /// Persists several string setting values at the global scope as one batch, announced in one
-        /// <see cref="SettingChangedMessage"/>.
+        /// Stores several values at the global level as one batch, announced in one <see cref="SettingChangedMessage"/>.
         /// </summary>
         /// <param name="values">
-        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
-        /// writes nothing and announces nothing.
+        /// The new values as stored text, keyed by setting name. A <see langword="null"/> value clears that setting. An
+        /// empty dictionary writes nothing and announces nothing.
         /// </param>
         /// <param name="cancellationToken">The abort token.</param>
         /// <remarks>
-        /// Use it instead of consecutive <c>SetGlobalAsync</c> calls when the values form one policy: every name is
-        /// checked before anything is written, the built-in stores commit the batch in one transaction, and readers
-        /// never observe a mix of old and new values. To store a typed value the way <c>SetGlobalAsync&lt;T&gt;</c>
-        /// does, serialize it with <c>JsonSerializer.Serialize(value, StorageJson.For(settingManager))</c>.
+        /// Use it instead of consecutive single writes when the values form one policy: every name is checked before
+        /// anything is written, the built-in stores commit the batch in one transaction, and readers never observe a mix of
+        /// old and new values.
         /// </remarks>
         /// <exception cref="ArgumentNullException"><paramref name="values"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">
-        /// A setting in <paramref name="values"/> is not defined, or no writable global provider is registered.
+        /// A setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
         public Task SetAllGlobalAsync(
             IReadOnlyDictionary<string, string?> values,
@@ -180,7 +109,25 @@ public static class GlobalSettingManagerExtensions
                 values,
                 SettingValueProviderNames.Global,
                 providerKey: null,
-                cancellationToken: cancellationToken
+                cancellationToken
+            );
+        }
+
+        /// <summary>
+        /// Removes the value stored at the global level, so the level inherits again. It also removes a value the setting no longer
+        /// allows there.
+        /// </summary>
+        /// <param name="setting">The setting to clear.</param>
+        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+        public Task UnsetGlobalAsync(Setting setting, CancellationToken cancellationToken = default)
+        {
+            return settingManager.UnsetAsync(
+                setting,
+                SettingValueProviderNames.Global,
+                providerKey: null,
+                cancellationToken
             );
         }
     }

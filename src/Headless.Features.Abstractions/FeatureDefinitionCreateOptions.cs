@@ -1,26 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Checks;
-
 namespace Headless.Features;
 
-/// <summary>Specifies the metadata used to create a feature definition.</summary>
+/// <summary>Specifies the optional metadata of a feature definition.</summary>
 [PublicAPI]
 public sealed class FeatureDefinitionCreateOptions
 {
-    /// <summary>Gets the unique feature name.</summary>
-    /// <exception cref="ArgumentNullException">The initialized value is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">The initialized value is empty or consists only of white-space characters.</exception>
-    public required string Name
-    {
-        get;
-        init => field = Argument.IsNotNullOrWhiteSpace(value);
-    }
-
-    /// <summary>Gets the optional default value.</summary>
-    public string? DefaultValue { get; init; }
-
-    /// <summary>Gets the optional display name. When omitted, <see cref="Name"/> is used.</summary>
+    /// <summary>Gets the optional display name. When omitted, the feature's name is used.</summary>
     public string? DisplayName { get; init; }
 
     /// <summary>Gets the optional feature description.</summary>

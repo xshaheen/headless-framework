@@ -27,15 +27,16 @@ builder.Services.AddPermissionDefinitionProvider<OrderPermissionProvider>();
 builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbContext>());
 ```
 
-Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an endpoint with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
+Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a Minimal API endpoint with `.RequirePermission(OrderPermissions.Edit)` and an MVC action with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
 
 **Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`), the EF model lacks the permission entities, or the static permission definitions contain a duplicate name, unknown `DependsOn` target, or dependency cycle. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
 
 ## Agent Rules
 
 - Inject `IPermissionManager` to read or write grants. Do not write your own permission checks.
-- Check one permission with `GetAsync(name, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, name)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
-- Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild("Orders.Edit")`. The method is `AddChild`. There is no `AddPermission`.
+- Declare a permission as `public static readonly Permission Edit = new("Orders.Edit");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](core.md#hf3006). For a name that exists only at run time, such as one an administrator grants from a list, call `Permission.FromRuntimeName(name)`. See [Permission keys](#permission-keys).
+- Check one permission with `GetAsync(key, currentUser)` and read `result.IsGranted`, or call `IsGrantedAsync(currentUser, key)` for a `bool`. An undefined or disabled permission returns not granted. It does not throw.
+- Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild(OrderPermissions.Edit)`. The method is `AddChild`. There is no `AddPermission`.
 - Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAsync`.
 - Declare advisory prerequisites with `AddDependency` or `AddDependencies` and mark high-risk permissions with `WithSecurityCritical()` (or `IsSecurityCritical = true`). Static definitions fail host startup and `dotnet app.dll check` if any `DependsOn` name is undefined or forms a cycle; multi-parent DAGs and diamonds are allowed.
 - Register each definition provider with `services.AddPermissionDefinitionProvider<T>()`.
@@ -43,14 +44,14 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Pass `PermissionGrantProviderNames.User` or `PermissionGrantProviderNames.Role` as `providerName`, not a string literal.
 - To make a grant, revoke, or delete atomic with your other writes, call it on the unit you hold: `unit.Permissions.GrantToRoleAsync(...)`. An injected `IPermissionManager` write never joins a unit. It commits before it returns. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - An explicit prohibition from any provider denies, whatever the other providers grant. With no record anywhere, the answer is deny.
-- Protect an endpoint with the permission name itself: `[Authorize("Orders.Edit")]` or `.RequireAuthorization("Orders.Edit")`. You need no `AddPolicy` call. There is no `[HasPermission]` attribute. Register a `PermissionsRequirement` policy only for an any-of (OR) set or a named all-of set.
+- Protect an MVC action with the permission name itself, `[Authorize("Orders.Edit")]`, and a Minimal API endpoint with `.RequirePermission(OrderPermissions.Edit)` from `Headless.Api.MinimalApi`. You need no `AddPolicy` call. There is no `[HasPermission]` attribute. Register a `PermissionsRequirement` policy only for an any-of (OR) set or a named all-of set.
 - Pass `[Authorize]` only policy names from code, never from user input. An undefined name throws "policy not found", and permission names match case-sensitively.
 - A permission says whether this caller may act. A feature flag says whether the capability is on for the tenant. Gate a feature with `[RequiresFeature]` or `.RequireAuthorization(policy => policy.RequireFeatures(...))` ([Gating HTTP endpoints](features.md#gating-http-endpoints)). Put both on an endpoint that needs both. They combine into one policy, and both fail with 403, or 401 for an anonymous caller.
 - A reason passed to `Fail(new AuthorizationFailureReason(...))` reaches the caller in the 403 `detail`. Keep internal detail out of it.
 - `SetAsync` throws `ConflictException` when the permission is undefined or disabled, when its `Providers` excludes `providerName`, or when no grant provider has that name. Catch it for user-facing validation.
-- To clean up after you retire a permission (remove it from your `IPermissionDefinitionProvider`), call `UnsetAsync`, `UnsetForUserAsync`, or `UnsetForRoleAsync` with the old name. Unset accepts a name that is no longer defined and removes its stored grant or prohibition; a name with no grant does nothing. It still throws `ConflictException` for an unregistered provider, or for a permission that is defined but disabled or excludes `providerName`. Do not call `SetAsync` for the old name: it throws.
-- A batch `SetAsync(IReadOnlyCollection<string>, ...)` is all-or-nothing: one invalid name rejects the whole batch.
-- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(names, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:permission_version_mismatch` (`PermissionErrors.Codes.PermissionVersionMismatch`, namespace `Headless.Permissions.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:permission_version_mismatch` otherwise. See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
+- To clean up after you retire a permission (remove it from your `IPermissionDefinitionProvider`), call `UnsetAsync`, `UnsetForUserAsync`, or `UnsetForRoleAsync` with `Permission.FromRuntimeName("<old name>")`. Unset accepts a name that is no longer defined and removes its stored grant or prohibition; a name with no grant does nothing. It still throws `ConflictException` for an unregistered provider, or for a permission that is defined but disabled or excludes `providerName`. Do not call `SetAsync` for the old name: it throws.
+- A batch `SetAsync(IReadOnlyCollection<Permission>, ...)` is all-or-nothing: one invalid name rejects the whole batch.
+- For a role or user edit form that must not overwrite another admin's save, read with `GetVersionedAsync(keys, providerName, providerKey)` and save with `SetVersionedAsync(grants, providerName, providerKey, version)`. A stale save throws `VersionMismatchException` (a subclass of `ConflictException`) with `g:permission_version_mismatch` (`PermissionErrors.Codes.PermissionVersionMismatch`, namespace `Headless.Permissions.Resources`). Over HTTP, the Headless API exception handler maps it to 412 `g:precondition_failed` when the endpoint accepted an `If-Match` tag, and to 409 `g:permission_version_mismatch` otherwise. See [Editing grants with optimistic concurrency](#editing-grants-with-optimistic-concurrency).
 - Do not call `IDynamicPermissionDefinitionStore.SaveAsync`. The `PermissionDefinitions` seeder saves definitions when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
@@ -60,11 +61,32 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 
 ## Core Concepts
 
+### Permission keys
+
+A `Permission` names one permission. Declare it once and use the field everywhere:
+
+```csharp
+public static class OrderPermissions
+{
+    public const string EditName = "Orders.Edit"; // [Authorize(OrderPermissions.EditName)]
+
+    public static readonly Permission View = new("Orders.View");
+    public static readonly Permission ViewDetail = new("Orders.View.Detail");
+    public static readonly Permission Create = new("Orders.Create");
+    public static readonly Permission Edit = new(EditName);
+    public static readonly Permission Delete = new("Orders.Delete");
+}
+```
+
+- **Name.** `Name` is what grants are stored under and what a policy name matches. Changing it orphans the stored grants. An empty or white-space name throws `ArgumentException`.
+- **Run-time names.** `Permission.FromRuntimeName(name)` makes a key for a name that is only known at run time. A key says nothing about whether the permission is defined: a check of an undefined one is not granted.
+- **Attributes keep names.** `[Authorize]` takes a string because an attribute cannot take a field. Declare the name as a `const string` and build the field from it.
+
 ### Permission Definitions and Groups
 
 A permission definition has a unique `Name`, an optional `DisplayName`, `IsEnabled` (a disabled permission is never granted), `Providers` (the grant providers that may read or write it; empty allows all), advisory `DependsOn` prerequisite names, an advisory `IsSecurityCritical` flag (default `false`), and an `ExtraProperties` bag for your own metadata.
 
-Groups and `AddChild` build a tree for display and structural grouping only. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild("Orders.View")` adds a root permission, and `permission.AddChild("Orders.View.Detail")` nests a child under `Parent`. You cannot construct a group or a definition directly.
+Groups and `AddChild` build a tree for display and structural grouping only. A group, created with `context.AddGroup(name, displayName)`, is the top-level container. `group.AddChild(OrderPermissions.View)` adds a root permission, and `permission.AddChild(OrderPermissions.ViewDetail)` nests a child under `Parent`. You cannot construct a group or a definition directly.
 
 `IPermissionManager` evaluates every permission flat and independently. Nesting under `Parent` and declaring `DependsOn` never implicitly grant, deny, or reject a write in `IsGrantedAsync`, `GetAsync`, or `SetAsync`. A child granted without its parent or dependencies still resolves granted, and an explicitly `Prohibited` child stays prohibited even when its parent or dependencies are granted.
 
@@ -77,14 +99,14 @@ public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
     {
         var group = context.AddGroup("Orders", displayName: "Order Management");
 
-        var view = group.AddChild("Orders.View");
-        view.AddChild("Orders.View.Detail"); // display grouping only
+        var view = group.AddChild(OrderPermissions.View);
+        view.AddChild(OrderPermissions.ViewDetail); // display grouping only
 
-        group.AddChild("Orders.Create").AddDependency("Orders.View");
-        group.AddChild("Orders.Edit").AddDependency("Orders.View");
+        group.AddChild(OrderPermissions.Create).AddDependency(OrderPermissions.View);
+        group.AddChild(OrderPermissions.Edit).AddDependency(OrderPermissions.View);
         group
-            .AddChild("Orders.Delete")
-            .AddDependencies("Orders.View", "Orders.Edit")
+            .AddChild(OrderPermissions.Delete)
+            .AddDependencies(OrderPermissions.View, OrderPermissions.Edit)
             .WithSecurityCritical();
     }
 }
@@ -189,7 +211,7 @@ An edit form reads what a group of permissions holds for one role or user, lets 
 Each state is a `bool?`: `true` grants, `false` explicitly prohibits, and `null` means the target holds no record. Saving `null` clears the target's record for that permission.
 
 ```csharp
-string[] orders = ["Orders.View", "Orders.Edit", "Orders.Refund"];
+Permission[] orders = [OrderPermissions.View, OrderPermissions.Edit, OrderPermissions.Delete];
 
 app.MapGet("/roles/{role}/permissions/orders", async (string role, IPermissionManager permissions, HttpResponse response, CancellationToken ct) =>
 {
@@ -204,7 +226,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
     var version = ifMatch.GetRequiredEntityTag().OpaqueValue;
 
     // Every name of the group, so an omitted name clears its record instead of failing the version check.
-    var grants = orders.ToDictionary(name => name, name => body.GetValueOrDefault(name), StringComparer.Ordinal);
+    var grants = orders.ToDictionary(key => key.Name, key => body.GetValueOrDefault(key.Name), StringComparer.Ordinal);
     var savedVersion = await permissions.SetVersionedAsync(grants, PermissionGrantProviderNames.Role, role, version, ct);
     response.Headers.ETag = EntityTag.CreateStrong(savedVersion).HeaderValue;
 
@@ -274,7 +296,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 {
     db.Users.Add(user);
     await db.SaveChangesAsync(ct);
-    await unit.Permissions.GrantToRoleAsync("Orders.Edit", "editors", ct);
+    await unit.Permissions.GrantToRoleAsync(OrderPermissions.Edit, "editors", ct);
 }, ct);
 ```
 
@@ -334,12 +356,13 @@ dotnet add package Headless.Permissions.Abstractions
 
 ### API and behavior
 
-- `IPermissionManager`: `GetAsync` (one name), `GetAllAsync` (all, or by names), `SetAsync` (grant or prohibit, one name or a batch), `UnsetAsync` (remove one name or a batch of local records for a target without deleting its other records), `DeleteAsync` (every record of one subject or a batch of subjects), and `DeleteByProviderKeyPrefixAsync` (every record whose provider key starts with a literal prefix, escaping SQL `LIKE` wildcards). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
-- `PermissionManagerExtensions`: `IsGrantedAsync` (one name returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, `SetToRoleAsync`, `UnsetForUserAsync`, and `UnsetForRoleAsync` (each accepts a single name or an `IReadOnlyCollection<string>` batch).
+- `IPermissionManager`: `GetAsync` (one key), `GetAllAsync` (all, or by keys), `SetAsync` (grant or prohibit, one key or a batch), `UnsetAsync` (remove one key or a batch of local records for a target without deleting its other records), `DeleteAsync` (every record of one subject or a batch of subjects), and `DeleteByProviderKeyPrefixAsync` (every record whose provider key starts with a literal prefix, escaping SQL `LIKE` wildcards). `GetAsync` and `GetAllAsync` take an optional `providerName` that limits resolution to one provider.
+- `PermissionManagerExtensions`: `IsGrantedAsync` (one key returns `bool`, several return `MultiplePermissionGrantResult`), `GrantToUserAsync`, `RevokeFromUserAsync`, `SetToUserAsync`, `GrantToRoleAsync`, `RevokeFromRoleAsync`, `SetToRoleAsync`, `UnsetForUserAsync`, and `UnsetForRoleAsync` (each accepts one key or an `IReadOnlyCollection<Permission>` batch).
 - `unit.Permissions`: the unit-bound writer. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
 - `IPermissionDefinitionProvider` and `IPermissionDefinitionContext`: `AddGroup(name, displayName)`, `GetGroup`, `GetGroupOrDefault`, `RemoveGroup`, and `GetPermissionOrDefault`. Create groups only through `AddGroup`.
 - `PermissionGroupDefinition` and `PermissionDefinition`: both have `AddChild`. A definition also has `RemoveChild(name)`, `Providers`, `DependsOn` (`AddDependency`, `AddDependencies`, `RemoveDependency`), and `IsSecurityCritical` (`WithSecurityCritical`).
 - `IPermissionDefinitionManager`: `FindAsync`, `GetPermissionsAsync`, and `GetGroupsAsync`.
+- `PermissionRequirement(key)` and `PermissionsRequirement(keys, requiresAll)`: the ASP.NET Core authorization requirements. See [ASP.NET Core Authorization Integration](#aspnet-core-authorization-integration).
 - `GrantedPermissionResult`: `Name`, `IsGranted`, and `Providers` (each a `GrantPermissionProvider` with `Name` and the `Keys`, user id or role names, that granted it).
 - `MultiplePermissionGrantResult`: `Grants` (name to granted), an indexer by name, `AllGranted`, and `AllProhibited`.
 - `PermissionGrantChangedMessage`: the change announcement. See [Reacting to a change](#reacting-to-a-change).
@@ -352,7 +375,7 @@ public sealed class OrderService(IPermissionManager permissions, ICurrentUser cu
 {
     public async Task<Result> DeleteOrderAsync(Guid orderId, CancellationToken ct)
     {
-        var result = await permissions.GetAsync("Orders.Delete", currentUser, cancellationToken: ct);
+        var result = await permissions.GetAsync(OrderPermissions.Delete, currentUser, cancellationToken: ct);
 
         if (!result.IsGranted)
             return Error.Forbidden("Orders.Delete is not granted."); // maps to 403
@@ -363,12 +386,12 @@ public sealed class OrderService(IPermissionManager permissions, ICurrentUser cu
 }
 
 // Boolean shorthand
-var canDelete = await permissions.IsGrantedAsync(currentUser, "Orders.Delete", ct);
+var canDelete = await permissions.IsGrantedAsync(currentUser, OrderPermissions.Delete, ct);
 
 // Batch check
 var grantMap = await permissions.IsGrantedAsync(
     currentUser,
-    ["Orders.View", "Orders.Edit", "Orders.Delete"],
+    [OrderPermissions.View, OrderPermissions.Edit, OrderPermissions.Delete],
     ct
 );
 if (grantMap.AllGranted) { /* all allowed */ }
@@ -411,18 +434,24 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 
 #### ASP.NET Core Authorization Integration
 
-Use a defined permission name as the policy name. `AddHeadlessPermissions` registers a policy provider that resolves it, so you add no policy:
+`AddHeadlessPermissions` checks a permission on an MVC action and on a Minimal API endpoint, and you add no policy:
 
 ```csharp
-// Controllers
-[Authorize("Orders.Edit")]
+// Controllers: the permission name is the policy name
+[Authorize(OrderPermissions.EditName)]
 public IActionResult Edit(int id) => Ok();
 
-// Minimal APIs
-app.MapPut("/orders/{id}", (int id) => Results.Ok()).RequireAuthorization("Orders.Edit");
+// Minimal APIs, from Headless.Api.MinimalApi
+app.MapPut("/orders/{id}", (int id) => Results.Ok()).RequirePermission(OrderPermissions.Edit);
 ```
 
-Stacked attributes, and several names in one `RequireAuthorization(...)` call, are AND. For an any-of (OR) set, or an all-of set under one name, register a `PermissionsRequirement` policy:
+MVC has no typed counterpart, because an attribute argument must be a constant and a `Permission` is an object. `[Authorize]` and `.RequireAuthorization("Orders.Edit")` find the permission by name through a policy provider. `.RequirePermission(key)` puts the requirement on the endpoint itself, so it differs in three ways:
+
+- **An undefined permission** refuses the caller with 403 (401 for an anonymous one). A policy name that resolves to nothing throws "policy not found", which is a 500.
+- **`PolicyNamePrefix`** and `DisablePermissionNamePolicies()` do not affect it.
+- **The default policy** applies too, as it does for `.RequireAuthorization(policy => …)`: the endpoint gets the app's default policy, which requires a signed-in user unless you changed it, and then the permission.
+
+Stacked attributes, chained `RequirePermission(...)` calls, and several names in one `RequireAuthorization(...)` call are AND. For an any-of (OR) set, or an all-of set under one name, register a `PermissionsRequirement` policy:
 
 ```csharp
 // Multi-permission policy (AND); requiresAll: false gives OR
@@ -431,7 +460,7 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy(
         "CanManageOrders",
         policy =>
-            policy.Requirements.Add(new PermissionsRequirement(["Orders.Create", "Orders.Edit"], requiresAll: true))
+            policy.Requirements.Add(new PermissionsRequirement([OrderPermissions.Create, OrderPermissions.Edit], requiresAll: true))
     );
 });
 ```
@@ -439,7 +468,7 @@ builder.Services.AddAuthorization(options =>
 Or check in code:
 
 ```csharp
-var isGranted = await permissionManager.IsGrantedAsync(currentUser, "Orders.Edit");
+var isGranted = await permissionManager.IsGrantedAsync(currentUser, OrderPermissions.Edit);
 ```
 
 To make permission policies explicit, set a prefix. Only prefixed names then resolve, and the prefix is stripped before the lookup (`[Authorize("permission:Orders.Edit")]`):
@@ -865,7 +894,7 @@ await db.SeedPermissionGrantsAsync(
 - **It joins the context's current transaction.** Without one, each statement commits on its own. It takes no [target lock](#concurrent-writes-to-one-target), so seed before the test starts concurrent writes.
 - **It drops the subject's cached statuses** for those names when the context comes from the application's container. Inside a transaction, commit before the first permission check. An earlier check caches the uncommitted grants as undefined.
 
-**Verify:** in the test, `IPermissionManager.GetAsync("Orders.Edit", user)` for a user in the role returns `IsGranted` as `true`.
+**Verify:** in the test, `IPermissionManager.GetAsync(OrderPermissions.Edit, user)` for a user in the role returns `IsGranted` as `true`.
 
 ### Asserting every endpoint declares a permission
 
@@ -888,6 +917,7 @@ public sealed class EndpointPermissionTests(WebApplicationFactory<Program> facto
 
 The assertion reads every endpoint from the host's `EndpointDataSource`. By default it accepts an endpoint that has any of these:
 
+- A permission requirement on the endpoint itself (`.RequirePermission(OrderPermissions.Edit)`) whose permission is defined. An undefined one fails the assertion, because no caller is ever granted it.
 - A policy name the policy provider resolves: a defined permission (`[Authorize("Orders.Edit")]`, `RequireAuthorization("Orders.Edit")`) or a policy registered with `AddPolicy`.
 - A policy object or requirement attached to the endpoint, such as `RequireAuthorization(policy => ...)`. The Headless dashboards attach their access rules this way, so a host that maps a dashboard passes.
 - `[AllowAnonymous]` or `AllowAnonymous()`.
@@ -895,7 +925,7 @@ The assertion reads every endpoint from the host's `EndpointDataSource`. By defa
 
 It fails, and lists each failing endpoint's HTTP methods, route pattern, and reason, when an endpoint has no authorization metadata, when its only authorization names no policy (a bare `[Authorize]`, `RequireAuthorization()`, or `[Authorize(Roles = "...")]`), when it carries the exemption without authorization data, or when a policy name it carries resolves to nothing. An unresolved name fails even beside `[AllowAnonymous]`, because ASP.NET Core resolves every named policy first and throws "policy not found" on the first request. It also fails when the host lists no endpoints, because the host was not started.
 
-Set `RequirePermissionName` to catch endpoints that carry only a named policy such as `[Authorize("admin-only")]`. Strict mode checks that at least one resolvable policy name matches a permission defined in `IPermissionDefinitionManager`, with any configured `PolicyNamePrefix` applied. An endpoint with both `admin-only` and `Orders.Edit` passes when `Orders.Edit` is defined. Anonymous endpoints and authorized exemptions still count, subject to the same unresolved-policy and scope checks.
+Set `RequirePermissionName` to catch endpoints that carry only a named policy such as `[Authorize("admin-only")]`. Strict mode checks that the endpoint carries `.RequirePermission(...)`, or at least one resolvable policy name that matches a permission defined in `IPermissionDefinitionManager`, with any configured `PolicyNamePrefix` applied. An endpoint with both `admin-only` and `Orders.Edit` passes when `Orders.Edit` is defined. Anonymous endpoints and authorized exemptions still count, subject to the same unresolved-policy and scope checks.
 
 Use `Exclude` to skip specific framework routes you audit separately. For example, restrict the predicate to a dashboard route prefix:
 

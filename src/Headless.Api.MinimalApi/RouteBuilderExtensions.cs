@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Permissions;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -44,6 +45,32 @@ public static class RouteBuilderExtensions
         return builder
             .WithMetadata(requirement, IfMatchEnforcedMetadata.Instance)
             .AddEndpointFilter(new IfMatchEndpointFilter(requirement));
+    }
+
+    /// <summary>
+    /// Requires the current user to be granted <paramref name="permission"/>. An anonymous caller is challenged (401),
+    /// and a caller without the permission is refused (403). An undefined or disabled permission is never granted.
+    /// </summary>
+    /// <remarks>
+    /// The app must call <c>AddHeadlessPermissions</c>, which registers the handler that reads the grants. The app's
+    /// default authorization policy applies too, as after any <c>RequireAuthorization</c> with a policy. A call on a
+    /// route group and one on an endpoint inside it both apply. An MVC action names the same permission with
+    /// <c>[Authorize("Orders.Edit")]</c>, because an attribute cannot take a field.
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint or route group builder type.</typeparam>
+    /// <param name="builder">The endpoint or route group builder to configure.</param>
+    /// <param name="permission">The permission the caller must be granted.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> or <paramref name="permission"/> is <see langword="null"/>.</exception>
+    public static TBuilder RequirePermission<TBuilder>(this TBuilder builder, Permission permission)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(permission);
+
+        // Not RequireAuthorization(permission.Name): a policy name carries the app's PolicyNamePrefix, and an undefined
+        // one fails the request with a 500 instead of refusing it.
+        return builder.RequireAuthorization(policy => policy.AddRequirements(new PermissionRequirement(permission)));
     }
 
     /// <summary>

@@ -14,6 +14,7 @@ internal static class PostgreSqlSettingsSchemaContribution
     public const string TablesStepVersion = "1";
     public const string IndexesStepVersion = "2";
     private const string _ScopesStepVersion = "3";
+    private const string _DefinitionScopeStepVersion = "4";
 
     private static readonly RelationalSettingsTables _Defaults = new(
         PostgreSqlDialect.Instance,
@@ -81,6 +82,11 @@ internal static class PostgreSqlSettingsSchemaContribution
             """
         );
 
+        // 3 is the user level, which allows a value at every level, as every definition did before this column.
+        var definitionScopeSql = $"""
+            ALTER TABLE {definitionsTable} ADD COLUMN IF NOT EXISTS "scope" integer NOT NULL DEFAULT 3;
+            """;
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Settings",
@@ -100,6 +106,11 @@ internal static class PostgreSqlSettingsSchemaContribution
                     indexesSql
                 ),
                 new SchemaStep(_ScopesStepVersion, "Create the setting value scope lock table.", scopesSql),
+                new SchemaStep(
+                    _DefinitionScopeStepVersion,
+                    "Add the scope of a setting definition.",
+                    definitionScopeSql
+                ),
             ],
             hostStateTables: [definitionsName],
             objects:
