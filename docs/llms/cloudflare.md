@@ -324,7 +324,7 @@ public sealed class ProductsController : ControllerBase { }
 
 ### Request location
 
-Use `UseCloudflareGeolocation` to inject the visitor's location as `ICloudflareIpLocation` (returning `IpLocation?` from `Headless.IpGeolocation.Abstractions`). It reads the location Cloudflare added to a verified request and, when the host also registers an `IIpGeolocator` (MaxMind, see [IP Geolocation](ip-geolocation.md)), fills or replaces it as `FallbackMode` says.
+Use `UseCloudflareGeolocation` to inject the visitor's location as `ICloudflareIpLocation` (returning `IpLocation?` from `Headless.IpGeolocation`). It reads the location Cloudflare added to a verified request and, when the host also registers an `IIpGeolocator` (MaxMind, see [IP Geolocation](ip-geolocation.md)), fills or replaces it as `FallbackMode` says.
 
 ```csharp
 builder.Services.AddHeadlessIpGeolocation(geo => geo.UseMaxMind(builder.Configuration.GetSection("MaxMind")));

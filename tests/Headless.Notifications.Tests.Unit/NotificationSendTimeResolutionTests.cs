@@ -212,7 +212,7 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         );
         await using var provider = _BuildProvider(setup =>
         {
-            setup.Configure(o => o.RecheckPolicyBeforeSend = true);
+            setup.ConfigureOptions(o => o.RecheckPolicyBeforeSend = true);
             setup.Services.AddSingleton<INotificationChannelPolicy>(policy);
         });
         var sendId = await _InsertAsync(provider, tenantId: "acme", isCritical: true);
@@ -245,7 +245,7 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
         );
         await using var provider = _BuildProvider(setup =>
         {
-            setup.Configure(o => o.RecheckPolicyBeforeSend = recheck);
+            setup.ConfigureOptions(o => o.RecheckPolicyBeforeSend = recheck);
             setup.Services.AddSingleton<INotificationChannelPolicy>(policy);
         });
         var sendId = await _InsertAsync(provider, senderName: "transactional");

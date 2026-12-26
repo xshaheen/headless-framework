@@ -87,9 +87,6 @@
       },
       "headless.checks": {
         "type": "Project"
-      },
-      "headless.ipgeolocation.abstractions": {
-        "type": "Project"
       }
     }
   }

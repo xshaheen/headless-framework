@@ -22,12 +22,13 @@ internal static class SqlServerDistributedLocksSchemaContribution
 
     public static SchemaContribution Create(
         SqlServerDistributedLockOptions options,
+        DistributedLockOptions lockOptions,
         DistributedLocksStorageOptions storageOptions
     )
     {
         var schema = storageOptions.Schema;
-        var sequenceName = SqlServerIdentifier.FenceSequenceName(options.KeyPrefix);
-        var qualifiedSequence = QualifiedSequence(schema, options.KeyPrefix);
+        var sequenceName = SqlServerIdentifier.FenceSequenceName(lockOptions.KeyPrefix);
+        var qualifiedSequence = QualifiedSequence(schema, lockOptions.KeyPrefix);
 
         // Both names are safe inside the N'' literals: the schema passed SQL Server's regular-identifier validation at
         // startup, and the sequence name keeps only [A-Za-z0-9_].

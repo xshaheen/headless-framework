@@ -371,7 +371,7 @@ public sealed class ChaosRun : IAsyncDisposable
             services.AddHeadlessCoordination(setup =>
             {
                 _stack.UseCoordination(setup, storage);
-                setup.Configure(options =>
+                setup.ConfigureOptions(options =>
                 {
                     options.ClusterName = Prefix;
                     options.HeartbeatInterval = HeartbeatInterval;

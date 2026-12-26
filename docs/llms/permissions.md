@@ -447,7 +447,7 @@ To make permission policies explicit, set a prefix. Only prefixed names then res
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>
 {
-    setup.ConfigureManagement(options => options.PolicyNamePrefix = "permission:");
+    setup.ConfigureOptions(options => options.PolicyNamePrefix = "permission:");
     setup.UseEntityFramework<AppDbContext>();
 });
 ```
@@ -530,7 +530,7 @@ await seedHelper.GrantAllPermissionsToRoleAsync("admin", tenantId: null, ct);
 
 #### PermissionManagementOptions
 
-Configure with `setup.ConfigureManagement(...)` (also an `(options, IServiceProvider)` overload) or `services.Configure<PermissionManagementOptions>(...)`:
+Configure with `setup.ConfigureOptions(...)` (also an `(options, IServiceProvider)` overload) or `services.Configure<PermissionManagementOptions>(...)`:
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -551,7 +551,7 @@ Configure with `setup.ConfigureManagement(...)` (also an `(options, IServiceProv
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>
 {
-    setup.ConfigureManagement(options =>
+    setup.ConfigureOptions(options =>
     {
         options.IsDynamicPermissionStoreEnabled = true;
         options.PolicyNamePrefix = "permission:";
@@ -562,7 +562,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 #### PermissionsStorageOptions
 
-Configure schema and table names with `setup.ConfigureStorage()` (binding `Headless:Permissions:Storage`), `setup.ConfigureStorage(...)`, or its `IConfiguration` overload. Bind `PermissionManagementOptions` from `Headless:Permissions` with `setup.ConfigureManagement()` or `setup.ConfigureManagement(IConfiguration)`:
+Configure schema and table names with `setup.ConfigureStorage()` (binding `Headless:Permissions:Storage`), `setup.ConfigureStorage(...)`, or its `IConfiguration` overload. Bind `PermissionManagementOptions` from `Headless:Permissions` with `setup.ConfigureOptions()` or `setup.ConfigureOptions(IConfiguration)`:
 
 ```csharp
 builder.Services.AddHeadlessPermissions(setup =>

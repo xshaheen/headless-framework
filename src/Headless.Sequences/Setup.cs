@@ -42,11 +42,6 @@ public static class SetupSequences
 
             services.AddOptions<SequencesOptions, SequencesOptionsValidator>();
 
-            if (setup.OptionsConfigurator is not null)
-            {
-                services.Configure(setup.OptionsConfigurator);
-            }
-
             // Counters are keyed by the current tenant, so ICurrentTenant must follow ICurrentTenant.Change. The
             // NullCurrentTenant fallback ignores Change and would number every tenant on the host counter; this
             // swaps it for the AsyncLocal-backed tenant unless the host registered a real one.

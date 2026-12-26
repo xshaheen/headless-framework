@@ -73,7 +73,7 @@ The pipeline does not change. The claim middleware sets the ambient id, and `ICu
 
 ### Configuration
 
-`TenantCatalogOptions`, set with `.Catalog(catalog => catalog.Configure())` (binding `Headless:MultiTenancy:Catalog`), `catalog.Configure(IConfiguration)`, or `catalog.Configure(options => ...)` and validated at startup:
+`TenantCatalogOptions`, set with `.Catalog(catalog => catalog.ConfigureOptions())` (binding `Headless:MultiTenancy:Catalog`), `catalog.ConfigureOptions(IConfiguration)`, or `catalog.ConfigureOptions(options => ...)` and validated at startup:
 
 | Option | Default | Effect |
 |---|---|---|

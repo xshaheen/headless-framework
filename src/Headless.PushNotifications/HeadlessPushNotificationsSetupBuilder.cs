@@ -15,7 +15,7 @@ namespace Headless.PushNotifications;
 /// </summary>
 /// <remarks>
 /// Push notifications has no shared, cross-provider feature options, so the builder is
-/// provider-selection-only and carries no <c>Configure</c> overloads. Each provider binds its own options
+/// provider-selection-only and carries no <c>ConfigureOptions</c> overloads. Each provider binds its own options
 /// inside its <c>Use*</c> member.
 /// </remarks>
 [PublicAPI]

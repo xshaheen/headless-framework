@@ -66,6 +66,19 @@ public sealed class HeadlessFencingSetupBuilder
         return this;
     }
 
+    /// <summary>Configures <see cref="FencingOptions" /> with a delegate that can resolve services.</summary>
+    /// <param name="configure">Delegate that mutates the options using the service provider.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessFencingSetupBuilder ConfigureOptions(Action<FencingOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
+        return this;
+    }
+
     /// <summary>Configures <see cref="FencingStorageOptions" />, the schema the lease table lives in.</summary>
     /// <param name="configure">Delegate that mutates the storage options.</param>
     /// <returns>This builder, to allow chaining.</returns>

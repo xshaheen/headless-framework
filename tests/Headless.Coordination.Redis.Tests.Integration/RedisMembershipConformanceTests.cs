@@ -36,7 +36,7 @@ public sealed class RedisMembershipConformanceTests(RedisMembershipFixture fixtu
             // Provider-default RedisKnownNodeRetention (7 days), not the fixture's short override.
             setup.UseRedis(static _ => { });
             setup.DisableMembershipHeartbeat();
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = cluster;
                 // Mirror the harness thresholds (scaled by TimeScale) so this Redis-only test shares the same

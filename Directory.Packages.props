@@ -36,11 +36,11 @@
     <PackageVersion Include="Infobip.Api.Client" Version="5.0.0" />
     <PackageVersion Include="JetBrains.Annotations" Version="2026.2.0" />
     <PackageVersion Include="KubernetesClient" Version="21.0.41" />
-    <PackageVersion Include="libphonenumber-csharp" Version="9.0.45" />
+    <PackageVersion Include="libphonenumber-csharp" Version="9.0.46" />
     <PackageVersion Include="Linq2Couchbase" Version="2.2.0" />
-    <PackageVersion Include="MailKit" Version="5.1.1" />
+    <PackageVersion Include="MailKit" Version="5.2.0" />
     <PackageVersion Include="MaxMind.GeoIP2" Version="6.2.0" />
-    <PackageVersion Include="MimeKit.Core" Version="5.1.1" />
+    <PackageVersion Include="MimeKit.Core" Version="5.2.0" />
     <PackageVersion Include="Mediator.Abstractions" Version="3.0.2" />
     <PackageVersion Include="MessagePack" Version="3.1.13" />
     <PackageVersion Include="Meziantou.Extensions.Logging.Xunit.v3" Version="3.0.14" />
@@ -96,11 +96,11 @@
     <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="11.1.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
-    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
     <!-- Transitive-only pins: Microsoft.AspNetCore.Authentication.JwtBearer and Microsoft.Identity.Client bring these at older versions than JsonWebTokens, and IdentityModel assemblies from different versions fail at run time (MissingMethodException, IDX errors). Keep the whole family on one version. -->
-    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.25.0" />
-    <PackageVersion Include="Microsoft.IdentityModel.Protocols" Version="8.25.0" />
-    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.25.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Abstractions" Version="8.26.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols" Version="8.26.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.26.0" />
     <!-- Transitive-only pin: never referenced directly; sets the version under Microsoft.AspNetCore.OpenApi and Swashbuckle.AspNetCore. -->
     <PackageVersion Include="Microsoft.OpenApi" Version="3.11.1" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
@@ -143,13 +143,13 @@
     <PackageVersion Include="RabbitMQ.Client" Version="7.3.1" />
     <PackageVersion Include="Scalar.AspNetCore" Version="3.6.0" />
     <!-- Transitive via WireMock.Net.Minimal; pinned to the patched release for GHSA-24c8-4792-22hx (NU1903) -->
-    <PackageVersion Include="Scriban.Signed" Version="7.6.1" />
+    <PackageVersion Include="Scriban.Signed" Version="7.7.0" />
     <PackageVersion Include="SSH.NET" Version="2026.0.1" />
     <PackageVersion Include="StackExchange.Redis" Version="3.6.0" />
     <PackageVersion Include="Sylvan.Data.Excel" Version="0.5.8" />
     <PackageVersion Include="System.Buffers" Version="4.6.1" />
     <!-- Transitive-only pin: keeps the IdentityModel family on one version; see Microsoft.IdentityModel.Protocols above. -->
-    <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
+    <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.26.0" />
     <PackageVersion Include="System.Memory" Version="4.6.3" />
     <PackageVersion Include="System.Numerics.Vectors" Version="4.6.1" />
     <PackageVersion Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2" />
@@ -219,7 +219,7 @@
     <PackageVersion Include="tusdotnet.Stores.S3" Version="2.2.0" />
     <PackageVersion Include="Verify.SourceGenerators" Version="2.5.0" />
     <PackageVersion Include="Verify.XunitV3" Version="33.9.4" />
-    <PackageVersion Include="WireMock.Net.Minimal" Version="2.37.0" />
+    <PackageVersion Include="WireMock.Net.Minimal" Version="2.38.0" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.4" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
     <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
@@ -230,6 +230,6 @@
     sees this package, so the committed lock files stay unchanged.
   -->
   <ItemGroup Label="Reference trimming" Condition="'$(HeadlessReferenceTrimmer)' == 'true'">
-    <GlobalPackageReference Include="ReferenceTrimmer" Version="3.5.13" />
+    <GlobalPackageReference Include="ReferenceTrimmer" Version="3.5.14" />
   </ItemGroup>
 </Project>

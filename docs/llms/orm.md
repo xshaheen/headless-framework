@@ -55,6 +55,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Create a fresh `DbContext` for each tenant scope. The tenant filter reads the current tenant on every query, but `FindAsync` can return an entity already tracked under another tenant.
 - Add explicit tenant predicates and authorization to raw SQL and stored procedures. They bypass the query filters and the write guard, and `BeginBypass()` has no effect on them. Bulk `ExecuteUpdate` and `ExecuteDelete` apply the query filters but skip the write guard.
 - Answer a lost uniqueness race with your own error through `db.SaveChangesOrConflictAsync(indexName, descriptor, ct)`, not a hand-written `catch (DbUpdateException)` that parses the provider exception, and not a pre-save existence check alone, which a concurrent writer can pass at the same time. See [Unique conflicts](#unique-conflicts).
+- When the conflict error needs the row that won the race (its id, its state), run the insert in `factory.RunOrConflictAsync(db, operation, constraintName, resolve, ct)`, not a query in a `catch` block, which still sees the losing entity in the change tracker and, on PostgreSQL, an aborted transaction. To return that row instead of an error, use `factory.RunOrResolveAsync(db, operation, resolve, ct)`. See [Read the row that won](#read-the-row-that-won).
 - Answer a delete of a row that other rows still reference with your own error through `db.SaveChangesOrConflictAsync(foreignKeyName, descriptor, ct)`, not a catch filter that matches PostgreSQL `23503` alone, which misses the `23001` a `DeleteBehavior.Restrict` key raises. See [Unique conflicts](#unique-conflicts).
 - Answer a write that a PostgreSQL `EXCLUDE` constraint refuses (an overlapping reservation) with your own error through `db.SaveChangesOrConflictAsync(constraintName, descriptor, ct)`, not a hand-written catch that reads `PostgresException.SqlState` for `23P01`. See [Unique conflicts](#unique-conflicts).
 - Treat a zero-row update or delete as `DbUpdateConcurrencyException`, as EF Core reports it. On PostgreSQL a deadlock or serialization failure in `SaveChanges` throws the same type, with the `PostgresException` inside, while SQL Server throws `DbUpdateException` or `InvalidOperationException` around the `SqlException`. To tell a rolled-back transaction from a lost check on either engine, call `RelationalFaults.IsConcurrencyConflict(exception)`: it is `false` for a lost check. Never translate it into a tenancy exception, and never assume that domain-event handlers did not run.
@@ -690,6 +691,68 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 - For custom handling, read the constraint name with `RelationalFaults.IsUniqueViolation`, `RelationalFaults.IsReferenceViolation`, `RelationalFaults.IsCheckViolation`, or `RelationalFaults.IsExclusionViolation` in `Headless.Extensions`. PostgreSQL reports it in its own field. SQL Server reports it in the English message for errors `2627`, `2601`, and `547`. Localized SQL Server messages and SQLite failures propagate unchanged because the helpers return no constraint name.
 
 **Verify:** in an integration test against your engine, insert a row, add a second row with the same value, and assert that `SaveChangesOrConflictAsync` throws `ConflictException` whose `Error.Code` is your code.
+
+#### Read the row that won
+
+`SaveChangesOrConflictAsync` describes the conflict before the transaction rolls back, so its callback cannot query the row that won. When the error needs that row, let `RunOrConflictAsync` (namespace `Headless.UnitOfWork`, on `IUnitOfWorkFactory`) own the unit of work:
+
+```csharp
+await factory.RunOrConflictAsync(
+    db,
+    async (unit, ct) =>
+    {
+        db.Members.Add(new Member { Email = command.Email });
+        await db.SaveChangesAsync(ct); // not SaveChangesOrConflictAsync, which would answer first
+    },
+    "IX_Members_Email",
+    async (db, ct) =>
+    {
+        var winner = await db.Members.AsNoTracking().SingleOrDefaultAsync(x => x.Email == command.Email, ct);
+
+        return winner is null ? null : MemberErrors.EmailTakenBy(winner.Id);
+    },
+    ct
+);
+```
+
+To return the winner instead of an error (create a row, or get the one another writer created first), use `RunOrResolveAsync`. Its resolver also receives the `ConstraintViolation`, so it can answer several constraints, or a violation the engine reports without a name:
+
+```csharp
+var member = await factory.RunOrResolveAsync(
+    db,
+    async (unit, ct) =>
+    {
+        var added = new Member { Email = command.Email };
+        db.Members.Add(added);
+        await db.SaveChangesAsync(ct);
+
+        return added;
+    },
+    async (db, violation, ct) => violation.ConstraintName switch
+    {
+        "IX_Members_Email" => await db.Members.SingleOrDefaultAsync(x => x.Email == command.Email, ct),
+        "IX_Members_Phone" => Error.Conflict(MemberErrors.PhoneTaken()),
+        _ => null,
+    },
+    ct
+);
+```
+
+- The resolver of `RunOrResolveAsync` returns a `ConstraintResolution<TResult>?` (namespace `Headless.EntityFramework`). A `TResult` and an `Error` convert to it implicitly: the value becomes the call's result, and the error is thrown as its exception. `null` declines, an entity the query did not find included.
+- For a value type such as an id, a missing row is `default`, not `null`, and would become the result. Query a nullable value and decline yourself: `await db.Members.Where(x => x.Email == command.Email).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct) is { } id ? id : null`.
+- When `TResult` is an interface, return `row is null ? null : new(row)`, because C# converts no interface implicitly.
+- `RunOrResolveAsync` calls the resolver for every unique, foreign-key, CHECK, and exclusion violation, so return `null` for a constraint it does not answer. `RunOrConflictAsync` calls it for the named constraint only. An error is thrown with the violation as `InnerException`.
+- SQLite and localized SQL Server messages report no constraint name, so `RunOrConflictAsync` never matches there. In `RunOrResolveAsync`, `ConstraintName` is then `null`; decide by `violation.Kind`.
+- The resolver runs only after the database confirmed the rollback. It receives the same context with an empty change tracker and no transaction. `violation.Entries` is empty.
+- The original exception propagates when the resolver returned `null`, the rollback could not be confirmed, or the commit itself reported the violation.
+- PostgreSQL checks a `DEFERRABLE INITIALLY DEFERRED` constraint at the commit. That failure surfaces as `UnitOfWorkInDoubtException` with the violation as `InnerException`, and never reaches the resolver. To resolve it, run `SET CONSTRAINTS ALL IMMEDIATE` as the last statement of the block, so the check fails before the commit.
+- Return `null` when the row is gone: the other writer may have deleted it before the resolver ran. An exception the resolver throws replaces the violation.
+- An entity the resolver returns is not part of any unit. A later change to it commits on its own save.
+- Both calls refuse a context or connection that already carries a unit, with `InvalidOperationException`, because only that unit's owner can roll back. Call them from the outermost handler.
+- The context must track no entities when the block starts, or the call throws `InvalidOperationException`, because clearing the tracker would drop your pending changes. Load and add entities inside the block.
+- The unit runs at `ReadCommitted` and replays under the context's execution strategy, as [`RunAsync(db, …)`](#retry-and-replay) does.
+
+**Verify:** in an integration test against your engine, commit a row through a second context, insert the same value through `RunOrConflictAsync`, and assert that the `ConflictException` carries the committed row's id. With `RunOrResolveAsync`, assert that the call returns the committed row.
 
 #### Stale tokens
 

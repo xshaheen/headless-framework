@@ -105,8 +105,8 @@ public static class SetupCoordinationCore
         /// </summary>
         /// <remarks>
         /// It registers no membership heartbeat: <see cref="AddHeadlessCoordination"/> adds that service unless the host
-        /// disables it. It binds no <see cref="CoordinationOptions"/> source; the setup builder's <c>Configure</c>
-        /// overloads do.
+        /// disables it. It binds no <see cref="CoordinationOptions"/> source; the setup builder's
+        /// <c>ConfigureOptions</c> overloads do.
         /// </remarks>
         /// <typeparam name="TStore">The concrete membership store implementation to register.</typeparam>
         /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>

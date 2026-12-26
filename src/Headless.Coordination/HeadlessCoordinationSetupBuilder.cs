@@ -45,7 +45,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     /// (<c>Headless:Coordination</c>) configuration section.
     /// </summary>
     /// <returns>The same builder for chaining.</returns>
-    public HeadlessCoordinationSetupBuilder Configure()
+    public HeadlessCoordinationSetupBuilder ConfigureOptions()
     {
         Services.AddOptions<CoordinationOptions>().BindSection(CoordinationOptions.SectionPath);
 
@@ -55,7 +55,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     /// <summary>Binds <see cref="CoordinationOptions"/> from the supplied <see cref="IConfiguration"/> section.</summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="configuration"/> is <see langword="null"/>.</exception>
-    public HeadlessCoordinationSetupBuilder Configure(IConfiguration configuration)
+    public HeadlessCoordinationSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
@@ -67,7 +67,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     /// <summary>Configures <see cref="CoordinationOptions"/> using the supplied delegate.</summary>
     /// <param name="configure">Delegate that mutates the options instance.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessCoordinationSetupBuilder Configure(Action<CoordinationOptions> configure)
+    public HeadlessCoordinationSetupBuilder ConfigureOptions(Action<CoordinationOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -79,7 +79,7 @@ public sealed class HeadlessCoordinationSetupBuilder
     /// <summary>Configures <see cref="CoordinationOptions"/> using the supplied delegate with access to the DI container.</summary>
     /// <param name="configure">Delegate that mutates the options instance using the service provider.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessCoordinationSetupBuilder Configure(Action<CoordinationOptions, IServiceProvider> configure)
+    public HeadlessCoordinationSetupBuilder ConfigureOptions(Action<CoordinationOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

@@ -186,7 +186,7 @@ public sealed class SettingsConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement();
+            setup.ConfigureOptions();
             setup.ConfigureStorage();
             setup.UsePostgreSql();
         });
@@ -224,7 +224,7 @@ public sealed class SettingsConfigurationSchemaTests
         services.AddSqlServerSql("Server=localhost;Database=shared");
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement(configuration.GetSection("Custom:Settings"));
+            setup.ConfigureOptions(configuration.GetSection("Custom:Settings"));
             setup.UseSqlServer();
         });
 
@@ -257,7 +257,7 @@ public sealed class SettingsConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(invalidConfig);
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement();
+            setup.ConfigureOptions();
             setup.UsePostgreSql();
         });
 

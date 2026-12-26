@@ -6,9 +6,9 @@ using NSubstitute.Extensions;
 namespace Tests;
 
 /// <summary>
-/// What a write leaves behind when its caller cancels. Redis finishes a command it has already received, so the
-/// cancellation arrives with the answer: L2 holds the change, and this node and the peers must stop serving what it
-/// replaced.
+/// What an operation leaves behind when its caller cancels while L2 works. Redis finishes a command it has already
+/// received, so the cancellation arrives with the answer. When L2 holds the change, this node and the peers must stop
+/// serving what it replaced. When L2 fails, the failure counts as it does for a caller that stayed.
 /// </summary>
 public sealed class HybridCacheCancellationTests : HybridCacheTestBase
 {
@@ -16,6 +16,8 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     private const string _Key = "orders:1";
     private const string _OtherKey = "orders:2";
     private const string _BothKeys = "orders:1,orders:2";
+    private const string _Tag = "customer:7";
+    private const string _Everything = "*";
 
     private static readonly TimeSpan _Ttl = TimeSpan.FromMinutes(5);
 
@@ -46,6 +48,7 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
     [InlineData("remove-by-prefix", 0, null, null)]
     [InlineData("expire", 1, null, _Key)]
     [InlineData("expire", 0, null, null)]
+    [InlineData("refresh", 0, "old", null)]
     public async Task should_finish_the_write_when_the_caller_cancels_as_l2_answers(
         string operation,
         int changed,
@@ -179,12 +182,7 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
             caller.Cancel();
             throw new OperationCanceledException(caller.Token);
         });
-        var cache = CreateHybridCache(
-            l1,
-            l2,
-            new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) },
-            _CreateBackplane(delivered)
-        );
+        var cache = CreateHybridCache(l1, l2, _WithCircuitBreaker(), _CreateBackplane(delivered));
 
         // when
         var act = async () => await _WriteAsync(cache, operation, caller.Token);
@@ -198,6 +196,138 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         l2.ClearReceivedCalls();
         await cache.GetAsync<string>(_Key, AbortToken);
         l2.ReceivedCalls().Should().NotBeEmpty("a caller that leaves says nothing about the health of L2");
+    }
+
+    [Theory]
+    [InlineData("upsert", 1, "new", _Key)]
+    [InlineData("upsert-entry", 1, "new", _Key)]
+    [InlineData("upsert-all", 2, "new", _BothKeys)]
+    [InlineData("try-insert", 0, "old", null)]
+    [InlineData("try-insert-all", null, null, _BothKeys)]
+    [InlineData("try-replace", 0, null, null)]
+    [InlineData("try-replace-if-equal", null, null, null)]
+    [InlineData("increment", null, null, null)]
+    [InlineData("set-add", null, null, null)]
+    [InlineData("set-remove", null, null, null)]
+    [InlineData("remove", null, null, null)]
+    [InlineData("remove-if-equal", null, null, null)]
+    [InlineData("remove-all", null, null, _BothKeys)]
+    [InlineData("remove-by-prefix", null, null, _Prefix)]
+    [InlineData("remove-by-tag", 0, null, _Tag)]
+    [InlineData("expire", null, null, null)]
+    [InlineData("clear", 0, null, _Everything)]
+    [InlineData("flush", 0, null, _Everything)]
+    public async Task should_open_the_circuit_when_l2_fails_a_write_after_its_caller_cancelled(
+        string operation,
+        int? changed,
+        string? local,
+        string? announced
+    )
+    {
+        // given - the Redis client takes no token, so its timeout reaches a caller that has already cancelled
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var delivered = new List<string>();
+        var l1 = CreateLocalCache();
+        await l1.UpsertEntryAsync(_Key, "old", new CacheEntryOptions { Duration = _Ttl, Tags = [_Tag] }, AbortToken);
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        var l2 = _CreateRemote(() =>
+        {
+            caller.Cancel();
+            throw new TimeoutException("l2 timed out");
+        });
+        var cache = CreateHybridCache(l1, l2, _WithCircuitBreaker(), _CreateBackplane(delivered));
+
+        // when
+        var act = async () => await _WriteAsync(cache, operation, caller.Token);
+
+        // then - only a bulk insert ends differently for a caller that stayed: it returns 0 and keeps the L1 entries
+        if (changed is null)
+        {
+            await act.Should().ThrowAsync<TimeoutException>();
+        }
+        else
+        {
+            (await act()).Should().Be(changed);
+        }
+
+        caller.IsCancellationRequested.Should().BeTrue();
+        (await l1.GetAsync<string>(_Key, AbortToken)).Value.Should().Be(local);
+        delivered.Should().Equal(announced is null ? [] : [announced]);
+
+        l2.ClearReceivedCalls();
+        await cache.GetAsync<string>("orders:3", AbortToken);
+        l2.ReceivedCalls().Should().BeEmpty("the failed write opened the circuit");
+    }
+
+    [Theory]
+    [InlineData("get", false)]
+    [InlineData("get", true)]
+    [InlineData("get-or-add", false)]
+    [InlineData("get-or-add", true)]
+    public async Task should_cancel_the_caller_and_open_the_circuit_when_l2_fails_a_read_after_its_caller_cancelled(
+        string operation,
+        bool hasReadTimeout
+    )
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var options = _WithCircuitBreaker();
+        options.DistributedCacheHardTimeout = hasReadTimeout ? TimeSpan.FromSeconds(5) : Timeout.InfiniteTimeSpan;
+        var (cache, _, l2, _) = CreateTogglableCache(options);
+        l2.FailReads = true;
+        l2.BeforeFailure = caller.Cancel;
+        var factoryRuns = 0;
+
+        // when
+        var act = async () =>
+            operation is "get"
+                ? await cache.GetAsync<string>(_Key, caller.Token)
+                : await cache.GetOrAddAsync(_Key, runFactory, _Ttl, caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        factoryRuns.Should().Be(0, "nobody waits for the value");
+
+        var attempts = l2.ReadAttempts;
+        await cache.GetAsync<string>(_OtherKey, AbortToken);
+        l2.ReadAttempts.Should().Be(attempts, "the failed read opened the circuit");
+
+        ValueTask<string?> runFactory(CancellationToken cancellationToken)
+        {
+            factoryRuns++;
+            return new ValueTask<string?>("new");
+        }
+    }
+
+    [Theory]
+    [InlineData("upsert", "new")]
+    [InlineData("remove", null)]
+    [InlineData("expire", null)]
+    [InlineData("remove-by-tag", null)]
+    [InlineData("clear", null)]
+    [InlineData("flush", null)]
+    public async Task should_replay_a_write_that_l2_failed_after_its_caller_cancelled(string operation, string? stored)
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var (cache, _, l2, _) = CreateTogglableCache(new HybridCacheOptions { EnableAutoRecovery = true });
+        await cache.UpsertEntryAsync(_Key, "old", new CacheEntryOptions { Duration = _Ttl, Tags = [_Tag] }, AbortToken);
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        l2.FailWrites = true;
+        l2.FailMarkerBumps = true;
+        l2.BeforeFailure = caller.Cancel;
+
+        // when
+        await _WriteAsync(cache, operation, caller.Token);
+
+        l2.FailWrites = false;
+        l2.FailMarkerBumps = false;
+        FakeTime.Advance(TimeSpan.FromSeconds(5));
+        await cache.RecoveryQueue!.ProcessAsync(AbortToken);
+
+        // then
+        caller.IsCancellationRequested.Should().BeTrue();
+        (await l2.GetAsync<string>(_Key, AbortToken)).Value.Should().Be(stored, "the other nodes read it from L2");
     }
 
     [Theory]
@@ -244,7 +374,17 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         l2.ReturnsForAll(_ => ValueTask.FromResult(answer() > 0));
         l2.ReturnsForAll(_ => ValueTask.FromResult(answer()));
         l2.ReturnsForAll(_ => ValueTask.FromResult((long)answer()));
+        l2.ReturnsForAll(_ =>
+        {
+            answer();
+            return ValueTask.CompletedTask;
+        });
         return l2;
+    }
+
+    private static HybridCacheOptions _WithCircuitBreaker()
+    {
+        return new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(30) };
     }
 
     // An in-memory cache calls its size calculator inside the write, after it has checked the token.
@@ -274,7 +414,9 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
             {
                 call.Arg<CancellationToken>().ThrowIfCancellationRequested();
                 var message = call.Arg<CacheInvalidationMessage>();
-                delivered.Add(message.Key ?? message.Prefix ?? string.Join(',', message.Keys!));
+                delivered.Add(
+                    message.Key ?? message.Prefix ?? message.Tag ?? string.Join(',', message.Keys ?? [_Everything])
+                );
 
                 return ValueTask.CompletedTask;
             });
@@ -304,11 +446,21 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
             "remove-if-equal" => count(await cache.RemoveIfEqualAsync(_Key, "old", token)),
             "remove-all" => await cache.RemoveAllAsync(keys, token),
             "remove-by-prefix" => await cache.RemoveByPrefixAsync(_Prefix, token),
+            "remove-by-tag" => await none(cache.RemoveByTagAsync(_Tag, token)),
             "expire" => count(await cache.ExpireAsync(_Key, token)),
+            "refresh" => await none(cache.RefreshAsync(_Key, token)),
+            "clear" => await none(cache.ClearAsync(token)),
+            "flush" => await none(cache.FlushAsync(token)),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
         };
 
         static long count(bool changed) => changed ? 1 : 0;
+
+        static async ValueTask<long> none(ValueTask write)
+        {
+            await write;
+            return 0;
+        }
     }
 
     #endregion

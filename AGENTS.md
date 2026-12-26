@@ -15,7 +15,7 @@ Multi-provider features ship as one abstraction package plus one package per pro
 
 Registration for multi-provider features follows the same split:
 
-- **The root package** (`Headless.<Feature>`) owns `AddHeadless{Feature}(Action<Headless{Feature}SetupBuilder>)` and the provider gates.
+- **The root package** (`Headless.<Feature>`) owns `AddHeadless{Feature}(Action<Headless{Feature}SetupBuilder>)` and the provider gates. Its builder sets the feature's own options through `ConfigureOptions`: a parameterless overload that binds the feature's canonical section, plus the overload trio below.
 - **Each provider package** adds `Use{Provider}` members to the builder, in a single static `Setup{Provider}` class in `Setup.cs` at the package root, with the same overload trio (`IConfiguration`, `Action<TOptions>`, `Action<TOptions, IServiceProvider>`).
 - **Options** validate through FluentValidation via the `Headless.Hosting` `AddOptions<TOptions, TValidator>()` and `Configure<TOptions, TValidator>(...)` extensions, with the validator in the options file.
 

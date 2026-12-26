@@ -98,7 +98,7 @@ builder.Services.AddHeadlessJobs(options =>
 {
     // One generated module per assembly that declares [Job] classes or Jobs middleware.
     options.AddModule<MyApp.JobsModule>();
-    options.UsePostgreSql<AppDbContext>(coordination => coordination.Configure(o => o.ClusterName = "orders"));
+    options.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
 });
 
 // A recurring job without arguments: six cron fields, seconds first.

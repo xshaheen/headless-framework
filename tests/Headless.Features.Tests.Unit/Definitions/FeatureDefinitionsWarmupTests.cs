@@ -102,7 +102,7 @@ public sealed class FeatureDefinitionsWarmupTests : TestBase
         var services = builder.Services;
         services.AddHeadlessFeatures(setup =>
         {
-            setup.ConfigureManagement(options => options.IsDynamicFeatureStoreEnabled = dynamicStore);
+            setup.ConfigureOptions(options => options.IsDynamicFeatureStoreEnabled = dynamicStore);
             setup.UseEntityFramework<WarmupTestDbContext>();
         });
         services.Replace(ServiceDescriptor.Singleton(_store));

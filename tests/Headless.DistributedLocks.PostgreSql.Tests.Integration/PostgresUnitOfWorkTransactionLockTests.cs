@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Hosting;
 using Headless.Sql;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -823,36 +824,45 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("rolling:")]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    [InlineData("rolling:", true)]
+    [InlineData("rolling:", false)]
     public async Task should_interoperate_between_use_postgresql_host_and_standalone_transaction_locks_host(
-        string? keyPrefix
+        string? keyPrefix,
+        bool besideLeaseProvider
     )
     {
         // Only the full provider needs a connection string. Both hosts must derive the same key.
         using var configuration = new ConfigurationManager();
         if (keyPrefix is not null)
         {
-            configuration[$"{PostgreSqlDistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
+            configuration[$"{DistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
         }
 
         var fullServices = new ServiceCollection();
         fullServices.AddLogging();
         fullServices.AddSingleton<IConfiguration>(configuration);
         fullServices.AddPostgreSqlSql(_connectionString);
-        fullServices.AddHeadlessDistributedLocks(setup => setup.UsePostgreSql());
+        fullServices.AddHeadlessDistributedLocks(setup => setup.ConfigureOptions().UsePostgreSql());
         fullServices.AddUnitOfWork();
         await using var fullProvider = fullServices.BuildServiceProvider();
         var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
         fullProvider
-            .GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>()
+            .GetRequiredService<IOptions<DistributedLockOptions>>()
             .Value.KeyPrefix.Should()
             .Be(keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix);
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+
+        // Beside a lease provider only ConfigureOptions() binds the shared section; alone, the transaction locks do.
+        if (besideLeaseProvider)
+        {
+            services.AddHeadlessDistributedLocks(setup => setup.ConfigureOptions().UseInMemory());
+        }
+
         services.AddHeadlessPostgreSqlTransactionLocks();
         services.AddUnitOfWork();
 
@@ -875,7 +885,42 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
             .Should()
             .Be(new TransactionLockHandle(resource));
+
+        // and the name carries the shared prefix
+        (await _TrySessionLockAsync(_KeyFor(resource, keyPrefix))).Should().BeFalse();
+
+        // and the full host's lease shares the name with the standalone host's transaction lock
+        var leases = fullProvider.GetRequiredService<IDistributedLock>();
+        var noWait = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero };
+        (await leases.TryAcquireAsync(resource, noWait, AbortToken)).Should().BeNull();
         await contender.CompleteAsync(AbortToken);
+        await using var lease = await leases.TryAcquireAsync(resource, noWait, AbortToken);
+        lease.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_ignore_the_host_prefix_in_transaction_lock_names_beside_another_lease_provider()
+    {
+        // given: the host prefix names the leases of the other provider only
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.ConfigureHeadlessPrefix("env-one");
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
+        services.AddHeadlessPostgreSqlTransactionLocks();
+        services.AddUnitOfWork();
+        await using var provider = services.BuildServiceProvider();
+        var resource = _CreateResourceName();
+
+        // when
+        await using var connection = new NpgsqlConnection(_connectionString);
+        await using var unit = await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .BeginAsync(connection, AbortToken);
+        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+
+        // then
+        (await _CountAdvisoryLocksAsync(_KeyFor(resource))).Should().BePositive();
+        await unit.CompleteAsync(AbortToken);
     }
 
     private async Task<UnitScope> _BeginUnitAsync()
@@ -925,9 +970,12 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
 
     private static string _CreateResourceName() => "uow-transaction-lock-tests:" + Guid.NewGuid();
 
-    private static PostgreSqlAdvisoryLockKey _KeyFor(string resource) =>
+    private static PostgreSqlAdvisoryLockKey _KeyFor(string resource, string? keyPrefix = null) =>
         // The feature encodes KeyPrefix + resource exactly as the session provider does.
-        PostgreSqlAdvisoryLockKey.FromString(DistributedLockOptions.DefaultKeyPrefix + resource, allowHashing: true);
+        PostgreSqlAdvisoryLockKey.FromString(
+            (keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix) + resource,
+            allowHashing: true
+        );
 
     private async Task<string?> _CurrentLockTimeoutAsync(UnitScope scope)
     {

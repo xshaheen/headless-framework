@@ -808,19 +808,19 @@
       },
       "Microsoft.IdentityModel.Logging": {
         "type": "Transitive",
-        "resolved": "8.25.0",
-        "contentHash": "0mvUTes3Ep4GJJV1lEd/IMn8Ymd55YHI4F6KtF9dOYEDVuj8csCoF2PioiiiX8Ng6PFcL9iH1hXBE1C9zVaLhA==",
+        "resolved": "8.26.0",
+        "contentHash": "YKU97vK+DG59A7TpzjhN0Yj0tqAexWr+ugic4QNmtG1klEp2kVjaTTNUzm/D0G1PJxO7n2to1aX+Pj+YPuNdZA==",
         "dependencies": {
-          "Microsoft.IdentityModel.Abstractions": "8.25.0"
+          "Microsoft.IdentityModel.Abstractions": "8.26.0"
         }
       },
       "Microsoft.IdentityModel.Tokens": {
         "type": "Transitive",
-        "resolved": "8.25.0",
-        "contentHash": "mW6KmgkJlnD6TpHeRzaevgHdpCMsHAqA3/u6E7f/LBMvuzwDzxfvVpp/M0UOZxcF0ozL/6ZuzeMvngqCi9Bdxg==",
+        "resolved": "8.26.0",
+        "contentHash": "oSsEdGpv19VZ8URXENBqd2ap95CYTV2Fi8Xrw8aqhV9+3AgObMtdSU+epPZJC1c4cbPYIdb0sLqac1Ke+7VSUA==",
         "dependencies": {
-          "Microsoft.Bcl.Cryptography": "10.0.2",
-          "Microsoft.IdentityModel.Logging": "8.25.0"
+          "Microsoft.Bcl.Cryptography": "10.0.16",
+          "Microsoft.IdentityModel.Logging": "8.26.0"
         }
       },
       "Microsoft.Testing.Extensions.Telemetry": {
@@ -991,26 +991,26 @@
       },
       "WireMock.Net.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.37.0",
-        "contentHash": "fpdw47OK1r//yVZj/3ojHKulynmhnvDeUlyLrXq0/beyf1AOUZ2xZdo1arXtjuUlM8ikRyPLTCKVjPd9Pqx12Q=="
+        "resolved": "2.38.0",
+        "contentHash": "jMYiSjfGlCZnzMeGCHREI8tDLjck631UjJqdnEMeb+LjYX3w4Og40hwTm3DPshhPPSnxIaz2FKsMRTGzd2Uxcg=="
       },
       "WireMock.Net.OpenApiParser": {
         "type": "Transitive",
-        "resolved": "2.37.0",
-        "contentHash": "I3pOab5jF7A/ffhG244ww8weTArfQIHpcxd0/bStOC+/YeiycPt6hOJA3lCyk9S06T0bpV8VsuV8X7SoUx92Pw==",
+        "resolved": "2.38.0",
+        "contentHash": "mlV/VnKqoxhw8pqts1vQ1sTBIzlIEsuUnM31CMJGhTZgp4WGf4CsWT5eAO9f/HQT3n/KjryGLoMPXvUqe4ZNGQ==",
         "dependencies": {
           "Newtonsoft.Json": "13.0.4",
           "RamlToOpenApiConverter.SourceOnly": "0.50.0",
           "RandomDataGenerator.Net": "1.0.19.1",
           "SharpYaml": "2.1.5",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.37.0"
+          "WireMock.Net.Abstractions": "2.38.0"
         }
       },
       "WireMock.Net.Shared": {
         "type": "Transitive",
-        "resolved": "2.37.0",
-        "contentHash": "+37Cs4xinXe8cV7APOh+Gd+nGvfaM443GHw+VXvtMqU/LuKYcR3Va/Y/N4YyqRRwwbRfn2T6JxF2dx+uZCM4NQ==",
+        "resolved": "2.38.0",
+        "contentHash": "IX5JDQmtUBAT8SRE/pNNXemk6fDCpdpWV2TEQ6vJ5BuV27AR6smp1G0vBipbKr4PosGyuMC4aH4E9seqOgcz3g==",
         "dependencies": {
           "AnyOf": "0.5.0.1",
           "Handlebars.Net.Helpers": "2.5.5",
@@ -1023,13 +1023,13 @@
           "JsonConverter.Newtonsoft.Json": "0.14.0",
           "JsonConverter.System.Text.Json": "0.14.0",
           "Stef.Validation": "0.3.0",
-          "WireMock.Net.Abstractions": "2.37.0"
+          "WireMock.Net.Abstractions": "2.38.0"
         }
       },
       "WireMock.Org.Abstractions": {
         "type": "Transitive",
-        "resolved": "2.37.0",
-        "contentHash": "v8wRL+GNom4J/dD3OTuW4WQ7zuKKab7YYXoIwe7GyV5hLWNdYCe+KqyRq84eupKjeWfBgomoX5tZkM2m4Vy55Q=="
+        "resolved": "2.38.0",
+        "contentHash": "Z6XOdJ+FgwU6TcaABkO9Bc+yQWoM2GHxjOVkxE2svxBJ0PKh0LnCaB82DRGhJpAyxpqw3q8Kv99lAEzOI4v0aA=="
       },
       "XPath2": {
         "type": "Transitive",
@@ -1195,7 +1195,7 @@
           "Microsoft.Extensions.Http.Resilience": "[11.1.0, )",
           "NJsonSchema": "[11.6.2, )",
           "NSubstitute": "[6.2.0, )",
-          "WireMock.Net.Minimal": "[2.37.0, )"
+          "WireMock.Net.Minimal": "[2.38.0, )"
         }
       },
       "headless.testing": {
@@ -1434,36 +1434,36 @@
       },
       "Microsoft.IdentityModel.Abstractions": {
         "type": "CentralTransitive",
-        "requested": "[8.25.0, )",
-        "resolved": "8.25.0",
-        "contentHash": "Su5wiPvKLl+KdDKA1X7+Wz7LvFGA+h2c9xoJ1MmeHZ7VET81gn1eTSfgHDYz2FuAMJAAmd03/Nr+Xo//x9oWYw=="
+        "requested": "[8.26.0, )",
+        "resolved": "8.26.0",
+        "contentHash": "/G1RNRS5FF3IoRnNp9w9cHYUoEqetl4E2VxNdlANDu34xBxzd1iySl7kJc2IG6YwwfucGMCPbrY0PnnS013wtw=="
       },
       "Microsoft.IdentityModel.JsonWebTokens": {
         "type": "CentralTransitive",
-        "requested": "[8.25.0, )",
-        "resolved": "8.25.0",
-        "contentHash": "++8ZR14h98rpr1RLQ2tInp5WQ3l5jYr8FKm2qsl9V4Mjmgsd0oqazo42gWZg280xaXdTkMGBfHNWND14fp/yjg==",
+        "requested": "[8.26.0, )",
+        "resolved": "8.26.0",
+        "contentHash": "EzqL3P+uj++DGdaoPXfl3xkmJxb5eMgxmL0d5nTuNJ7XkDk74DU5/M9TDjMnePoa90vQJ18f9mBNmWSn+Pkrrw==",
         "dependencies": {
-          "Microsoft.IdentityModel.Tokens": "8.25.0"
+          "Microsoft.IdentityModel.Tokens": "8.26.0"
         }
       },
       "Microsoft.IdentityModel.Protocols": {
         "type": "CentralTransitive",
-        "requested": "[8.25.0, )",
-        "resolved": "8.25.0",
-        "contentHash": "Wv3hn0tIXGr4iEIeWGuF1IimeYNt9dxuK+1Sx5T+EnlcxpR5hoti/yT26X3HdC0dREKgA1sfJiJiHyv/ir2fiQ==",
+        "requested": "[8.26.0, )",
+        "resolved": "8.26.0",
+        "contentHash": "NzWEC5ZvfPu9JMYf3gNtjIwic8FqzQTHRcoSPE65MwnhRKhdcZAdYAxtXFzR+9eaPFeVzSBMwN8Q3fdUDEMC9w==",
         "dependencies": {
-          "Microsoft.IdentityModel.Tokens": "8.25.0"
+          "Microsoft.IdentityModel.Tokens": "8.26.0"
         }
       },
       "Microsoft.IdentityModel.Protocols.OpenIdConnect": {
         "type": "CentralTransitive",
-        "requested": "[8.25.0, )",
-        "resolved": "8.25.0",
-        "contentHash": "ffPXk/tjOS4DdoDO2f5gaOT5JUgEGz5nEnjPcrh4kuadCAQy8/LSCkihIBPwPHH98Uu148SCBB5YnmFlfOdXrQ==",
+        "requested": "[8.26.0, )",
+        "resolved": "8.26.0",
+        "contentHash": "otzt7l5Pw1U/sMlyWWTl0KQr58wq7rIkKvHxTQYPPXqgCY25+ORJ/Yu7N0G0yCZ/ff+MT2patv2lm0kBafolhQ==",
         "dependencies": {
-          "Microsoft.IdentityModel.Protocols": "8.25.0",
-          "System.IdentityModel.Tokens.Jwt": "8.25.0"
+          "Microsoft.IdentityModel.Protocols": "8.26.0",
+          "System.IdentityModel.Tokens.Jwt": "8.26.0"
         }
       },
       "Newtonsoft.Json": {
@@ -1536,18 +1536,18 @@
       },
       "Scriban.Signed": {
         "type": "CentralTransitive",
-        "requested": "[7.6.1, )",
-        "resolved": "7.6.1",
-        "contentHash": "GEdXUZWlIaTSe78CzJ0URmWyGvdM2Ct2FR2v4aWwa9O55Jnlcn0lM1aV5zvRdcrMlbnrkThFxh73Gazht7G9yw=="
+        "requested": "[7.7.0, )",
+        "resolved": "7.7.0",
+        "contentHash": "3YJ7BR3GYjVOm2cb/bFTeNw2uEzZNYkFF12PYbCpEwArfYjK64W+P6+s/uklco7AlWjZq8pwAXHqKk06ge5kSg=="
       },
       "System.IdentityModel.Tokens.Jwt": {
         "type": "CentralTransitive",
-        "requested": "[8.25.0, )",
-        "resolved": "8.25.0",
-        "contentHash": "U+k7OUddECAW1A+6WK4qMMTMIc6oXPlEEgJwT4xFJ9xYzQF56UI/UgWIsBAzWLE8WoNdpyx/mDclkEMjUh9fJg==",
+        "requested": "[8.26.0, )",
+        "resolved": "8.26.0",
+        "contentHash": "eAfrYqL4Bk4+TFssiz2CFZDFps2/nBDeeXT/kf5w3Vt4juTbvvd1M16bJ7CtYVt2/JPOXyAWOce8uiLuESSYgQ==",
         "dependencies": {
-          "Microsoft.IdentityModel.JsonWebTokens": "8.25.0",
-          "Microsoft.IdentityModel.Tokens": "8.25.0"
+          "Microsoft.IdentityModel.JsonWebTokens": "8.26.0",
+          "Microsoft.IdentityModel.Tokens": "8.26.0"
         }
       },
       "System.Threading.RateLimiting": {
@@ -1558,9 +1558,9 @@
       },
       "WireMock.Net.Minimal": {
         "type": "CentralTransitive",
-        "requested": "[2.37.0, )",
-        "resolved": "2.37.0",
-        "contentHash": "ZrnL25XwsWYstBEpEEjf5NuAm3VZmIkIidM9FZvzYkSmvfT0SSA93mNHMy/mnzggyqrb7LzzbnUPEtYEl3cOmQ==",
+        "requested": "[2.38.0, )",
+        "resolved": "2.38.0",
+        "contentHash": "cLprjvyxEO269V0pauO+VzwLWrvkQs6ktO2rIj4gxMFKtVsWZf6s+77jqZ3OsSo/Cu0FfXXBOCVaqEwLZ+KVAA==",
         "dependencies": {
           "JmesPath.Net": "1.1.0",
           "Microsoft.Bcl.Cryptography": "10.0.16",
@@ -1570,9 +1570,9 @@
           "Scriban.Signed": "7.6.1",
           "SimMetrics.Net": "1.0.5",
           "TinyMapper.Signed": "4.0.0",
-          "WireMock.Net.OpenApiParser": "2.37.0",
-          "WireMock.Net.Shared": "2.37.0",
-          "WireMock.Org.Abstractions": "2.37.0"
+          "WireMock.Net.OpenApiParser": "2.38.0",
+          "WireMock.Net.Shared": "2.38.0",
+          "WireMock.Org.Abstractions": "2.38.0"
         }
       },
       "xunit.v3.assert": {

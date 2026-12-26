@@ -131,7 +131,7 @@ public sealed class CoordinationClusterSummaryTests
 
             if (configure is not null)
             {
-                setup.Configure(configure);
+                setup.ConfigureOptions(configure);
             }
 
             if (disableHeartbeat)

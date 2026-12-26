@@ -27,7 +27,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         services.AddHeadlessTabularImports(tabular =>
         {
             tabular.UseInMemory();
-            tabular.Configure(o => o.SweepInterval = null);
+            tabular.ConfigureOptions(o => o.SweepInterval = null);
             tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
         });
 
@@ -186,7 +186,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
                 {
                     tabular.UseInMemory();
                     tabular.UseOutboxConfirm();
-                    tabular.Configure(o => o.SweepInterval = null);
+                    tabular.ConfigureOptions(o => o.SweepInterval = null);
                     tabular.AddImportHandler<SimpleItemHandler, SimpleItem>("items");
                 });
             },
@@ -280,7 +280,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         invalidOptions.AddHeadlessTabularImports(t =>
         {
             t.UseInMemory();
-            t.Configure(o => o.ChunkSize = 0);
+            t.ConfigureOptions(o => o.ChunkSize = 0);
         });
         using var sp = invalidOptions.BuildServiceProvider();
         var actOpt = () => sp.GetRequiredService<IOptions<TabularImportsOptions>>().Value;

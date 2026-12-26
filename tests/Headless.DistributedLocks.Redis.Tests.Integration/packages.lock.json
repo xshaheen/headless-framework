@@ -669,6 +669,12 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.distributedlocks.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.DistributedLocks": "[1.0.0, )"
+        }
+      },
       "headless.distributedlocks.redis": {
         "type": "Project",
         "dependencies": {

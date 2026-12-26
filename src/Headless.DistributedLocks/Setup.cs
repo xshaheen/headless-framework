@@ -2,9 +2,11 @@
 
 using Headless.Checks;
 using Headless.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.DistributedLocks;
 
@@ -17,6 +19,12 @@ namespace Headless.DistributedLocks;
 public static class SetupDistributedLocks
 {
     private const string _ProvidersHint = "`UseInMemory`, `UseRedis`, `UsePostgreSql`, or `UseSqlServer`";
+
+    private static readonly ServiceDescriptor _StandaloneBinding = ServiceDescriptor.Singleton<
+        IConfigureOptions<DistributedLockOptions>
+    >(static sp => new ConfigureNamedOptions<DistributedLockOptions>(Options.DefaultName, options =>
+        sp.GetService<IConfiguration>()?.GetSection(DistributedLockOptions.SectionPath).Bind(options)
+    ));
 
     extension(IServiceCollection services)
     {
@@ -49,6 +57,22 @@ public static class SetupDistributedLocks
         }
     }
 
+    /// <summary>
+    /// Registers <see cref="DistributedLockOptions"/> for a database package that takes transaction locks without
+    /// <c>AddHeadlessDistributedLocks</c>. Such a host has no <c>ConfigureOptions()</c> to call, so this binds the shared
+    /// section itself; on a host that also calls <c>AddHeadlessDistributedLocks</c>, in either order, only
+    /// <c>ConfigureOptions()</c> binds it.
+    /// </summary>
+    internal static void AddStandaloneDistributedLockOptions(this IServiceCollection services)
+    {
+        services.AddOptions<DistributedLockOptions, DistributedLockOptionsValidator>();
+
+        if (!_HasProvider(services))
+        {
+            services.Add(_StandaloneBinding);
+        }
+    }
+
     private static IServiceCollection _AddDistributedLocksCore(
         IServiceCollection services,
         HeadlessDistributedLocksSetupBuilder setup
@@ -60,14 +84,16 @@ public static class SetupDistributedLocks
             setup.Extensions.Count == 1 ? setup.Extensions.Single().GetType().FullName ?? "unknown" : "unknown"
         );
 
+        // From here on ConfigureOptions() decides whether the shared section is read, also when a database package
+        // registered its standalone transaction locks first.
+        services.Remove(_StandaloneBinding);
+
         services.Configure<DistributedLockOptions, DistributedLockOptionsValidator>(_ => { });
 
-        // Environments sharing one lock store keep their resources, and the release channel built from the same
-        // prefix, apart. The PostgreSQL and SQL Server providers build names from their own options' key prefix,
-        // and their locks are scoped to their database, which already keeps environments apart.
-        services.ApplyHeadlessPrefix<DistributedLockOptions>(
-            static (options, prefix) => options.KeyPrefix = prefix + ":" + options.KeyPrefix
-        );
+        // Environments sharing one lock store keep their resources, and the Redis release channel built from the same
+        // prefix, apart. PostgreSQL and SQL Server locks are scoped to their database, which already keeps environments
+        // apart, so those providers leave the host prefix out of their names.
+        services.ApplyHeadlessPrefix<DistributedLockOptions>(static (options, prefix) => options.HostPrefix = prefix);
 
         foreach (var extension in setup.Extensions)
         {
@@ -97,7 +123,7 @@ public static class SetupDistributedLocks
             );
         }
 
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(DistributedLocksProviderRegistration)))
+        if (_HasProvider(services))
         {
             throw new InvalidOperationException(
                 $"Headless.DistributedLocks requires exactly one provider. Multiple providers were configured; call only one of {_ProvidersHint}."
@@ -105,6 +131,13 @@ public static class SetupDistributedLocks
         }
 
         services.AddSingleton(new DistributedLocksProviderRegistration(extensionTypeName));
+    }
+
+    private static bool _HasProvider(IServiceCollection services)
+    {
+        return services.Any(static descriptor =>
+            descriptor.ServiceType == typeof(DistributedLocksProviderRegistration)
+        );
     }
 
     private sealed record DistributedLocksProviderRegistration(string Provider);

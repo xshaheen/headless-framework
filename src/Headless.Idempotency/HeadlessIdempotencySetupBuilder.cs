@@ -66,6 +66,23 @@ public sealed class HeadlessIdempotencySetupBuilder
         return this;
     }
 
+    /// <summary>
+    /// Configures <see cref="IdempotentOperationsOptions" /> with a delegate that can resolve services.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the options using the service provider.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessIdempotencySetupBuilder ConfigureOptions(
+        Action<IdempotentOperationsOptions, IServiceProvider> configure
+    )
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
+        return this;
+    }
+
     /// <summary>Configures <see cref="IdempotencyStorageOptions" />, the schema the record table lives in.</summary>
     /// <param name="configure">Delegate that mutates the storage options.</param>
     /// <returns>This builder, to allow chaining.</returns>

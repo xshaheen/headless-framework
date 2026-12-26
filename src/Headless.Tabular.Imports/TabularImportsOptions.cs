@@ -1,13 +1,20 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Tabular;
 
 /// <summary>Host-wide options for the stateful Headless tabular import pipeline and multi-part blob exports.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class TabularImportsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for tabular import options (<c>Headless:Tabular:Imports</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tabular:Imports";
+
     /// <summary>Blob container where staged import uploads are stored. Default: <c>"tabular-imports"</c>.</summary>
     public string StagingContainer { get; set; } = "tabular-imports";
 

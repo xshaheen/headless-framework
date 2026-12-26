@@ -108,7 +108,7 @@ public sealed class HashingConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessSecretHasher(setup =>
         {
-            setup.Configure();
+            setup.ConfigureOptions();
             setup.UsePbkdf2Sha256();
         });
 
@@ -145,7 +145,7 @@ public sealed class HashingConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(invalidConfig);
         services.AddHeadlessSecretHasher(setup =>
         {
-            setup.Configure();
+            setup.ConfigureOptions();
             setup.UsePbkdf2Sha256();
         });
 

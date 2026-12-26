@@ -168,11 +168,9 @@ public sealed class PostgresMultiplexingTests(PostgreSqlDistributedLockFixture f
 
         services.AddLogging();
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = keyPrefix;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = keyPrefix)
+                .UsePostgreSql(options => options.ConnectionString = fixture.ConnectionString)
         );
 
         return services.BuildServiceProvider();

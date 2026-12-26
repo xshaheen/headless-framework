@@ -223,7 +223,7 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connect
 builder.Services.AddHeadlessJobs(jobs =>
 {
     jobs.AddModule<MyApp.JobsModule>();
-    jobs.UsePostgreSql<AppDbContext>(coordination => coordination.Configure(o => o.ClusterName = "orders"));
+    jobs.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });
 ```
@@ -235,7 +235,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 ### Configuration
 
 - Register `AppDbContext` first, with a public constructor that takes only `DbContextOptions<AppDbContext>`. The call rejects a context configured for another backend.
-- **Coordination.** The call selects PostgreSQL coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
+- **Coordination.** The call selects PostgreSQL coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `ConfigureOptions`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** When the context holds an Npgsql data source (one passed to `UseNpgsql`, or one EF builds for a plugin such as NetTopologySuite or `ConfigureDataSource`), membership shares that data source, with its authentication callbacks. Otherwise membership uses the context's connection string.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
 - **Advanced composition.** For a separate coordination store, custom provider options, custom Jobs entities, a dedicated Jobs context, schema or pool settings, or a custom model customizer, use `UseEntityFramework(ef => ...)` with `ef.UsePostgreSqlClaims()`. `UsePostgreSqlClaims()` has no options. For portable claims use `ef.UsePortableClaims(PostgreSqlDialect.Instance)` instead.
@@ -270,7 +270,7 @@ builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(conn
 builder.Services.AddHeadlessJobs(jobs =>
 {
     jobs.AddModule<MyApp.JobsModule>();
-    jobs.UseSqlServer<AppDbContext>(coordination => coordination.Configure(o => o.ClusterName = "orders"));
+    jobs.UseSqlServer<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });
 ```
@@ -282,7 +282,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 ### Configuration
 
 - Register `AppDbContext` first, with a public constructor that takes only `DbContextOptions<AppDbContext>`. The call rejects a context configured for another backend.
-- **Coordination.** The call selects SQL Server coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `Configure`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
+- **Coordination.** The call selects SQL Server coordination with its default storage options, including coordination-table initialization at startup. Do not also call `AddHeadlessCoordination`: duplicate provider configuration fails. The callback receives `HeadlessCoordinationSetupBuilder` for `ConfigureOptions`, `ConfigureStorage`, and `DisableMembershipHeartbeat`. Do not call a `Use*` provider method on it.
 - **Connection.** Membership uses the context's connection string, checked by `GetReusableConnectionString` ([sql.md](../sql.md#headlesssqlsqlserver)). A connection that authenticates with credentials no connection string carries (an access token, an access-token callback, a `SqlCredential`, or a password SqlClient removed from an opened connection) fails at startup. A token an interceptor attaches while the connection opens is invisible to that check. For such a host, configure coordination explicitly through `UseEntityFramework(ef => ...)`.
 - **One fixed database.** The call targets the standard `TimeJobEntity` and `CronJobEntity` store and one database. Per-request or per-tenant database selection is not supported.
 - **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. For portable claims use `ef.UsePortableClaims(SqlServerDialect.Instance)` instead.

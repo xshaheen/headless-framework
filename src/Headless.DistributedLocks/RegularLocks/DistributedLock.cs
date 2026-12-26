@@ -53,7 +53,7 @@ public sealed class DistributedLock(
     ILogger<DistributedLock> logger
 ) : IDistributedLock, IDistributedLockReleaseListener
 {
-    private readonly ScopedDistributedLockStorage _storage = new(storage, lockOptions.KeyPrefix);
+    private readonly ScopedDistributedLockStorage _storage = new(storage, lockOptions.HostScopedKeyPrefix);
     private readonly TimeSpan _disposeTimeout = lockOptions.DisposeTimeout;
 
     // Long-running pipeline for ReleaseAsync (critical path: failure to release strands waiters

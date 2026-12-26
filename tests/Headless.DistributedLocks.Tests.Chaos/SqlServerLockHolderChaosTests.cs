@@ -109,12 +109,13 @@ public sealed class SqlServerLockHolderChaosTests(SqlServerLockChaosFixture fixt
         LockNodes.StartAsync(
             ChaosRunSettings.Current.Pick(2, 4),
             setup =>
-                setup.UseSqlServer(options =>
-                {
-                    options.ConnectionString = connectionString;
-                    options.KeyPrefix = application + ":";
-                    options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
-                }),
+                setup
+                    .ConfigureOptions(options => options.KeyPrefix = application + ":")
+                    .UseSqlServer(options =>
+                    {
+                        options.ConnectionString = connectionString;
+                        options.ConnectionProbeInterval = TimeSpan.FromSeconds(1);
+                    }),
             null,
             AbortToken
         );

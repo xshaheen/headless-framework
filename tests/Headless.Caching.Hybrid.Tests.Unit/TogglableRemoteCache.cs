@@ -30,6 +30,9 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
     /// <summary>When true, sliding-refresh re-arms throw, simulating an L2 outage during a value-free Refresh.</summary>
     public bool FailRefresh { get; set; }
 
+    /// <summary>Runs just before an operation throws, for example to cancel its caller.</summary>
+    public Action? BeforeFailure { get; set; }
+
     public int ReadAttempts { get; private set; }
 
     public int SetEntryAttempts { get; private set; }
@@ -67,22 +70,29 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
 
         if (FailReads)
         {
-            throw new InvalidOperationException("L2 read failed");
+            throw _CreateFailure("L2 read failed");
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    private InvalidOperationException _CreateFailure(string message)
+    {
+        BeforeFailure?.Invoke();
+
+        return new InvalidOperationException(message);
     }
 
     // Shared throw-or-delegate gates for the toggleable write / marker-bump failure families. The flag is
     // evaluated synchronously before the delegate runs, matching the per-method ternaries these replace.
     private ValueTask<TResult> _GuardWrite<TResult>(Func<ValueTask<TResult>> operation)
     {
-        return FailWrites ? throw new InvalidOperationException("L2 write failed") : operation();
+        return FailWrites ? throw _CreateFailure("L2 write failed") : operation();
     }
 
     private ValueTask _GuardMarkerBump(Func<ValueTask> operation)
     {
-        return FailMarkerBumps ? throw new InvalidOperationException("L2 marker bump failed") : operation();
+        return FailMarkerBumps ? throw _CreateFailure("L2 marker bump failed") : operation();
     }
 
     public override ValueTask<bool> SetEntryAsync<T>(
@@ -95,7 +105,7 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
 
         // Stays a ternary: the `in` entry parameter cannot be captured by the _GuardWrite lambda.
         return FailWrites
-            ? throw new InvalidOperationException("L2 write failed")
+            ? throw _CreateFailure("L2 write failed")
             : base.SetEntryAsync(key, in entry, cancellationToken);
     }
 
@@ -297,7 +307,7 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
 
         if (FailRefresh)
         {
-            throw new InvalidOperationException("L2 refresh failed");
+            throw _CreateFailure("L2 refresh failed");
         }
 
         await base.RefreshAsync(key, cancellationToken);

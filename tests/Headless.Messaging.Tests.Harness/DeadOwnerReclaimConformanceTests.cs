@@ -435,7 +435,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         services.AddHeadlessCoordination(setup =>
         {
             coordinationProvider(setup);
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = cluster;
                 options.HeartbeatInterval = TimeSpan.FromMilliseconds(200);

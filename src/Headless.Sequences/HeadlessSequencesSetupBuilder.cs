@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Sequences;
@@ -19,10 +20,42 @@ public sealed class HeadlessSequencesSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    // Composed in call order rather than last-write-wins, so setup split across several calls keeps every part.
-    internal Action<SequencesOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<ISequencesProviderOptionsExtension> Extensions { get; } = [];
+
+    /// <summary>
+    /// Binds <see cref="SequencesOptions" /> from the canonical <see cref="SequencesOptions.SectionPath" />
+    /// (<c>Headless:Sequences</c>) configuration section.
+    /// </summary>
+    /// <remarks>
+    /// Configuration cannot express <see cref="SequencePolicy.TimeZone" />, and a value for it is ignored. Set the zone
+    /// in code with <see cref="DefaultPolicy" /> or <see cref="Policy" /> before this call, which then keeps it.
+    /// </remarks>
+    /// <returns>This builder to support method chaining.</returns>
+    public HeadlessSequencesSetupBuilder ConfigureOptions()
+    {
+        _CopyPolicies();
+        Services.AddOptions<SequencesOptions>().BindSection(SequencesOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>Binds <see cref="SequencesOptions" /> from <paramref name="configuration" />.</summary>
+    /// <remarks>
+    /// Configuration cannot express <see cref="SequencePolicy.TimeZone" />, and a value for it is ignored. Set the zone
+    /// in code with <see cref="DefaultPolicy" /> or <see cref="Policy" /> before this call, which then keeps it.
+    /// </remarks>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder to support method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration" /> is <see langword="null" />.</exception>
+    public HeadlessSequencesSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        _CopyPolicies();
+        Services.BindOptions<SequencesOptions>(configuration);
+
+        return this;
+    }
 
     /// <summary>
     /// Configures <see cref="SequencesOptions" />. Repeated calls run in call order against the same instance,
@@ -35,14 +68,20 @@ public sealed class HeadlessSequencesSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>Configures <see cref="SequencesOptions" /> with a delegate that can resolve services.</summary>
+    /// <param name="configure">A callback that mutates the options using resolved services.</param>
+    /// <returns>This builder to support method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure" /> is <see langword="null" />.</exception>
+    public HeadlessSequencesSetupBuilder ConfigureOptions(Action<SequencesOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
 
         return this;
     }
@@ -87,5 +126,27 @@ public sealed class HeadlessSequencesSetupBuilder
     {
         Argument.IsNotNull(extension);
         Extensions.Add(extension);
+    }
+
+    // Binding a section writes into the policy objects already stored. The application may still hold one, or use it
+    // for several names, so give every name its own copy first. A missing policy stays missing, for validation to
+    // report.
+    private void _CopyPolicies()
+    {
+        Services.Configure<SequencesOptions>(static options =>
+        {
+            if (options.DefaultPolicy is { } defaultPolicy)
+            {
+                options.DefaultPolicy = defaultPolicy with { };
+            }
+
+            foreach (var (name, policy) in options.Policies.ToArray())
+            {
+                if (policy is not null)
+                {
+                    options.Policies[name] = policy with { };
+                }
+            }
+        });
     }
 }

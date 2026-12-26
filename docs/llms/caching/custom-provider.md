@@ -28,7 +28,7 @@ Construct one `FactoryCacheCoordinator` per cache instance and route `GetOrAddAs
 
 - Pass your `TimeProvider`, and optionally an `ILogger`, the registered `ICacheFactoryLockProvider` (needed for `UseDistributedFactoryLock`), the instance name for telemetry, and the tier name.
 - Surface `cache.Events` from the coordinator's `EventsHub`, so factory and fail-safe events reach subscribers.
-- Classify cancellation with `FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)` when a composite store catches exceptions, so caller cancellation propagates and any other `OperationCanceledException` counts as a failure.
+- Classify cancellation with `FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken)` when a composite store catches exceptions, so caller cancellation propagates. Everything else is a store failure: any other `OperationCanceledException`, and any exception of another type, even one that arrives after the caller cancelled. Your store must therefore report its caller's cancellation as an `OperationCanceledException`, also when its driver throws an exception of its own for a cancelled command.
 - Implement `UpsertEntryAsync(key, value, options)` with `FactoryCacheStoreExtensions.UpsertEntryAsync`. It validates the options with the coordinator's rules, computes the stamps, and writes through your store, so direct writes and factory writes agree.
 
 ## Implement `IFactoryCacheStore`

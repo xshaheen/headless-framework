@@ -20,7 +20,7 @@ public sealed class TabularBlobExportServiceTests : TestBase
         services.AddHeadlessTabularImports(t =>
         {
             t.UseInMemory();
-            t.Configure(o => o.SweepInterval = null);
+            t.ConfigureOptions(o => o.SweepInterval = null);
         });
 
         await using var sp = services.BuildServiceProvider();
@@ -82,7 +82,7 @@ public sealed class TabularBlobExportServiceTests : TestBase
         services.AddHeadlessTabularImports(t =>
         {
             t.UseInMemory();
-            t.Configure(o => o.SweepInterval = null);
+            t.ConfigureOptions(o => o.SweepInterval = null);
         });
 
         await using var sp = services.BuildServiceProvider();

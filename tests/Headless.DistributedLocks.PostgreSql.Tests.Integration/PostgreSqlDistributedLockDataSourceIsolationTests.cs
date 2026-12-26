@@ -25,12 +25,13 @@ public sealed class PostgreSqlDistributedLockDataSourceIsolationTests(PostgreSql
         services.AddLogging();
         services.AddSingleton(appDataSource);
         services.AddHeadlessDistributedLocks(setup =>
-            setup.UsePostgreSql(options =>
-            {
-                options.ConnectionString = fixture.ConnectionString;
-                options.KeyPrefix = $"isolation:{Faker.Random.AlphaNumeric(6)}:";
-                options.EnablePushWakeup = false;
-            })
+            setup
+                .ConfigureOptions(options => options.KeyPrefix = $"isolation:{Faker.Random.AlphaNumeric(6)}:")
+                .UsePostgreSql(options =>
+                {
+                    options.ConnectionString = fixture.ConnectionString;
+                    options.EnablePushWakeup = false;
+                })
         );
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);

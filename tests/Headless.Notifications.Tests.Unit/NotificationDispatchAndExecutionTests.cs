@@ -45,7 +45,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o => o.CallbackBaseUrl = "https://api.example.com/webhooks/sms/twilio");
+            setup.ConfigureOptions(o => o.CallbackBaseUrl = "https://api.example.com/webhooks/sms/twilio");
             setup.Services.AddSingleton<INotificationRecipientResolver>(
                 new DelegateNotificationRecipientResolver(
                     (_, _) =>
@@ -376,7 +376,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         {
             s.UseInMemory();
             s.UseMessagingDelivery();
-            s.Configure(o =>
+            s.ConfigureOptions(o =>
             {
                 o.SendLeaseDuration = TimeSpan.Zero;
                 o.MaxAttempts = 0;
@@ -401,7 +401,7 @@ public sealed class NotificationDispatchAndExecutionTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o => o.MaxAttempts = maxAttempts);
+            setup.ConfigureOptions(o => o.MaxAttempts = maxAttempts);
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (_, _) =>

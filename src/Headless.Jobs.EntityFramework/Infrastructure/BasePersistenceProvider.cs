@@ -5099,7 +5099,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // A cache-layer OperationCanceledException bound to a foreign/internal token (e.g. a Redis command
             // timeout) is an infrastructure failure and falls open to the DB; only genuine caller cancellation
             // propagates (see _IsCallerCancellation), matching FactoryCacheCoordinator's token-identity semantics.
-            return loaded ?? await _LoadCronJobExpressionsAsync(cancellationToken).ConfigureAwait(false);
+            if (loaded is not null)
+            {
+                return loaded;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return await _LoadCronJobExpressionsAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -5107,15 +5113,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     {
         // Mirrors FactoryCacheCoordinator.IsCallerCancellation (Headless.Caching, not a dependency here):
         // a cancellation is the caller's only when the caller token requested it or the OCE is bound to that exact
-        // token. An OCE carrying a different/None token is a downstream timeout, not caller cancellation.
-        if (cancellationToken.IsCancellationRequested)
+        // token. An OCE carrying a different/None token is a downstream timeout, not caller cancellation. Any other
+        // exception is a cache failure, whether or not the caller has cancelled.
+        if (exception is not OperationCanceledException operationCanceled)
         {
-            return true;
+            return false;
         }
 
-        return cancellationToken.CanBeCanceled
-            && exception is OperationCanceledException operationCanceled
-            && operationCanceled.CancellationToken == cancellationToken;
+        return cancellationToken.IsCancellationRequested
+            || (cancellationToken.CanBeCanceled && operationCanceled.CancellationToken == cancellationToken);
     }
 
     protected async Task InvalidateCronExpressionsCacheAsync()

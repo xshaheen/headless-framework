@@ -132,7 +132,7 @@ public sealed class Argon2idSecretHashAlgorithmTests : TestBase
         // given
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddHeadlessSecretHasher(setup =>
-            setup.Configure(o => o.CostCheck.Mode = SecretHasherCostCheckMode.Off).UseArgon2id()
+            setup.ConfigureOptions(o => o.CostCheck.Mode = SecretHasherCostCheckMode.Off).UseArgon2id()
         );
         using var host = builder.Build();
 

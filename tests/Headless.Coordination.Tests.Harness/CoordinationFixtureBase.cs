@@ -210,7 +210,7 @@ public static class CoordinationFixtureExtensions
                 setup.ConfigureStorage(storage => storage.Schema = schema);
             }
 
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = clusterName;
                 options.HeartbeatInterval = HeartbeatInterval;

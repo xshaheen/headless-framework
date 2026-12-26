@@ -589,6 +589,69 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_serve_stale_when_the_factory_fails_because_its_caller_cancelled()
+    {
+        // given - a driver can report a cancelled command as an error of its own, as SqlClient does
+        var key = Faker.Random.AlphaNumeric(8);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
+        using var caller = new CancellationTokenSource();
+
+        ValueTask<string?> factory(CancellationToken cancellationToken)
+        {
+            caller.Cancel();
+            throw new InvalidOperationException("operation cancelled by user");
+        }
+
+        // when
+        var act = async () =>
+            await _CreateCoordinator()
+                .GetOrAddAsync(_store, key, factory, _CreateOptions(isFailSafeEnabled: true), caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        _store.SetEntryCalls.Should().Be(0, "a caller that left must not extend the stale value for everyone else");
+    }
+
+    [Theory]
+    [InlineData(true, "caller", true)]
+    [InlineData(true, "other", true)]
+    [InlineData(true, "none", true)]
+    [InlineData(true, "failure", false)]
+    [InlineData(false, "caller", true)]
+    [InlineData(false, "other", false)]
+    [InlineData(false, "none", false)]
+    [InlineData(false, "failure", false)]
+    public async Task should_tell_a_caller_cancellation_from_a_store_failure(
+        bool callerCancelled,
+        string thrown,
+        bool expected
+    )
+    {
+        // given
+        using var caller = new CancellationTokenSource();
+        using var other = new CancellationTokenSource();
+        Exception exception = thrown switch
+        {
+            "caller" => new OperationCanceledException(caller.Token),
+            "other" => new OperationCanceledException(other.Token),
+            "none" => new OperationCanceledException(),
+            _ => new TimeoutException("the store timed out"),
+        };
+
+        if (callerCancelled)
+        {
+            await caller.CancelAsync();
+        }
+
+        // when
+        var result = FactoryCacheCoordinator.IsCallerCancellation(exception, caller.Token);
+
+        // then
+        result.Should().Be(expected);
+    }
+
+    [Fact]
     public async Task should_not_serve_stale_when_failsafe_is_disabled()
     {
         // given

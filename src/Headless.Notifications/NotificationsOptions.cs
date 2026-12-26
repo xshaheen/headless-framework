@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Fencing;
 using Headless.Hosting;
 
@@ -8,8 +9,14 @@ namespace Headless.Notifications;
 
 /// <summary>Configuration options for the Headless notification dispatch layer.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class NotificationsOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for notification options (<c>Headless:Notifications</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Notifications";
+
     /// <summary>
     /// Gets or sets how long a worker holds an active send lease across a single provider call before the
     /// abandonment sweep marks the in-flight attempt <see cref="NotificationSendStatus.Unknown"/>.

@@ -607,7 +607,7 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
         services.AddHeadlessTabularImports(tabular =>
         {
             Fixture.ConfigureTabular(tabular);
-            tabular.Configure(options =>
+            tabular.ConfigureOptions(options =>
             {
                 options.ChunkSize = chunkSize;
                 options.SweepInterval = null;

@@ -148,7 +148,7 @@ public sealed class NotificationCallbackTokenTests : TestBase
         builder.Services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();
-            setup.Configure(options => configure?.Invoke(options));
+            setup.ConfigureOptions(options => configure?.Invoke(options));
         });
 
         var app = builder.Build();

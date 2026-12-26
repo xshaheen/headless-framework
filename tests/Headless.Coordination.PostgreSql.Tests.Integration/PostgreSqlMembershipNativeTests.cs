@@ -185,7 +185,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
                 options.ConnectionString =
                     "Host=127.0.0.1;Port=1;Username=postgres;Password=postgres;Database=postgres;Timeout=2;";
             });
-            setup.Configure(options =>
+            setup.ConfigureOptions(options =>
             {
                 options.ClusterName = _Cluster();
             });

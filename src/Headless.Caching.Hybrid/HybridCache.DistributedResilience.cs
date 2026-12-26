@@ -54,7 +54,7 @@ public sealed partial class HybridCache
             catch (Exception exception)
                 when (!FactoryCacheCoordinator.IsCallerCancellation(exception, cancellationToken))
             {
-                _OpenDistributedCacheCircuit(exception, key);
+                _RecordL2ReadFailure(exception, key, cancellationToken);
 
                 if (cacheOptions.ReThrowDistributedCacheExceptions)
                 {
@@ -102,7 +102,7 @@ public sealed partial class HybridCache
                 {
                     operationCts?.Dispose();
                     operationCts = null;
-                    _OpenDistributedCacheCircuit(exception, key);
+                    _RecordL2ReadFailure(exception, key, cancellationToken);
 
                     if (cacheOptions.ReThrowDistributedCacheExceptions)
                     {
@@ -155,12 +155,31 @@ public sealed partial class HybridCache
         }
     }
 
+    // Opens the circuit whatever became of the caller, because L2 has failed either way. A caller that has cancelled then
+    // gets its cancellation and not a degraded result, which the coordinator would answer by running the factory. Nothing
+    // downstream logs the failure for such a caller, so it is logged here.
+    private void _RecordL2ReadFailure(Exception exception, string key, CancellationToken cancellationToken)
+    {
+        _OpenDistributedCacheCircuit(exception, key);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogFailedToReadFromL2Cache(exception, key);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
     // Observe an abandoned L2 read (the timeout fired and we stopped awaiting it) so its eventual fault is logged
-    // rather than surfacing as an unobserved-task exception.
+    // rather than surfacing as an unobserved-task exception. The fault opens the circuit too: with a read timeout
+    // shorter than the L2 client's own, no read of a failing L2 is still awaited when it fails.
     private void _ObserveAbandonedL2Read(Task task, string key)
     {
         _ = task.ContinueWith(
-            faulted => _logger.LogFailedToReadFromL2Cache(faulted.Exception!, key),
+            faulted =>
+            {
+                _OpenDistributedCacheCircuit(faulted.Exception!, key);
+                _logger.LogFailedToReadFromL2Cache(faulted.Exception!, key);
+            },
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted,
             TaskScheduler.Default

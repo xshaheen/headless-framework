@@ -104,6 +104,29 @@ public sealed class IdempotencySetupTests : TestBase
         options.PurgeInterval.Should().BeNull();
     }
 
+    [Fact]
+    public void should_resolve_services_in_an_option_configuration()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddSingleton(new RetentionRule(TimeSpan.FromDays(5)));
+        services.AddHeadlessIdempotency(static setup =>
+        {
+            setup.RegisterExtension(new FakeProvider());
+            setup.ConfigureOptions(static o => o.DefaultRetention = TimeSpan.FromDays(3));
+            setup.ConfigureOptions(
+                static (o, sp) => o.DefaultRetention = sp.GetRequiredService<RetentionRule>().Duration
+            );
+        });
+
+        // when
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<IdempotentOperationsOptions>>().Value;
+
+        // then
+        options.DefaultRetention.Should().Be(TimeSpan.FromDays(5));
+    }
+
     [Theory]
     [InlineData(nameof(IdempotentOperationsOptions.DefaultRetention))]
     [InlineData(nameof(IdempotentOperationsOptions.DefaultLeaseDuration))]
@@ -215,6 +238,8 @@ public sealed class IdempotencySetupTests : TestBase
 
         return services.BuildServiceProvider().GetRequiredService<IOptions<IdempotentOperationsOptions>>();
     }
+
+    private sealed record RetentionRule(TimeSpan Duration);
 
     private sealed class FakeProvider : IIdempotencyProviderOptionsExtension
     {

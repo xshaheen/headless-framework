@@ -224,7 +224,7 @@ public sealed class SetupHeadlessTenancyCatalogTests : TestBase
         builder.AddHeadlessTenancy(tenancy =>
             tenancy.Catalog(catalog =>
             {
-                catalog.Configure(options =>
+                catalog.ConfigureOptions(options =>
                     options.MaxIdentifierLength = TenantCatalogOptions.MaxIdentifierLengthLimit + 1
                 );
                 catalog.UseInMemory(_ => { });

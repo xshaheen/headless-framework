@@ -65,7 +65,7 @@ public sealed class HeadlessSettingsSetupBuilder
     /// <see cref="SettingManagementOptions.SectionPath"/> (<c>Headless:Settings</c>) configuration section.
     /// </summary>
     /// <returns>The same builder instance to allow chaining.</returns>
-    public HeadlessSettingsSetupBuilder ConfigureManagement()
+    public HeadlessSettingsSetupBuilder ConfigureOptions()
     {
         Services.AddOptions<SettingManagementOptions>().BindSection(SettingManagementOptions.SectionPath);
 
@@ -76,7 +76,7 @@ public sealed class HeadlessSettingsSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
-    public HeadlessSettingsSetupBuilder ConfigureManagement(IConfiguration configuration)
+    public HeadlessSettingsSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
@@ -89,7 +89,7 @@ public sealed class HeadlessSettingsSetupBuilder
     /// <param name="configure">The delegate that mutates <see cref="SettingManagementOptions"/>.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessSettingsSetupBuilder ConfigureManagement(Action<SettingManagementOptions> configure)
+    public HeadlessSettingsSetupBuilder ConfigureOptions(Action<SettingManagementOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -102,9 +102,7 @@ public sealed class HeadlessSettingsSetupBuilder
     /// <param name="configure">The delegate that mutates <see cref="SettingManagementOptions"/> using the service provider.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessSettingsSetupBuilder ConfigureManagement(
-        Action<SettingManagementOptions, IServiceProvider> configure
-    )
+    public HeadlessSettingsSetupBuilder ConfigureOptions(Action<SettingManagementOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

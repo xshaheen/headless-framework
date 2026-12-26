@@ -19,7 +19,7 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <c>55P03</c>), a cancellation, or any other failed acquire rolls back to it and leaves the unit's transaction
 /// usable instead of aborted, holding none of the set's new locks.
 /// </remarks>
-internal sealed class PostgreSqlUnitOfWorkTransactionLocks(IOptions<PostgreSqlDistributedLockOptions> options)
+internal sealed class PostgreSqlUnitOfWorkTransactionLocks(IOptions<DistributedLockOptions> lockOptions)
     : IUnitOfWorkTransactionLocks
 {
     private const string _Operation = "transaction-scoped PostgreSQL lock";
@@ -85,7 +85,7 @@ internal sealed class PostgreSqlUnitOfWorkTransactionLocks(IOptions<PostgreSqlDi
     {
         Argument.IsNotNullOrEmpty(canonicalRequests);
 
-        var prefix = options.Value.KeyPrefix;
+        var prefix = lockOptions.Value.KeyPrefix;
         var keys = new (string Resource, PostgreSqlAdvisoryLockKey Key, bool IsShared)[canonicalRequests.Count];
 
         for (var i = 0; i < keys.Length; i++)

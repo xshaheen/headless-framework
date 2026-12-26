@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Sequences": {
+          "type": "object",
+          "description": "Configures sequence policies, specifying policies per counter name and a fallback default policy.",
+          "properties": {
+            "DefaultPolicy": {
+              "type": "object",
+              "description": "Gets or sets the fallback policy for counters not explicitly registered in Policies. The default is fast mode with start 1 and step 1.",
+              "properties": {
+                "BlockSize": {
+                  "type": "integer",
+                  "description": "Gets how many values a fast-mode call reserves from the database at once; at least 1. The default is 1: every value is its own database call, and values come out in call order across every host.",
+                  "default": 1
+                },
+                "FiscalYearStartMonth": {
+                  "type": "integer",
+                  "description": "Gets the month, 1 to 12, the fiscal year starts in, used by SequenceReset.FiscalYear and the {fy} token. The default is 1 (January), so the fiscal year matches the calendar year.",
+                  "default": 1
+                },
+                "Format": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets the template a document number is formatted with, or null to format the bare value."
+                },
+                "Mode": {
+                  "type": "string",
+                  "enum": [
+                    "Fast",
+                    "GapFree",
+                    "Reported"
+                  ],
+                  "description": "Gets the entry point that serves the counter: SequenceMode.Fast through ISequenceGenerator, SequenceMode.GapFree through unit.Sequences.NextAsync, or SequenceMode.Reported through unit.Sequences.AdvanceToAsync. The default is SequenceMode.Fast.",
+                  "default": "Fast"
+                },
+                "Reset": {
+                  "type": "string",
+                  "enum": [
+                    "Never",
+                    "Year",
+                    "Month",
+                    "Day",
+                    "FiscalYear"
+                  ],
+                  "description": "Gets when a document-number counter starts again from Start: never (the default), or every year, month, day, or fiscal year, in TimeZone. Each period is its own counter partition.",
+                  "default": "Never"
+                },
+                "Start": {
+                  "type": "integer",
+                  "description": "Gets the initial value allocated by a new counter. The default is 1.",
+                  "default": 1
+                },
+                "Step": {
+                  "type": "integer",
+                  "description": "Gets the distance between two consecutive values; greater than 0. The default is 1.",
+                  "default": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            "MaxCachedBlocks": {
+              "type": "integer",
+              "description": "Gets or sets the most counter keys one host holds a reserved block for, across every name with a BlockSize above 1; at least 1. The default is 10,000.",
+              "default": 10000
+            },
+            "Policies": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "description": "Defines how one counter name numbers: its start value, its step, and the entry point that serves it.",
+                "properties": {
+                  "BlockSize": {
+                    "type": "integer",
+                    "description": "Gets how many values a fast-mode call reserves from the database at once; at least 1. The default is 1: every value is its own database call, and values come out in call order across every host.",
+                    "default": 1
+                  },
+                  "FiscalYearStartMonth": {
+                    "type": "integer",
+                    "description": "Gets the month, 1 to 12, the fiscal year starts in, used by SequenceReset.FiscalYear and the {fy} token. The default is 1 (January), so the fiscal year matches the calendar year.",
+                    "default": 1
+                  },
+                  "Format": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Gets the template a document number is formatted with, or null to format the bare value."
+                  },
+                  "Mode": {
+                    "type": "string",
+                    "enum": [
+                      "Fast",
+                      "GapFree",
+                      "Reported"
+                    ],
+                    "description": "Gets the entry point that serves the counter: SequenceMode.Fast through ISequenceGenerator, SequenceMode.GapFree through unit.Sequences.NextAsync, or SequenceMode.Reported through unit.Sequences.AdvanceToAsync. The default is SequenceMode.Fast.",
+                    "default": "Fast"
+                  },
+                  "Reset": {
+                    "type": "string",
+                    "enum": [
+                      "Never",
+                      "Year",
+                      "Month",
+                      "Day",
+                      "FiscalYear"
+                    ],
+                    "description": "Gets when a document-number counter starts again from Start: never (the default), or every year, month, day, or fiscal year, in TimeZone. Each period is its own counter partition.",
+                    "default": "Never"
+                  },
+                  "Start": {
+                    "type": "integer",
+                    "description": "Gets the initial value allocated by a new counter. The default is 1.",
+                    "default": 1
+                  },
+                  "Step": {
+                    "type": "integer",
+                    "description": "Gets the distance between two consecutive values; greater than 0. The default is 1.",
+                    "default": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "Gets the per-name policies, keyed by counter name with ordinal comparison."
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

@@ -537,6 +537,70 @@ public sealed class FactoryCacheCoordinatorDistributedLockTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_serve_stale_when_lock_acquire_fails_because_its_caller_cancelled()
+    {
+        // given - a lock backend can report a cancelled command as an error of its own, as SqlClient does
+        var key = Faker.Random.AlphaNumeric(8);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        _store.SetEntry(key, "stale", now.AddSeconds(-1), now.AddMinutes(5));
+        using var caller = new CancellationTokenSource();
+        _lockProvider.AcquireFault = () =>
+        {
+            caller.Cancel();
+            return new InvalidOperationException("operation cancelled by user");
+        };
+        using var coordinator = _CreateCoordinator();
+
+        // when
+        var act = async () =>
+            await coordinator.GetOrAddAsync<string>(
+                _store,
+                key,
+                _ => ValueTask.FromResult<string?>("fresh"),
+                _CreateOptions(isFailSafeEnabled: true),
+                caller.Token
+            );
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        _store.SetEntryCalls.Should().Be(0, "a caller that left must not extend the stale value for everyone else");
+    }
+
+    [Fact]
+    public async Task should_not_run_the_factory_when_the_recheck_fails_after_its_caller_cancelled()
+    {
+        // given - a failed read counts as a miss, and a miss runs the factory
+        var key = Faker.Random.AlphaNumeric(8);
+        using var caller = new CancellationTokenSource();
+        _store.OnAfterRead = (_, callNumber, _) =>
+        {
+            if (callNumber == 1)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            caller.Cancel();
+            return ValueTask.FromException(new TimeoutException("the store timed out"));
+        };
+        using var coordinator = _CreateCoordinator();
+        var factoryCalls = 0;
+
+        ValueTask<string?> factory(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref factoryCalls);
+            return ValueTask.FromResult<string?>("fresh");
+        }
+
+        // when
+        var act = async () => await coordinator.GetOrAddAsync(_store, key, factory, _CreateOptions(), caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        _store.TryGetEntryCalls.Should().Be(2, "the read under the lock is the one that failed");
+        factoryCalls.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_serve_stale_when_lock_acquire_throws_oce_from_unrelated_token()
     {
         // given — the acquire OCE carries an internal/downstream token, NOT the caller's: that is a backend

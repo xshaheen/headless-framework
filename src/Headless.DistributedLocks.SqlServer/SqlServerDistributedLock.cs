@@ -15,7 +15,7 @@ namespace Headless.DistributedLocks.SqlServer;
 /// <remarks>
 /// The resource encoding mirrors the session-provider's <c>KeyPrefix + resource</c> convention so both
 /// the DI-managed <see cref="IDistributedLock"/> and these static methods mutually exclude on the same
-/// logical resource name when using the same <see cref="SqlServerDistributedLockOptions.KeyPrefix"/>.
+/// logical resource name when using the same <see cref="DistributedLockOptions.KeyPrefix"/>.
 /// <para>
 /// The transaction is the lock's owner, so acquiring a resource the transaction already holds succeeds at once; the
 /// commit or rollback still releases it. An acquire that fails or is cancelled releases whatever the server granted
@@ -60,7 +60,7 @@ public static class SqlServerDistributedLock
     /// <param name="keyPrefix">
     /// Prefix prepended to <paramref name="resource"/> before encoding. Defaults to
     /// <see cref="DistributedLockOptions.DefaultKeyPrefix"/>. Use the same prefix as
-    /// <see cref="SqlServerDistributedLockOptions.KeyPrefix"/> to interoperate with the DI provider.
+    /// <see cref="DistributedLockOptions.KeyPrefix"/> to interoperate with the DI provider.
     /// </param>
     /// <param name="cancellationToken">Token used to cancel the acquisition attempt.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="resource"/> or <paramref name="transaction"/> is <see langword="null"/>.</exception>
@@ -124,7 +124,7 @@ public static class SqlServerDistributedLock
     /// <param name="keyPrefix">
     /// Prefix prepended to <paramref name="resource"/> before encoding. Defaults to
     /// <see cref="DistributedLockOptions.DefaultKeyPrefix"/>. Use the same prefix as
-    /// <see cref="SqlServerDistributedLockOptions.KeyPrefix"/> to interoperate with the DI provider.
+    /// <see cref="DistributedLockOptions.KeyPrefix"/> to interoperate with the DI provider.
     /// </param>
     /// <param name="cancellationToken">Token used to cancel the acquisition attempt.</param>
     /// <returns>

@@ -384,7 +384,6 @@
         <Project Path="tests\Headless.Imaging.NetVips.Tests.Unit\Headless.Imaging.NetVips.Tests.Unit.csproj" />
     </Folder>
     <Folder Name="/IpGeolocation/">
-        <Project Path="src\Headless.IpGeolocation.Abstractions\Headless.IpGeolocation.Abstractions.csproj" />
         <Project Path="src\Headless.IpGeolocation\Headless.IpGeolocation.csproj" />
         <Project Path="src\Headless.IpGeolocation.MaxMind\Headless.IpGeolocation.MaxMind.csproj" />
     </Folder>
@@ -433,7 +432,6 @@
         <Project Path="src\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
         <Project Path="src/Headless.FluentValidation/Headless.FluentValidation.csproj" />
         <Project Path="src\Headless.Checks\Headless.Checks.csproj" />
-        <Project Path="src\Headless.Domain.EventDispatcher\Headless.Domain.EventDispatcher.csproj" />
         <Project Path="src\Headless.Domain\Headless.Domain.csproj" />
         <Project Path="src\Headless.Hosting\Headless.Hosting.csproj" />
         <Project Path="src\Headless.Hashing.Abstractions\Headless.Hashing.Abstractions.csproj" />
@@ -450,7 +448,6 @@
         <Project Path="tests\Headless.Http.Resilience.Tests.Unit\Headless.Http.Resilience.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Checks.Tests.Unit\Headless.Checks.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Context.Tests.Unit\Headless.Context.Tests.Unit.csproj" />
-        <Project Path="tests\Headless.Domain.EventDispatcher.Tests.Unit\Headless.Domain.EventDispatcher.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Domain.Tests.Unit\Headless.Domain.Tests.Unit.csproj" />
         <Project Path="test-assets/Headless.Extensions.NetStandardFixture/Headless.Extensions.NetStandardFixture.csproj" />
         <Project Path="tests\Headless.Extensions.Tests.Unit\Headless.Extensions.Tests.Unit.csproj" />

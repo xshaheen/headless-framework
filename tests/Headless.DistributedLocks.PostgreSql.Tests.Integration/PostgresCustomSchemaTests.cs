@@ -26,11 +26,8 @@ public sealed class PostgresCustomSchemaTests(PostgreSqlDistributedLockFixture f
         services.AddHeadlessDistributedLocks(setup =>
             setup
                 .ConfigureStorage(storage => storage.Schema = schema)
-                .UsePostgreSql(options =>
-                {
-                    options.ConnectionString = fixture.ConnectionString;
-                    options.KeyPrefix = $"custom-schema:{Faker.Random.AlphaNumeric(6)}:";
-                })
+                .ConfigureOptions(options => options.KeyPrefix = $"custom-schema:{Faker.Random.AlphaNumeric(6)}:")
+                .UsePostgreSql(options => options.ConnectionString = fixture.ConnectionString)
         );
 
         await using var provider = services.BuildServiceProvider();

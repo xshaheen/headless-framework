@@ -86,7 +86,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     /// <see cref="PermissionManagementOptions.SectionPath"/> (<c>Headless:Permissions</c>) configuration section.
     /// </summary>
     /// <returns>This builder, to allow chaining.</returns>
-    public HeadlessPermissionsSetupBuilder ConfigureManagement()
+    public HeadlessPermissionsSetupBuilder ConfigureOptions()
     {
         Services.AddOptions<PermissionManagementOptions>().BindSection(PermissionManagementOptions.SectionPath);
 
@@ -97,7 +97,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>This builder, to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
-    public HeadlessPermissionsSetupBuilder ConfigureManagement(IConfiguration configuration)
+    public HeadlessPermissionsSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
@@ -111,7 +111,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     /// Composes with any <c>services.Configure&lt;PermissionManagementOptions&gt;(...)</c> calls made before or
     /// after, regardless of order.
     /// </summary>
-    public HeadlessPermissionsSetupBuilder ConfigureManagement(Action<PermissionManagementOptions> configure)
+    public HeadlessPermissionsSetupBuilder ConfigureOptions(Action<PermissionManagementOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -124,7 +124,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     /// Configures <see cref="PermissionManagementOptions"/> with access to the resolved
     /// <see cref="IServiceProvider"/>, for cases where option values come from other registered services.
     /// </summary>
-    public HeadlessPermissionsSetupBuilder ConfigureManagement(
+    public HeadlessPermissionsSetupBuilder ConfigureOptions(
         Action<PermissionManagementOptions, IServiceProvider> configure
     )
     {

@@ -68,7 +68,7 @@ public sealed class NotificationOutcomeWriteTests : TestBase
         services.AddHeadlessNotifications(setup =>
         {
             setup.UseInMemory().UseMessagingDelivery();
-            setup.Configure(options => options.SendLeaseDuration = leaseDuration);
+            setup.ConfigureOptions(options => options.SendLeaseDuration = leaseDuration);
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer((_, _) => throw new InvalidOperationException("database down"))
             );

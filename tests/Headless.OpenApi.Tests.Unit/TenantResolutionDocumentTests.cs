@@ -35,7 +35,7 @@ public sealed class TenantResolutionDocumentTests : TestBase
                 {
                     tenancy.Catalog(catalog =>
                         catalog
-                            .Configure(options => options.DetailedResolutionErrors = detailedErrors)
+                            .ConfigureOptions(options => options.DetailedResolutionErrors = detailedErrors)
                             .UseInMemory(options =>
                                 options.Tenants.Add(new TenantInfo("ten_1", "acme", "Acme", isEnabled: true))
                             )

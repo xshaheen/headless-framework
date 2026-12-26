@@ -110,15 +110,7 @@ public sealed class CronExpressionCacheTests : TestBase
         var cache = new CacheHarness(CacheBehavior.InvokeFactory);
         // The factory (DB load) itself throwing is a real load failure, not a cache-layer failure: factoryFailed
         // suppresses the fail-open path so the error surfaces rather than being masked as an empty cron set.
-        var coordinatedWriteOptions = new DbContextOptionsBuilder<JobsDbContext>()
-            .UseSqlite("DataSource=:memory:")
-            .Options;
-        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
-        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
-        dbContextFactory
-            .CreateDbContextAsync(AbortToken)
-            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
-        var sut = _CreateProvider(dbContextFactory, coordinatedWriteOptions, cache.Cache);
+        var sut = _CreateProviderWithoutDatabase(cache.Cache);
 
         var act = () => sut.GetAllCronJobExpressionsAsync(AbortToken);
 
@@ -142,6 +134,35 @@ public sealed class CronExpressionCacheTests : TestBase
         var act = () => sut.GetAllCronJobExpressionsAsync(cts.Token);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task get_all_cron_job_expressions_cache_failure_after_caller_cancellation_leaves_the_database_alone()
+    {
+        var cache = new CacheHarness(CacheBehavior.ThrowBeforeFactory);
+        var sut = _CreateProviderWithoutDatabase(cache.Cache);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // Neither the cache failure nor the database failure behind it is news to a caller that has left.
+        var act = () => sut.GetAllCronJobExpressionsAsync(cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task get_all_cron_job_expressions_cache_write_failure_after_caller_cancellation_returns_loaded_rows()
+    {
+        await using var fixture = await CronCacheFixture.CreateAsync();
+        await fixture.SeedCronJobsAsync(_Cron("db", "0 */2 * * *"));
+        using var cts = new CancellationTokenSource();
+        var cache = new CacheHarness(CacheBehavior.ThrowAfterFactory) { BeforeWriteFailure = cts.Cancel };
+        var sut = fixture.CreateProvider(cache.Cache);
+
+        var result = await sut.GetAllCronJobExpressionsAsync(cts.Token);
+
+        cts.IsCancellationRequested.Should().BeTrue();
+        result.Should().ContainSingle().Which.Function.Should().Be("db");
     }
 
     [Fact]
@@ -211,6 +232,22 @@ public sealed class CronExpressionCacheTests : TestBase
             Expression = expression,
             Request = [],
         };
+
+    private static JobsEfCorePersistenceProvider<
+        JobsDbContext,
+        TimeJobEntity,
+        CronJobEntity
+    > _CreateProviderWithoutDatabase(ICache cache)
+    {
+        var options = new DbContextOptionsBuilder<JobsDbContext>().UseSqlite("DataSource=:memory:").Options;
+        var dbContextFactory = Substitute.For<IDbContextFactory<JobsDbContext>>();
+        dbContextFactory.CreateDbContext().Returns(_ => throw new InvalidOperationException("database unavailable"));
+        dbContextFactory
+            .CreateDbContextAsync(AbortToken)
+            .ReturnsForAnyArgs<Task<JobsDbContext>>(_ => throw new InvalidOperationException("database unavailable"));
+
+        return _CreateProvider(dbContextFactory, options, cache);
+    }
 
     private static JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> _CreateProvider(
         IDbContextFactory<JobsDbContext> dbContextFactory,
@@ -342,6 +379,9 @@ public sealed class CronExpressionCacheTests : TestBase
 
         public Exception WriteException { get; init; } = new InvalidOperationException("cache write failed");
 
+        /// <summary>Runs just before the cache write fails, for example to cancel the caller.</summary>
+        public Action? BeforeWriteFailure { get; init; }
+
         public Exception? RemoveException { get; init; }
 
         public int GetOrAddCalls { get; private set; }
@@ -404,6 +444,7 @@ public sealed class CronExpressionCacheTests : TestBase
                     var value = await factory(cancellationToken).ConfigureAwait(false);
                     if (_behavior == CacheBehavior.ThrowAfterFactory)
                     {
+                        BeforeWriteFailure?.Invoke();
                         throw WriteException;
                     }
 
