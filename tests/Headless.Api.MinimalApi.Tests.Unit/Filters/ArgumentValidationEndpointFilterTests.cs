@@ -90,7 +90,51 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         httpContext.Response.Body.Position = 0;
         using var reader = new StreamReader(httpContext.Response.Body, leaveOpen: true);
-        (await reader.ReadToEndAsync(AbortToken)).Should().NotContain("g:invalid_request_type");
+        (await reader.ReadToEndAsync(AbortToken)).Should().NotContain("\"errors\"", "no validator ran");
+    }
+
+    [Fact]
+    public async Task should_answer_400_when_a_typed_filter_gets_no_body_for_an_optional_request()
+    {
+        // given
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints
+            .MapPost("/users", (string? tag, ValidatorFilterTestRequest? request) =>
+                TypedResults.Ok(request?.Name + tag)
+            )
+            .Validate<ValidatorFilterTestRequest>();
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        httpContext.SetEndpoint(endpoint);
+
+        // when
+        await endpoint.RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
+    }
+
+    [Fact]
+    public async Task should_throw_when_the_handler_of_a_typed_filter_takes_no_such_request()
+    {
+        // given: the left-out tag is null too, and it must not pass for a left-out request
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        endpoints.MapPost("/users", (string? tag) => TypedResults.Ok(tag)).Validate<ValidatorFilterTestRequest>();
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, "");
+        var endpoint = MinimalApiTestHost.SingleEndpoint(endpoints);
+        httpContext.SetEndpoint(endpoint);
+
+        // when
+        var act = () => endpoint.RequestDelegate!(httpContext);
+
+        // then
+        await act.Should()
+            .ThrowExactlyAsync<InvalidOperationException>()
+            .WithMessage($"*{nameof(ValidatorFilterTestRequest)}*");
     }
 
     [Fact]

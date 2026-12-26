@@ -1250,7 +1250,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
+                Arg.Is<Error>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1268,7 +1268,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
+                Arg.Is<Error>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }
@@ -1288,7 +1288,7 @@ public sealed class IdempotencyMiddlewareTests : IdempotencyMiddlewareTestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string?>(),
-                Arg.Is<ErrorDescriptor>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
+                Arg.Is<Error>(e => e.Code == HttpIdempotencyErrors.Codes.IdempotencyKeyMalformed)
             );
         operations.ReceivedCalls().Should().BeEmpty();
     }

@@ -17,7 +17,7 @@ public static class ProblemsEndpoints
 
         api.MapPost("entity-not-found", () =>
         {
-            throw Error.NotFound("Entity", "Key");
+            throw Error.NotFound("demo:entity_not_found", "The entity does not exist.");
         });
 
         api.MapPost("internal-error", () =>

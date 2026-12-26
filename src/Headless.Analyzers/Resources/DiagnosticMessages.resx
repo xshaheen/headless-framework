@@ -66,6 +66,15 @@
   <data name="UndeclaredKeyDescription" xml:space="preserve">
     <value>A permission, setting, feature, cache entry, or lock is a name that everything that defines, reads, or writes it shares. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. For a permission, setting, or feature whose name comes from data, such as one an administrator picks from a list, call FromRuntimeName. A cache entry or lock takes the part that varies as its key.</value>
   </data>
+  <data name="LoneValidationRuleTitle" xml:space="preserve">
+    <value>Validation rule answered without its field</value>
+  </data>
+  <data name="LoneValidationRuleMessage" xml:space="preserve">
+    <value>'{0}' is one broken rule and does not say which field broke it, so the response writes it under an empty field name; use Error.Validation("field", {0}) with the name of the field in the request</value>
+  </data>
+  <data name="LoneValidationRuleDescription" xml:space="preserve">
+    <value>An error the catalog files under validation is a rule. A validator attaches it to the property it checks. Code that returns or throws the rule itself answers 422 with nothing that tells the client which field to correct. Name the field with Error.Validation, or attach the rule to a validator with WithError.</value>
+  </data>
   <data name="RawResultEndpointTitle" xml:space="preserve">
     <value>Endpoint returns a raw Result</value>
   </data>

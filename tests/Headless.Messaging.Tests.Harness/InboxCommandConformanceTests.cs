@@ -324,7 +324,7 @@ public abstract class InboxCommandConformanceTests : TestBase
                     call.Db.Effects.Add(new InboxCommandEffect { Id = call.Id });
                     await call.Db.SaveChangesAsync(ct);
 
-                    return (Result)UnavailableError.Instance;
+                    return (Result)Error.Unavailable();
                 },
                 call.CancellationToken
             );

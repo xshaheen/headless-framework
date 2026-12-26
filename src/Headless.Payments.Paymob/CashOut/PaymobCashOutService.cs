@@ -148,7 +148,7 @@ internal sealed class PaymobCashOutService(IPaymobCashOutBroker broker, ILogger<
         return CashOutResult.Unknown<CashOutTransaction>(PaymobErrors.CashOut.OutcomeUnknown(), json);
     }
 
-    private ErrorDescriptor _GetError(CashOutTransaction result)
+    private Error _GetError(CashOutTransaction result)
     {
         if (result.IsProviderDownError())
         {

@@ -303,22 +303,22 @@ public sealed class ParserAndPluralCoverageTests : TestBase
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
             localizer
-                .Localize(new ErrorDescriptor("stock:nested:remaining", "fb", ("count", 1)))
+                .Localize(new ConflictError("stock:nested:remaining", "fb", ("count", 1)))
                 .Should()
                 .Be("فاضل واحد بس.");
             localizer
-                .Localize(new ErrorDescriptor("stock:nested:remaining", "fb", ("count", 4L)))
+                .Localize(new ConflictError("stock:nested:remaining", "fb", ("count", 4L)))
                 .Should()
                 .Be("فاضل 4 بس.");
             localizer
-                .Localize(new ErrorDescriptor("stock:nested:remaining", "fb", ("count", (short)2)))
+                .Localize(new ConflictError("stock:nested:remaining", "fb", ("count", (short)2)))
                 .Should()
                 .Be("فاضل 2 بس.");
             localizer
-                .Localize(new ErrorDescriptor("stock:nested:remaining", "fb", ("count", (byte)3)))
+                .Localize(new ConflictError("stock:nested:remaining", "fb", ("count", (byte)3)))
                 .Should()
                 .Be("فاضل 3 بس.");
-            localizer.Localize(new ErrorDescriptor("stock:nested:remaining", "fb", ("count", "bad"))).Should().BeNull();
+            localizer.Localize(new ConflictError("stock:nested:remaining", "fb", ("count", "bad"))).Should().BeNull();
         }
         finally
         {

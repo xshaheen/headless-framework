@@ -54,10 +54,10 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Wrap a host or admin write in `ITenantWriteGuardBypass.BeginBypass()` when `GuardTenantWrites()` is on. `IgnoreMultiTenancyFilter()` lifts only the read filter, and the two bypasses are independent.
 - Create a fresh `DbContext` for each tenant scope. The tenant filter reads the current tenant on every query, but `FindAsync` can return an entity already tracked under another tenant.
 - Add explicit tenant predicates and authorization to raw SQL and stored procedures. They bypass the query filters and the write guard, and `BeginBypass()` has no effect on them. Bulk `ExecuteUpdate` and `ExecuteDelete` apply the query filters but skip the write guard.
-- Answer a lost uniqueness race with your own error through `db.SaveChangesOrConflictAsync(indexName, descriptor, ct)`, not a hand-written `catch (DbUpdateException)` that parses the provider exception, and not a pre-save existence check alone, which a concurrent writer can pass at the same time. See [Unique conflicts](#unique-conflicts).
+- Answer a lost uniqueness race with your own error through `db.SaveChangesOrConflictAsync(indexName, conflict, ct)`, not a hand-written `catch (DbUpdateException)` that parses the provider exception, and not a pre-save existence check alone, which a concurrent writer can pass at the same time. See [Unique conflicts](#unique-conflicts).
 - When the conflict error needs the row that won the race (its id, its state), run the insert in `factory.RunOrConflictAsync(db, operation, constraintName, resolve, ct)`, not a query in a `catch` block, which still sees the losing entity in the change tracker and, on PostgreSQL, an aborted transaction. To return that row instead of an error, use `factory.RunOrResolveAsync(db, operation, resolve, ct)`. See [Read the row that won](#read-the-row-that-won).
-- Answer a delete of a row that other rows still reference with your own error through `db.SaveChangesOrConflictAsync(foreignKeyName, descriptor, ct)`, not a catch filter that matches PostgreSQL `23503` alone, which misses the `23001` a `DeleteBehavior.Restrict` key raises. See [Unique conflicts](#unique-conflicts).
-- Answer a write that a PostgreSQL `EXCLUDE` constraint refuses (an overlapping reservation) with your own error through `db.SaveChangesOrConflictAsync(constraintName, descriptor, ct)`, not a hand-written catch that reads `PostgresException.SqlState` for `23P01`. See [Unique conflicts](#unique-conflicts).
+- Answer a delete of a row that other rows still reference with your own error through `db.SaveChangesOrConflictAsync(foreignKeyName, conflict, ct)`, not a catch filter that matches PostgreSQL `23503` alone, which misses the `23001` a `DeleteBehavior.Restrict` key raises. See [Unique conflicts](#unique-conflicts).
+- Answer a write that a PostgreSQL `EXCLUDE` constraint refuses (an overlapping reservation) with your own error through `db.SaveChangesOrConflictAsync(constraintName, conflict, ct)`, not a hand-written catch that reads `PostgresException.SqlState` for `23P01`. See [Unique conflicts](#unique-conflicts).
 - Treat a zero-row update or delete as `DbUpdateConcurrencyException`, as EF Core reports it. On PostgreSQL a deadlock or serialization failure in `SaveChanges` throws the same type, with the `PostgresException` inside, while SQL Server throws `DbUpdateException` or `InvalidOperationException` around the `SqlException`. To tell a rolled-back transaction from a lost check on either engine, call `RelationalFaults.IsConcurrencyConflict(exception)`: it is `false` for a lost check. Never translate it into a tenancy exception, and never assume that domain-event handlers did not run.
 - Write your own migrations for tenant columns, keys, and indexes. Headless supplies no backfill and no default tenant. See [Tenant schema rollout](#tenant-schema-rollout).
 - Leave `ConcurrencyStamp` on ASP.NET Identity entities to Identity. Do not add framework concurrency stamping to them.
@@ -330,7 +330,7 @@ Converters accept optional EF Core mapping hints. Query and model helpers need n
 - **`Money` and `PhoneNumber` mapping.** Call `entity.HasComplexMoney(x => x.Price)` and `entity.HasComplexPhoneNumber(x => x.Phone)`. Both map the value as an EF Core complex type in the entity's own table, not as an owned type. The default columns are `Amount` and `Currency`, and `PhoneCountryCode` and `PhoneNumber`. Pass the column names when one entity has two values of the same type. Declare the property nullable (`Money?`) for an optional value, and its columns accept `NULL`.
 - **`LocalizedText` mapping and querying.** `LocalizedTextValueConverter` and `LocalizedTextValueComparer` map `LocalizedText` to a flat JSON object (`{"ar":"...","en":"..."}`). `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` (registered automatically by `HeadlessDbContext`) installs `HeadlessLocalizedTextModelConvention`, which maps `LocalizedText` properties (including owned and complex types) to `jsonb` on PostgreSQL, `nvarchar(max)` on SQL Server, and `TEXT` on SQLite, and translates `LocalizedTextFunctions.Value(e.Name, culture)` to `jsonb_extract_path_text`, `JSON_VALUE(col, '$."<culture>"')`, and `json_extract(col, '$."<culture>"')`. `PickExpression<TEntity>(selector, culture, defaultCulture)` emits a SQL `COALESCE` chain over `LocalizedText.GetFallbackChain(culture, defaultCulture)` for `Select`, `OrderByLocalized`, and `ThenByLocalized`. `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` filter in SQL on a specific culture (blank values are absent in JSON, so existence checks exclude whitespace).
 - **Cross-language search column.** `entity.HasLocalizedSearchColumn(e => e.Name, e => e.NameSearch)` (or the shadow-property overload) syncs a flattened `ToSearchText()` column on every insert and update. `HeadlessDbContext` runs the sync automatically in `HeadlessEntitySaveEntryProcessor`; a plain `DbContext` adds `LocalizedSearchSaveChangesInterceptor` on `DbContextOptionsBuilder`. Query it with `WhereLocalizedSearchContains(e => e.NameSearch, term)` across PostgreSQL, SQL Server, and SQLite. On PostgreSQL, prefer database-generated keys with `Headless.Search.PostgreSql.EntityFramework` (`HasArabicSearchKey` or `HasLocalizedTextSearchKey` with `localized_text_v1`, see [search.md](search.md)) for GIN trigram indexes and Arabic normalization.
-- `FirstByIdAsync(id, ct)` loads an `IEntity<TKey>` by key. `FirstOrNotFoundAsync(entity, key, ct)` returns the first element of any query, typically a projection, and requires a reference-type element. Both throw `NotFoundException` (404 through the API exception handler), whose error names the entity type and key, when nothing matches.
+- `FirstByIdAsync(id, OrderErrors.NotFound(), ct)` loads an `IEntity<TKey>` by key. `FirstOrNotFoundAsync(OrderErrors.NotFound(), ct)` returns the first element of any query, typically a projection, and requires a reference-type element. When nothing matches, both throw the error you pass as a `NotFoundException`, which the API exception handler answers as 404 with that error's code and message. The error says what was missing and never the key, so log the key yourself when you need it. A row the tenant or soft-delete filter hides is not found either.
 - `ToIndexPageAsync(index, size)` and `ToIndexPageAsync(request)` run one `COUNT` and one `Skip`/`Take` query and return that page with `TotalItems`. The `selector` overloads (`ToIndexPageAsync(selector, index, size)` and `ToIndexPageAsync(selector, request)`) count and slice the query before applying `Select(selector)`. Apply `OrderBy` and a unique `ThenBy` tie-breaker on the query before paging. A `null` request or selector throws `ArgumentNullException`, and a size below 1 throws `ArgumentOutOfRangeException`. `ToDataGridAsync(request)` applies `request.Orders`, then pages by `request.Page`.
 - `ToIndexPageAsync(index: -1, size: N)` returns the final page, not the last `N` rows, and sets the returned `IndexPage.Index` to the real zero-based page index. EF queries use `Skip` and `Take`, so the provider translates the slice to SQL.
 - `ToDataGridAsync(request, ct)` takes an `IDataGridRequest`. Derive your request from `DataGridRequest` and bind it from a JSON body (`{"page":{"index":1,"size":5}}`) or, in MVC, from the query string (`?page.index=1&page.size=5`). `Page` is the concrete, sealed `IndexPageRequest`, so the binder creates it without a converter. `ToDataGridAsync` throws `ArgumentOutOfRangeException` when `Page.Size` is zero or less, which the API exception handler answers with a 500, whatever the binding path. Validate the page with `RuleFor(x => x.Page).IndexPage()` from `Headless.Api.FluentValidation`, so a bad size answers 422. A JSON body whose `page` omits `index` or `size` fails binding with a 400. MVC query-string binding skips `required`, so a missing `page.size` binds as `0` and only the validator rejects it.
@@ -433,7 +433,7 @@ var productId = await unitOfWork.RunAsync(
 var all = await dbContext.Products.IgnoreNotDeletedFilter().ToListAsync(ct);
 
 // Restore a soft-deleted entity: the filter hides it, so bypass it to load the row
-var product = await dbContext.Products.IgnoreNotDeletedFilter().FirstByIdAsync(id, ct);
+var product = await dbContext.Products.IgnoreNotDeletedFilter().FirstByIdAsync(id, ProductErrors.NotFound(), ct);
 product.Restore(now, byId);
 await dbContext.SaveChangesAsync(ct);
 
@@ -441,7 +441,7 @@ await dbContext.SaveChangesAsync(ct);
 var view = await dbContext.Products
     .Where(x => x.Id == id)
     .Select(x => new ProductView { Id = x.Id, Name = x.Name })
-    .FirstOrNotFoundAsync(nameof(Product), id, ct);
+    .FirstOrNotFoundAsync(ProductErrors.NotFound(), ct);
 
 // Read across tenants (host/admin path only)
 var allTenants = await dbContext.Products.IgnoreMultiTenancyFilter().IgnoreNotDeletedFilter().ToListAsync(ct);
@@ -675,16 +675,17 @@ modelBuilder.Entity<Member>().HasIndex(x => x.Email).IsUnique().HasDatabaseName(
 // In the handler: the existence check gives the common case a clean error, the save covers the race.
 if (await db.Members.AnyAsync(x => x.Email == command.Email, ct))
 {
-    throw Error.Conflict(MemberErrors.EmailTaken());
+    throw MemberErrors.EmailTaken();
 }
 
 db.Members.Add(member);
 await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(), ct);
 ```
 
-- A violation of the named constraint or unique index throws `ConflictException` with your descriptor, and the provider failure as `InnerException`. The Headless API exception handler returns it as 409 with your `error.code`.
-- Pass an `IReadOnlyDictionary<string, ErrorDescriptor>` to map several names in one save. The dictionary's comparer matches the reported name; use `StringComparer.Ordinal`.
-- Pass `Func<ConstraintViolation, ErrorDescriptor?>` when the conflict error is built from the failed save itself (such as naming the duplicate value held by `violation.Entries` or matching `violation.Kind`: `ConstraintViolationKind.Unique`, `Reference`, `Check`, or `Exclusion`, including unnamed violations where `ConstraintName` is `null`); returning `null` lets the original exception propagate.
+- A violation of the named constraint or unique index throws `ConflictException` with your error, and the provider failure as `InnerException`. The Headless API exception handler returns it as 409 with your `error.code`.
+- The error is a `ConflictError`, so file the entry under `conflict` in your error catalog. An entry of another kind does not compile.
+- Pass an `IReadOnlyDictionary<string, ConflictError>` to map several names in one save. The dictionary's comparer matches the reported name; use `StringComparer.Ordinal`.
+- Pass `Func<ConstraintViolation, ConflictError?>` when the conflict error is built from the failed save itself (such as naming the duplicate value held by `violation.Entries` or matching `violation.Kind`: `ConstraintViolationKind.Unique`, `Reference`, `Check`, or `Exclusion`, including unnamed violations where `ConstraintName` is `null`); returning `null` lets the original exception propagate.
 - A violation of any other constraint, and every other failure, propagates unchanged, so the generic 409 still answers a unique violation.
 - Name a foreign key the same way to answer a refused delete of a row still in use, such as a category a product references: `db.SaveChangesOrConflictAsync("FK_Products_Categories_CategoryId", CatalogErrors.CategoryInUse(), ct)`. The key refuses the delete even when a referencing row was added after your check. Name the key with `HasConstraintName(...)`, or use EF's default `FK_<Dependent>_<Principal>_<Column>`. The match covers PostgreSQL `23503` and `23001` and SQL Server `547`; under a localizing SQL Server language no name is read, and the failure propagates. Without a mapping, the Headless API exception handler answers a foreign-key violation with 500.
 - Name a PostgreSQL `EXCLUDE` constraint the same way to answer a row that conflicts with an existing one, such as two overlapping bookings of one room: `db.SaveChangesOrConflictAsync("EX_Bookings_Room_During", BookingErrors.RoomTaken(), ct)`. EF Core has no model API for an exclusion constraint, so declare it in a migration with `migrationBuilder.Sql(...)` and give it an explicit name there; `CONSTRAINT "EX_Bookings_Room_During" EXCLUDE USING gist ("RoomId" WITH =, tstzrange("StartsAt", "EndsAt") WITH &&)` needs the `btree_gist` extension for the `=` on a plain column. The match covers SQLSTATE `23P01`, and the violation's `Kind` is `ConstraintViolationKind.Exclusion`. SQL Server and SQLite have no exclusion constraints and never report it. Without a mapping, the Headless API exception handler answers an exclusion violation with 500.
@@ -732,7 +733,7 @@ var member = await factory.RunOrResolveAsync(
     async (db, violation, ct) => violation.ConstraintName switch
     {
         "IX_Members_Email" => await db.Members.SingleOrDefaultAsync(x => x.Email == command.Email, ct),
-        "IX_Members_Phone" => Error.Conflict(MemberErrors.PhoneTaken()),
+        "IX_Members_Phone" => MemberErrors.PhoneTaken(),
         _ => null,
     },
     ct

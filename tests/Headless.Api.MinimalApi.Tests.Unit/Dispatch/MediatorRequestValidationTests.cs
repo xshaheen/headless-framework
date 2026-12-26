@@ -67,7 +67,9 @@ public sealed class MediatorRequestValidationTests : TestBase
         if (expected is HttpStatusCode.UnprocessableEntity)
         {
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>(AbortToken);
-            problem.GetProperty("errors").TryGetProperty("name", out _).Should().BeTrue();
+            var rule = problem.GetProperty("errors").GetProperty("name")[0];
+            rule.GetProperty("code").GetString().Should().Be("g:must_be_not_empty");
+            rule.GetProperty("params").GetProperty("propertyName").GetString().Should().Be("Name");
         }
     }
 

@@ -10,6 +10,10 @@ internal sealed class TabularImportHandlerRegistry(IEnumerable<ITabularImportHan
 {
     private readonly Dictionary<string, ITabularImportHandlerAdapter> _byType = _Build(adapters);
 
+    /// <summary>
+    /// Gets the handler of a stored run. The run was staged with a handler, so a missing one is this host's setup and not
+    /// a fault of the request.
+    /// </summary>
     public ITabularImportHandlerAdapter GetRequired(string importType)
     {
         if (_byType.TryGetValue(importType, out var adapter))
@@ -17,7 +21,9 @@ internal sealed class TabularImportHandlerRegistry(IEnumerable<ITabularImportHan
             return adapter;
         }
 
-        throw new TabularException(TabularImportsErrors.TabularImportHandlerNotFound(importType));
+        throw new InvalidOperationException(
+            $"The stored import has type '{importType}', and this host registers no tabular import handler for it."
+        );
     }
 
     public bool Contains(string importType) => _byType.ContainsKey(importType);

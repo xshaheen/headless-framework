@@ -13,8 +13,9 @@ namespace Headless.Generator.Resources.Diagnostics;
 /// <summary>
 /// Companion Roslyn analyzer shipped with <c>Headless.Generator.Resources</c>:
 /// <list type="bullet">
-/// <item><c>HRESX100</c>: flags raw string literals passed as error codes to <c>ErrorDescriptor</c>,
-/// <c>ConflictError</c>, and the factories of <c>Error</c> such as <c>Error.Conflict</c>.</item>
+/// <item><c>HRESX100</c>: flags raw string literals passed as the code of any <c>Error</c>: to the constructor of a
+/// kind, to the factories of <c>Error</c> such as <c>Error.Conflict</c>, to the base constructor of a custom error, or in
+/// an initializer such as <c>error with { Code = "..." }</c>.</item>
 /// <item><c>HRESX010</c>: flags duplicate wire codes shared between generated catalogs and hand-written
 /// <c>*ErrorCodes</c> classes in the same compilation.</item>
 /// </list>
@@ -33,14 +34,10 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
         context.RegisterCompilationStartAction(static startContext =>
         {
             var compilation = startContext.Compilation;
-            var errorDescriptorType = compilation.GetTypeByMetadataName("Headless.Primitives.ErrorDescriptor");
-            var conflictErrorType = compilation.GetTypeByMetadataName("Headless.Primitives.ConflictError");
-            var errorType = compilation.GetTypeByMetadataName("Headless.Primitives.Error");
-
-            if (errorDescriptorType is not null || conflictErrorType is not null || errorType is not null)
+            if (compilation.GetTypeByMetadataName("Headless.Primitives.Error") is { } errorType)
             {
                 startContext.RegisterOperationAction(
-                    opContext => _AnalyzeObjectCreation(opContext, errorDescriptorType, conflictErrorType),
+                    opContext => _AnalyzeObjectCreation(opContext, errorType),
                     OperationKind.ObjectCreation
                 );
 
@@ -48,52 +45,69 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                     opContext => _AnalyzeInvocation(opContext, errorType),
                     OperationKind.Invocation
                 );
+
+                startContext.RegisterOperationAction(
+                    opContext => _AnalyzeAssignment(opContext, errorType),
+                    OperationKind.SimpleAssignment
+                );
             }
 
             startContext.RegisterCompilationEndAction(_CheckDuplicateErrorCodes);
         });
     }
 
-    private static void _AnalyzeObjectCreation(
-        OperationAnalysisContext context,
-        INamedTypeSymbol? errorDescriptorType,
-        INamedTypeSymbol? conflictErrorType
-    )
+    private static void _AnalyzeObjectCreation(OperationAnalysisContext context, INamedTypeSymbol errorType)
     {
         var creation = (IObjectCreationOperation)context.Operation;
-        var targetType = creation.Constructor?.ContainingType;
-        if (targetType is null)
-        {
-            return;
-        }
 
-        if (
-            !SymbolEqualityComparer.Default.Equals(targetType, errorDescriptorType)
-            && !SymbolEqualityComparer.Default.Equals(targetType, conflictErrorType)
-        )
+        if (_IsError(creation.Constructor?.ContainingType, errorType))
         {
-            return;
+            _CheckCodeArgument(context, creation.Arguments);
         }
-
-        _CheckCodeArgument(context, creation.Arguments);
     }
 
-    private static void _AnalyzeInvocation(OperationAnalysisContext context, INamedTypeSymbol? errorType)
+    private static void _AnalyzeInvocation(OperationAnalysisContext context, INamedTypeSymbol errorType)
     {
         var invocation = (IInvocationOperation)context.Operation;
+        var method = invocation.TargetMethod;
 
-        // Only the factories that take a code have a parameter named "code", so no list of method names is needed.
-        // An instance method with one, such as FindDescriptor, looks a code up instead of defining it.
+        // A factory of Error, or the constructor a derived error passes its code to. Only a member that takes a code has a
+        // parameter named "code", so no list of names is needed. An instance method with one, such as Find, looks a code up
+        // instead of defining it.
         if (
-            errorType is null
-            || !invocation.TargetMethod.IsStatic
-            || !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, errorType)
+            method.MethodKind == MethodKind.Constructor
+                ? _IsError(method.ContainingType, errorType)
+                : method.IsStatic && SymbolEqualityComparer.Default.Equals(method.ContainingType, errorType)
         )
         {
-            return;
+            _CheckCodeArgument(context, invocation.Arguments);
+        }
+    }
+
+    private static void _AnalyzeAssignment(OperationAnalysisContext context, INamedTypeSymbol errorType)
+    {
+        var assignment = (ISimpleAssignmentOperation)context.Operation;
+
+        if (
+            assignment.Target is IPropertyReferenceOperation { Property: { Name: "Code" } property }
+            && SymbolEqualityComparer.Default.Equals(property.ContainingType, errorType)
+        )
+        {
+            _CheckCode(context, assignment.Value);
+        }
+    }
+
+    private static bool _IsError(INamedTypeSymbol? type, INamedTypeSymbol errorType)
+    {
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, errorType))
+            {
+                return true;
+            }
         }
 
-        _CheckCodeArgument(context, invocation.Arguments);
+        return false;
     }
 
     private static void _CheckCodeArgument(
@@ -113,21 +127,17 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            if (argument.Value.Type?.SpecialType != SpecialType.System_String)
-            {
-                continue;
-            }
+            _CheckCode(context, argument.Value);
+        }
+    }
 
-            if (_IsRawStringLiteral(argument.Value, out var literalText))
-            {
-                context.ReportDiagnostic(
-                    Diagnostic.Create(
-                        DiagnosticDescriptors.RawErrorCodeLiteral,
-                        argument.Value.Syntax.GetLocation(),
-                        literalText
-                    )
-                );
-            }
+    private static void _CheckCode(OperationAnalysisContext context, IOperation value)
+    {
+        if (value.Type?.SpecialType == SpecialType.System_String && _IsRawStringLiteral(value, out var literalText))
+        {
+            context.ReportDiagnostic(
+                Diagnostic.Create(DiagnosticDescriptors.RawErrorCodeLiteral, value.Syntax.GetLocation(), literalText)
+            );
         }
     }
 
@@ -145,9 +155,10 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
             return true;
         }
 
-        if (value.Syntax is InterpolatedStringExpressionSyntax interpolated)
+        // A type or member name is no more a declared code than a literal is.
+        if (value is INameOfOperation || value.Syntax is InterpolatedStringExpressionSyntax)
         {
-            literalText = interpolated.ToString();
+            literalText = value.Syntax.ToString();
             return true;
         }
 

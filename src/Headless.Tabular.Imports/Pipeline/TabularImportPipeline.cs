@@ -43,7 +43,10 @@ internal sealed class TabularImportPipeline(
         Argument.CanRead(request.Content);
 
         // Verify a handler is registered for this import type before uploading bytes.
-        _ = handlers.GetRequired(request.ImportType);
+        if (!handlers.Contains(request.ImportType))
+        {
+            throw new TabularException(TabularImportsErrors.TabularImportHandlerNotFound(request.ImportType));
+        }
 
         var options = resolver.CurrentOptions;
         var tenantId = resolver.ResolveTenantId();
@@ -209,7 +212,7 @@ internal sealed class TabularImportPipeline(
     {
         var key = resolver.ResolveKey(importId);
         var stored = await store.GetWithOptionsAsync(key, cancellationToken).ConfigureAwait(false)
-            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound(importId));
+            ?? throw new TabularException(TabularImportsErrors.TabularImportNotFound());
 
         var run = stored.Run;
         if (run.Status == TabularImportStatus.Expired)

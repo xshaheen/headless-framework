@@ -134,7 +134,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             configureSameOrigin: options =>
             {
                 options.RequiredHeaderName = "X-Requested-With";
-                options.RejectionError = static () => new ErrorDescriptor("custom:csrf", "Custom CSRF failure.");
+                options.RejectionError = static () => new ForbiddenError("custom:csrf", "Custom CSRF failure.");
             },
             registerProblemDetailsCreator: false
         );

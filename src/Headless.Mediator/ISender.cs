@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.Mediator;
 
 /// <summary>
@@ -19,7 +21,7 @@ public interface ISender
     /// <returns>A task that completes when the request is handled.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The type of <paramref name="request"/> has no handler.</exception>
-    /// <exception cref="FluentValidation.ValidationException">A validator refused <paramref name="request"/>.</exception>
+    /// <exception cref="ValidationFailedException">A validator refused <paramref name="request"/>.</exception>
     ValueTask Send(IRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>Sends a request and returns its response.</summary>
@@ -29,6 +31,6 @@ public interface ISender
     /// <returns>What the handler returned, or what a behavior returned in its place.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="request"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The type of <paramref name="request"/> has no handler.</exception>
-    /// <exception cref="FluentValidation.ValidationException">A validator refused <paramref name="request"/>.</exception>
+    /// <exception cref="ValidationFailedException">A validator refused <paramref name="request"/>.</exception>
     ValueTask<TResponse> Send<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default);
 }

@@ -71,7 +71,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         5003
     )]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity, null, "errors", null, null)]
-    [InlineData("entity-not-found", StatusCodes.Status404NotFound, null, "error", CommonErrorCodes.NotFound, null)]
+    [InlineData("entity-not-found", StatusCodes.Status404NotFound, null, "error", "user:not_found", null)]
     [InlineData("not-implemented", StatusCodes.Status501NotImplemented, null, null, null, null)]
     [InlineData(
         "if-match-required",
@@ -117,7 +117,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             "validation" => new FluentValidation.ValidationException([
                 new ValidationFailure("Name", "Name is required") { ErrorCode = "NotEmpty" },
             ]),
-            "entity-not-found" => Error.NotFound("User", "123"),
+            "entity-not-found" => Error.NotFound("user:not_found", "The user does not exist."),
             "not-implemented" => new NotImplementedException(),
             "if-match-required" => new IfMatchRequiredException(),
             "if-match-invalid" => new IfMatchInvalidException(),
@@ -372,12 +372,12 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             httpContext.Features.Set(IfMatchTagAccepted.Instance);
         }
 
-        var descriptor = new ErrorDescriptor(moduleCode, "The version changed.");
+        var descriptor = new ConflictError(moduleCode, "The version changed.");
 
         // when
         var result = await harness.Handler.TryHandleAsync(
             httpContext,
-            new VersionMismatchException(Error.Conflict(descriptor)),
+            new VersionMismatchException(descriptor),
             AbortToken
         );
 
@@ -506,8 +506,12 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // given
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
-        var error = new ErrorDescriptor("otp_attempts_exceeded", "Too many codes.");
-        Exception exception = Error.RateLimited(TimeSpan.FromMilliseconds(retryAfterMilliseconds), error);
+        var error = new RateLimitedError(
+            "otp_attempts_exceeded",
+            "Too many codes.",
+            TimeSpan.FromMilliseconds(retryAfterMilliseconds)
+        );
+        Exception exception = error;
 
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
@@ -530,22 +534,24 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // given - one creator for both paths, so its frozen clock and build info cannot differ between them
         var creator = _CreateRealCreator();
         var mappings = new HeadlessProblemDetailsOptions().MapError<QuotaError>(StatusCodes.Status402PaymentRequired);
-        var reason = new ErrorDescriptor("app:session_expired", "Your session expired.");
+        const string code = "app:session_expired";
+        const string message = "Your session expired.";
         var failures = new[] { new ValidationFailure("Name", "Name is required") { ErrorCode = "NotEmpty" } };
-        var fieldErrors = FluentValidation.HeadlessFluentValidationExtensions.ToErrorDescriptors(failures);
+        var fieldErrors = FluentValidation.HeadlessFluentValidationExtensions.ToValidationErrors(failures);
         Error[] errors =
         [
-            Error.NotFound("Order", 1),
+            Error.NotFound("order:not_found", "The order does not exist."),
             Error.Unauthenticated(),
-            Error.Unauthenticated(reason),
-            Error.Forbidden(reason),
-            Error.Conflict(reason),
+            Error.Unauthenticated(code, message),
+            Error.Forbidden(code, message),
+            Error.Conflict(code, message),
             Error.Validation(fieldErrors),
             Error.PreconditionFailed(),
-            Error.PreconditionFailed(reason),
-            Error.RateLimited(TimeSpan.FromSeconds(15), reason, limit: 3, windowSeconds: 60),
+            Error.PreconditionFailed(code, message),
+            new RateLimitedError(code, message, TimeSpan.FromSeconds(15)) { Limit = 3, WindowSeconds = 60 },
             Error.Unavailable(),
-            Error.Unavailable(reason, TimeSpan.FromSeconds(15)),
+            new UnavailableError(code, message) { RetryAfter = TimeSpan.FromSeconds(15) },
+            new InvalidRequestError(code, message),
             new QuotaError(),
         ];
         (Exception Thrown, Error Returned)[] pairs =
@@ -553,9 +559,9 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .. errors.Select(error => ((Exception)error, error)),
             // Exceptions with a base class or a source of their own answer as the error they stand for.
             (new FluentValidation.ValidationException(failures), Error.Validation(fieldErrors)),
-            (new LockAcquisitionTimeoutException("wallet"), Error.Unavailable(DistributedLockErrors.ResourceBusy())),
-            (new MissingTenantContextException(), Error.Forbidden(TenancyErrors.TenantRequired())),
-            (new CrossTenantWriteException("Order", "Modified"), Error.Conflict(TenancyErrors.CrossTenantWrite())),
+            (new LockAcquisitionTimeoutException("wallet"), DistributedLockErrors.ResourceBusy()),
+            (new MissingTenantContextException(), TenancyErrors.TenantRequired()),
+            (new CrossTenantWriteException("Order", "Modified"), TenancyErrors.CrossTenantWrite()),
         ];
 
         foreach (var (thrown, returned) in pairs)
@@ -600,12 +606,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         }
     }
 
-    private sealed record QuotaError : CustomError
-    {
-        public override string Code => "app:quota";
-
-        public override string Message => "The quota is used up.";
-    }
+    private sealed record QuotaError() : CustomError("app:quota", "The quota is used up.");
 
     [Fact]
     public async Task should_answer_an_exception_the_application_mapped_with_its_status_and_description()
@@ -613,7 +614,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // given - the base type is mapped, so the derived exception the service throws takes the mapping
         var mappings = new HeadlessProblemDetailsOptions().MapException<PaymentException>(
             StatusCodes.Status402PaymentRequired,
-            e => new ErrorDescriptor("billing:declined", e.Reason)
+            e => new ConflictError("billing:declined", e.Reason)
         );
         var harness = _CreateHarness(mappings: mappings);
         var httpContext = new DefaultHttpContext();
@@ -812,13 +813,11 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         // given
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
-        var error = new ErrorDescriptor("otp_unavailable", "Codes cannot be sent right now.");
-        var exception = Error
-            .Unavailable(error)
-            .ToException(
-                new InvalidOperationException("redis-prod-01:6379 refused the connection"),
-                "The OTP store is unavailable."
-            );
+        var error = new UnavailableError("otp_unavailable", "Codes cannot be sent right now.");
+        var exception = error.ToException(
+            new InvalidOperationException("redis-prod-01:6379 refused the connection"),
+            "The OTP store is unavailable."
+        );
 
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
@@ -1193,7 +1192,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers.Accept = "text/html";
-        Exception exception = Error.Unavailable(descriptor: null, TimeSpan.FromSeconds(30));
+        Exception exception = Error.Unavailable() with { RetryAfter = TimeSpan.FromSeconds(30) };
 
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
@@ -1297,7 +1296,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         creator
             .Forbidden(
                 detail: Arg.Any<string?>(),
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(_ => throw new InvalidOperationException("creator failure"));
         var harness = _CreateHarness(creator: creator);

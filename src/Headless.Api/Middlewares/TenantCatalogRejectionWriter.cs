@@ -140,7 +140,7 @@ internal static class TenantCatalogRejectionWriter
 
     // The tenant identifier is malformed, not the request body, so the generic bad-request detail would
     // contradict the error.
-    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, ErrorDescriptor error)
+    private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, Error error)
     {
         return problemDetailsCreator.BadRequest(detail: error.Message, error: error);
     }

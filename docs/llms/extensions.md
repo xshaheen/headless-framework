@@ -21,14 +21,15 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ## Agent Rules
 
-- Describe every expected failure (not found, conflict, validation) with a factory on `Error`, and let the signature decide how to report it. In a method that returns `Result<T>` or `Result`, return it: `return Error.NotFound("Order", id);`. In any other method, throw it: `throw Error.NotFound("Order", id);`. An endpoint answers both the same way. See [Return, throw, or validate](#return-throw-or-validate).
+- Describe every expected failure (not found, conflict, validation) with an entry in your [error catalog](utilities.md#headlessgeneratorresources), whose method returns an `Error` of the right kind, and let the signature decide how to report it. In a method that returns `Result<T>` or `Result`, return it: `return OrderErrors.NotFound();`. In any other method, throw it: `throw OrderErrors.NotFound();`. An endpoint answers both the same way. See [Return, throw, or validate](#return-throw-or-validate).
 - Give a new method a `Result<T>` return type, or `Result` when it has no value, when its caller handles the failure or is an endpoint. Otherwise return the plain value and throw.
 - Never catch an exception only to turn it into a `Result<T>`. Let it reach the exception handler or the retry policy, which already know it.
 - Throw .NET's own exceptions for a bug (`ArgumentException`, `InvalidOperationException`), never an `Error`: a client must not read a defect as a business answer.
-- Return the value or the error itself: `return user;`, `return Error.NotFound("User", id);`, or `return Result.Success;`. A value or an `Error` converts to `Result<T>`, and an `Error` to `Result`. Never use a `default` result of either type: it is neither outcome, and reading it throws `InvalidOperationException`.
+- Never put the key you looked up in the code or message of a `NotFoundError`: the client reads both. Say what was missing, and put the key in the log text: `throw OrderErrors.NotFound().ToException(message: $"No order {id}.");`.
+- Return the value or the error itself: `return user;`, `return UserErrors.NotFound();`, or `return Result.Success;`. A value or an `Error` converts to `Result<T>`, and an `Error` to `Result`. Never use a `default` result of either type: it is neither outcome, and reading it throws `InvalidOperationException`.
 - Read a `Result<T>` with `TryGetValue(out var value, out var error)` or a `switch` over the value and the error kinds, and a `Result` with `TryGetError(out var error)`. `Match` works on both. There is no `.Value` or `.Error` property. In a job, message consumer, or hosted service, whose retry policy acts on exceptions, call `GetValueOrThrow()`, or `ThrowIfFailed()` on a `Result`.
 - Never drop a result: `await orders.CancelAsync(id);` loses the failure. Read it, return it, or throw its error with `GetValueOrThrow()`, or `ThrowIfFailed()` on a `Result`. The build fails with [`HF3001`](diagnostics.md#hf3001), also for an expression body and for a `Task<Result<T>>` returned as a `Task`. A project on `Headless.NET.Sdk` sees `EPC13` beside it for the plain statement. Write `_ =` only where the failure does not matter.
-- Derive your own errors from `CustomError`, and only for a failure no framework kind describes. A broken business rule is a `ConflictError` with your own code. `Error` is `closed`, so no other base compiles, and a `switch` that handles every framework kind plus `CustomError` needs no default arm.
+- Derive your own errors from `CustomError`, and only for a failure no framework kind describes. Pass the code, the message, and the values the client may read to the base constructor: `: CustomError(BillingErrors.Codes.CardDeclined, "The card was declined.", ("reason", reason))`. A property you add to the derived type never reaches the response. A broken business rule is a `ConflictError` with your own code. `Error` is `closed`, so no other base compiles, and a `switch` that handles every framework kind plus `CustomError` needs no default arm.
 - Never serialize a `Result<T>` or a `Result`, or put one in a cache, message, or response body: `System.Text.Json` throws `NotSupportedException`. Serialize the value, or convert the result to an HTTP response.
 - Scale `Money` only by a `decimal`: `price * 1.15m`. `*` and `/` never take another `Money`. `+` and `-` take a `Money` and throw `InvalidOperationException` when the currency codes differ.
 - Use `Money` when an amount travels with its currency code. `MoneyAmount` is a `decimal` primitive with no currency code; `GetRounded()` rounds it to 2 decimal places with banker's rounding (`MidpointRounding.ToEven`).
@@ -57,11 +58,11 @@ When you design a new method, return `Result<T>`, or `Result` when it has no val
 
 | Situation | Do this |
 | --- | --- |
-| An expected failure in a method that returns `Result<T>` or `Result` | `return Error.NotFound("Order", id);` |
-| An expected failure in any other method, such as an entity's method, an event handler, or an interface you do not own | `throw Error.Conflict("order:closed", "The order is closed.");` |
+| An expected failure in a method that returns `Result<T>` or `Result` | `return OrderErrors.NotFound();` |
+| An expected failure in any other method, such as an entity's method, an event handler, or an interface you do not own | `throw OrderErrors.Closed();` |
 | A job, message consumer, or hosted service | Throw, or call `GetValueOrThrow()` on a `Result<T>` or `ThrowIfFailed()` on a `Result`: the retry policy acts only on exceptions |
 | The request itself is malformed: a missing field, a bad format, a value too long | Write a FluentValidation validator, which answers 422 before your code runs |
-| A rule on a named field needs data your validator does not have | Return or throw `Error.Validation(...)`, the same 422 |
+| A rule on a named field needs data your validator does not have | Return or throw `Error.Validation("quantity", OrderErrors.QuantityTooSmall(1))`, the same 422 |
 | A bug: a bad argument, a call in the wrong state | Throw `ArgumentException` or `InvalidOperationException`, or use `Argument` |
 | A database, broker, or HTTP dependency failed | Let its exception through. Wrap it only when the client should see 503 instead of 500: `throw Error.Unavailable().ToException(exception);` |
 
@@ -73,7 +74,7 @@ public async Task<Result<OrderView>> GetAsync(Guid id, CancellationToken ct)
 
     if (order is null)
     {
-        return Error.NotFound("Order", id);
+        return OrderErrors.NotFound();
     }
 
     return OrderView.From(order);
@@ -84,7 +85,7 @@ public void Ship()
 {
     if (Status is OrderStatus.Closed)
     {
-        throw Error.Conflict("order:closed", "The order is closed.");
+        throw OrderErrors.Closed();
     }
 
     Status = OrderStatus.Shipped;
@@ -93,23 +94,32 @@ public void Ship()
 
 ### Results and errors
 
-`Result<T>` holds either a value or an `Error`. `Result` is the form for an operation with nothing to return: `Result.Success` or an `Error`. A result never carries an HTTP success status: the endpoint picks 200, 201, 202, or 204 when it converts the result. `Error` is a closed `record`, and each kind exposes a machine-readable `Code` and a human `Message`:
+`Result<T>` holds either a value or an `Error`. `Result` is the form for an operation with nothing to return: `Result.Success` or an `Error`. A result never carries an HTTP success status: the endpoint picks 200, 201, 202, or 204 when it converts the result. `Error` is a closed `record`. Every error has a machine-readable `Code`, a human `Message`, and `Params`, the values the message was built from (`null` when there are none). Its kind decides the HTTP status and the exception:
 
-| Factory | Error kind | Thrown as | HTTP |
-| --- | --- | --- | --- |
-| `Error.NotFound(entity, key)` | `NotFoundError` | `NotFoundException` | 404 |
-| `Error.Validation(...)`: `(field, message)` pairs, or descriptors keyed by field | `ValidationError` | `ValidationFailedException` | 422 |
-| `Error.Conflict(...)`: a message, a code and message, or an `ErrorDescriptor` | `ConflictError` | `ConflictException` | 409 |
-| `Error.Unauthenticated(...)`: nothing, a message, or a descriptor | `UnauthenticatedError` | `UnauthenticatedException` | 401 |
-| `Error.Forbidden(...)`: a message or a descriptor | `ForbiddenError` | `ForbiddenException` | 403 |
-| `Error.PreconditionFailed(...)`: nothing, a message, or a descriptor | `PreconditionFailedError` | `PreconditionFailedException` | 412 |
-| `Error.RateLimited(retryAfter, ...)`: optional descriptor, `limit`, and `windowSeconds` | `RateLimitedError` | `RateLimitedException` | 429 with `Retry-After` |
-| `Error.Unavailable(...)`: optional descriptor and `retryAfter` | `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store` |
-| Your own type | derived from `CustomError` | `ErrorException` | The status you map with `MapError<TError>(status)`, else 409 |
+| Error kind | Catalog kind | Factory without a catalog | Thrown as | HTTP |
+| --- | --- | --- | --- | --- |
+| `NotFoundError` | `not_found` | `Error.NotFound(code, message)` | `NotFoundException` | 404 |
+| `ValidationError` | `validation` | `Error.Validation(...)`: `(field, message)` pairs, a field and its broken rules, or broken rules keyed by field | `ValidationFailedException` | 422 |
+| `ConflictError` | `conflict` | `Error.Conflict(message)` or `(code, message)` | `ConflictException` | 409 |
+| `UnauthenticatedError` | `unauthenticated` | `Error.Unauthenticated()` or `(code, message)` | `UnauthenticatedException` | 401 |
+| `ForbiddenError` | `forbidden` | `Error.Forbidden(message)` or `(code, message)` | `ForbiddenException` | 403 |
+| `PreconditionFailedError` | `precondition_failed` | `Error.PreconditionFailed()` or `(code, message)` | `PreconditionFailedException` | 412 |
+| `RateLimitedError` | `rate_limited` | `Error.RateLimited(retryAfter)` or `(code, message, retryAfter)` | `RateLimitedException` | 429 with `Retry-After` |
+| `UnavailableError` | `unavailable` | `Error.Unavailable()` or `(code, message)` | `UnavailableException` | 503 with `Cache-Control: no-store` |
+| `InvalidRequestError` | `invalid_request` | `Error.InvalidRequest()` or `(code, message)` | `InvalidRequestException` | 400 |
+| Your own type, derived from `CustomError` | none | your constructor | `ErrorException` | The status you map with `MapError<TError>(status)`, else 409 |
 
-An error without a code of its own takes one from `CommonErrorCodes`: `g:conflict`, `g:unauthenticated`, `g:forbidden`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`, or `CommonErrorCodes.ValidationFailed` for a `(field, message)` pair.
+- **Prefer the catalog.** `OrderErrors.NotFound()` has a constant for its code and a translated message. A factory called with a literal code gets the build warning [`HRESX100`](diagnostics.md#hresx100).
+- **Use `InvalidRequestError` only at the HTTP boundary,** for a request that could not be read. A value that was read and breaks a rule is a `ValidationError`, which names the field.
+- **Add what a kind knows with `with`.** `Error.Unavailable() with { RetryAfter = delay }` adds a known wait, and `Error.RateLimited(delay) with { Limit = 5, WindowSeconds = 60 }` states the budget.
+- **Add a value with `WithParam`.** `OrderErrors.Closed().WithParam("closedAt", order.ClosedAt)` returns a copy of the same kind with one more entry in `Params`. The client reads it, so never add a secret or a key it did not send.
+- **Compare errors by value.** Two errors are equal when their kind, code, message, and the kind's own members are. `Params` does not count.
 
-To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks the descriptors of a validation error in order, skipping its group code. You get the original descriptor with its `Params`. An error without a descriptor uses its code, message, and metadata.
+A `ValidationError` is one broken rule, or the set of broken rules by field. A catalog method returns one rule, which names no field, so give it one before you return or throw it: `Error.Validation("quantity", OrderErrors.QuantityTooSmall(1))`. A lone rule still answers 422, but under an empty field name, and the build reports it as [`HF3007`](diagnostics.md#hf3007). `Errors` on the set maps each field to its rules.
+
+A factory called without a code takes one from `CommonErrorCodes`: `g:conflict`, `g:unauthenticated`, `g:forbidden`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`, or `g:invalid_request`. A `(field, message)` pair and the set of broken rules take `CommonErrorCodes.ValidationFailed`.
+
+To read the params of one code, call `error.Find(code)` after `result.TryGetError(out var error)` succeeds. It returns the error itself when its code matches, or the first broken rule with that code in a set, and `null` when nothing matches. The comparison is ordinal and case-sensitive.
 
 `Result<T>` is a C# union, so `result switch { Order order => ..., NotFoundError missing => ..., Error error => ... }` works on it. `Result` has no value to match on and is not a union: a `switch` over error kinds does not work on the result itself. Take the error first:
 
@@ -132,9 +142,9 @@ public async Task<Result> CancelAsync(Guid id, CancellationToken ct)
 `throw Error.X(...)` raises the exception in the table, because an `Error` converts to it. `GetValueOrThrow()` on a `Result<T>` and `ThrowIfFailed()` on a `Result` throw the same exception for a failed result.
 
 - **Catch by kind.** `catch (NotFoundException)` catches every thrown `NotFoundError`, and `catch (ErrorException)` every thrown error. The framework's refusals join the kind they answer with: `MissingTenantContextException` and `TenantMismatchException` are `ForbiddenException`s, `CrossTenantWriteException` and `VersionMismatchException` are `ConflictException`s, and `AttemptLimiterUnavailableException` is an `UnavailableException`. When you retry on a conflict, exclude `CrossTenantWriteException` first.
-- **Read the error.** `exception.Error` is the `Error` that was thrown, with its `Code` and `Message`. `ValidationFailedException.Errors` gives the descriptors by field name, and `RateLimitedException.RetryAfter` and `UnavailableException.RetryAfter` (`null` when not known) give the delay. Match on the kind for anything else it adds: `if (exception.Error is RateLimitedError { Limit: var limit })`.
-- **Add a cause or a log message with `ToException`.** `throw Error.Conflict("order:closed", "The order is closed.").ToException(exception, $"Order {id} was closed by {userId}.");`. Both arguments are optional and reach only the logs. The client reads the error's own code and message. Without a log message, the exception's message is the error's code and message.
-- **Derive a type only when code catches it by name,** and throw that type by its constructor. `public sealed class OrderClosedException(Guid id) : ConflictException(Error.Conflict("order:closed", "The order is closed."), $"Order {id} is closed.");`. It answers as its base does, with no mapping. An exception that needs another base class implements `IHasError` instead, as `LockAcquisitionTimeoutException` does over `DistributedLockException`.
+- **Read the error.** `exception.Error` is the `Error` that was thrown, with its `Code` and `Message`. `ValidationFailedException.Errors` gives the errors of each field by its name, and `RateLimitedException.RetryAfter` and `UnavailableException.RetryAfter` (`null` when not known) give the delay. Match on the kind for anything else it adds: `if (exception.Error is RateLimitedError { Limit: var limit })`.
+- **Add a cause or a log message with `ToException`.** `throw OrderErrors.Closed().ToException(exception, $"Order {id} was closed by {userId}.");`. Both arguments are optional and reach only the logs. The client reads the error's own code and message. Without a log message, the exception's message is the error's code and message.
+- **Derive a type only when code catches it by name,** and throw that type by its constructor. `public sealed class OrderClosedException(Guid id) : ConflictException(OrderErrors.Closed(), $"Order {id} is closed.");`. It answers as its base does, with no mapping. An exception that needs another base class implements `IHasError` instead, as `LockAcquisitionTimeoutException` does over `DistributedLockException`.
 - **Mind the conversion.** An `Error` passed where a parameter expects an `Exception` converts to its exception too, one with no stack trace. Log the error's `Code` instead of passing the error to a logger's `exception` parameter.
 
 ### Domain primitives and value objects
@@ -184,7 +194,7 @@ public async Task<Result<User>> GetUserAsync(Guid id, CancellationToken ct)
 {
     var user = await _repo.FindAsync(id, ct);
     if (user is null)
-        return Error.NotFound("User", id);
+        return Error.NotFound(UserErrorCodes.NotFound, "The user was not found.");
 
     return user;
 }
@@ -381,21 +391,14 @@ public async Task<Result<User>> GetUserAsync(Guid id, CancellationToken ct)
 {
     var user = await _repo.FindAsync(id, ct);
     if (user is null)
-        return Error.NotFound("User", id);
+        return Error.NotFound(UserErrorCodes.NotFound, "The user was not found.");
 
     return user;
 }
 
-var conflict = Error.Conflict(new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", email)));
+var conflict = new ConflictError(UserErrorCodes.DuplicateEmail, "The email is taken.", ("email", email));
 
-var duplicateEmail = conflict.FindDescriptor("user:duplicate_email")?.Params?.GetValueOrDefault("email");
-
-var contextualError = new ErrorDescriptor(
-    "user:conflict",
-    "User conflicts with existing data",
-    ("email", email),
-    ("tenantId", tenantId)
-);
+var duplicateEmail = conflict.Find(UserErrorCodes.DuplicateEmail)?.Params?.GetValueOrDefault("email");
 
 var order = new OrderBy("CreatedAt");                    // ascending by default
 var descending = new OrderBy("CreatedAt", Ascending: false);
@@ -417,8 +420,8 @@ var amount = new MoneyAmount(9.875m).GetRounded(); // 9.88 (MidpointRounding.ToE
 
 ### API
 
-- **Results:** `Result<T>` (`IsSuccess`, `TryGetValue`, `TryGetError`, `Match`, `Map`, and `Failure(error)`), `Result` (`Success`, `IsSuccess`, `TryGetError`, `Match`, `ThrowIfFailed`, and `Failure(error)`), `Error` with its factories and kinds, `CustomError`, `ErrorDescriptor`, and `CommonErrorCodes`. `IResultFactory<TSelf>` lets generic code whose type parameter is constrained to it create a failed result with `TResult.Failure(error)`. A [mediator behavior](mediator.md#write-a-behavior) has no such constraint, so it throws the error. `IResultOutcome` (`IsSuccess`, `TryGetError`) is what both types implement, and every Minimal API result converted from one. Code that receives any value asks whether it is a failed one with `ResultOutcome.TryGetError(value, out var error)`, which allocates nothing; the pattern `value is IResultOutcome outcome` can box the struct on each call.
-- **Exceptions:** `ErrorException` and one derived type per error kind ([Results and errors](#results-and-errors)), `VersionMismatchException` (a `ConflictException` for a stale optimistic-concurrency write: 412 `g:precondition_failed` when the endpoint accepted the request's `If-Match` tag, else 409), and `IHasError` for an exception that carries an error over a base class of its own. Each constructor takes the error, an optional log message, and an optional inner exception. `Error.NotFound(entity, key)` takes any key, so pass a typed ID as it is.
+- **Results:** `Result<T>` (`IsSuccess`, `TryGetValue`, `TryGetError`, `Match`, `Map`, and `Failure(error)`), `Result` (`Success`, `IsSuccess`, `TryGetError`, `Match`, `ThrowIfFailed`, and `Failure(error)`), `Error` with its factories, `Find`, `WithParam`, and `WithParams`, its kinds, `CustomError`, and `CommonErrorCodes`. `IResultFactory<TSelf>` lets generic code whose type parameter is constrained to it create a failed result with `TResult.Failure(error)`. A [mediator behavior](mediator.md#write-a-behavior) has no such constraint, so it throws the error. `IResultOutcome` (`IsSuccess`, `TryGetError`) is what both types implement, and every Minimal API result converted from one. Code that receives any value asks whether it is a failed one with `ResultOutcome.TryGetError(value, out var error)`, which allocates nothing; the pattern `value is IResultOutcome outcome` can box the struct on each call.
+- **Exceptions:** `ErrorException` and one derived type per error kind ([Results and errors](#results-and-errors)), `VersionMismatchException` (a `ConflictException` for a stale optimistic-concurrency write: 412 `g:precondition_failed` when the endpoint accepted the request's `If-Match` tag, else 409), and `IHasError` for an exception that carries an error over a base class of its own. Each constructor takes the error, an optional log message, and an optional inner exception.
 - **Generated primitives** (`IPrimitive<T>`): `UserId`, `AccountId`, `MoneyAmount`, and `Month` (1 to 12).
 - **Value objects:** `Money`, `PhoneNumber` (country calling code and national number), `GeoCoordinate` and `FullGeoCoordinate` (range-checked latitude and longitude, Haversine distance), `Range<T>` (inclusive and exclusive containment, overlap), `PreferredLocale`, `LocalizedText` (immutable `culture -> value` map for translated entity fields), and `TimeUnit` (duration strings).
 - **Paging and collections:** `IndexPageRequest` (a sealed request with required `Index` and `Size`, so JSON and model binding create it directly) and `IndexPage<T>` (offset), `ContinuationPageRequest` (a base class: derive your query from it) and `ContinuationPage<T>` (cursor), and `CollectionEnvelope<T>` (unpaged `{ "items": [...] }` wrapper with `CollectionEnvelope.Empty<T>()`, `From`, `FromArray`, `FromList`, `FromHashSet`, and `FromEnumerable` factories), each with `Select` and `Where` projection; `PageMetadata`, `OrderBy`, `IHasOrderByRequest`, and `IHasMultiOrderByRequest`.
@@ -431,7 +434,7 @@ None. You construct the types directly; there is no DI registration or options.
 ### Design and runtime behavior
 
 - **Results.** The `Error` factories copy the error collections you pass. Reading a `default` `Result<T>` or `Result` throws `InvalidOperationException`; equality, `GetHashCode()`, and `ToString()` do not. On a `Result<T>`, a pattern tests the content, not the result: `result is User` asks whether it succeeded. `Result.Success` and reading either type with its `TryGet` methods allocate nothing.
-- **`ErrorDescriptor`.** It is immutable: constructors copy `(Key, Value)` tuples or `ReadOnlySpan<(string Key, object? Value)>` into a case-insensitive camelCase parameter bag, and `WithParam`/`WithParams` return a new instance without mutating `this`, so parameterless descriptors can be safely cached as static singletons.
+- **`Error`.** It is immutable. The constructors and `with { Params = ... }` copy the values into a read-only bag with case-insensitive camelCase keys, and `WithParam` and `WithParams` return a new error of the same kind. So one instance is safe to share, and throwing it twice creates two exceptions. A catalog method without placeholders returns the same instance for each culture, so returning it as a failed `Result` allocates nothing.
 - **`MessageDescriptor`.** Construct with an explicit machine-readable `Code` and localized `Description` (or generate via `Headless.Generator.Resources`).
 - **`BidiText`.** Wrap LTR tokens (dates, negative amounts, hyphenated codes) with `BidiText.IsolateLtrIfRtl(value, uiCulture)` when interpolating into Arabic/RTL prose; it is a no-op for LTR cultures and empty strings. Use `BidiText.IsolateLtr(value)` to wrap unconditionally.
 - **`LocalizedText`.** Immutable `IReadOnlyDictionary<string, string>` with value equality for one translated field (`LocalizedText.Create(("ar", "القاهرة"), ("en", "Cairo"))`, `FromSingle`, `With`, `Without`, `Merge`). Culture keys normalize to canonical BCP-47 tags case-insensitively (`"ar-eg"` becomes `"ar-EG"`; underscore-separated tags are rejected), and blank or whitespace-only values are omitted on write and treated as missing. JSON serialization uses a flat object (`{"ar":"القاهرة","en":"Cairo"}`) with deterministic alphabetical key order. Always pass an explicit culture to `Pick(culture, defaultCulture = null, fallbackToAny = true)` (or `text.Pick(currentLocale, ...)` from `Headless.Context.Abstractions`): there is no ambient zero-argument overload. Fallback walks `CultureInfo.Parent` from `culture` (for example `ar-EG` to `ar`), then `defaultCulture` and its parent chain, then the alphabetically first key when `fallbackToAny` is `true`, returning `null` when nothing matches. `ToSearchText()` joins all distinct values in deterministic key order for cross-language indexing. For EF Core mapping and queries see [orm.md](orm.md#headlessentityframeworkprimitives); for PostgreSQL generated search keys see [search.md](search.md); for FluentValidation rules see [utilities.md](utilities.md#headlessfluentvalidation).

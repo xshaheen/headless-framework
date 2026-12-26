@@ -802,7 +802,7 @@ public sealed class PermissionManagerTests : TestBase
     {
         // given
         const string permissionName = "NonExistent.Permission";
-        var errorDescriptor = new ErrorDescriptor("test", "Permission not defined");
+        var errorDescriptor = new ConflictError("test", "Permission not defined");
 
         _definitionManager.FindAsync(permissionName, AbortToken).Returns((PermissionDefinition?)null);
         _errorsDescriptor.PermissionIsNotDefined(permissionName).Returns(errorDescriptor);
@@ -821,7 +821,7 @@ public sealed class PermissionManagerTests : TestBase
         // given
         const string permissionName = "Users.Create";
         var disabledPermission = _CreatePermission(permissionName, isEnabled: false);
-        var errorDescriptor = new ErrorDescriptor("test", "Permission disabled");
+        var errorDescriptor = new ConflictError("test", "Permission disabled");
 
         _definitionManager.FindAsync(permissionName, AbortToken).Returns(disabledPermission);
         _errorsDescriptor.PermissionDisabled(permissionName).Returns(errorDescriptor);
@@ -843,7 +843,7 @@ public sealed class PermissionManagerTests : TestBase
         var permission = _CreatePermission(permissionName);
         permission.Providers.Add("Role");
         permission.Providers.Add("User");
-        var errorDescriptor = new ErrorDescriptor("test", "Provider not allowed");
+        var errorDescriptor = new ConflictError("test", "Provider not allowed");
 
         _definitionManager.FindAsync(permissionName, AbortToken).Returns(permission);
 
@@ -864,7 +864,7 @@ public sealed class PermissionManagerTests : TestBase
         const string permissionName = "Users.Create";
         const string providerName = "NonExistentProvider";
         var permission = _CreatePermission(permissionName);
-        var errorDescriptor = new ErrorDescriptor("test", "Provider not found");
+        var errorDescriptor = new ConflictError("test", "Provider not found");
 
         _definitionManager.FindAsync(permissionName, AbortToken).Returns(permission);
         _grantProviderManager.ValueProviders.Returns([]);
@@ -924,7 +924,7 @@ public sealed class PermissionManagerTests : TestBase
         // given
         string[] permissionNames = ["Users.Create", "NonExistent.Permission"];
         var permission = _CreatePermission("Users.Create");
-        var errorDescriptor = new ErrorDescriptor("test", "Some permissions undefined");
+        var errorDescriptor = new ConflictError("test", "Some permissions undefined");
 
         _definitionManager.GetPermissionsAsync(AbortToken).Returns([permission]);
 
@@ -951,7 +951,7 @@ public sealed class PermissionManagerTests : TestBase
         string[] permissionNames = ["Users.Create", "Users.Delete"];
         var enabledPermission = _CreatePermission("Users.Create");
         var disabledPermission = _CreatePermission("Users.Delete", isEnabled: false);
-        var errorDescriptor = new ErrorDescriptor("test", "Some permissions disabled");
+        var errorDescriptor = new ConflictError("test", "Some permissions disabled");
 
         _definitionManager.GetPermissionsAsync(AbortToken).Returns([enabledPermission, disabledPermission]);
 
@@ -1091,7 +1091,7 @@ public sealed class PermissionManagerTests : TestBase
         // given
         string[] permissionNames = ["Users.Create", "NonExistent.Permission"];
         var permission = _CreatePermission("Users.Create");
-        var errorDescriptor = new ErrorDescriptor("test", "Some permissions undefined");
+        var errorDescriptor = new ConflictError("test", "Some permissions undefined");
 
         _definitionManager.GetPermissionsAsync(AbortToken).Returns([permission]);
         _errorsDescriptor.SomePermissionsAreNotDefined(Arg.Any<IReadOnlyCollection<string>>()).Returns(errorDescriptor);

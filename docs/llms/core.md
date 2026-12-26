@@ -148,6 +148,7 @@ The package adds analyzers to every C# project that reaches it, through any numb
 - [HF3001](diagnostics.md#hf3001) and [HF3002](diagnostics.md#hf3002): a result or a send response that nobody reads.
 - [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
 - [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, or definition key that is not declared once.
+- [HF3007](diagnostics.md#hf3007): a validation rule returned or thrown without the field it belongs to.
 
 **Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.
 

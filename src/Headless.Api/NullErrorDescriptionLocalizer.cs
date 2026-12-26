@@ -9,5 +9,5 @@ internal sealed class NullErrorDescriptionLocalizer : IErrorDescriptionLocalizer
 {
     public static NullErrorDescriptionLocalizer Instance { get; } = new();
 
-    public string? Localize(ErrorDescriptor error) => null;
+    public string? Localize(Error error) => null;
 }

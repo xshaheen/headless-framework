@@ -542,11 +542,11 @@ internal sealed class SettingManager(
         Argument.IsNotNull(settingName);
 
         var setting = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
+            ?? throw errorsDescriptor.NotDefined(settingName);
 
         if (!_AllowsProvider(setting, providerName))
         {
-            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(settingName, providerName));
+            throw errorsDescriptor.ProviderNotAllowed(settingName, providerName);
         }
 
         return setting;
@@ -557,7 +557,7 @@ internal sealed class SettingManager(
     {
         if (settings.Find(setting => provider.Scope > setting.Scope) is { } refused)
         {
-            throw Error.Conflict(errorsDescriptor.ScopeNotAllowed(refused.Name, refused.Scope, provider.Scope));
+            throw errorsDescriptor.ScopeNotAllowed(refused.Name, refused.Scope, provider.Scope);
         }
     }
 
@@ -568,7 +568,7 @@ internal sealed class SettingManager(
             .Providers.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
+        return providers.Count == 0 ? throw errorsDescriptor.ProviderNotFound(providerName) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -583,8 +583,7 @@ internal sealed class SettingManager(
             // Rejected before anything is written: a read-only provider found half-way through the write loop would
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
-                provider as ISettingValueProvider
-                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
+                provider as ISettingValueProvider ?? throw errorsDescriptor.ProviderIsReadonly(providerName)
             );
         }
 
@@ -769,7 +768,7 @@ internal sealed class SettingManager(
                 catch (DBConcurrencyException exception)
                 {
                     throw new VersionMismatchException(
-                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        errorsDescriptor.VersionMismatch(providerName),
                         innerException: exception
                     );
                 }
@@ -1074,7 +1073,7 @@ internal sealed class SettingManager(
         }
 
         var definition = await definitionManager.FindAsync(settingName, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.NotDefined(settingName));
+            ?? throw errorsDescriptor.NotDefined(settingName);
 
         return await _CoreGetOrDefaultAsync(
                 definition,

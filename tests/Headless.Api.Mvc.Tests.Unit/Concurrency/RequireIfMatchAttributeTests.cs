@@ -30,7 +30,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .BeOfType<ProblemDetails>()
             .Which.Extensions["error"]
             .Should()
-            .BeOfType<ErrorDescriptor>()
+            .BeAssignableTo<Error>()
             .Which.Code.Should()
             .Be(GeneralErrors.Codes.IfMatchRequired);
     }
@@ -80,7 +80,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -116,7 +116,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -221,7 +221,7 @@ public sealed class RequireIfMatchAttributeTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfNoneMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfNoneMatchInvalid)
             );
     }
 
@@ -263,18 +263,18 @@ public sealed class RequireIfMatchAttributeTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status400BadRequest,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         creator
-            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status428PreconditionRequired,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         var services = new ServiceCollection().AddSingleton(creator);
         _ = configure is null

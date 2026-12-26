@@ -45,7 +45,7 @@ public sealed partial class OutboxBridgeIntegrationTests
     public async Task should_roll_the_attempt_back_and_retry_only_an_error_that_passes_when_a_command_fails(bool passes)
     {
         // The handler calls a command that joins the raw-ADO inbox transaction, and ignores the error it returns.
-        Error refused = passes ? UnavailableError.Instance : new ConflictError("test:refused", "The command refused.");
+        Error refused = passes ? Error.Unavailable() : new ConflictError("test:refused", "The command refused.");
         var state = new InboxJobsState { Refusal = refused };
 
         await _DispatchInboxJobAsync(state, async (provider, message, result) =>

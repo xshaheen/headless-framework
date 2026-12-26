@@ -265,7 +265,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         _sender.Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>()).Returns(new ItemView("plain", "Pen"));
         _sender
             .Send(Arg.Any<FindResultItem>(), Arg.Any<CancellationToken>())
-            .Returns(Result<ItemView>.Failure(Error.NotFound("item", "a1")));
+            .Returns(Result<ItemView>.Failure(Error.NotFound("item:not_found", "The item does not exist.")));
         var plain = new TestEndpointRouteBuilder(services);
         var apiResult = new TestEndpointRouteBuilder(services);
 
@@ -291,7 +291,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var endpoints = new TestEndpointRouteBuilder(services);
         _sender
             .Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>())
-            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item", "a1"));
+            .Returns<ValueTask<ItemView>>(_ => throw Error.NotFound("item:not_found", "The item does not exist."));
         endpoints.MapGetRequest<FindItem, ItemView>("/items/{id}");
         var httpContext = _GetContext(services);
 

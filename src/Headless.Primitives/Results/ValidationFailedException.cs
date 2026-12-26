@@ -15,6 +15,6 @@ namespace Headless.Primitives;
 public class ValidationFailedException(ValidationError error, string? message = null, Exception? innerException = null)
     : ErrorException(error, message, innerException)
 {
-    /// <summary>The descriptors of each field that broke a rule, by field name, from the thrown <see cref="ValidationError"/>.</summary>
-    public IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> Errors => ((ValidationError)Error).Errors;
+    /// <summary>The errors of each field that broke a rule, by field name, from the thrown <see cref="ValidationError"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<ValidationError>> Errors => ((ValidationError)Error).Errors;
 }

@@ -292,13 +292,16 @@ internal static class SnippetCompiler
                     "Microsoft.AspNetCore.Http.HttpResults",
                     "Microsoft.EntityFrameworkCore",
                 ],
-                Generator: null,
+                () => new ResourceCatalogGenerator().AsSourceGenerator(),
                 [
                     () => new IgnoredResultAnalyzer(),
                     () => new HiddenBlockFailureAnalyzer(),
                     () => new TypedKeyAnalyzer(),
                     () => new KeyDeclarationAnalyzer(),
-                ]
+                    () => new LoneValidationRuleAnalyzer(),
+                    () => new ErrorCodeLiteralAnalyzer(),
+                ],
+                SeesRootNamespace: true
             ),
             ['H', 'R', 'E', 'S', 'X', ..] => new(
                 ["Headless.Primitives"],

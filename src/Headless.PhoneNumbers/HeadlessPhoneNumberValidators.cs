@@ -21,32 +21,24 @@ public static class HeadlessPhoneNumberValidators
     /// <returns>The rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, int?> PhoneCountryCode<T>(this IRuleBuilder<T, int?> builder)
     {
-        return builder.GreaterThan(0).WithErrorDescriptor(() => FluentValidatorErrors.InvalidCountryCode());
+        return builder.GreaterThan(0).WithError(() => FluentValidatorErrors.InvalidCountryCode());
     }
 
     /// <summary>Validates that the phone country code is greater than zero.</summary>
     /// <returns>The rule builder options for chaining.</returns>
     public static IRuleBuilderOptions<T, int> PhoneCountryCode<T>(this IRuleBuilder<T, int> builder)
     {
-        return builder.GreaterThan(0).WithErrorDescriptor(() => FluentValidatorErrors.InvalidCountryCode());
+        return builder.GreaterThan(0).WithError(() => FluentValidatorErrors.InvalidCountryCode());
     }
 
-    private static void _AddPhoneFailure<TObj>(
-        ValidationContext<TObj> context,
-        string number,
-        ErrorDescriptor descriptor
-    )
+    private static void _AddPhoneFailure<TObj>(ValidationContext<TObj> context, string number, ValidationError error)
     {
         // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholder here
         // rather than leaving a literal "{PropertyValue}" token in the rendered message.
-        var message = descriptor.Message.Replace("{PropertyValue}", number, StringComparison.Ordinal);
+        var message = error.Message.Replace("{PropertyValue}", number, StringComparison.Ordinal);
 
         // The number stays out of the params: a 422 never echoes the caller's submitted value.
-        var failureDescriptor = descriptor.Params is { } parameters
-            ? new ErrorDescriptor(descriptor.Code, message, parameters)
-            : new ErrorDescriptor(descriptor.Code, message);
-
-        context.AddFailure(failureDescriptor.ToValidationFailure(context.PropertyPath, number));
+        context.AddFailure((error with { Message = message }).ToValidationFailure(context.PropertyPath, number));
     }
 
     private static void _ValidateParsedNumber<TObj>(
@@ -65,12 +57,12 @@ public static class HeadlessPhoneNumberValidators
         {
             // INVALID_COUNTRY_CODE has its own code; every other parse error (incl. any future/unknown
             // ErrorType) degrades to "invalid number" rather than throwing and turning input into a 500.
-            var descriptor =
+            var error =
                 e.ErrorType == ErrorType.INVALID_COUNTRY_CODE
                     ? FluentValidatorErrors.InvalidCountryCode()
                     : FluentValidatorErrors.InvalidPhoneNumber();
 
-            _AddPhoneFailure(context, attemptedValue, descriptor);
+            _AddPhoneFailure(context, attemptedValue, error);
 
             return;
         }
@@ -109,9 +101,7 @@ public static class HeadlessPhoneNumberValidators
         /// <returns>The rule builder options for chaining.</returns>
         public IRuleBuilderOptions<T, string> BasicPhoneNumber()
         {
-            return builder
-                .Must(_PhoneAttribute.IsValid)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidPhoneNumber());
+            return builder.Must(_PhoneAttribute.IsValid).WithError(() => FluentValidatorErrors.InvalidPhoneNumber());
         }
 
         /// <summary>

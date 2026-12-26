@@ -84,6 +84,10 @@ public sealed class ProblemDetailsTests : TestBase
      *   "status" : 400,
      *   "detail" : "The request could not be read. Its body is empty or malformed.",
      *   "instance" : "/minimal/malformed-syntax",
+     *   "error" : {
+     *     "code" : "g:invalid_request",
+     *     "message" : "The request could not be read. Its body is empty or malformed."
+     *   },
      *   "traceId" : "00-1402a1325f82be1e9277e334c617d122-5a8c02fbde4b5d93-00",
      *   "buildNumber" : "2.16.1.109",
      *   "commitNumber" : "2.16.1.109",
@@ -178,8 +182,8 @@ public sealed class ProblemDetailsTests : TestBase
             ApiMessagesText.Problem.BadRequest()
         );
 
-        jsonElement.TryGetProperty("error", out _).Should().BeFalse();
-        jsonElement.EnumerateObject().Should().HaveCount(9);
+        _ValidateDefaultError(jsonElement, "g:invalid_request");
+        jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 
     #endregion
@@ -191,11 +195,11 @@ public sealed class ProblemDetailsTests : TestBase
      *   "type" : "https://tools.ietf.org/html/rfc9110#section-15.5.5",
      *   "title" : "entity-not-found",
      *   "status" : 404,
-     *   "detail" : "The requested resource was not found.",
+     *   "detail" : "The entity does not exist.",
      *   "instance" : "/minimal/entity-not-found",
      *   "error" : {
-     *     "code" : "g:not_found",
-     *     "message" : "The requested resource was not found."
+     *     "code" : "demo:entity_not_found",
+     *     "message" : "The entity does not exist."
      *   },
      *   "traceId" : "00-4782502e77808f3d0eff63531d30c35b-49c15b7ba6e935a6-00",
      *   "buildNumber" : "2.16.1.109",
@@ -238,11 +242,11 @@ public sealed class ProblemDetailsTests : TestBase
             HeadlessProblemDetailsConstants.Types.EntityNotFound,
             HeadlessProblemDetailsConstants.Titles.EntityNotFound,
             StatusCodes.Status404NotFound,
-            ApiMessagesText.Problem.EntityNotFound()
+            "The entity does not exist."
         );
 
-        // Entity/key params removed for security (OWASP A01:2021 - prevents info disclosure)
-        _ValidateDefaultError(jsonElement, "g:not_found");
+        // The body says what is missing and never the key it was looked up by.
+        _ValidateDefaultError(jsonElement, "demo:entity_not_found");
         jsonElement.EnumerateObject().Should().HaveCount(10);
     }
 

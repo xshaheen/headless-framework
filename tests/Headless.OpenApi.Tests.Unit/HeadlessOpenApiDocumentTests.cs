@@ -356,12 +356,10 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         var notFound = document.Operation("/api/products/{id}", "get")["responses"]!["404"]!;
         _ProblemSchemaRef(notFound).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
 
-        // A 400 may carry no error, so its member stays optional and nullable; the nested type is shared, not repeated.
+        // A 400 always says why, as every other single-error problem does; the nested type is shared, not repeated.
         var badRequest = document.Schema("BadRequestProblemDetails");
-        badRequest.Required().Should().NotContain("error").And.Contain(["type", "status", "traceId", "timestamp"]);
-        var error = badRequest["properties"]!["error"]!["oneOf"]!.AsArray();
-        ((string?)error[0]!["$ref"]).Should().Be("#/components/schemas/ProblemDetailsError");
-        ((string?)error[1]!["type"]).Should().Be("null");
+        badRequest.Required().Should().Contain(["type", "status", "error", "traceId", "timestamp"]);
+        ((string?)badRequest["properties"]!["error"]!["$ref"]).Should().Be("#/components/schemas/ProblemDetailsError");
     }
 
     [Fact]

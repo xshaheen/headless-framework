@@ -29,13 +29,13 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     public async Task should_map_an_app_defined_conflict_to_the_same_409_body_as_conflict_exception()
     {
         // given
-        var error = new ErrorDescriptor("order_already_shipped", "The order has already shipped.");
+        var error = new ConflictError("order_already_shipped", "The order has already shipped.");
 
         // when
         var (derivedStatus, derivedBody, derivedRaw) = await _SendAsync(() =>
             throw new OrderAlreadyShippedException(error)
         );
-        var (baseStatus, baseBody, _) = await _SendAsync(() => throw Error.Conflict(error));
+        var (baseStatus, baseBody, _) = await _SendAsync(() => throw error);
 
         // then
         derivedStatus.Should().Be(HttpStatusCode.Conflict);
@@ -61,31 +61,44 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     )
     {
         // given
-        var error = new ErrorDescriptor($"app_{kind}", "Refused by the application.");
+        var code = $"app_{kind}";
+        const string message = "Refused by the application.";
         (Action Derived, Action Framework) endpoints = kind switch
         {
-            "forbidden" => (() => throw new AppForbiddenException(error), () => throw Error.Forbidden(error)),
+            "forbidden" => (
+                () => throw new AppForbiddenException(new ForbiddenError(code, message)),
+                () => throw Error.Forbidden(code, message)
+            ),
             "unauthenticated" => (
-                () => throw new AppUnauthenticatedException(error),
-                () => throw Error.Unauthenticated(error)
+                () => throw new AppUnauthenticatedException(new UnauthenticatedError(code, message)),
+                () => throw Error.Unauthenticated(code, message)
             ),
             "rate_limited" => (
-                () => throw new AppRateLimitedException(error),
-                () => throw Error.RateLimited(TimeSpan.FromSeconds(30), error)
+                () => throw new AppRateLimitedException(Error.RateLimited(code, message, TimeSpan.FromSeconds(30))),
+                () => throw Error.RateLimited(code, message, TimeSpan.FromSeconds(30))
             ),
-            "not_found" => (() => throw new AppNotFoundException(), () => throw Error.NotFound("Account", "42")),
+            "not_found" => (
+                () => throw new AppNotFoundException(),
+                () => throw Error.NotFound("account:not_found", "The account does not exist.")
+            ),
             "precondition_failed" => (
-                () => throw new AppPreconditionFailedException(error),
-                () => throw Error.PreconditionFailed(error)
+                () => throw new AppPreconditionFailedException(new PreconditionFailedError(code, message)),
+                () => throw Error.PreconditionFailed(code, message)
             ),
-            "unavailable" => (() => throw new AppUnavailableException(error), () => throw Error.Unavailable(error)),
+            "unavailable" => (
+                () => throw new AppUnavailableException(new UnavailableError(code, message)),
+                () => throw Error.Unavailable(code, message)
+            ),
             "validation" => (
                 () => throw new AppValidationFailedException(),
                 () => throw Error.Validation(("email", "Email is required."))
             ),
             "custom" => (() => throw new AppOrderLockedException(), () => throw new OrderLockedError()),
             // A type that already has a base class of its own joins through the interface.
-            "other_base" => (() => throw new AppStoreTimeoutException(error), () => throw Error.Unavailable(error)),
+            "other_base" => (
+                () => throw new AppStoreTimeoutException(new UnavailableError(code, message)),
+                () => throw Error.Unavailable(code, message)
+            ),
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
 
@@ -101,8 +114,10 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     }
 
     [Theory]
+    [InlineData("invalid_request", HttpStatusCode.BadRequest)]
     [InlineData("not_found", HttpStatusCode.NotFound)]
     [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
+    [InlineData("lone_rule", HttpStatusCode.UnprocessableEntity)]
     [InlineData("conflict", HttpStatusCode.Conflict)]
     [InlineData("forbidden", HttpStatusCode.Forbidden)]
     [InlineData("unauthenticated", HttpStatusCode.Unauthorized)]
@@ -199,8 +214,8 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
                   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
                   "title": "entity-not-found",
                   "status": 404,
-                  "detail": "The requested resource was not found.",
-                  "error": { "code": "g:not_found", "message": "The requested resource was not found." }
+                  "detail": "The order does not exist.",
+                  "error": { "code": "order:not_found", "message": "The order does not exist." }
                 }
                 """
             },
@@ -225,6 +240,44 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
                   "status": 409,
                   "detail": "Only 3 are left.",
                   "error": { "code": "order:out_of_stock", "message": "Only 3 are left.", "params": { "available": 3 } }
+                }
+                """
+            },
+            // What an application's own error passes to the base constructor reaches the client.
+            {
+                "custom_params",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+                  "title": "conflict-request",
+                  "status": 409,
+                  "detail": "The order is over the credit limit.",
+                  "error": { "code": "order:over_credit_limit", "message": "The order is over the credit limit.", "params": { "limit": 500 } }
+                }
+                """
+            },
+            {
+                "invalid_request",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                  "title": "bad-request",
+                  "status": 400,
+                  "detail": "The request could not be read. Its body is empty or malformed.",
+                  "error": { "code": "g:invalid_request", "message": "The request could not be read. Its body is empty or malformed." }
+                }
+                """
+            },
+            // A rule that names no field is still a 422, under the empty name. HF3007 refuses to compile the direct return.
+            {
+                "lone_rule",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
+                  "title": "validation-problem",
+                  "status": 422,
+                  "detail": "One or more validation errors occurred.",
+                  "errors": { "": [{ "code": "order:quantity_too_small", "message": "Order at least 2.", "params": { "min": 2 } }] }
                 }
                 """
             },
@@ -431,37 +484,35 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     }
 
     // An application's own conflict family, caught by type in its code and answered as a 409 by the framework.
-    private abstract class OrderRefusedException(ErrorDescriptor error, string message)
-        : ConflictException(Error.Conflict(error), message);
+    private abstract class OrderRefusedException(ConflictError error, string message)
+        : ConflictException(error, message);
 
-    private sealed class OrderAlreadyShippedException(ErrorDescriptor error)
+    private sealed class OrderAlreadyShippedException(ConflictError error)
         : OrderRefusedException(error, _LogOnlyMessage);
 
-    private sealed class AppForbiddenException(ErrorDescriptor error)
-        : ForbiddenException(Error.Forbidden(error), _LogOnlyMessage);
+    private sealed class AppForbiddenException(ForbiddenError error) : ForbiddenException(error, _LogOnlyMessage);
 
-    private sealed class AppUnauthenticatedException(ErrorDescriptor error)
-        : UnauthenticatedException(Error.Unauthenticated(error), _LogOnlyMessage);
+    private sealed class AppUnauthenticatedException(UnauthenticatedError error)
+        : UnauthenticatedException(error, _LogOnlyMessage);
 
-    private sealed class AppRateLimitedException(ErrorDescriptor error)
-        : RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(30), error), _LogOnlyMessage);
+    private sealed class AppRateLimitedException(RateLimitedError error) : RateLimitedException(error, _LogOnlyMessage);
 
-    private sealed class AppNotFoundException() : NotFoundException(Error.NotFound("Account", "42"), _LogOnlyMessage);
+    private sealed class AppNotFoundException()
+        : NotFoundException(Error.NotFound("account:not_found", "The account does not exist."), _LogOnlyMessage);
 
-    private sealed class AppPreconditionFailedException(ErrorDescriptor error)
-        : PreconditionFailedException(Error.PreconditionFailed(error), _LogOnlyMessage);
+    private sealed class AppPreconditionFailedException(PreconditionFailedError error)
+        : PreconditionFailedException(error, _LogOnlyMessage);
 
-    private sealed class AppUnavailableException(ErrorDescriptor error)
-        : UnavailableException(Error.Unavailable(error), _LogOnlyMessage);
+    private sealed class AppUnavailableException(UnavailableError error) : UnavailableException(error, _LogOnlyMessage);
 
     private sealed class AppValidationFailedException()
         : ValidationFailedException(Error.Validation(("email", "Email is required.")), _LogOnlyMessage);
 
     private sealed class AppOrderLockedException() : ErrorException(new OrderLockedError(), _LogOnlyMessage);
 
-    private sealed class AppStoreTimeoutException(ErrorDescriptor error) : TimeoutException(_LogOnlyMessage), IHasError
+    private sealed class AppStoreTimeoutException(UnavailableError error) : TimeoutException(_LogOnlyMessage), IHasError
     {
-        public Error Error { get; } = Error.Unavailable(error);
+        public Error Error { get; } = error;
     }
 }
 
@@ -480,50 +531,38 @@ public sealed class ResultParityController(IProblemDetailsCreator creator) : Con
         kind switch
         {
             "success" => Result.Success,
-            "not_found" => Error.NotFound("Order", 7),
+            "not_found" => Error.NotFound("order:not_found", "The order does not exist."),
             "validation" => ValidationError.FromFields(("email", "Email is required.")),
             "conflict" => Error.Conflict("order:closed", "The order is closed."),
-            "conflict_params" => Error.Conflict(
-                new ErrorDescriptor("order:out_of_stock", "Only 3 are left.", ("available", 3))
-            ),
-            "forbidden" => Error.Forbidden(new ErrorDescriptor("order:not_owner", "Only the owner can do this.")),
-            "unauthenticated" => Error.Unauthenticated("Your session expired.", "app:session_expired"),
+            "conflict_params" => new ConflictError("order:out_of_stock", "Only 3 are left.", ("available", 3)),
+            "custom_params" => new CreditLimitError(Limit: 500),
+            "invalid_request" => Error.InvalidRequest(),
+            "lone_rule" => _LoneRule(),
+            "forbidden" => Error.Forbidden("order:not_owner", "Only the owner can do this."),
+            "unauthenticated" => Error.Unauthenticated("app:session_expired", "Your session expired."),
             "unauthenticated_default" => Error.Unauthenticated(),
             "precondition_failed" => Error.PreconditionFailed(),
-            "rate_limited" => Error.RateLimited(
-                TimeSpan.FromSeconds(15),
-                new ErrorDescriptor("app:rate_limit", "Slow down.")
-            ),
-            "unavailable" => Error.Unavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            "rate_limited" => Error.RateLimited("app:rate_limit", "Slow down.", TimeSpan.FromSeconds(15)),
+            "unavailable" => Error.Unavailable("app:store_down", "Try later."),
             "unavailable_default" => Error.Unavailable(),
-            "unavailable_retry" => Error.Unavailable(
-                new ErrorDescriptor("app:store_down", "Try later."),
-                TimeSpan.FromSeconds(20)
-            ),
+            "unavailable_retry" => new UnavailableError("app:store_down", "Try later.")
+            {
+                RetryAfter = TimeSpan.FromSeconds(20),
+            },
             "app_mapped" => new CardDeclinedError(),
             "app_mapped_gateway" => new CarrierFailedError(),
             "app_unmapped" => new OrderLockedError(),
             _ => throw new InvalidOperationException(kind),
         };
+
+    private static ValidationError _LoneRule() => new("order:quantity_too_small", "Order at least 2.", ("min", 2));
 }
 
-internal sealed record CardDeclinedError : CustomError
-{
-    public override string Code => "billing:card_declined";
+internal sealed record CreditLimitError(int Limit)
+    : CustomError("order:over_credit_limit", "The order is over the credit limit.", ("limit", Limit));
 
-    public override string Message => "The card was declined.";
-}
+internal sealed record CardDeclinedError() : CustomError("billing:card_declined", "The card was declined.");
 
-internal sealed record CarrierFailedError : CustomError
-{
-    public override string Code => "shipping:carrier_failed";
+internal sealed record CarrierFailedError() : CustomError("shipping:carrier_failed", "The carrier did not answer.");
 
-    public override string Message => "The carrier did not answer.";
-}
-
-internal sealed record OrderLockedError : CustomError
-{
-    public override string Code => "order:locked";
-
-    public override string Message => "Another user is editing the order.";
-}
+internal sealed record OrderLockedError() : CustomError("order:locked", "Another user is editing the order.");

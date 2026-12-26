@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using FluentValidation.Results;
 using Headless.Mediator;
 using Headless.Mediator.Internal;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -32,7 +34,7 @@ public sealed class RequestValidationTests : TestBase
             await _Sender(scope).Send(new SecretRequest(ProductId: "", Password: "hunter2"), AbortToken);
 
         // then: the failure names the rejected property either way; the message content needs Development
-        await action.Should().ThrowExactlyAsync<FluentValidation.ValidationException>();
+        await action.Should().ThrowExactlyAsync<ValidationFailedException>();
         var entry = logger.Messages.Should().ContainSingle().Subject;
         entry.Should().Contain("ProductId: 'Product Id' must not be empty.");
         entry.Contains("hunter2", StringComparison.Ordinal).Should().Be(logPayloads);
@@ -79,11 +81,37 @@ public sealed class RequestValidationTests : TestBase
         var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
 
         // then
-        var exception = await action.Should().ThrowExactlyAsync<FluentValidation.ValidationException>();
-        exception.Which.Errors.Should().HaveCount(2);
-        exception.Which.Errors.Should().OnlyContain(failure => failure.PropertyName == nameof(TestRequest.ProductId));
+        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
+        var fields = exception.Which.Error.Should().BeOfType<ValidationError>().Which.Errors;
+        var rules = fields.Should().ContainSingle(field => field.Key == "productId").Which.Value;
+        rules.Select(rule => rule.Code).Should().Equal("g:must_be_not_empty", "g:minimum_length");
+        rules[1].Params.Should().Contain("MinLength", 3).And.NotContainKey("PropertyValue");
         behavior.Calls.Should().Be(0);
         _Calls(scope).Count.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_report_a_failure_that_a_validator_built_without_a_message()
+    {
+        // given
+        await using var provider = _BuildProvider(services =>
+            services.AddSingleton<IValidator<TestRequest>, SilentValidator>()
+        );
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+
+        // then
+        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
+        exception
+            .Which.Error.Should()
+            .Be(
+                Error.Validation(
+                    "productId",
+                    new ValidationError(CommonErrorCodes.ValidationFailed, CommonErrorCodes.ValidationFailed)
+                )
+            );
     }
 
     [Fact]
@@ -97,7 +125,7 @@ public sealed class RequestValidationTests : TestBase
         var refused = async () => await _Sender(scope).Send(new SecretRequest("", "x"), AbortToken);
         var accepted = await _Sender(scope).Send(new SecretRequest("sku-1", "x"), AbortToken);
 
-        await refused.Should().ThrowExactlyAsync<FluentValidation.ValidationException>();
+        await refused.Should().ThrowExactlyAsync<ValidationFailedException>();
         accepted.Should().Be("sku-1");
     }
 
@@ -224,6 +252,15 @@ public sealed class RequestValidationTests : TestBase
         public TestRequestValidator()
         {
             RuleFor(request => request.ProductId).NotEmpty();
+        }
+    }
+
+    private sealed class SilentValidator : AbstractValidator<TestRequest>
+    {
+        public SilentValidator()
+        {
+            RuleFor(request => request)
+                .Custom((_, context) => context.AddFailure(new ValidationFailure(nameof(TestRequest.ProductId), null)));
         }
     }
 

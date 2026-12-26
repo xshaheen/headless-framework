@@ -21,7 +21,7 @@ public static class HeadlessStringsFluentValidationExtensions
         return builder
             .Matches(RegexPatterns.IntegerNumber)
             .When(x => x is not null)
-            .WithErrorDescriptor(() => FluentValidatorErrors.OnlyNumbers());
+            .WithError(() => FluentValidatorErrors.OnlyNumbers());
     }
 
 #nullable disable // keep the builder nullability-agnostic: binds to nullable and non-nullable properties, preserving the caller's nullability
@@ -38,7 +38,7 @@ public static class HeadlessStringsFluentValidationExtensions
             return builder
                 .Matches(RegexPatterns.DecimalNumber)
                 .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.OnlyDecimals());
+                .WithError(() => FluentValidatorErrors.OnlyDecimals());
         }
 
         /// <summary>
@@ -52,7 +52,7 @@ public static class HeadlessStringsFluentValidationExtensions
             return builder
                 .Matches(RegexPatterns.Slug)
                 .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidSlug());
+                .WithError(() => FluentValidatorErrors.InvalidSlug());
         }
 
         /// <summary>
@@ -66,7 +66,7 @@ public static class HeadlessStringsFluentValidationExtensions
             return builder
                 .Matches(RegexPatterns.Username)
                 .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUsername());
+                .WithError(() => FluentValidatorErrors.InvalidUsername());
         }
 
         /// <summary>
@@ -79,7 +79,7 @@ public static class HeadlessStringsFluentValidationExtensions
             return builder
                 .Matches(RegexPatterns.ZipCode)
                 .When(x => x is not null)
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidZipCode());
+                .WithError(() => FluentValidatorErrors.InvalidZipCode());
         }
 
         /// <summary>
@@ -120,7 +120,7 @@ public static class HeadlessStringsFluentValidationExtensions
 
                     return true;
                 })
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidHexColor());
+                .WithError(() => FluentValidatorErrors.InvalidHexColor());
         }
 
         /// <summary>
@@ -133,7 +133,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || System.Buffers.Text.Base64.IsValid(value.AsSpan()))
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidBase64());
+                .WithError(() => FluentValidatorErrors.InvalidBase64());
         }
 
         /// <summary>
@@ -145,7 +145,7 @@ public static class HeadlessStringsFluentValidationExtensions
         {
             return builder
                 .Must(static value => value is null || value.AsSpan().Trim().Length == value.Length)
-                .WithErrorDescriptor(() => FluentValidatorErrors.NotTrimmed());
+                .WithError(() => FluentValidatorErrors.NotTrimmed());
         }
 
         /// <summary>
@@ -176,7 +176,7 @@ public static class HeadlessStringsFluentValidationExtensions
                         return false;
                     }
                 })
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidCulture());
+                .WithError(() => FluentValidatorErrors.InvalidCulture());
         }
     }
 }

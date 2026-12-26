@@ -29,6 +29,6 @@ internal static class EndpointValidation
     {
         var creator = httpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
 
-        return TypedResults.Problem(creator.UnprocessableEntity(failures.ToErrorDescriptors()));
+        return TypedResults.Problem(creator.UnprocessableEntity(failures.ToValidationErrors()));
     }
 }

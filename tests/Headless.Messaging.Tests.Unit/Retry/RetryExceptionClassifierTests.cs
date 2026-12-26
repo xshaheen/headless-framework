@@ -84,7 +84,9 @@ public sealed class RetryExceptionClassifierTests : TestBase
     [InlineData(true)]
     public void should_classify_a_joined_business_error_as_permanent(bool wrapped)
     {
-        Exception exception = new UnitOfWorkRollbackOnlyException(Error.NotFound("Order", "42"));
+        Exception exception = new UnitOfWorkRollbackOnlyException(
+            Error.NotFound("order:not_found", "The order does not exist.")
+        );
 
         if (wrapped)
         {
@@ -99,7 +101,7 @@ public sealed class RetryExceptionClassifierTests : TestBase
     [InlineData(true)]
     public void should_not_classify_a_joined_error_that_passes_as_permanent(bool rateLimited)
     {
-        Error error = rateLimited ? new RateLimitedError(TimeSpan.FromSeconds(5)) : UnavailableError.Instance;
+        Error error = rateLimited ? Error.RateLimited(TimeSpan.FromSeconds(5)) : Error.Unavailable();
 
         RetryExceptionClassifier.IsPermanent(new UnitOfWorkRollbackOnlyException(error)).Should().BeFalse();
     }

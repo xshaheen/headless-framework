@@ -76,10 +76,10 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var orderErrors = loaded.Assembly.GetType("RuntimeDemo.OrderErrors", throwOnError: true)!;
         var alreadyCancelled = orderErrors.GetMethod("AlreadyCancelled", [typeof(CultureInfo)])!;
 
-        var en1 = (ErrorDescriptor)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("en-US")])!;
-        var en2 = (ErrorDescriptor)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("fr-FR")])!;
-        var arSa = (ErrorDescriptor)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("ar-SA")])!;
-        var arEg = (ErrorDescriptor)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("ar-EG")])!;
+        var en1 = (ConflictError)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("en-US")])!;
+        var en2 = (ConflictError)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("fr-FR")])!;
+        var arSa = (ConflictError)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("ar-SA")])!;
+        var arEg = (ConflictError)alreadyCancelled.Invoke(null, [CultureInfo.GetCultureInfo("ar-EG")])!;
 
         // Zero-allocation pre-allocated singletons
         en1.Should().BeSameAs(en2);
@@ -99,13 +99,17 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var retry = payment
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m =>
-                string.Equals(m.Name, "RetryLimitExceeded", StringComparison.Ordinal) && m.GetParameters().Length == 4
+                string.Equals(m.Name, "RetryLimitExceeded", StringComparison.Ordinal) && m.GetParameters().Length == 5
             )
             .MakeGenericMethod(typeof(int), typeof(string));
 
-        var retryArEg = (ErrorDescriptor)
-            retry.Invoke(null, [5, "30s", CultureInfo.GetCultureInfo("ar-EG"), CultureInfo.InvariantCulture])!;
+        var retryArEg = (RateLimitedError)
+            retry.Invoke(
+                null,
+                [5, "30s", TimeSpan.FromSeconds(30), CultureInfo.GetCultureInfo("ar-EG"), CultureInfo.InvariantCulture]
+            )!;
         retryArEg.Code.Should().Be("order:payment:retry_limit_exceeded");
+        retryArEg.RetryAfter.Should().Be(TimeSpan.FromSeconds(30));
         // ar-EG did not override retry_limit_exceeded, so it falls back to ar!
         retryArEg.Message.Should().Be("تجاوزت الحد المسموح (5). حاول بعد 30s.");
         retryArEg
@@ -218,7 +222,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
 
         var cartErrors = loaded.Assembly.GetType("PluralDemo.CartErrors", throwOnError: true)!;
         var itemsLimit = cartErrors.GetMethod("ItemsLimit", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
-        var err = (ErrorDescriptor)itemsLimit.Invoke(null, [7L, ar, CultureInfo.InvariantCulture])!;
+        var err = (ConflictError)itemsLimit.Invoke(null, [7L, ar, CultureInfo.InvariantCulture])!;
         err.Code.Should().Be("cart:items_limit");
         err.Message.Should().Be("الحد الأقصى 7 عناصر.");
         err.Params.Should().ContainKey("count").WhoseValue.Should().Be(7L);
@@ -236,6 +240,10 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
                 "conflict": {
                   "card_expired": "Card is expired.",
                   "limit_exceeded": "Limit {@limit} exceeded."
+                },
+                "rate_limited": {
+                  "slow_down": "Slow down.",
+                  "daily_limit": "At most {@limit} a day."
                 }
               }
             }
@@ -245,7 +253,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             {
               "errors": {
                 "card_expired": "البطاقة منتهية الصلاحية.",
-                "limit_exceeded": "تم تجاوز الحد {@limit}."
+                "limit_exceeded": "تم تجاوز الحد {@limit}.",
+                "slow_down": "أبطئ.",
+                "daily_limit": "الحد اليومي {@limit}."
               }
             }
             """;
@@ -275,15 +285,20 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
             localizer
-                .Localize(new ErrorDescriptor("billing:card_expired", "fallback"))
+                .Localize(new ConflictError("billing:card_expired", "fallback"))
                 .Should()
                 .Be("البطاقة منتهية الصلاحية.");
             localizer
-                .Localize(new ErrorDescriptor("billing:limit_exceeded", "fallback", ("limit", 10)))
+                .Localize(new ConflictError("billing:limit_exceeded", "fallback", ("limit", 10)))
                 .Should()
                 .Be("تم تجاوز الحد 10.");
-            localizer.Localize(new ErrorDescriptor("billing:limit_exceeded", "fallback")).Should().BeNull();
-            localizer.Localize(new ErrorDescriptor("unknown:code", "fallback")).Should().BeNull();
+            localizer.Localize(new ConflictError("billing:limit_exceeded", "fallback")).Should().BeNull();
+            localizer.Localize(new ConflictError("unknown:code", "fallback")).Should().BeNull();
+            localizer.Localize(Error.RateLimited("billing:slow_down", "fallback", default)).Should().Be("أبطئ.");
+            localizer
+                .Localize(Error.RateLimited("billing:daily_limit", "fallback", default).WithParam("limit", 3))
+                .Should()
+                .Be("الحد اليومي 3.");
         }
         finally
         {
@@ -318,8 +333,8 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
 
             public static partial class PaymentErrors
             {
-                public static ErrorDescriptor RateLimit(int maxAttempts, TimeSpan window) =>
-                    _RateLimit(maxAttempts, $"{(int)window.TotalMinutes}m")
+                public static RateLimitedError RateLimit(int maxAttempts, TimeSpan window) =>
+                    _RateLimit(maxAttempts, $"{(int)window.TotalMinutes}m", window)
                         .WithParam("window", window.ToString("c", CultureInfo.InvariantCulture));
             }
             """;
@@ -335,8 +350,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             .ToList();
         publicOverloads.Should().ContainSingle();
 
-        var err = (ErrorDescriptor)publicOverloads[0].Invoke(null, [3, TimeSpan.FromMinutes(5)])!;
+        var err = (RateLimitedError)publicOverloads[0].Invoke(null, [3, TimeSpan.FromMinutes(5)])!;
         err.Code.Should().Be("payment.rate_limit");
+        err.RetryAfter.Should().Be(TimeSpan.FromMinutes(5));
         err.Message.Should().Be("Too many tries (3) in 5m.");
         err.Params.Should().ContainKey("maxAttempts").WhoseValue.Should().Be(3);
         err.Params.Should().ContainKey("window").WhoseValue.Should().Be("00:05:00");
@@ -379,9 +395,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var errorsType = loaded.Assembly.GetType("BracesDemo.ValidationErrors", throwOnError: true)!;
         var textType = loaded.Assembly.GetType("BracesDemo.ValidationText", throwOnError: true)!;
 
-        var enErr = (ErrorDescriptor)
+        var enErr = (ValidationError)
             errorsType.GetMethod("FileSize", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("en")])!;
-        var arErr = (ErrorDescriptor)
+        var arErr = (ValidationError)
             errorsType.GetMethod("FileSize", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("ar")])!;
         var enText = (string)
             textType.GetMethod("Template", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("en")])!;
@@ -392,5 +408,86 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         arErr.Message.Should().Be("حجم '{PropertyName}' يجب ألا يقل عن {MinSize} MB.");
         enText.Should().Be("Value '{PropertyName}' must be unique.");
         arText.Should().Be("قيمة '{PropertyName}' يجب أن تكون فريدة.");
+    }
+
+    [Theory]
+    [InlineData("invalid_request", typeof(InvalidRequestError))]
+    [InlineData("validation", typeof(ValidationError))]
+    [InlineData("unauthenticated", typeof(UnauthenticatedError))]
+    [InlineData("forbidden", typeof(ForbiddenError))]
+    [InlineData("not_found", typeof(NotFoundError))]
+    [InlineData("conflict", typeof(ConflictError))]
+    [InlineData("precondition_failed", typeof(PreconditionFailedError))]
+    [InlineData("rate_limited", typeof(RateLimitedError))]
+    [InlineData("unavailable", typeof(UnavailableError))]
+    public void should_return_the_error_kind_the_catalog_names(string kind, Type expected)
+    {
+        var json = $$"""
+            {
+              "name": "Order",
+              "namespace": "KindDemo",
+              "errors": {
+                "{{kind}}": {
+                  "plain": "Plain.",
+                  "with_value": "Value {@value}.",
+                  "counted": { "$plural": "@count", "one": "One.", "other": "{@count}." }
+                }
+              }
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad([("/proj/Order.res.json", json)]);
+
+        loaded
+            .Assembly.GetType("KindDemo.OrderErrors", throwOnError: true)!
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(method => method.ReturnType == expected);
+    }
+
+    [Fact]
+    public void should_require_the_wait_of_a_rate_limited_error_beside_a_placeholder_of_the_same_name()
+    {
+        const string json = """
+            {
+              "name": "Order",
+              "namespace": "WaitDemo",
+              "errors": {
+                "rate_limited": { "plain": "Later.", "named": "Again in {@retryAfter}." }
+              }
+            }
+            """;
+        // A call without the wait must not compile, so the calls below are the only ones the methods allow.
+        const string usage = """
+            namespace WaitDemo;
+
+            public static class Usage
+            {
+                public static Headless.Primitives.RateLimitedError Plain() =>
+                    OrderErrors.Plain(System.TimeSpan.FromSeconds(3));
+
+                public static Headless.Primitives.RateLimitedError Named() =>
+                    OrderErrors.Named("3 seconds", System.TimeSpan.FromSeconds(3));
+            }
+            """;
+
+        using var loaded = ResourceGeneratorTestHarness.CompileAndLoad(
+            [("/proj/Order.res.json", json)],
+            [("/proj/Usage.cs", usage)]
+        );
+
+        var usageType = loaded.Assembly.GetType("WaitDemo.Usage", throwOnError: true)!;
+        var named = (RateLimitedError)usageType.GetMethod("Named")!.Invoke(null, [])!;
+        named.RetryAfter.Should().Be(TimeSpan.FromSeconds(3));
+        named.Message.Should().Be("Again in 3 seconds.");
+        named.Params!["retryAfter"].Should().Be("3 seconds");
+        ((RateLimitedError)usageType.GetMethod("Plain")!.Invoke(null, [])!).RetryAfter.Should().Be(named.RetryAfter);
+        loaded
+            .Assembly.GetType("WaitDemo.OrderErrors")!
+            .GetMethod("Plain")!
+            .GetParameters()[0]
+            .IsOptional.Should()
+            .BeFalse();
     }
 }

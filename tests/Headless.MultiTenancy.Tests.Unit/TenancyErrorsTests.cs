@@ -7,7 +7,7 @@ namespace Tests;
 
 public sealed class TenancyErrorsTests
 {
-    private static readonly (Func<ErrorDescriptor> Describe, string Code)[] _AllDescriptors =
+    private static readonly (Func<Error> Describe, string Code)[] _AllDescriptors =
     [
         (() => TenancyErrors.TenantResolutionFailed(), TenancyErrors.Codes.TenantResolutionFailed),
         (() => TenancyErrors.TenantUnknown(), TenancyErrors.Codes.TenantUnknown),

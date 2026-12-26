@@ -21,7 +21,7 @@ namespace Headless.Payments.Paymob.CashOut;
 [PublicAPI]
 public sealed class CashOutResult<T>
 {
-    internal CashOutResult(PaymobCashOutOutcome outcome, T? data, ErrorDescriptor? error, string? response)
+    internal CashOutResult(PaymobCashOutOutcome outcome, T? data, Error? error, string? response)
     {
         Outcome = outcome;
         Data = data;
@@ -51,8 +51,11 @@ public sealed class CashOutResult<T>
     /// <summary>Gets the disbursement data. Set when <see cref="IsSucceeded"/> is <see langword="true"/>.</summary>
     public T? Data { get; }
 
-    /// <summary>Gets a localized, code-tagged error. Set when <see cref="IsSucceeded"/> is <see langword="false"/>.</summary>
-    public ErrorDescriptor? Error { get; }
+    /// <summary>
+    /// Gets why the request did not succeed. Set when <see cref="IsSucceeded"/> is <see langword="false"/>. Its kind
+    /// decides the HTTP status when a handler returns it.
+    /// </summary>
+    public Error? Error { get; }
 
     /// <summary>
     /// Gets the Paymob response as JSON, for logs and diagnostics. Set on success, and on another outcome when
@@ -83,7 +86,7 @@ public static class CashOutResult
     /// <param name="error">Why the disbursement was rejected.</param>
     /// <param name="response">The Paymob response, if one arrived.</param>
     /// <returns>A rejected result.</returns>
-    public static CashOutResult<T> Rejected<T>(ErrorDescriptor error, string? response)
+    public static CashOutResult<T> Rejected<T>(Error error, string? response)
     {
         Argument.IsNotNull(error);
 
@@ -95,7 +98,7 @@ public static class CashOutResult
     /// <param name="error">Why the outcome is unknown.</param>
     /// <param name="response">The Paymob response, if one arrived.</param>
     /// <returns>An unknown result.</returns>
-    public static CashOutResult<T> Unknown<T>(ErrorDescriptor error, string? response)
+    public static CashOutResult<T> Unknown<T>(Error error, string? response)
     {
         Argument.IsNotNull(error);
 

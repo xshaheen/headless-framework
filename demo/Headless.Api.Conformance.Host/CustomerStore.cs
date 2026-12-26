@@ -27,7 +27,8 @@ public sealed class CustomerStore
         return customer;
     }
 
-    public CustomerView Get(Guid id) => _customers.GetValueOrDefault(id) ?? throw Error.NotFound("Customer", id);
+    public CustomerView Get(Guid id) =>
+        _customers.GetValueOrDefault(id) ?? throw Error.NotFound("customer:not_found", "The customer does not exist.");
 
     public CustomerPage List(ListCustomers query)
     {

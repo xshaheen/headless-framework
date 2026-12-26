@@ -36,7 +36,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiHttpResult(MalformedRequestError.Instance);
+            return new ApiHttpResult(Error.InvalidRequest());
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -65,7 +65,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiHttpResult<T>(Error.InvalidRequest());
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -97,7 +97,7 @@ public static class HeadlessSenderExtensions
 
         if (request is null)
         {
-            return new ApiCreatedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiCreatedHttpResult<T>(Error.InvalidRequest());
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -205,7 +205,7 @@ public static class HeadlessSenderExtensions
     {
         if (request is null)
         {
-            return new ApiAcceptedHttpResult<T>(MalformedRequestError.Instance);
+            return new ApiAcceptedHttpResult<T>(Error.InvalidRequest());
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -222,7 +222,7 @@ public static class HeadlessSenderExtensions
     {
         if (request is null)
         {
-            return new ApiAcceptedHttpResult(MalformedRequestError.Instance);
+            return new ApiAcceptedHttpResult(Error.InvalidRequest());
         }
 
         var result = await sender.Send(request, cancellationToken).ConfigureAwait(false);

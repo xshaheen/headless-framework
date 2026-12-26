@@ -42,13 +42,13 @@ public sealed class SameOriginOptions
     public string? RequiredHeaderName { get; set; }
 
     /// <summary>
-    /// Factory returning the <see cref="ErrorDescriptor"/> included in HTTP 403 ProblemDetails responses. Defaults to
+    /// Factory returning the <see cref="ForbiddenError"/> included in HTTP 403 ProblemDetails responses. Defaults to
     /// <see cref="AuthenticationErrors.CrossSiteRequest"/> (<c>auth:cross_site_request</c>).
     /// </summary>
-    public Func<ErrorDescriptor> RejectionError { get; set; } = DefaultRejectionError;
+    public Func<ForbiddenError> RejectionError { get; set; } = DefaultRejectionError;
 
-    /// <summary>Default rejection descriptor (<c>auth:cross_site_request</c>).</summary>
-    public static ErrorDescriptor DefaultRejectionError() => AuthenticationErrors.CrossSiteRequest();
+    /// <summary>Default rejection error (<c>auth:cross_site_request</c>).</summary>
+    public static ForbiddenError DefaultRejectionError() => AuthenticationErrors.CrossSiteRequest();
 }
 
 internal sealed class SameOriginOptionsValidator : AbstractValidator<SameOriginOptions>

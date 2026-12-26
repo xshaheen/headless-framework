@@ -306,7 +306,7 @@ public async Task<Result> RecordChargeAsync(Guid paymentId, PaymentStatus outcom
         return payment.Status; // a value, so the block commits
     }, ct);
 
-    return status is PaymentStatus.Declined ? Error.Conflict(PaymentErrors.Declined()) : Result.Success;
+    return status is PaymentStatus.Declined ? PaymentErrors.Declined() : Result.Success;
 }
 ```
 

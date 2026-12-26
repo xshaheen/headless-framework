@@ -102,7 +102,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         // then
         var assertions = await act.Should().ThrowAsync<ConflictException>();
         var exception = assertions.Which;
-        exception.Error.Should().Be(Error.Conflict(error));
+        exception.Error.Should().Be(error);
     }
 
     [Fact]
@@ -267,7 +267,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         tenantKeys.Should().ContainSingle(k => k.Kind == DataKeyKind.Data);
         hostKeys.Should().BeEmpty();
         var assertions = await afterShred.Should().ThrowAsync<ConflictException>();
-        assertions.Which.Error.Should().Be(Error.Conflict(errorsDescriptor.DecryptionFailed(settingName)));
+        assertions.Which.Error.Should().Be(errorsDescriptor.DecryptionFailed(settingName));
     }
 
     [Fact]
@@ -579,9 +579,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
 
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception
-            .Error.Should()
-            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(TenantSettingValueProvider.ProviderName)));
+        exception.Error.Should().Be(errorsDescriptor.VersionMismatch(TenantSettingValueProvider.ProviderName));
         var current = await settingManager.GetVersionedAsync(
             names,
             TenantSettingValueProvider.ProviderName,

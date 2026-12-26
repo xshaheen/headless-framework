@@ -14,7 +14,7 @@ namespace MyApp.Billing;
 public partial class BillingErrorLocalizer : global::Headless.Api.IErrorDescriptionLocalizer
 {
     /// <inheritdoc/>
-    public string? Localize(global::Headless.Primitives.ErrorDescriptor error)
+    public string? Localize(global::Headless.Primitives.Error error)
     {
         if (error is null)
         {

@@ -18,7 +18,7 @@ namespace Headless.MultiTenancy;
 [PublicAPI]
 public sealed class TenantMismatchException(string requestedTenantId, string currentTenantId)
     : ForbiddenException(
-        Error.Forbidden(TenancyErrors.TenantMismatch()),
+        TenancyErrors.TenantMismatch(),
         $"The operation is for tenant '{requestedTenantId}', but the current tenant is '{currentTenantId}'."
     )
 {

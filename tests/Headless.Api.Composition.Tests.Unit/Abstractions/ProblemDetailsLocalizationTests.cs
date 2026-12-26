@@ -31,7 +31,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         ["entity-not-found"] = (c => c.EntityNotFound(), "problem:entity_not_found"),
         ["bad-request"] = (c => c.BadRequest(), "problem:bad_request"),
         ["unprocessable-entity"] = (
-            c => c.UnprocessableEntity(new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)),
+            c => c.UnprocessableEntity(new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)),
             "problem:unprocessable_entity"
         ),
         ["conflict"] = (c => c.Conflict(), "problem:conflict"),
@@ -178,17 +178,17 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     [Theory]
     [InlineData("tenant-required")]
     [InlineData("cross-tenant-write")]
-    [InlineData("invalid-request-type")]
+    [InlineData("concurrency-failure")]
     public void should_resolve_framework_descriptor_under_the_current_culture_not_the_first_access_culture(
         string descriptorName
     )
     {
         // given
-        Func<ErrorDescriptor> describe = descriptorName switch
+        Func<Error> describe = descriptorName switch
         {
             "tenant-required" => () => TenancyErrors.TenantRequired(),
             "cross-tenant-write" => () => TenancyErrors.CrossTenantWrite(),
-            _ => () => GeneralErrors.InvalidRequestType(),
+            _ => () => GeneralErrors.ConcurrencyFailure(),
         };
 
         // when: the first access runs under English, the second under Arabic
@@ -207,7 +207,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer(("app:out_of_stock", "نفدت الكمية")));
-        var error = new ErrorDescriptor("app:out_of_stock", "Out of stock.", ("sku", "A-1"));
+        var error = new ConflictError("app:out_of_stock", "Out of stock.", ("sku", "A-1"));
 
         // when
         var result = creator.Conflict(error: error);
@@ -231,10 +231,10 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer(("app:email_taken", "البريد مستخدم")));
-        var errors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+        var errors = new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)
         {
-            ["name"] = [new ErrorDescriptor("app:name_required", "Name is required.")],
-            ["email"] = [new ErrorDescriptor("app:email_taken", "Email is taken.")],
+            ["name"] = [new ValidationError("app:name_required", "Name is required.")],
+            ["email"] = [new ValidationError("app:email_taken", "Email is taken.")],
         };
 
         // when
@@ -294,7 +294,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
     {
         // given
         var creator = _CreateCreator(new DictionaryLocalizer());
-        var error = new ErrorDescriptor("app:unknown_to_localizer", "Original message.");
+        var error = new ConflictError("app:unknown_to_localizer", "Original message.");
 
         // when
         var single = creator.Forbidden(error: error);
@@ -311,7 +311,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         var problemDetails = new ProblemDetails
         {
             Status = StatusCodes.Status423Locked,
-            Extensions = { ["error"] = new ErrorDescriptor("app:locked", "Locked.") },
+            Extensions = { ["error"] = new ConflictError("app:locked", "Locked.") },
         };
 
         // when
@@ -354,7 +354,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             "problem:payload_too_large" => ApiMessagesText.Problem.PayloadTooLarge(culture),
             "g:tenant_required" => TenancyErrors.TenantRequired(culture).Message,
             "g:cross_tenant_write" => TenancyErrors.CrossTenantWrite(culture).Message,
-            "g:invalid_request_type" => GeneralErrors.InvalidRequestType(culture).Message,
+            "g:concurrency_failure" => GeneralErrors.ConcurrencyFailure(culture).Message,
             _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unexpected test resource key."),
         };
     }
@@ -411,6 +411,6 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
             StringComparer.Ordinal
         );
 
-        public string? Localize(ErrorDescriptor error) => _entries.GetValueOrDefault(error.Code);
+        public string? Localize(Error error) => _entries.GetValueOrDefault(error.Code);
     }
 }

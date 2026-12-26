@@ -7,7 +7,7 @@
       "tabular_import_handler_not_found": "No tabular import handler is registered for import type '{@importType}'."
     },
     "not_found": {
-      "tabular_import_not_found": "The tabular import run '{@importId}' was not found."
+      "tabular_import_not_found": "The tabular import run was not found."
     },
     "conflict": {
       "tabular_import_expired": "The tabular import preview '{@importId}' has expired. Upload and preview the file again.",

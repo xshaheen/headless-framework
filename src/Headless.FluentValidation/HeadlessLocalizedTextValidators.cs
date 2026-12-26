@@ -19,7 +19,7 @@ public static class HeadlessLocalizedTextValidators
         {
             return builder
                 .Must(static value => value is null || !value.IsEmpty)
-                .WithErrorDescriptor(static () => FluentValidatorErrors.MissingTranslation());
+                .WithError(static () => FluentValidatorErrors.MissingTranslation());
         }
 
         /// <summary>Validates that the <see cref="LocalizedText"/> contains a translation for <paramref name="culture"/>.</summary>
@@ -43,7 +43,7 @@ public static class HeadlessLocalizedTextValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.MissingRequiredCulture());
+                .WithError(static () => FluentValidatorErrors.MissingRequiredCulture());
         }
 
         /// <summary>Validates that the <see cref="LocalizedText"/> contains translations for every culture in <paramref name="cultures"/>.</summary>
@@ -86,7 +86,7 @@ public static class HeadlessLocalizedTextValidators
                         return false;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.MissingRequiredCultures());
+                .WithError(static () => FluentValidatorErrors.MissingRequiredCultures());
         }
 
         /// <summary>Validates that every stored translation has length at most <paramref name="maxLength"/>.</summary>
@@ -121,7 +121,7 @@ public static class HeadlessLocalizedTextValidators
                         return true;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.TranslationMaxLength());
+                .WithError(static () => FluentValidatorErrors.TranslationMaxLength());
         }
 
         /// <summary>Validates that every stored translation has length at least <paramref name="minLength"/>.</summary>
@@ -156,7 +156,7 @@ public static class HeadlessLocalizedTextValidators
                         return true;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.TranslationMinLength());
+                .WithError(static () => FluentValidatorErrors.TranslationMinLength());
         }
 
         /// <summary>Validates that every culture key in the <see cref="LocalizedText"/> is in <paramref name="allowedCultures"/>.</summary>
@@ -195,7 +195,7 @@ public static class HeadlessLocalizedTextValidators
                         return true;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.DisallowedCulture());
+                .WithError(static () => FluentValidatorErrors.DisallowedCulture());
         }
 
         /// <summary>
@@ -226,7 +226,7 @@ public static class HeadlessLocalizedTextValidators
                         return true;
                     }
                 )
-                .WithErrorDescriptor(static () => FluentValidatorErrors.InvalidLocalizedCulture());
+                .WithError(static () => FluentValidatorErrors.InvalidLocalizedCulture());
         }
     }
 

@@ -13,7 +13,7 @@ namespace Headless.Primitives;
 /// <remarks>
 /// <para>
 /// Return <see cref="Success"/> or the error itself: <c>return Result.Success;</c> or
-/// <c>return Error.NotFound("Order", id);</c>.
+/// <c>return OrderErrors.NotFound();</c>.
 /// </para>
 /// <para>
 /// Read it with <see cref="TryGetError"/>: <c>if (result.TryGetError(out var error)) return error;</c>. The type is not a
@@ -56,7 +56,7 @@ public readonly record struct Result : IResultFactory<Result>
     /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
     public static Result Failure(Error error) => new(Argument.IsNotNull(error), _FailureState);
 
-    /// <summary>Lets a method return the error itself: <c>return Error.NotFound("Order", id);</c>.</summary>
+    /// <summary>Lets a method return the error itself: <c>return OrderErrors.NotFound();</c>.</summary>
     /// <param name="error">The reason the operation failed.</param>
     /// <returns>A failed result carrying <paramref name="error"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>

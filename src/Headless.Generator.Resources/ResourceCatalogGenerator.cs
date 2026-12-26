@@ -33,7 +33,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
     }
 
     private const string _GenerateErrorLocalizerAttributeName = "Headless.Primitives.GenerateErrorLocalizerAttribute";
-    private const string _ErrorDescriptorTypeName = "Headless.Primitives.ErrorDescriptor";
+    private const string _ErrorTypeName = "Headless.Primitives.Error";
     private const string _IErrorDescriptionLocalizerTypeName = "Headless.Api.IErrorDescriptionLocalizer";
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -181,7 +181,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
     {
         return new CompilationEnvironment(
             AssemblyName: compilation.AssemblyName ?? "GeneratedResources",
-            HasHeadlessPrimitives: compilation.GetTypeByMetadataName(_ErrorDescriptorTypeName) is not null,
+            HasHeadlessPrimitives: compilation.GetTypeByMetadataName(_ErrorTypeName) is not null,
             HasIErrorDescriptionLocalizer: compilation.GetTypeByMetadataName(_IErrorDescriptionLocalizerTypeName)
                 is not null
         );

@@ -20,7 +20,7 @@ internal static class ResourceGeneratorTestHarness
     internal static Lazy<ImmutableArray<MetadataReference>> References { get; } =
         new(() =>
             GeneratorCompilation.LoadedAssemblyReferences(
-                typeof(ErrorDescriptor).Assembly,
+                typeof(Error).Assembly,
                 typeof(IErrorDescriptionLocalizer).Assembly,
                 typeof(HeadlessWireContract).Assembly,
                 typeof(ResourceCatalogGenerator).Assembly
@@ -29,7 +29,7 @@ internal static class ResourceGeneratorTestHarness
 
     internal static ImmutableArray<MetadataReference> MinimalReferencesWithoutPrimitives()
     {
-        var primitivesLocation = typeof(ErrorDescriptor).Assembly.Location;
+        var primitivesLocation = typeof(Error).Assembly.Location;
         var apiAbstractionsLocation = typeof(IErrorDescriptionLocalizer).Assembly.Location;
         var apiLocation = typeof(HeadlessWireContract).Assembly.Location;
 

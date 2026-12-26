@@ -21,7 +21,7 @@ namespace Tests;
 public sealed class RunOrConflictTests : TestBase
 {
     private const string _Constraint = "IX_Slots_Name";
-    private static readonly ErrorDescriptor _Taken = new("slots:taken", "The slot is taken.");
+    private static readonly ConflictError _Taken = new("slots:taken", "The slot is taken.");
 
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private readonly ServiceProvider _services = new ServiceCollection().AddUnitOfWork().BuildServiceProvider();
@@ -99,7 +99,7 @@ public sealed class RunOrConflictTests : TestBase
             );
 
         var conflict = (await run.Should().ThrowAsync<ConflictException>()).Which;
-        conflict.Error.Should().Be(Error.Conflict(_Taken));
+        conflict.Error.Should().Be(_Taken);
         conflict.InnerException.Should().BeSameAs(violation);
     }
 
@@ -222,7 +222,7 @@ public sealed class RunOrConflictTests : TestBase
                     Task.FromResult<ConstraintResolution<int>?>(
                         violation.ConstraintName is _Constraint
                             ? Error.Conflict("slots:name", "Taken.")
-                            : Error.NotFound("slots:other", "1")
+                            : Error.NotFound("slots:other", "No slot.")
                     ),
                 AbortToken
             );
@@ -461,7 +461,7 @@ public sealed class RunOrConflictTests : TestBase
         db.ChangeTracker.Entries().Should().ContainSingle();
     }
 
-    private Task _RunFailingAsync(SlotDbContext db, Exception fault, ErrorDescriptor? resolution)
+    private Task _RunFailingAsync(SlotDbContext db, Exception fault, ConflictError? resolution)
     {
         return Factory.RunOrConflictAsync(
             db,
@@ -481,11 +481,11 @@ public sealed class RunOrConflictTests : TestBase
         return _RunFailingAsync(db, fault, _Taken);
     }
 
-    private Task<ErrorDescriptor?> _ResolveAsync(SlotDbContext db, CancellationToken cancellationToken)
+    private Task<ConflictError?> _ResolveAsync(SlotDbContext db, CancellationToken cancellationToken)
     {
         _resolverCalls++;
 
-        return Task.FromResult<ErrorDescriptor?>(_Taken);
+        return Task.FromResult<ConflictError?>(_Taken);
     }
 
     private static DbUpdateException _Violation(string constraintName = _Constraint)

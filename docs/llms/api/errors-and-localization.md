@@ -11,7 +11,7 @@ packages:
 
 `AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code uses `prefix:lower_snake_case` (`g:` for general and domain modules such as `g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`, `g:setting_version_mismatch`; `auth:` and `user:` for Identity) and appears in one of two places:
 
-- `error`, one object, on every answer that is not a validation problem. A 401, 403, 404, 409, 412, 429, and 503 always carries it. When the failure names no code of its own, `error` holds the kind's code from `CommonErrorCodes` (`g:unauthenticated`, `g:forbidden`, `g:not_found`, `g:conflict`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`) and the text of `detail`. This covers a bare status code and a `Results.Problem(...)` your app writes. A 428 carries `g:if_match_required` when the framework writes it. Other statuses carry `error` only when the failure names one.
+- `error`, one object, on every answer that is not a validation problem. A 400, 401, 403, 404, 409, 412, 429, and 503 always carries it, except a 400 that reports field `errors` instead. When the failure names no code of its own, `error` holds the kind's code from `CommonErrorCodes` (`g:invalid_request`, `g:unauthenticated`, `g:forbidden`, `g:not_found`, `g:conflict`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`) and the text of `detail`. This covers a bare status code and a `Results.Problem(...)` your app writes. A 428 carries `g:if_match_required` when the framework writes it. Other statuses carry `error` only when the failure names one.
 - `errors`, a map from a camelCase field path to a list, on a 422 validation problem.
 
 Both hold the same three members, `ProblemDetailsError` in C#: `code`, `message`, and `params`, which is absent when the error has none.
@@ -43,21 +43,21 @@ Document tables are read by `HeadlessWireContract` (`Headless.Api`) from zero-re
 
 `type`, `status`, `title`, and every error `code` never vary by culture or release. `title` is a kebab-case identifier from `HeadlessProblemDetailsConstants.Titles` (`entity-not-found`, `validation-problem`), not prose. Clients branch on `code`, `title`, and `type`, never on `detail` or an error `message`.
 
-- **Default details are localized per call.** Every `IProblemDetailsCreator` factory, and `Normalize` when it fills a missing `Detail` for 404, 408, 412, 413, 428, 500, or 501, resolves the default text under `CultureInfo.CurrentUICulture` at the moment it runs. When a single-error factory (or `Normalize`) carries an `ErrorDescriptor` in `Extensions["error"]` and no explicit `detail` was supplied, `Detail` takes that descriptor's localized `Message` instead of the generic status text. English, formal Arabic (`ar`), and Egyptian Arabic (`ar-EG`) ship with the framework. See [Regional Arabic](../utilities.md#regional-arabic). A culture without a translation, or an app without `UseRequestLocalization()`, gets English.
+- **Default details are localized per call.** Every `IProblemDetailsCreator` factory, and `Normalize` when it fills a missing `Detail` for 404, 408, 412, 413, 428, 500, or 501, resolves the default text under `CultureInfo.CurrentUICulture` at the moment it runs. When a single-error factory (or `Normalize`) carries an `Error` in `Extensions["error"]` and no explicit `detail` was supplied, `Detail` takes that error's localized `Message` instead of the generic status text. English, formal Arabic (`ar`), and Egyptian Arabic (`ar-EG`) ship with the framework. See [Regional Arabic](../utilities.md#regional-arabic). A culture without a translation, or an app without `UseRequestLocalization()`, gets English.
 - **Responses written by `UseHeadless()` follow the request culture.** The exception handler and the status-code rewriter re-apply the culture the request negotiated (`IRequestCultureFeature`), so an Arabic request gets Arabic problem details whether `UseRequestLocalization()` runs before or after `UseHeadless()`. A request that request localization never reached keeps `CurrentUICulture`. Your own `CustomizeProblemDetails` delegates and `IProblemDetailsWriter` implementations do not get this. Read `IRequestCultureFeature` there yourself.
 - **Your own `IExceptionHandler` runs in the request culture too.** `AddHeadlessProblemDetails()` registers a handler first in the `IExceptionHandler` list that applies the culture the request negotiated and handles nothing, so every handler after it, yours included, reads that culture whether you register it before or after `AddHeadless()`. Read `CultureInfo.CurrentUICulture` in your handler, as the framework's own handler does. Code outside the exception handler, such as middleware registered ahead of `UseHeadless()`, is back on its own culture once the handlers finish or one of them throws. ASP.NET Core's `aspnetcore.diagnostics.exceptions` metric reports the type of the handler that handled the exception as `aspnetcore.diagnostics.handler.type`. Two limits apply:
   - A handler you insert at the front of the service collection after `AddHeadless()` runs before the culture is applied, so it reads the server culture. Register it with `AddExceptionHandler<T>()` instead.
   - A handler that is not an `async` method and sets `CultureInfo.CurrentCulture` or `CurrentUICulture`, then returns `false`, passes that culture to the handlers after it. An `async` handler's change ends when it returns.
 - **A caller-supplied `detail` passes through unchanged.** `creator.Forbidden(detail: "...")` writes exactly that string under every culture, and `Normalize` never replaces a `Detail` that is already set. A decorator that rewrites `Detail` unconditionally overwrites the caller's text.
-- **Framework error messages are localized the same way.** `GeneralErrors`, `IdentityErrors`, `TenancyErrors`, and the other generated `*Errors` catalogs return the descriptor for the current UI culture on each call. Call them per response: a descriptor cached in a `static` keeps the culture of its first caller.
-- **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` and `ToActionResult` bridges run, passes each `ErrorDescriptor` in the `error` and `errors` extensions to the localizer. A returned string becomes the `message` the response carries: `code` and `params` are kept, and the caller's descriptor is never changed. `null` keeps the original. The default `error` of a status goes through it only when the response has no `detail` of its own, so a text you pass as `detail` stays the same in both places. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
+- **Framework error messages are localized the same way.** `GeneralErrors`, `IdentityErrors`, `TenancyErrors`, and the other generated `*Errors` catalogs return the error in the current UI culture on each call. Call them where the failure happens, and never keep one in a `static` field: it holds the language of its first caller. A call without arguments allocates nothing, because the catalog already keeps one instance per culture.
+- **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` and `ToActionResult` bridges run, passes each `Error` in the `error` and `errors` extensions to the localizer. A returned string becomes the `message` the response carries: `code` and `params` are kept, and the caller's error is never changed. `null` keeps the original. The default `error` of a status goes through it only when the response has no `detail` of its own, so a text you pass as `detail` stays the same in both places. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
 
 ```csharp
 using Microsoft.Extensions.Localization;
 
 public sealed class AppErrorLocalizer(IStringLocalizer<AppErrors> strings) : IErrorDescriptionLocalizer
 {
-    public string? Localize(ErrorDescriptor error)
+    public string? Localize(Error error)
     {
         // Key on the stable code; a missing resource keeps the original message.
         var localized = strings[error.Code];
@@ -110,19 +110,43 @@ The exception handler covers MVC actions, Minimal API endpoints, and middleware 
 
 ## Map your own exceptions and errors
 
-An `Error` decides its response once, so a handler that returns `Error.Conflict(...)` and one that throws it answer the same. [Return, throw, or validate](../extensions.md#return-throw-or-validate) says which to use. The response of each error kind, returned or thrown:
+An `Error` decides its response once, so a handler that returns `OrderErrors.Closed()` and one that throws it answer the same. [Return, throw, or validate](../extensions.md#return-throw-or-validate) says which to use. The response of each error kind, returned or thrown:
 
 | Error | Thrown as | Response |
 | --- | --- | --- |
+| `InvalidRequestError` | `InvalidRequestException` | 400 `bad-request` with `error` (`g:invalid_request` by default). For a request that could not be read, such as a malformed header. Report a value that breaks a rule with a `ValidationError` |
 | `UnauthenticatedError` | `UnauthenticatedException` | 401 with `error` (`g:unauthenticated` by default). Its message becomes `detail` |
-| `ForbiddenError` | `ForbiddenException` | 403 with `error`. Its message becomes `detail` |
-| `NotFoundError` | `NotFoundException` | 404 `entity-not-found` with `error.code: g:not_found`. The body never names the entity or its key |
+| `ForbiddenError` | `ForbiddenException` | 403 with `error`. Its message becomes `detail`. Only for a permission the caller lacks ([Records the caller may not see](#records-the-caller-may-not-see)) |
+| `NotFoundError` | `NotFoundException` | 404 `entity-not-found` with the error's own code and message, which becomes `detail`. Write both to say what is missing and never the key it was looked up by |
 | `ConflictError` | `ConflictException` | 409 with `error`. Its message becomes `detail`. A conflict holds one error, so report the first rule that refuses the request |
 | `PreconditionFailedError` | `PreconditionFailedException` | 412 `precondition-failed` with `error` (`g:precondition_failed` by default). Use it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](mvc.md#etag-concurrency)) |
-| `ValidationError` | `ValidationFailedException` | 422 with `errors` under camelCase field paths |
+| `ValidationError` | `ValidationFailedException` | 422 with `errors` under camelCase field paths. A single rule returned without `Error.Validation(field, rule)` answers under the empty field name, and the build reports it as [`HF3007`](../diagnostics.md#hf3007) |
 | `RateLimitedError` | `RateLimitedException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and `error` (`g:rate_limited` by default), whose message becomes `detail` |
 | `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store`, `error` (`g:unavailable` by default), whose message becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
-| `CustomError` | `ErrorException` | The status you map with `MapError<TError>`, else 409 |
+| `CustomError` | `ErrorException` | The status you map with `MapError<TError>`, else 409, with the error's code, message, and `Params`. A property your type adds never reaches the body |
+
+### Records the caller may not see
+
+Answer a request for a record that belongs to another tenant or another person exactly as you answer a missing one: the same `NotFoundError`, with the same code and message. A 403, or a different 404, tells the caller that the record exists.
+
+Use a `ForbiddenError` only when the caller lacks a permission for the operation itself, whatever record they name.
+
+```csharp
+public async Task<Result<Order>> GetOwnOrderAsync(Guid id, CancellationToken ct)
+{
+    var order = await orders.FindAsync(id, ct); // null when there is none
+
+    // Missing, and somebody else's, are one answer. The log tells them apart, not the client.
+    if (order is null || order.CustomerId != currentCustomerId)
+    {
+        return OrderErrors.NotFound();
+    }
+
+    return order;
+}
+```
+
+**Verify:** request a missing id and the id of another person's record, and assert that both answers have the same status, `error.code`, and `detail`.
 
 The framework throws some of these itself, each under its own type to catch by name:
 
@@ -134,6 +158,7 @@ The framework throws some of these itself, each under its own type to catch by n
 | `VersionMismatchException` (a `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with the exception's own `error` (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
 | `LockAcquisitionTimeoutException` (a `DistributedLockException` that carries an `UnavailableError`) | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs |
 | `AttemptLimiterUnavailableException` (an `UnavailableException`) | 503 with no `Retry-After` |
+| `TabularException` (an `IHasError`) | The response of the error it carries: 400 for an upload that cannot be read as a table, such as `g:tabular_unsupported_format` ([tabular.md](../tabular.md)) |
 
 `AddHeadlessProblemDetails()` maps these exceptions too:
 
@@ -157,7 +182,7 @@ A form over its `FormOptions` limits, `BufferBodyLengthLimit` included when `Buf
 
 **Verify:** post a form with one field more than `FormOptions.ValueCountLimit` to an MVC action and to a Minimal API endpoint that bind it, and assert both answer 413 with `title` `payload-too-large`.
 
-Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from the exception of its kind: `class OrderAlreadyShippedException(Guid id) : ConflictException(Error.Conflict("orders:already_shipped", "The order has shipped."), $"Order {id} has shipped.")`. The client gets the error's response, and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for an exception that carries an `Error`.
+Each row also matches a type derived from the exception it names. To give a business failure its own type that your code catches by name, derive it from the exception of its kind: `class OrderAlreadyShippedException(Guid id) : ConflictException(OrderErrors.AlreadyShipped(), $"Order {id} has shipped.")`. The client gets the error's response, and the message stays in the logs. Do not register an `IExceptionHandler` or a `MapException<TException>` mapping for it: the framework handler answers it first, and `MapException` throws for an exception that carries an `Error`.
 
 A client whose `Accept` header allows no JSON gets the same status, `Retry-After`, and `Cache-Control` for every row above, without the problem body. Your `ExceptionHandlerPath` page, when you set one, renders the body with that status. Such a failure is not logged as an unhandled exception.
 
@@ -168,10 +193,10 @@ Map your own exceptions and result errors with `AddHeadlessProblemDetails(proble
 ```csharp
 builder.Services.AddHeadlessProblemDetails(problems =>
 {
-    // Thrown anywhere in a request: 402 with the descriptor in `error` and its message as `detail`.
+    // Thrown anywhere in a request: 402 with the error in `error` and its message as `detail`.
     problems.MapException<PaymentDeclinedException>(
         StatusCodes.Status402PaymentRequired,
-        e => new ErrorDescriptor("billing:declined", e.Reason)
+        e => new ConflictError("billing:declined", e.Reason)
     );
 
     // A CustomError a handler returns, or GetValueOrThrow() throws: 429 instead of the default 409.
@@ -182,7 +207,8 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 **Verify:** an endpoint that throws `PaymentDeclinedException` answers 402 with `error.code` `billing:declined`.
 
 - A mapping covers the registered type and every type derived from it. The most derived registration wins, and registering a type again replaces its mapping.
-- Without `describe`, a mapped exception writes the standard fields, plus the default `error` when its status has one. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
+- The status you map wins over the kind of the error you describe the exception with: the `ConflictError` above gives the body its code and message, and the answer stays 402.
+- Without `describe`, a mapped exception writes the standard fields, plus the default `error` when its status has one. Its message never reaches the response. A mapped error always carries its own code, message, and `Params`.
 - A mapped failure has the title the framework writes for that status, such as `conflict-request` for 409. A failure you map to 404 is titled `entity-not-found`, so a client can tell it from a route that does not exist (`endpoint-not-found`). A status the framework has no title for, such as 402, keeps ASP.NET Core's (`Payment Required`).
 - The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type derived from `CustomError`, so mapping a framework error kind does not compile.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](../openapi.md#headlessopenapi).

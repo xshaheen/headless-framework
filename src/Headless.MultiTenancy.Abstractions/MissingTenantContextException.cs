@@ -15,7 +15,7 @@ namespace Headless.MultiTenancy;
 /// <param name="innerException">The exception that caused this one, if any.</param>
 [PublicAPI]
 public sealed class MissingTenantContextException(string? message = null, Exception? innerException = null)
-    : ForbiddenException(Error.Forbidden(TenancyErrors.TenantRequired()), message ?? _DefaultMessage, innerException)
+    : ForbiddenException(TenancyErrors.TenantRequired(), message ?? _DefaultMessage, innerException)
 {
     private const string _DefaultMessage =
         "An operation required an ambient tenant context but none was set. "

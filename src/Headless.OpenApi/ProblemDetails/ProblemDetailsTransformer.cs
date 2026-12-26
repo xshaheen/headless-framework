@@ -272,7 +272,14 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
                 Constants.Types.BadRequest,
                 Constants.Titles.BadRequest,
                 StatusCodes.Status400BadRequest,
-                "The request could not be read. Its body is empty or malformed."
+                "The request could not be read. Its body is empty or malformed.",
+                (
+                    "error",
+                    Error(
+                        CommonErrorCodes.InvalidRequest,
+                        "The request could not be read. Its body is empty or malformed."
+                    )
+                )
             )
         ),
         [OpenApiStatusCodes.Unauthorized] = (

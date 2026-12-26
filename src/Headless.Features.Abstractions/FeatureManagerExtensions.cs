@@ -147,12 +147,10 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var error = FeatureErrors
+            throw FeatureErrors
                 .FeatureCurrentlyNotAvailable()
                 .WithParam("Type", "Single")
                 .WithParam("FeatureNames", new[] { feature.Name });
-
-            throw Error.Conflict(error);
         }
 
         /// <summary>
@@ -200,12 +198,10 @@ public static class FeatureManagerExtensions
                 {
                     if (!isEnabled)
                     {
-                        var error = FeatureErrors
+                        throw FeatureErrors
                             .FeatureCurrentlyNotAvailable()
                             .WithParam("Type", "And")
                             .WithParam("FeatureNames", _Names(features));
-
-                        throw Error.Conflict(error);
                     }
                 }
                 else if (isEnabled)
@@ -219,12 +215,10 @@ public static class FeatureManagerExtensions
                 return;
             }
 
-            var orError = FeatureErrors
+            throw FeatureErrors
                 .FeatureCurrentlyNotAvailable()
                 .WithParam("Type", "Or")
                 .WithParam("FeatureNames", _Names(features));
-
-            throw Error.Conflict(orError);
         }
 
         /// <summary>Stores a value through one provider, also when it equals the inherited value.</summary>

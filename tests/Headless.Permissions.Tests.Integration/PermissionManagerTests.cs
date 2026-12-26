@@ -594,9 +594,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         // then only the first save landed, and the role's users see it
         read.Grants.Should().BeEquivalentTo(new Dictionary<string, bool?> { [first] = null, [second] = null });
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception
-            .Error.Should()
-            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName)));
+        exception.Error.Should().Be(errorsDescriptor.VersionMismatch(RolePermissionGrantProvider.ProviderName));
         var current = await permissionManager.GetVersionedAsync(
             [.. names.Select(Permission.FromRuntimeName)],
             RolePermissionGrantProvider.ProviderName,

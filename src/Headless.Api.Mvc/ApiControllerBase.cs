@@ -183,7 +183,7 @@ public abstract class ApiControllerBase : ControllerBase
     [NonAction]
     protected UnprocessableEntityObjectResult UnprocessableEntityProblemDetails(IEnumerable<ValidationFailure> failures)
     {
-        return base.UnprocessableEntity(ProblemDetailsCreator.UnprocessableEntity(failures.ToErrorDescriptors()));
+        return base.UnprocessableEntity(ProblemDetailsCreator.UnprocessableEntity(failures.ToValidationErrors()));
     }
 
     /// <summary>Returns a 404 Not Found problem-details response.</summary>
@@ -195,13 +195,13 @@ public abstract class ApiControllerBase : ControllerBase
         return base.NotFound(ProblemDetailsCreator.EntityNotFound());
     }
 
-    /// <summary>Returns a 409 Conflict problem-details response with a single error descriptor.</summary>
-    /// <param name="errorDescriptor">The error descriptor to include in the problem body.</param>
+    /// <summary>Returns a 409 Conflict problem-details response with one error.</summary>
+    /// <param name="error">The error to include in the problem body.</param>
     /// <returns>409 Conflict with a problem-details body.</returns>
     /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
     [NonAction]
-    protected ConflictObjectResult ConflictProblemDetails(ErrorDescriptor errorDescriptor)
+    protected ConflictObjectResult ConflictProblemDetails(ConflictError error)
     {
-        return base.Conflict(ProblemDetailsCreator.Conflict(error: errorDescriptor));
+        return base.Conflict(ProblemDetailsCreator.Conflict(error: error));
     }
 }

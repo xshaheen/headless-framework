@@ -200,7 +200,7 @@ internal sealed class PermissionManager(
         catch (DBConcurrencyException exception)
         {
             throw new VersionMismatchException(
-                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                errorsDescriptor.VersionMismatch(providerName),
                 innerException: exception
             );
         }
@@ -402,7 +402,7 @@ internal sealed class PermissionManager(
         catch (DBConcurrencyException exception)
         {
             throw new VersionMismatchException(
-                Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                errorsDescriptor.VersionMismatch(providerName),
                 innerException: exception
             );
         }
@@ -555,7 +555,7 @@ internal sealed class PermissionManager(
     )
     {
         var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.PermissionIsNotDefined(permissionName));
+            ?? throw errorsDescriptor.PermissionIsNotDefined(permissionName);
 
         _EnsureWritable(permission, providerName);
 
@@ -581,7 +581,7 @@ internal sealed class PermissionManager(
         if (undefinedPermissions.Count != 0)
         {
             // Maybe they removed from dynamic permission definition store
-            throw Error.Conflict(errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions));
+            throw errorsDescriptor.SomePermissionsAreNotDefined(undefinedPermissions);
         }
 
         _EnsureWritable(definedPermissions, providerName);
@@ -642,12 +642,12 @@ internal sealed class PermissionManager(
     {
         if (!permission.IsEnabled)
         {
-            throw Error.Conflict(errorsDescriptor.PermissionDisabled(permission.Name));
+            throw errorsDescriptor.PermissionDisabled(permission.Name);
         }
 
         if (permission.Providers.Count != 0 && !permission.Providers.Contains(providerName, StringComparer.Ordinal))
         {
-            throw Error.Conflict(errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName));
+            throw errorsDescriptor.PermissionProviderNotDefined(permission.Name, providerName);
         }
     }
 
@@ -657,7 +657,7 @@ internal sealed class PermissionManager(
 
         if (disabledPermissions.Count != 0)
         {
-            throw Error.Conflict(errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions));
+            throw errorsDescriptor.SomePermissionsAreDisabled(disabledPermissions);
         }
 
         var notDefinedProviderPermissions = definedPermissions
@@ -667,16 +667,13 @@ internal sealed class PermissionManager(
 
         if (notDefinedProviderPermissions.Count != 0)
         {
-            throw Error.Conflict(
-                errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName)
-            );
+            throw errorsDescriptor.ProviderNotDefinedForSomePermissions(notDefinedProviderPermissions, providerName);
         }
     }
 
     private IPermissionGrantProvider _FindProvider(string providerName)
     {
-        return _FindProviderOrDefault(providerName)
-            ?? throw Error.Conflict(errorsDescriptor.PermissionsProviderNotFound(providerName));
+        return _FindProviderOrDefault(providerName) ?? throw errorsDescriptor.PermissionsProviderNotFound(providerName);
     }
 
     /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>

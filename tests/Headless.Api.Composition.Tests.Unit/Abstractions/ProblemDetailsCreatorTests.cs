@@ -207,6 +207,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         return status switch
         {
+            StatusCodes.Status400BadRequest => "g:invalid_request",
             StatusCodes.Status401Unauthorized => "g:unauthenticated",
             StatusCodes.Status403Forbidden => "g:forbidden",
             StatusCodes.Status404NotFound => "g:not_found",
@@ -343,10 +344,10 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         // given
         var creator = _CreateCreator();
-        var errors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+        var errors = new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)
         {
-            ["Email"] = [new ErrorDescriptor("app:invalid_email", "Invalid email")],
-            ["Age"] = [new ErrorDescriptor("app:positive", "Must be positive", ("min", 1))],
+            ["Email"] = [new ValidationError("app:invalid_email", "Invalid email")],
+            ["Age"] = [new ValidationError("app:positive", "Must be positive", ("min", 1))],
         };
 
         // when
@@ -436,7 +437,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         // given
         var creator = _CreateCreator();
         const string detail = "Caller supplied detail.";
-        var error = new ErrorDescriptor("custom-code", "custom description");
+        var error = new ConflictError("custom-code", "custom description");
 
         // when
         var result = factory switch
@@ -476,7 +477,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
     {
         // given
         var creator = _CreateCreator();
-        var error = new ErrorDescriptor("app:reason", "Specific failure reason.");
+        var error = new ConflictError("app:reason", "Specific failure reason.");
 
         // when
         var result = factory switch
@@ -700,6 +701,29 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         problemDetails.Title.Should().Be("custom-title");
         problemDetails.Type.Should().Be("custom-type");
         problemDetails.Detail.Should().Be("custom-detail");
+    }
+
+    public static TheoryData<ProblemDetails> ValidationProblems()
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal) { ["size"] = ["Too large."] };
+
+        return
+        [
+            new HttpValidationProblemDetails(errors) { Status = StatusCodes.Status400BadRequest },
+            new ValidationProblemDetails(errors) { Status = StatusCodes.Status400BadRequest },
+        ];
+    }
+
+    [Theory]
+    [MemberData(nameof(ValidationProblems), DisableDiscoveryEnumeration = true)]
+    public void should_add_no_default_error_when_a_validation_problem_reports_its_fields(ProblemDetails problemDetails)
+    {
+        // when
+        _CreateCreator().Normalize(problemDetails);
+
+        // then
+        problemDetails.Extensions.Should().NotContainKey("error");
+        problemDetails.Detail.Should().BeNull();
     }
 
     #endregion

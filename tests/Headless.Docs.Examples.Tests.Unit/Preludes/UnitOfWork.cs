@@ -89,7 +89,7 @@ namespace DocsPrelude
 
     public static class PaymentErrors
     {
-        public static ErrorDescriptor Declined() => new("payments:declined", "The payment was declined.");
+        public static ConflictError Declined() => new("payments:declined", "The payment was declined.");
     }
 
     public sealed class StockService
