@@ -97,6 +97,65 @@ public sealed class SettingManagerTests : TestBase
         result.Value.Should().Be("secret");
     }
 
+    [Fact]
+    public async Task should_stop_at_the_named_provider_when_a_setting_is_not_inherited()
+    {
+        var password = new SettingDefinition("Smtp.Password", isInherited: false);
+        _SetupSingle(
+            password,
+            _Provider("User", ("Smtp.Password", "user")),
+            _Provider("Tenant"),
+            _Provider("Global", ("Smtp.Password", "secret"))
+        );
+
+        var result = await _sut.GetAsync("Smtp.Password", providerName: "Tenant", cancellationToken: AbortToken);
+
+        result.Value.Should().BeNull();
+        result.Provider.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_read_nothing_when_the_named_provider_is_not_registered()
+    {
+        _SetupSingle(new SettingDefinition("App.Theme"), _Provider("Global", ("App.Theme", "dark")));
+
+        var result = await _sut.GetAsync("App.Theme", providerName: "Missing", cancellationToken: AbortToken);
+
+        result.Value.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_follow_the_current_definition_when_its_provider_rules_change_between_reads()
+    {
+        // given: a definition a dynamic reload can replace, or code can change in place
+        var userProvider = _Provider("User", ("App.Theme", "light"));
+        var globalProvider = _Provider("Global", ("App.Theme", "dark"));
+        var theme = new SettingDefinition("App.Theme");
+        _SetupSingle(theme, userProvider, globalProvider);
+        var before = await _sut.GetAsync("App.Theme", cancellationToken: AbortToken);
+
+        // when: the same definition stops accepting the user provider
+        theme.Providers.Add("Global");
+        var changed = await _sut.GetAsync("App.Theme", cancellationToken: AbortToken);
+
+        // when: a reload publishes a new definition under the name that accepts every provider again
+        _definitionManager.FindAsync("App.Theme", AbortToken).Returns(new SettingDefinition("App.Theme"));
+        var reloaded = await _sut.GetAsync("App.Theme", cancellationToken: AbortToken);
+
+        // when: the reloaded definition is no longer inherited, so a named read stops at its provider
+        _definitionManager
+            .FindAsync("App.Theme", AbortToken)
+            .Returns(new SettingDefinition("App.Theme", isInherited: false));
+        _valueProviderManager.Providers.Returns([_Provider("User"), globalProvider]);
+        var narrowed = await _sut.GetAsync("App.Theme", providerName: "User", cancellationToken: AbortToken);
+
+        // then
+        before.Value.Should().Be("light");
+        changed.Value.Should().Be("dark");
+        reloaded.Value.Should().Be("light");
+        narrowed.Value.Should().BeNull();
+    }
+
     #endregion
 
     #region GetAsync
