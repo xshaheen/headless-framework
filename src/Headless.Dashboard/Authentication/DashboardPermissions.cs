@@ -435,16 +435,14 @@ internal static class DashboardShellAccess
         {
             var operate = endpoint.Metadata.OfType<DashboardOperateMetadata>().LastOrDefault();
             var module = operate?.ModuleId ?? moduleId;
-            var config = endpoint
-                .ApplicationServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
-                .Get(SetupDashboard.AuthenticationName);
+            var mode = endpoint
+                .ApplicationServices.GetRequiredService<DashboardModeChangePolicy>()
+                .GetStartMode(SetupDashboard.AuthenticationName);
             var session = DashboardHostSession.SchemeName(SetupDashboard.AuthenticationName);
             var peer =
-                config.Mode == DashboardAuthenticationMode.Anonymous
-                    ? null
-                    : _FindPeer(endpoint.ApplicationServices, module);
+                mode == DashboardAuthenticationMode.Anonymous ? null : _FindPeer(endpoint.ApplicationServices, module);
 
-            switch (config.Mode)
+            switch (mode)
             {
                 case DashboardAuthenticationMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());

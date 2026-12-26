@@ -4,6 +4,7 @@ using Headless.Checks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
@@ -183,7 +184,8 @@ public static class SetupDashboardAuthentication
     /// <c>auth/sign-in</c> signs in the host user, challenging the host's sign-in when there is none. A dashboard that
     /// supports host authentication must map them. <c>api/auth/info</c> reports the mode and the session state to the
     /// dashboard's frontend in every mode; the other three answer <c>404</c> outside host mode. All four are
-    /// anonymous, and the two <c>POST</c> endpoints require the <c>X-Requested-With</c> header.
+    /// anonymous, and the two <c>POST</c> endpoints require the <c>X-Requested-With</c> header. After a configuration
+    /// reload changes the mode, all four answer <c>503</c> until the host restarts.
     /// </remarks>
     /// <param name="dashboard">The route group at the dashboard's base path.</param>
     /// <param name="authenticationName">The name passed to <c>AddDashboardAuthentication</c>.</param>
@@ -204,7 +206,10 @@ public static class SetupDashboardAuthentication
         Argument.IsNotNullOrWhiteSpace(authenticationName);
 
         _EnsureRegistered(dashboard.ServiceProvider, authenticationName);
-        DashboardAuthEndpoints.Map(dashboard, authenticationName);
+        DashboardAuthEndpoints.Map(
+            dashboard.MapGroup(string.Empty).WithMetadata(new DashboardModeMetadata(authenticationName)),
+            authenticationName
+        );
 
         return dashboard;
     }
@@ -216,8 +221,9 @@ public static class SetupDashboardAuthentication
     /// </summary>
     /// <remarks>
     /// The mode of the <see cref="DashboardAuthenticationOptions"/> named <paramref name="authenticationName"/> decides
-    /// the rule when the host builds its endpoints: <see cref="DashboardAuthenticationMode.Anonymous"/> allows
-    /// anonymous access; Basic and API key modes require a user the dashboard's authentication scheme signed in with
+    /// the rule when the host starts, and after a configuration reload changes the mode, the endpoints answer
+    /// <c>503</c> until the host restarts. <see cref="DashboardAuthenticationMode.Anonymous"/> allows anonymous
+    /// access; Basic and API key modes require a user the dashboard's authentication scheme signed in with
     /// the dashboard's own credential, and refuse any other request with <c>401</c>. Under
     /// <see cref="DashboardAuthenticationMode.Host"/>, it requires a dashboard session whose user passes
     /// <see cref="DashboardHostAuthenticationOptions.ViewPolicy"/>, or the host's default policy when it is empty, and
@@ -246,9 +252,7 @@ public static class SetupDashboardAuthentication
 
         builder.Add(endpoint =>
         {
-            var auth = _GetRegisteredConfig(endpoint, authenticationName);
-
-            switch (auth.Mode)
+            switch (_MarkAndGetStartMode(endpoint, authenticationName))
             {
                 case DashboardAuthenticationMode.Anonymous:
                     endpoint.Metadata.Add(new AllowAnonymousAttribute());
@@ -278,7 +282,8 @@ public static class SetupDashboardAuthentication
     /// Under <see cref="DashboardAuthenticationMode.Host"/>, the session's user must also pass
     /// <see cref="DashboardHostAuthenticationOptions.OperatePolicy"/>, or the view policy when it is empty, and is
     /// refused with <c>403</c> otherwise. Other modes add nothing: Basic and API key share one credential for viewing
-    /// and operating, and <see cref="DashboardAuthenticationMode.Anonymous"/> is open.
+    /// and operating, and <see cref="DashboardAuthenticationMode.Anonymous"/> is open. After a configuration reload
+    /// changes the mode, the endpoints answer <c>503</c> until the host restarts.
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder, such as a route handler.</typeparam>
     /// <param name="builder">The operator-action endpoints.</param>
@@ -300,9 +305,7 @@ public static class SetupDashboardAuthentication
 
         builder.Add(endpoint =>
         {
-            var auth = _GetRegisteredConfig(endpoint, authenticationName);
-
-            switch (auth.Mode)
+            switch (_MarkAndGetStartMode(endpoint, authenticationName))
             {
                 case DashboardAuthenticationMode.Host:
                     endpoint.Metadata.Add(
@@ -332,16 +335,17 @@ public static class SetupDashboardAuthentication
         );
     }
 
-    private static DashboardAuthenticationOptions _GetRegisteredConfig(
+    private static DashboardAuthenticationMode? _MarkAndGetStartMode(
         EndpointBuilder endpoint,
         string authenticationName
     )
     {
         _EnsureRegistered(endpoint.ApplicationServices, authenticationName);
+        endpoint.Metadata.Add(new DashboardModeMetadata(authenticationName));
 
         return endpoint
-            .ApplicationServices.GetRequiredService<IOptionsMonitor<DashboardAuthenticationOptions>>()
-            .Get(authenticationName);
+            .ApplicationServices.GetRequiredService<DashboardModeChangePolicy>()
+            .GetStartMode(authenticationName);
     }
 
     private static void _EnsureRegistered(IServiceProvider services, string authenticationName)
@@ -373,6 +377,18 @@ public static class SetupDashboardAuthentication
         DashboardEndpointAccess.AddDashboardScheme(services, name);
         DashboardHostSession.AddSessionScheme(services, name);
         DashboardHostAuthorization.AddSessionPolicies(services, name);
+
+        // Routing and the endpoint conventions share one instance, which holds the mode each dashboard started with.
+        services.TryAddSingleton<DashboardModeChangePolicy>();
+        services.TryAddEnumerable(
+            ServiceDescriptor.Singleton<MatcherPolicy, DashboardModeChangePolicy>(static provider =>
+                provider.GetRequiredService<DashboardModeChangePolicy>()
+            )
+        );
+        services.AddTransient<IStartupFilter>(provider => new DashboardStartModeFilter(
+            provider.GetRequiredService<DashboardModeChangePolicy>(),
+            name
+        ));
 
         return services;
     }

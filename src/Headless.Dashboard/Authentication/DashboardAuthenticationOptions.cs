@@ -25,6 +25,7 @@ public sealed class DashboardAuthenticationOptions
 
     /// <summary>
     /// Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start.
+    /// A changed mode needs a restart: a running host refuses every request to the dashboard until then.
     /// </summary>
     /// <remarks>
     /// <see cref="DashboardAuthenticationMode.Anonymous"/> publishes the dashboard, so a host must name it. Setting
