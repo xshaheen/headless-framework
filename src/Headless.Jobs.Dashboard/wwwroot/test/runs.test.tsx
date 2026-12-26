@@ -427,6 +427,97 @@ describe('jobs runs list', () => {
     expect(await within(panel(quiet.id)).findByText('12')).toBeTruthy()
   })
 
+  it('refreshes the Arguments tab after editing the run and after another operator edits a waiting run', async () => {
+    const waiting = run('Idle', { function: 'a.waiting', version: '1' })
+    const actor = user()
+    let currentPayload = '{"amount":10}'
+    const view = list({
+      runs: [waiting],
+      extra: (request) => {
+        if (request.path === 'payload' && request.query?.id === waiting.id) {
+          return { content: currentPayload, contentType: 'application/json' }
+        }
+
+        if (request.method === 'POST' && request.path === 'jobs/commands/jobs.edit') {
+          currentPayload = '{"amount":25}'
+
+          return { rows: [{ id: waiting.id, outcome: 'done' }] }
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.waiting/ }))
+    await actor.click(await within(panel(waiting.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(waiting.id)).findByText('10')).toBeTruthy()
+
+    await actor.click(within(panel(waiting.id)).getByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'fix amount')
+    await actor.click(within(dialog).getByRole('button', { name: /^Edit/ }))
+
+    expect(await within(panel(waiting.id)).findByText('25')).toBeTruthy()
+
+    // Another operator's edit arrives as a change with a higher version while the run still waits.
+    currentPayload = '{"amount":99}'
+    act(() => view.stream.push('change', change({ ...waiting, version: '2' })))
+
+    expect(await within(panel(waiting.id)).findByText('99')).toBeTruthy()
+
+    // The next edit arrives together with the run's start, so no change ever shows it waiting with the new arguments.
+    currentPayload = '{"amount":120}'
+    act(() => view.stream.push('change', change({ ...waiting, status: 'InProgress', version: '4' })))
+
+    expect(await within(panel(waiting.id)).findByText('120')).toBeTruthy()
+  })
+
+  it('does not re-read arguments on progress changes of a running run, and re-reads on reopen while keeping old text', async () => {
+    const running = run('InProgress', { function: 'a.running', version: '1', progressPercent: 10 })
+    const other = run('Succeeded', { function: 'a.other' })
+    const actor = user()
+    let reads = 0
+    let releaseReopen: ((value: unknown) => void) | undefined
+    const view = list({
+      runs: [running, other],
+      extra: (request) => {
+        if (request.path === 'payload' && request.query?.id === running.id) {
+          reads += 1
+
+          if (reads === 2) {
+            return new Promise((resolve) => {
+              releaseReopen = resolve
+            })
+          }
+
+          return { content: '{"amount":10}', contentType: 'application/json' }
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.running/ }))
+    await actor.click(await within(panel(running.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(running.id)).findByText('10')).toBeTruthy()
+    expect(reads).toBe(1)
+
+    // Progress updates advance version while running, which cannot change arguments.
+    act(() => view.stream.push('change', change({ ...running, progressPercent: 50, version: '2' })))
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(reads).toBe(1)
+
+    // Closing and reopening the panel reads again while keeping the previously shown text until the answer lands.
+    await actor.click(screen.getByRole('row', { name: /a\.other/ }))
+    await actor.click(screen.getByRole('row', { name: /a\.running/ }))
+    await actor.click(await within(panel(running.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(running.id)).getByText('10')).toBeTruthy()
+    await waitFor(() => expect(reads).toBe(2))
+
+    act(() => releaseReopen?.({ content: '{"amount":42}', contentType: 'application/json' }))
+    expect(await within(panel(running.id)).findByText('42')).toBeTruthy()
+  })
+
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
     const start = run('Succeeded', { function: 'a.start' })
     const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })
@@ -947,6 +1038,56 @@ describe('jobs runs list', () => {
     // One time control sits in the row, so nothing waits behind More filters.
     expect(filters.queryByRole('button', { name: /More filters/ })).toBeNull()
   })
+
+  it.each(['timejob', 'TIMEJOB'])('reads kind=%s in any case as TimeJob and ignores unknown kinds', async (value) => {
+    const time = run('Succeeded', { kind: 'TimeJob', function: 'a.time' })
+    const occ = run('Succeeded', {
+      kind: 'CronJobOccurrence',
+      cronJobId: 'c0ffee00-0000-0000-0000-000000000001',
+      function: 'a.cron',
+    })
+    const view = list({ runs: [time, occ] }, `?kind=${value}`)
+
+    expect(await screen.findByRole('row', { name: /a\.time/ })).toBeTruthy()
+    expect(screen.queryByRole('row', { name: /a\.cron/ })).toBeNull()
+    expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.kind).toBe('TimeJob')
+  })
+
+  it('ignores an unknown kind in the URL', async () => {
+    const time = run('Succeeded', { kind: 'TimeJob', function: 'a.time' })
+    const occ = run('Succeeded', {
+      kind: 'CronJobOccurrence',
+      cronJobId: 'c0ffee00-0000-0000-0000-000000000001',
+      function: 'a.cron',
+    })
+    const view = list({ runs: [time, occ] }, '?kind=Bogus')
+
+    expect(await screen.findByRole('row', { name: /a\.time/ })).toBeTruthy()
+    expect(screen.getByRole('row', { name: /a\.cron/ })).toBeTruthy()
+    expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.kind).toBeUndefined()
+  })
+
+  it.each(['C0FFEE00-0000-0000-0000-000000000001', 'c0ffee00000000000000000000000001'])(
+    'matches a run change against a list filtered by cronJobId=%s',
+    async (rawCronJobId) => {
+      const canonical = 'c0ffee00-0000-0000-0000-000000000001'
+      const occ = run('InProgress', {
+        kind: 'CronJobOccurrence',
+        cronJobId: canonical,
+        function: 'a.cron',
+        version: '1',
+      })
+      const view = list({ runs: [occ] }, `?cronJobId=${rawCronJobId}`)
+
+      expect(await screen.findByRole('row', { name: /a\.cron/ })).toBeTruthy()
+      expect(view.requests.find((request) => request.path === 'jobs/runs')?.query?.cronJobId).toBe(canonical)
+
+      act(() => view.stream.push('change', change({ ...occ, status: 'Succeeded', version: '2' })))
+
+      await waitFor(() => expect(screen.getByRole('row', { name: /a\.cron/ }).textContent).toContain('Succeeded'))
+      expect(screen.queryByText('No longer matches the filter')).toBeNull()
+    },
+  )
 
   it('opens a run the loaded page does not hold, reading it once by its id', async () => {
     const elsewhere = run('Succeeded', { function: 'a.elsewhere' })

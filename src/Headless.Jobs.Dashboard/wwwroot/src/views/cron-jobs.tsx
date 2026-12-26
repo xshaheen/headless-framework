@@ -25,7 +25,7 @@ import { RecurringIcon } from '@headless/dashboard-sdk/icons'
 import { useState } from 'react'
 import { CronPanel, deletedText, useCronJob } from '../cron-parts.tsx'
 import { cronJobsTopic, fetchCronJobs, type CronJob, type JobFunction } from '../cron.ts'
-import { CellText, JobsStats, StaleNotice, useFunctions, useSettledRefetch } from '../parts.tsx'
+import { CellText, JobsStats, StaleNotice, useLiveFunctions, useSettledRefetch } from '../parts.tsx'
 import { readRunProjection, runStatusMark, runsTopic, viewOnlyReason, type RunProjectionFacts } from '../runs.ts'
 import { CronJobForm } from './create.tsx'
 
@@ -61,7 +61,7 @@ export default function CronJobsView() {
   const openRow = rows.find((row) => row.id === frame.openId)
   // The functions' counts are an extra fact beside the schedules, so only a read that answered fills the column; a
   // pending or failed one leaves it blank rather than putting an error in this list.
-  const functions = useFunctions()
+  const functions = useLiveFunctions()
   const functionsByName = new Map((functions.isSuccess ? functions.data : []).map((item) => [item.name, item]))
   const reread = useSettledRefetch(listKey(cronJobsTopic))
 

@@ -1,5 +1,6 @@
 import type { DashboardStateRole } from '@headless/dashboard-sdk'
 import type { DashboardApi } from '@headless/dashboard-sdk/data'
+import { isTimeZone } from '@headless/dashboard-sdk/locale'
 import type { RunStatus } from './runs.ts'
 
 /** A cron job's latest occurrence that started or ended, as the server picks it by due time. */
@@ -11,7 +12,10 @@ export interface CronLastRun {
   executedAt?: string
 }
 
-/** A cron job as its list row, its page, and a live change carry it; `nextFires` is filled on its page only. */
+/**
+ * A cron job as its list row, its page, and a live change carry it; `nextFires` is filled on its page and absent in a
+ * live change.
+ */
 export interface CronJob {
   id: string
   function: string
@@ -29,7 +33,11 @@ export interface CronJob {
   retries: number
   nextDueAt: string
   validationMessage?: string
-  nextFires: string[]
+  /**
+   * Filled on the cron job's page; absent in a live change, so a cached page keeps its fires while it reads the
+   * updated schedule.
+   */
+  nextFires?: string[]
   /**
    * Absent for a cron job that never ran. A live change carries none, so the row keeps the one it was read with until
    * the list is read again.
@@ -91,6 +99,15 @@ export interface JobNode {
   schedulerState: SchedulerState
   /** Why `schedulerState` is `Unknown`; absent when known. */
   schedulerStateReason?: string | null
+}
+
+/**
+ * The zone when the browser's `Intl` API accepts it, else `undefined`. A host on Windows can name a zone `Intl` does
+ * not know, such as `Egypt Standard Time`; callers then read the time in the display zone and keep the configured id
+ * visible as text.
+ */
+export function usableTimeZone(zone: string | undefined) {
+  return zone && isTimeZone(zone) ? zone : undefined
 }
 
 export const cronJobsTopic = 'jobs.cron-job'

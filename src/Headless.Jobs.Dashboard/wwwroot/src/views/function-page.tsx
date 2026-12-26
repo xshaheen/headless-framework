@@ -1,12 +1,12 @@
 import { EmptyState, usePageTitle, QueryState } from '@headless/dashboard-sdk/components'
 import { FunctionIcon } from '@headless/dashboard-sdk/icons'
 import { Link, useParams } from '@headless/dashboard-sdk/router'
-import { StaleNotice, useFunctions } from '../parts.tsx'
+import { StaleNotice, useLiveFunctions } from '../parts.tsx'
 import { FunctionPanel } from './functions.tsx'
 
 export default function FunctionPage() {
   const name = useParams().name ?? ''
-  const functions = useFunctions()
+  const functions = useLiveFunctions()
 
   // The route names the function, so the page has its name before the list loads.
   usePageTitle(`${name} function`)

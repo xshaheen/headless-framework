@@ -23,13 +23,12 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@headle
 import { Link } from '@headless/dashboard-sdk/router'
 import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { runsTopic, statusLabel } from './runs.ts'
+import { normalizeGuid, runsTopic, statusLabel } from './runs.ts'
 import {
   eventKindLabel,
   fetchWorkflow,
   fetchWorkflowCompensations,
   fetchWorkflowEvents,
-  normalizeWorkflowId,
   resolveWorkflow,
   resumeCompensation,
   retryWorkflow,
@@ -80,7 +79,7 @@ export function WorkflowPanel({
   const { canOperate } = useModule()
   const format = useFormat()
   const client = useQueryClient()
-  const normalizedWorkflowId = normalizeWorkflowId(workflowId)
+  const normalizedWorkflowId = normalizeGuid(workflowId)
   const [failedOnly, setFailedOnly] = useState(false)
   const [pendingRepair, setPendingRepair] = useState<PendingRepair | null>(null)
   const [reason, setReason] = useState('')
@@ -189,17 +188,17 @@ export function WorkflowPanel({
     }
   }, [events.isFetching, events.refetch])
 
-  const canonicalTargetId = detail.data ? normalizeWorkflowId(detail.data.id) : normalizedWorkflowId
+  const canonicalTargetId = detail.data ? normalizeGuid(detail.data.id) : normalizedWorkflowId
 
   // Stay fresh while connected: refresh whenever a workflow or member run change arrives or the stream reconnects.
   useTopics([workflowsTopic, runsTopic])
   useStreamEvent('subscribed', refreshAll)
   useStreamEvent('change', (change) => {
-    if (change.topic === workflowsTopic && normalizeWorkflowId(change.id) === canonicalTargetId) {
+    if (change.topic === workflowsTopic && normalizeGuid(change.id) === canonicalTargetId) {
       refreshAll()
     } else if (change.topic === runsTopic) {
       const projection = change.projection as { workflowId?: string } | undefined
-      if (projection?.workflowId && normalizeWorkflowId(projection.workflowId) === canonicalTargetId) {
+      if (projection?.workflowId && normalizeGuid(projection.workflowId) === canonicalTargetId) {
         refreshAll()
       }
     }
@@ -225,7 +224,7 @@ export function WorkflowPanel({
       }
     },
     onSuccess: (_response, vars) => {
-      if (currentWorkflowIdRef.current !== normalizeWorkflowId(vars.action.workflowId)) {
+      if (currentWorkflowIdRef.current !== normalizeGuid(vars.action.workflowId)) {
         return
       }
 
@@ -247,7 +246,7 @@ export function WorkflowPanel({
       onMutated?.()
     },
     onError: (err, vars) => {
-      if (currentWorkflowIdRef.current !== normalizeWorkflowId(vars.action.workflowId)) {
+      if (currentWorkflowIdRef.current !== normalizeGuid(vars.action.workflowId)) {
         return
       }
 

@@ -5,10 +5,9 @@ import type { CappedCount, DashboardApi } from '@headless/dashboard-sdk/data'
 import { DateRangeField } from '@headless/dashboard-sdk/date-range'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
-import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { useState, type ReactNode } from 'react'
-import { useSettledRefetch } from './parts.tsx'
-import { runsTopic, statusLabel, type RunStatus } from './runs.ts'
+import { useRunsReread } from './parts.tsx'
+import { statusLabel, type RunStatus } from './runs.ts'
 
 /** One local day of the series; `counts` is `null` when the store could not read that day. */
 export interface DailyBucket {
@@ -133,17 +132,13 @@ export function useRunsPerDay({ cronJobId, unit, unitOne }: { cronJobId?: string
     queryKey: ['jobs', 'series', 'daily', cronJobId ?? null, range?.from, range?.to, zone],
     queryFn: () => fetchDailySeries(api, range!, zone, cronJobId),
     enabled: range !== undefined,
+    staleTime: 0,
+    refetchOnMount: 'always',
   })
-  const reread = useSettledRefetch(['jobs', 'series', 'daily'])
 
   // A run change can move any day's counts, and the change carries no day to patch, so the series is read again once
   // a burst of changes settles rather than once per change.
-  useTopics([runsTopic])
-  useStreamEvent('change', (change) => {
-    if (change.topic === runsTopic) {
-      reread()
-    }
-  })
+  useRunsReread(['jobs', 'series', 'daily'])
 
   const control = <SegmentedControl label="Days shown" options={presets} value={preset} onChange={setPreset} />
   const picker =

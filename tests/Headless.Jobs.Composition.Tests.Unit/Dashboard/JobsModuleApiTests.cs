@@ -283,10 +283,13 @@ public sealed class JobsModuleApiTests : TestBase
 
         // when
         var list = await host.GetAsync("/cron-jobs");
+        var page = await host.GetAsync("/cron-jobs/" + cronJob.Id);
         var one = await host.GetAsync("/cron-jobs/" + cronJob.Id + "?fires=3");
 
         // then
         _Ids(list).Should().Equal(cronJob.Id);
+        page.GetProperty("expression").GetString().Should().Be("0 0 * * * *");
+        page.GetProperty("nextFires").GetArrayLength().Should().Be(5);
         one.GetProperty("expression").GetString().Should().Be("0 0 * * * *");
         one.GetProperty("nextFires").GetArrayLength().Should().Be(3);
     }

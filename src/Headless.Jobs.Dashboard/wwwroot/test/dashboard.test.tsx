@@ -824,4 +824,32 @@ describe('jobs dashboard runs per day', () => {
       }),
     )
   })
+
+  it('reads the runs per day again when returning to the home page after an off-page run change', async () => {
+    const view = open({ daily: () => ({ Succeeded: 3 }) })
+    const reads = () => view.requests.filter((request) => request.path === 'jobs/series/daily').length
+
+    const card = await screen.findByRole('region', { name: 'Runs per day' })
+    await within(card).findByRole('img', { name: /^Runs per day by status/ })
+    const before = reads()
+
+    await act(() => view.navigate('nodes'))
+    await screen.findByRole('heading', { level: 1, name: 'Servers' })
+
+    act(() => view.stream.push('change', change(run('Succeeded', { version: '2' }))))
+
+    await act(() => view.navigate(''))
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
+  it('does not poll servers on the home page', async () => {
+    const view = open({ runs: [run('InProgress')], nodes: [node({ maxConcurrency: 8 })] })
+    const reads = () => view.requests.filter((request) => request.path === 'jobs/nodes').length
+
+    await screen.findByText('1 running · 8 workers')
+    const before = reads()
+
+    await act(() => vi.advanceTimersByTimeAsync(45_000))
+    expect(reads()).toBe(before)
+  })
 })

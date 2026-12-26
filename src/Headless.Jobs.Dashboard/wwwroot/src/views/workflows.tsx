@@ -20,11 +20,10 @@ import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CellText, JobsStats, StaleNotice } from '../parts.tsx'
-import { isRemovalChange } from '../runs.ts'
+import { isRemovalChange, normalizeGuid } from '../runs.ts'
 import { WorkflowPanel } from '../workflow-panel.tsx'
 import {
   fetchWorkflows,
-  normalizeWorkflowId,
   workflowStatusLabel,
   workflowStatusMark,
   workflowStatuses,
@@ -105,7 +104,7 @@ export default function WorkflowsView() {
       return
     }
 
-    const canonicalId = normalizeWorkflowId(change.id)
+    const canonicalId = normalizeGuid(change.id)
     const cached = client.getQueryData<WorkflowInfiniteData>(queryKey)
 
     // Cold initial GET still in flight: queue one follow-up read so a final transition arriving mid-fetch is never lost.
@@ -131,7 +130,7 @@ export default function WorkflowsView() {
 
         let removed = false
         const pages = existing.pages.map((page) => {
-          const filtered = page.items.filter((item) => normalizeWorkflowId(item.id) !== canonicalId)
+          const filtered = page.items.filter((item) => normalizeGuid(item.id) !== canonicalId)
           if (filtered.length !== page.items.length) {
             removed = true
             return { ...page, items: filtered }
@@ -152,7 +151,7 @@ export default function WorkflowsView() {
     }
 
     const projection = change.projection as Partial<WorkflowListItem> | undefined
-    const hasRow = cached.pages.some((page) => page.items.some((item) => normalizeWorkflowId(item.id) === canonicalId))
+    const hasRow = cached.pages.some((page) => page.items.some((item) => normalizeGuid(item.id) === canonicalId))
 
     if (projection && typeof projection.id === 'string' && typeof projection.status === 'string') {
       const matchesFilter = !statusFilter || projection.status === statusFilter
@@ -166,7 +165,7 @@ export default function WorkflowsView() {
           const pages = existing.pages.map((page) => {
             const nextItems: WorkflowListItem[] = []
             for (const item of page.items) {
-              if (normalizeWorkflowId(item.id) !== canonicalId) {
+              if (normalizeGuid(item.id) !== canonicalId) {
                 nextItems.push(item)
                 continue
               }
@@ -329,8 +328,8 @@ export default function WorkflowsView() {
       panel={
         frame.openId ? (
           <WorkflowPanel
-            key={normalizeWorkflowId(frame.openId)}
-            workflowId={normalizeWorkflowId(frame.openId)}
+            key={normalizeGuid(frame.openId)}
+            workflowId={normalizeGuid(frame.openId)}
             onMutated={requestRefresh}
             onNotFound={clearOpenParam}
           />

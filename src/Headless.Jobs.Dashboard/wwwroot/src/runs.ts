@@ -14,6 +14,25 @@ import { useNavigate } from '@headless/dashboard-sdk/router'
 import type { StreamChange } from '@headless/dashboard-sdk/stream'
 import { useState } from 'react'
 
+const dashedGuidPattern = /^([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i
+const undashedGuidPattern = /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i
+
+/** Normalizes any accepted GUID route or query representation into canonical lowercase dashed form. */
+export function normalizeGuid(raw: string): string {
+  const trimmed = raw.trim()
+  const unwrapped =
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('(') && trimmed.endsWith(')'))
+      ? trimmed.slice(1, -1)
+      : trimmed
+  const match = dashedGuidPattern.exec(unwrapped) ?? undashedGuidPattern.exec(unwrapped)
+
+  if (!match) {
+    return trimmed
+  }
+
+  return `${match[1]}-${match[2]}-${match[3]}-${match[4]}-${match[5]}`.toLowerCase()
+}
+
 export const runKinds = ['TimeJob', 'CronJobOccurrence'] as const
 
 export type RunKind = (typeof runKinds)[number]
@@ -136,7 +155,8 @@ export interface Attempt {
  * rides in history state (`{ correlationId }`) so the id never reaches a URL.
  */
 export interface RunFilter {
-  kind: string
+  /** A known run kind, or empty for every kind; `readFilter` drops a name the server would not read as one. */
+  kind: RunKind | ''
   function: string
   /** A known run status, or empty for every status; `readFilter` drops a name the server would not read as one. */
   status: RunStatus | ''
@@ -165,12 +185,14 @@ export function readFilter(params: URLSearchParams, state?: unknown): RunFilter 
   const filter = { ...emptyFilter }
 
   for (const name of filterNames) {
-    if (name !== 'status' && name !== 'correlationId') {
+    if (name !== 'kind' && name !== 'status' && name !== 'cronJobId' && name !== 'correlationId') {
       filter[name] = params.get(name) ?? ''
     }
   }
 
+  filter.kind = readKind(params.get('kind') ?? '')
   filter.status = readStatus(params.get('status') ?? '')
+  filter.cronJobId = normalizeGuid(params.get('cronJobId') ?? '')
   filter.correlationId = readCorrelationState(state)
 
   return filter
@@ -184,6 +206,14 @@ export function readCorrelationState(state: unknown) {
     typeof state.correlationId === 'string'
     ? state.correlationId
     : ''
+}
+
+/**
+ * The run kind `value` names, read case-insensitively as the server reads it, so `timejob` is `TimeJob`; `''` for no
+ * kind or one no run has, which the list then reads as every kind rather than a filter nothing can match.
+ */
+function readKind(value: string): RunKind | '' {
+  return runKinds.find((kind) => kind.toLowerCase() === value.toLowerCase()) ?? ''
 }
 
 /**

@@ -5,20 +5,6 @@ import type { RunStatus } from './runs.ts'
 
 export const workflowsTopic = 'jobs.workflow'
 
-const dashedGuidPattern = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?$/i
-const undashedGuidPattern = /^\{?([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})\}?$/i
-
-/** Normalizes any accepted GUID route/query representation into canonical lowercase dashed form for SSE matching. */
-export function normalizeWorkflowId(raw: string): string {
-  const trimmed = raw.trim()
-  const match = dashedGuidPattern.exec(trimmed) ?? undashedGuidPattern.exec(trimmed)
-  if (!match) {
-    return trimmed
-  }
-
-  return `${match[1]}-${match[2]}-${match[3]}-${match[4]}-${match[5]}`.toLowerCase()
-}
-
 export const workflowStatuses = [
   'Running',
   'Succeeded',

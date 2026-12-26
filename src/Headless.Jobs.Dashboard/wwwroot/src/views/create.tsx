@@ -4,6 +4,7 @@ import {
   Button,
   DetailPanel,
   FieldGroup,
+  LoadError,
   SegmentedControl,
   SelectField,
   Text,
@@ -13,7 +14,7 @@ import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery } from '@headless/dashboard-sdk/query'
 import { useState } from 'react'
-import { fetchPreview } from '../cron.ts'
+import { fetchPreview, usableTimeZone } from '../cron.ts'
 import { useFunctions, useStale } from '../parts.tsx'
 
 /** Every run condition a chain step can take, in the framework's words, and the `RunCondition` each sends. */
@@ -354,6 +355,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
     queryKey: ['jobs', 'cron-preview', expression, timeZoneId],
     queryFn: () => fetchPreview(api, expression, timeZoneId),
     enabled: expression.trim() !== '',
+    staleTime: 0,
   })
 
   async function submit() {
@@ -397,6 +399,7 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
   }
 
   const answer = preview.data
+  const previewZone = usableTimeZone(answer?.timeZoneId)
 
   return (
     <DetailPanel
@@ -474,14 +477,18 @@ export function CronJobForm({ onCreated, onCancel }: CreateFormProps) {
       </form>
       <section aria-label="Schedule preview">
         <Text as="h3" tone="label">
-          {answer && !answer.validationMessage ? `Next fires, ${answer.timeZoneId}` : 'Schedule preview'}
+          {!preview.isError && answer && !answer.validationMessage
+            ? `Next fires, ${answer.timeZoneId}`
+            : 'Schedule preview'}
         </Text>
-        {answer && !answer.validationMessage ? (
+        {preview.isError ? (
+          <LoadError message={preview.error.message} onRetry={() => void preview.refetch()} />
+        ) : answer && !answer.validationMessage ? (
           <>
             <p>{answer.reading}</p>
             <ol aria-label={`Next fires, ${answer.timeZoneId}`}>
               {answer.nextFires.map((fire) => (
-                <li key={fire}>{format.zonedTime(fire, answer.timeZoneId)}</li>
+                <li key={fire}>{previewZone ? format.zonedTime(fire, previewZone) : format.exactTime(fire)}</li>
               ))}
             </ol>
           </>

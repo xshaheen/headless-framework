@@ -44,6 +44,53 @@ public sealed class JobsModuleViewsTests : TestBase
         view.ExceptionStack.Should().Contain($"{nameof(TimeoutException)}: {_InnerMessage}");
     }
 
+    [Fact]
+    public void should_show_only_the_message_of_a_compensation_when_its_exception_is_stored_as_json_and_keep_plain_text()
+    {
+        var now = new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero);
+        var workflowId = Guid.NewGuid();
+        var jsonItem = new JobWorkflowCompensationItem
+        {
+            WorkflowId = workflowId,
+            DescriptorId = Guid.NewGuid(),
+            StepId = Guid.NewGuid(),
+            UndoJobId = Guid.NewGuid(),
+            Ordinal = 1,
+            IsStatic = true,
+            IsArmed = true,
+            Function = "orders.refund",
+            ContractVersion = "1",
+            State = JobCompensationDescriptorState.Scheduled,
+            UndoStatus = JobStatus.Failed,
+            Retries = 1,
+            ExceptionMessage = _Stored,
+            CreatedAt = now,
+        };
+        var plainItem = new JobWorkflowCompensationItem
+        {
+            WorkflowId = workflowId,
+            DescriptorId = Guid.NewGuid(),
+            StepId = Guid.NewGuid(),
+            UndoJobId = Guid.NewGuid(),
+            Ordinal = 2,
+            IsStatic = true,
+            IsArmed = true,
+            Function = "orders.refund",
+            ContractVersion = "1",
+            State = JobCompensationDescriptorState.Scheduled,
+            UndoStatus = JobStatus.Failed,
+            Retries = 1,
+            ExceptionMessage = "Lease lapsed while running!",
+            CreatedAt = now,
+        };
+
+        var fromJson = JobsWorkflowCompensationView.From(jsonItem);
+        var fromPlain = JobsWorkflowCompensationView.From(plainItem);
+
+        fromJson.ExceptionMessage.Should().Be(_Message);
+        fromPlain.ExceptionMessage.Should().Be("Lease lapsed while running!");
+    }
+
     [Theory]
     [InlineData("Lease lapsed while running!")]
     [InlineData("{ not json")]
@@ -98,6 +145,31 @@ public sealed class JobsModuleViewsTests : TestBase
         runView.UICulture.Should().Be("ar-EG");
         cronView.Culture.Should().Be("de-DE");
         cronView.UICulture.Should().Be("en-GB");
+    }
+
+    [Fact]
+    public void should_omit_next_fires_from_a_cron_job_change_projection()
+    {
+        var now = new DateTimeOffset(2026, 11, 5, 10, 0, 0, TimeSpan.Zero);
+        var cronJob = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "reports.nightly",
+            Expression = "0 0 * * * *",
+            NextDueAt = now.AddHours(1),
+            ChangedAt = now,
+        };
+        var preview = new CronSchedulePreview(
+            [now.AddHours(1), now.AddHours(2)],
+            "Every hour",
+            ValidationMessage: null
+        );
+
+        var change = JobsViews.Change("jobs", cronJob, preview);
+
+        change.Projection.Should().NotBeNull();
+        change.Projection!.Value.TryGetProperty("nextFires", out _).Should().BeFalse();
+        change.Projection.Value.TryGetProperty("lastRun", out _).Should().BeFalse();
     }
 
     [Fact]
