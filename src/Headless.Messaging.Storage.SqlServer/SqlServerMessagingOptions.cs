@@ -61,7 +61,10 @@ public sealed class SqlServerMessagingOptions
             "SqlServer",
             CreateConnection,
             LeaseHolderMaxLength
-        );
+        )
+        {
+            SeekHint = "WITH (FORCESEEK)",
+        };
     }
 }
 

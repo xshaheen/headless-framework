@@ -371,7 +371,7 @@ projects. Scenarios that carry `[Fact]` or `[Theory]` on the base, such as the u
 duplicate-delivery, broker-outage, host-restart, and reply-ordering ones, run on every leaf without an override; the
 older scenarios are opted into one by one. The reply-ordering scenario skips on a transport without request/reply, and
 holds the request's received row from another transaction with the row-lock SQL of the leaf's database, so a new
-database pair adds its dialect to `MessagingIntegrationTestsBase.ReplyOrdering.cs`. Each pair project's `ProviderConformanceEvidenceTests` checks that every guarantee it inherits runs there.
+database pair adds its dialect to `Helpers/HeldMessageRow.cs`. Each pair project's `ProviderConformanceEvidenceTests` checks that every guarantee it inherits runs there.
 
 ```csharp
 [Collection("RabbitMqPostgreSql")]

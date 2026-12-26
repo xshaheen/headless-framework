@@ -480,7 +480,8 @@ internal sealed partial class RelationalDataStorage
         // fenced, so a dead holder that comes back cannot write, renew, or end the row.
         var holders = deadOwners.Distinct(StringComparer.Ordinal).ToArray();
         var leaseTable = _LeaseTable(table);
-        var write = _Write(condition: $"{_t.IntentType} IN (0, 1) AND {_terminalGuard}");
+        var condition = $"{_t.IntentType} IN (0, 1) AND {_terminalGuard}";
+        var write = _Write(condition: condition);
         var reclaimed = 0;
 
         // Each holder binds its own parameter, so a long list goes in chunks; each batch is its own short transaction.
@@ -513,7 +514,81 @@ internal sealed partial class RelationalDataStorage
             } while (revoked == _LeaseReleaseBatchSize);
         }
 
+        // The batches skip a row another transaction has locked, and the caller does not pass these owners again once
+        // this returns, so a skipped row would stay leased until its lease expires.
+        return reclaimed
+            + await _ReclaimLockedRowsAsync(operation, table, holders, condition, cancellationToken)
+                .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Revokes the live leases of <paramref name="holders"/> on rows another transaction has locked, waiting for one row
+    /// at a time. It returns once none of them is left, and throws when a row stays locked past the command timeout.
+    /// </summary>
+    private async Task<int> _ReclaimLockedRowsAsync(
+        string operation,
+        string table,
+        string[] holders,
+        string condition,
+        CancellationToken cancellationToken
+    )
+    {
+        var holderType = SqlColumnType.Text(_LeaseTable(table).HolderMaxLength);
+
+        // An expired lease is not waited for: the normal pickup claims its row as soon as the lock is gone.
+        var held = $"{_t.LeaseLive} AND {_dialect.InList(_t.LeaseHolder, "Holders", holderType)} AND {condition}";
+        var findSql = _dialect.Render(
+            new SqlClockedStatement(
+                $"SELECT {_t.Id} FROM {table} {_storage.SeekHint} WHERE {held} ORDER BY {_t.LeaseExpiresAt} {_dialect.Limit("Limit")};"
+            )
+        );
+        var reclaimed = 0;
+
+        while (await findAsync().ConfigureAwait(false) is { } id)
+        {
+            // The transition waits for the row's lock and then decides on the row as the other transaction left it, so
+            // a lease a live node has taken by then stays.
+            var revoked = await _TransitionAsync(
+                    operation,
+                    transaction: null,
+                    table,
+                    held,
+                    _RevokeAnyLeaseAssignments(),
+                    [_t.Id],
+                    command =>
+                    {
+                        _dialect.AddListParameter(command, "Holders", holderType, holders);
+                        _dialect.AddParameter(command, "Id", SqlColumnType.Guid, id);
+                    },
+                    _ReadAppliedAsync,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (revoked)
+            {
+                reclaimed++;
+            }
+        }
+
         return reclaimed;
+
+        Task<Guid?> findAsync()
+        {
+            return _storage.ReadAsync(
+                operation,
+                findSql,
+                CommandTimeoutSeconds,
+                command =>
+                {
+                    _dialect.AddListParameter(command, "Holders", holderType, holders);
+                    _dialect.AddParameter(command, "Limit", SqlColumnType.Int32, 1);
+                },
+                static async (reader, ct) =>
+                    await reader.ReadAsync(ct).ConfigureAwait(false) ? reader.GetGuid(0) : (Guid?)null,
+                cancellationToken
+            );
+        }
     }
 
     /// <summary>

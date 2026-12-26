@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Dapper;
 using Headless.Coordination;
 using Headless.Messaging;
@@ -23,6 +24,8 @@ public sealed class SqlServerDeadOwnerReclaimConformanceTests(SqlServerTestFixtu
 
     protected override Action<HeadlessCoordinationSetupBuilder> CoordinationProvider =>
         setup => setup.UseSqlServer(fixture.ConnectionString);
+
+    protected override DbConnection CreateStorageConnection() => new SqlConnection(fixture.ConnectionString);
 
     protected override async Task ResetStorageAsync(IDataStorage storage)
     {

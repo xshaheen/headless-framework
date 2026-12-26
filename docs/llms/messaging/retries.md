@@ -436,6 +436,7 @@ Dead-owner recovery runs on every messaging host, independent of `UseStorageLock
 - **`DeadNodeReconcileInterval`** defaults to `null`: half the coordination `DeadRetentionWindow` (15 seconds with default coordination options). An explicit value above that ceiling is clamped, with one warning per host (Coordination EventId 14, `DeadNodeReconcileIntervalClamped`). To reconcile less often, raise `DeadRetentionWindow`.
 - **Idempotent.** A repeated reclaim, or a peer's concurrent reclaim of the same dead owner, is a no-op.
 - **Dead only.** A `Suspected` owner is never reclaimed, so a GC pause or a network blip does not cause duplicate delivery.
+- **A row another transaction holds follows later.** Its reclaim waits until that transaction ends, for up to `MessagingOptions.CommandTimeout`. After that the pass fails with `DeadNodeReclaimFailed` (EventId 3) and the next reconcile repeats it. The dead node's other rows do not wait. A host stop does not cancel a wait that has started.
 - **Lease expiry is the floor.** A row whose lease expired is recovered by normal pickup either way.
 - **Set Coordination's dead threshold no lower than the retry `DispatchTimeout`.** A node starved long enough to miss heartbeats is declared `Dead` while it may still be dispatching. With `DeadThreshold >= DispatchTimeout` its lease has already lapsed by then. A lower threshold can revoke a valid lease and re-dispatch a row its owner is still handling, which startup reports as Warning EventId 94 (`MessagingDeadThresholdBelowDispatchTimeout`).
 - **Without Coordination** (`NullNodeMembership`), recovery uses lease expiry only, and startup logs Information EventId 88 (`MessagingRecoveryUsingLockedUntilFloorOnly`).
@@ -448,7 +449,7 @@ The recovery service logs under the category `Headless.Coordination.DeadOwnerRec
 | --- | --- | --- | --- |
 | 1 | `MembershipWatchFailed` | Error | The membership watch failed; the periodic reconcile still recovers |
 | 2 | `DeadNodeReconcileFailed` | Error | A reconcile tick failed; it retries next interval |
-| 3 | `DeadNodeReclaimFailed` | Error | One dead owner's reclaim threw; it retries on the next reconcile |
+| 3 | `DeadNodeReclaimFailed` | Error | A dead owner's reclaim threw, for example because a row stayed locked past `CommandTimeout`; it retries on the next reconcile |
 | 14 | `DeadNodeReconcileIntervalClamped` | Warning | `DeadNodeReconcileInterval` exceeded half of `DeadRetentionWindow` and was clamped |
 
 **Verify:** on a host without Coordination, startup logs EventId 88. On a host with Coordination, a stopped node's rows are reclaimed with EventId 91.

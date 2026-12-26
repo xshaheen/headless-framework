@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Context;
 using Headless.Coordination;
 using Headless.Messaging;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Tests.Guarantees;
+using Tests.Helpers;
 using MessagingHeaders = Headless.Messaging.Headers;
 
 namespace Tests;
@@ -57,6 +59,12 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
     /// <see langword="null"/> for a store that has none, which skips the real-membership scenario.
     /// </summary>
     protected virtual Action<HeadlessCoordinationSetupBuilder>? CoordinationProvider => null;
+
+    /// <summary>
+    /// Creates an unopened connection to the store's database, or returns <see langword="null"/> for a store whose rows
+    /// no transaction can hold, which skips the scenarios with a held row.
+    /// </summary>
+    protected virtual DbConnection? CreateStorageConnection() => null;
 
     protected override async ValueTask DisposeAsyncCore()
     {
@@ -153,6 +161,108 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
             expected: false,
             "the restarted incarnation's row must not be reclaimed by the dead incarnation's state"
         );
+    }
+
+    [Guarantee("MSG-COORD-07")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_reclaim_a_dead_owners_row_that_another_transaction_holds_when_it_is_freed(
+        bool published
+    )
+    {
+        // given: a dead owner with two rows in each table, and an open transaction that holds one of them
+        var (provider, storage) = await _StartPrimaryStackAsync();
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        var (_, otherRows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Dead));
+        await using var heldRow = await _HoldRowAsync(provider, rows, published);
+
+        // when
+        await _StartBridgeAsync(provider);
+
+        // then: the held row holds back neither the rest of its table nor the other table
+        await _AssertRetriableAsync(storage, otherRows, expected: true, "only the held row waits");
+
+        // and: it follows once its transaction ends, long before its lease does
+        await heldRow.ReleaseAsync(AbortToken);
+        (await _BecomesRetriableAsync(storage, published ? rows.Published : rows.Received, published))
+            .Should()
+            .BeTrue("the dead owner is handled only once none of its rows is left");
+    }
+
+    [Guarantee("MSG-COORD-07")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_reclaim_a_dead_owners_row_that_stays_held_past_the_command_timeout(bool published)
+    {
+        // given: a dead owner's row in an open transaction that outlasts the command timeout of the store
+        var (provider, storage) = await _StartPrimaryStackAsync(commandTimeout: TimeSpan.FromSeconds(1));
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        _SetSnapshots((owner, NodeLivenessState.Dead));
+        await using var heldRow = await _HoldRowAsync(provider, rows, published);
+
+        // when: the bridge gives up on the row at least once. It reads the snapshot once per pass, and a pass that waits
+        // for the row ends only with the command timeout.
+        await _StartBridgeAsync(provider);
+        await heldRow.WaitUntilWaitedForAsync(AbortToken);
+        await Membership.WaitForSnapshotReadsAsync(Membership.SnapshotReads + 1, AbortToken);
+
+        // then: a later pass reclaims the row
+        await heldRow.ReleaseAsync(AbortToken);
+        await _AssertRetriableAsync(storage, rows, expected: true, "a failed pass is repeated until no row is left");
+    }
+
+    [Guarantee("MSG-COORD-03")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_not_reclaim_a_held_row_when_its_transaction_leases_it_to_a_live_node(
+        bool published
+    )
+    {
+        // given: a reclaim that waits for the dead owner's row
+        var (provider, storage) = await _StartPrimaryStackAsync();
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        var liveOwner = Membership.SetIdentity("live-node", incarnation: 1);
+        await using var heldRow = await _HoldRowAsync(provider, rows, published);
+        var reclaim = _ReclaimAsync(storage, owner, published);
+        await heldRow.WaitUntilWaitedForAsync(AbortToken);
+
+        // when: the transaction that holds the row leases it to a live node
+        await heldRow.ChangeLeaseHolderAsync(Membership.OwnerTag(liveOwner), AbortToken);
+        await heldRow.ReleaseAsync(AbortToken);
+
+        // then
+        (await reclaim).Should().Be(0);
+        (await _IsRetriableAsync(storage, published ? rows.Published : rows.Received, published))
+            .Should()
+            .BeFalse("the reclaim decides on the row as the other transaction left it");
+    }
+
+    [Guarantee("MSG-COORD-07")]
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public virtual async Task should_reclaim_a_dead_owners_rows_when_another_nodes_row_has_an_uncommitted_change(
+        bool published
+    )
+    {
+        // given: a live node's row that an open transaction has changed
+        var (provider, storage) = await _StartPrimaryStackAsync();
+        var (owner, rows) = await _SeedOwnedRowsAsync(storage, "dead-node", incarnation: 5, _FutureLease());
+        var (_, liveRows) = await _SeedOwnedRowsAsync(storage, "live-node", incarnation: 1, _FutureLease());
+        var nextOwner = Membership.SetIdentity("live-node", incarnation: 2);
+        await using var heldRow = await _HoldRowAsync(provider, liveRows, published);
+        await heldRow.ChangeLeaseHolderAsync(Membership.OwnerTag(nextOwner), AbortToken);
+
+        // when
+        var reclaimed = await _ReclaimAsync(storage, owner, published);
+
+        // then: the reclaim is done while that transaction is still open
+        reclaimed.Should().Be(1);
+        (await _IsRetriableAsync(storage, published ? rows.Published : rows.Received, published)).Should().BeTrue();
     }
 
     [Fact]
@@ -258,6 +368,37 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         );
     }
 
+    /// <summary>
+    /// Holds the published or the received row of <paramref name="rows"/> in a transaction of its own, and skips the test
+    /// on a store without one.
+    /// </summary>
+    private async Task<HeldMessageRow> _HoldRowAsync(
+        IServiceProvider provider,
+        (Guid Published, Guid Received) rows,
+        bool published
+    )
+    {
+        var connection = CreateStorageConnection();
+        Assert.SkipWhen(connection is null, "No transaction can hold a row of this store.");
+        var tables = provider.GetRequiredService<IStorageTableNames>();
+
+        return await HeldMessageRow.HoldAsync(
+            connection,
+            published ? tables.GetPublishedTableName() : tables.GetReceivedTableName(),
+            published ? rows.Published : rows.Received,
+            AbortToken
+        );
+    }
+
+    private Task<int> _ReclaimAsync(IDataStorage storage, NodeIdentity owner, bool published)
+    {
+        string[] owners = [Membership.OwnerTag(owner)];
+
+        return published
+            ? storage.ReclaimDeadPublishedOwnersAsync(owners, AbortToken).AsTask()
+            : storage.ReclaimDeadReceivedOwnersAsync(owners, AbortToken).AsTask();
+    }
+
     private void _SetSnapshots(params (NodeIdentity Owner, NodeLivenessState State)[] others)
     {
         var local = Membership.SetIdentity("local-node", incarnation: 1);
@@ -313,14 +454,19 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         return (doomedIdentity, survivorProvider, survivorStorage, rows);
     }
 
-    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _StartPrimaryStackAsync()
+    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _StartPrimaryStackAsync(
+        TimeSpan? commandTimeout = null
+    )
     {
-        var stack = await _BuildStackAsync(sharedStorage: null);
+        var stack = await _BuildStackAsync(sharedStorage: null, commandTimeout);
         await ResetStorageAsync(stack.Storage);
         return stack;
     }
 
-    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _BuildStackAsync(IDataStorage? sharedStorage)
+    private async Task<(IServiceProvider Provider, IDataStorage Storage)> _BuildStackAsync(
+        IDataStorage? sharedStorage,
+        TimeSpan? commandTimeout = null
+    )
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -329,6 +475,7 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         services.AddHeadlessMessaging(setup =>
         {
             setup.Options.DeadNodeReconcileInterval = _ReconcileInterval;
+            setup.Options.CommandTimeout = commandTimeout ?? setup.Options.CommandTimeout;
             ConfigureStorage(setup);
         });
 

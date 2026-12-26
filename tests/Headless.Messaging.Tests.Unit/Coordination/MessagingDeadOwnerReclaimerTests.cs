@@ -124,6 +124,51 @@ public sealed class MessagingDeadOwnerReclaimerTests : TestBase
         captured.Should().NotContain(e => e.Id == 91);
     }
 
+    [Fact]
+    public async Task should_reclaim_the_received_table_while_the_published_table_waits()
+    {
+        // given — the published table waits for a row another transaction holds
+        var published = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _storage
+            .ReclaimDeadPublishedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<int>(published.Task));
+        var sut = _CreateSut();
+
+        // when
+        var reclaim = sut.ReclaimAsync(["node@5"], AbortToken);
+
+        // then — the received table is already reclaimed, and the owner is not done before the published one is
+        await _storage
+            .Received(1)
+            .ReclaimDeadReceivedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>());
+        reclaim.IsCompleted.Should().BeFalse();
+        published.SetResult(1);
+        await reclaim;
+    }
+
+    [Fact]
+    public async Task should_report_every_table_that_failed()
+    {
+        // given
+        var publishedFailure = new TimeoutException("published");
+        var receivedFailure = new TimeoutException("received");
+        _storage
+            .ReclaimDeadPublishedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromException<int>(publishedFailure));
+        _storage
+            .ReclaimDeadReceivedOwnersAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromException<int>(receivedFailure));
+        var sut = _CreateSut();
+
+        // when
+        var act = () => sut.ReclaimAsync(["node@5"], AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<AggregateException>())
+            .Which.InnerExceptions.Should()
+            .Equal(publishedFailure, receivedFailure);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(60)]
