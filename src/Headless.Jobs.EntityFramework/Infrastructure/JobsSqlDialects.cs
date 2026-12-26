@@ -31,6 +31,23 @@ internal static class JobsSqlDialects
     }
 
     /// <summary>
+    /// The SQL Server table hint of a read that skips a row another transaction has locked, pinned to a seek on
+    /// <paramref name="index"/> when one is given.
+    /// </summary>
+    /// <remarks>
+    /// <c>ROWLOCK</c>, because <c>READPAST</c> waits for a page lock. <c>READCOMMITTED</c>, because a pooled connection can
+    /// keep the isolation level of an earlier transaction, and SQL Server refuses <c>READPAST</c> under a serializable or
+    /// snapshot one. Not <c>READCOMMITTEDLOCK</c>: with read committed snapshot isolation the read then sees the last
+    /// committed row and skips nothing.
+    /// </remarks>
+    internal static string SqlServerSkipLockedHint(string? index = null)
+    {
+        const string skipLocked = "READPAST, ROWLOCK, READCOMMITTED";
+
+        return index is null ? $"WITH ({skipLocked})" : $"WITH (INDEX({index}), FORCESEEK, {skipLocked})";
+    }
+
+    /// <summary>
     /// The untracked rows of the jobs <paramref name="table"/>, pinned on SQL Server to a seek on <paramref name="index"/>.
     /// </summary>
     internal static IQueryable<TTimeJob> Seeking<TTimeJob>(DbContext context, string table, string? index)
@@ -43,9 +60,36 @@ internal static class JobsSqlDialects
             return jobs.AsNoTracking();
         }
 
-        var sql = $"SELECT * FROM {table} {SqlServerSeekHint(index)}";
+        var columns = JobsEntityTable.For<TTimeJob>(context).RawQueryColumns;
+        var sql = $"SELECT {columns} FROM {table} {SqlServerSeekHint(index)}";
 
         return jobs.FromSqlRaw(sql).AsNoTracking();
+    }
+
+    /// <summary>
+    /// The untracked rows of <typeparamref name="TEntity"/> for the scheduler's look at what is due next. On SQL Server the
+    /// read skips a row another transaction has locked.
+    /// </summary>
+    /// <remarks>
+    /// The scheduler looks again while the job it has just claimed starts. That start locks the job's row and then its index
+    /// entry; a read that waits holds the index entry while it asks for the row, so the two deadlock, and the scheduler and
+    /// the job both stop until SQL Server notices, about five seconds later. A row left out this way is found by the next
+    /// look, which a wake or the fallback sweep brings. PostgreSQL and SQLite readers never wait for a writer's rows.
+    /// </remarks>
+    internal static IQueryable<TEntity> SkippingLocked<TEntity>(DbContext context)
+        where TEntity : class
+    {
+        var rows = context.Set<TEntity>();
+
+        if (!string.Equals(context.Database.ProviderName, _SqlServer, StringComparison.Ordinal))
+        {
+            return rows.AsNoTracking();
+        }
+
+        var table = JobsEntityTable.For<TEntity>(context);
+        var sql = $"SELECT {table.RawQueryColumns} FROM {table.Name} {SqlServerSkipLockedHint()}";
+
+        return rows.FromSqlRaw(sql).AsNoTracking();
     }
 
     /// <summary>

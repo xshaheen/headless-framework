@@ -511,7 +511,54 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         );
 
         // The due and the backed-off statement each look a workflow up.
-        await _AssertPlanForcesWorkflowSeeksAsync(host, plan, expectedCount: 2, "deadline read", ct);
+        await _AssertPlanForcesGroupSeeksAsync(host, plan, expectedCount: 2, "deadline read", ct);
+    }
+
+    /// <summary>
+    /// The scheduler's look for the next due job leaves out a join or a workflow's end while another job of its group is
+    /// unfinished, and the optimizer likes to find that job through the index on the status. The start of a job locks the row
+    /// and then that index's entry, so a look that reads them the other way round deadlocks with it. The check is that both
+    /// statements leave the optimizer no choice, not which plan it chose.
+    /// </summary>
+    [Fact]
+    public async Task time_job_peek_group_checks_are_pinned_to_the_group_indexes()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "claim-index-peek-groups",
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "peek-plan",
+            ScheduledAt = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        };
+        await host.Persistence.AddTimeJobsAsync([job], ct);
+
+        (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().ContainSingle();
+
+        // Each "_" stands for a delimiter. The first statement finds the earliest due time, the second the rows due then.
+        const string skipping = "%FROM%WITH (READPAST%";
+        var earliestPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%SELECT TOP(1)%_StoreNow_" + skipping,
+            ct
+        );
+        var windowPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync("%SELECT TOP(@%_Culture_" + skipping, ct);
+
+        foreach (var (plan, label) in new[] { (earliestPlan, "earliest due time"), (windowPlan, "rows due then") })
+        {
+            await _AssertPlanForcesGroupSeeksAsync(host, plan, expectedCount: 1, label, ct);
+            await _AssertPlanForcesGroupSeeksAsync(
+                host,
+                plan,
+                expectedCount: 1,
+                label,
+                ct,
+                groupColumn: nameof(TimeJobEntity.JoinId)
+            );
+        }
     }
 
     /// <summary>
@@ -542,27 +589,28 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         var stepsPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NULL%", ct);
         var undoPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NOT NULL%", ct);
 
-        await _AssertPlanForcesWorkflowSeeksAsync(host, stepsPlan, expectedCount: 1, "step count", ct);
-        await _AssertPlanForcesWorkflowSeeksAsync(host, undoPlan, expectedCount: 1, "undo step count", ct);
+        await _AssertPlanForcesGroupSeeksAsync(host, stepsPlan, expectedCount: 1, "step count", ct);
+        await _AssertPlanForcesGroupSeeksAsync(host, undoPlan, expectedCount: 1, "undo step count", ct);
     }
 
-    private static async Task _AssertPlanForcesWorkflowSeeksAsync(
+    private static async Task _AssertPlanForcesGroupSeeksAsync(
         StartedJobsHost host,
         string? plan,
         int expectedCount,
         string label,
-        CancellationToken ct
+        CancellationToken ct,
+        string groupColumn = nameof(TimeJobEntity.WorkflowId)
     )
     {
         await using var db = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
-        var workflowIndexName = db
+        var indexName = db
             .Model.FindEntityType(typeof(TimeJobEntity))!
             .GetIndexes()
             .Single(index =>
                 index.Properties.Count == 1
-                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.WorkflowId), StringComparison.Ordinal)
+                && string.Equals(index.Properties[0].Name, groupColumn, StringComparison.Ordinal)
             )
             .GetDatabaseName()!;
 
@@ -573,28 +621,28 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             .Where(x =>
                 string.Equals(
                     x.Element(_ShowPlanNs + "Object")?.Attribute("Index")?.Value,
-                    $"[{workflowIndexName}]",
+                    $"[{indexName}]",
                     StringComparison.OrdinalIgnoreCase
                 )
             )
             .ToArray();
-        reads.Should().HaveCount(expectedCount, "the {0} must look workflows up by index; plan:\n{1}", label, plan);
+        reads.Should().HaveCount(expectedCount, "the {0} must look its group up by index; plan:\n{1}", label, plan);
         reads
             .Should()
             .OnlyContain(
                 x => (bool?)x.Attribute("ForcedIndex") == true && (bool?)x.Attribute("ForceSeek") == true,
                 "the {0} must force a seek on {1}; plan:\n{2}",
                 label,
-                workflowIndexName,
+                indexName,
                 plan
             );
-        // A seek on "is not null" is reported as a seek but reads the jobs of every workflow.
+        // A seek on "is not null" is reported as a seek but reads the jobs of every group.
         reads
             .Descendants(_ShowPlanNs + "SeekKeys")
             .Should()
             .OnlyContain(
                 x => x.Elements(_ShowPlanNs + "Prefix").Any(p => (string?)p.Attribute("ScanType") == "EQ"),
-                "the {0} must seek one workflow at a time; plan:\n{1}",
+                "the {0} must seek one group at a time; plan:\n{1}",
                 label,
                 plan
             );
