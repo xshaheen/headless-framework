@@ -589,6 +589,69 @@ public abstract partial class DataStorageTestsBase
         await _CompleteInboxForReplayAsync(storage, child);
     }
 
+    [Fact]
+    public virtual async Task should_refuse_undefined_lane_on_monitoring_and_operation_queries()
+    {
+        var storage = GetStorage();
+        var monitoring = storage.GetMonitoringApi();
+        var publishedOps = storage.GetPublishedOperationsApi();
+        var invalidLane = (MessageLane)99;
+        var publishedScope = new MessageOperationScope
+        {
+            Kind = MessageOperationKind.Delete,
+            Query = new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+            HighWaterMark = DateTimeOffset.UnixEpoch,
+        };
+
+        var getPublishedAct = async () =>
+            await monitoring.GetMessagesAsync(
+                new MessageQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                AbortToken
+            );
+        var getReceivedAct = async () =>
+            await monitoring.GetMessagesAsync(
+                new MessageQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                AbortToken
+            );
+        var listPublishedAct = async () =>
+            await monitoring.ListMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                after: null,
+                pageSize: 10,
+                AbortToken
+            );
+        var listReceivedAct = async () =>
+            await monitoring.ListMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                after: null,
+                pageSize: 10,
+                AbortToken
+            );
+        var countPublishedAct = async () =>
+            await monitoring.CountMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Publish, Lane = invalidLane },
+                cancellationToken: AbortToken
+            );
+        var countReceivedAct = async () =>
+            await monitoring.CountMessagesAsync(
+                new MessageListQuery { MessageType = MessageType.Subscribe, Lane = invalidLane },
+                cancellationToken: AbortToken
+            );
+        var publishedScopeCountAct = async () =>
+            await publishedOps.CountOperationScopeAsync(publishedScope, cancellationToken: AbortToken);
+        var publishedScopeReadAct = async () =>
+            await publishedOps.ReadOperationScopeAsync(publishedScope, afterId: null, chunkSize: 10, AbortToken);
+
+        await getPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await getReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await listPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await listReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await countPublishedAct.Should().ThrowAsync<InvalidOperationException>();
+        await countReceivedAct.Should().ThrowAsync<InvalidOperationException>();
+        await publishedScopeCountAct.Should().ThrowAsync<InvalidOperationException>();
+        await publishedScopeReadAct.Should().ThrowAsync<InvalidOperationException>();
+    }
+
     private static Task<List<MessageOperationTarget>> _ReadWholeScopeAsync(
         IInboxOperationsApi operations,
         MessageOperationScope scope,

@@ -107,6 +107,7 @@ internal sealed partial class InMemoryDataStorage
     {
         Argument.IsNotNull(scope);
         Argument.IsNotNull(scope.Query);
+        InMemoryMessageFilter.Validate(scope.Query);
 
         if (scope.Query.MessageType != MessageType.Subscribe)
         {

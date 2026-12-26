@@ -113,7 +113,7 @@ internal sealed partial class RelationalDataStorage
                 {
                     bind(command);
                     _dialect.AddParameter(command, "PageSize", SqlColumnType.Int32, pageSize);
-                    _dialect.AddParameter(command, "Offset", SqlColumnType.Int32, checked(page * pageSize));
+                    _dialect.AddParameter(command, "Offset", SqlColumnType.Int64, (long)page * pageSize);
                 },
                 static async (reader, ct) =>
                 {
@@ -212,7 +212,12 @@ internal sealed partial class RelationalDataStorage
 
             if (query.Lane is { } lane)
             {
-                _dialect.AddParameter(command, "IntentType", SqlColumnType.Int16, (short)lane);
+                _dialect.AddParameter(
+                    command,
+                    "IntentType",
+                    SqlColumnType.Int16,
+                    MessageLaneCompatibility.ToPersistedValue(lane)
+                );
             }
 
             if (query.DueFrom is { } dueFrom)

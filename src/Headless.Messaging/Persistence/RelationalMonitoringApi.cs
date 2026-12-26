@@ -1020,7 +1020,7 @@ internal sealed class RelationalMonitoringApi(
                             new MediumMessage
                             {
                                 StorageId = reader.GetGuid(0),
-                                Origin = serializer.Deserialize(content)!,
+                                Origin = serializer.DeserializeRequired(content),
                                 Content = content,
                                 Lane = MessageLaneCompatibility.FromPersistedValue(reader.GetInt16(2)),
                                 Added = await reader.GetFieldValueAsync<DateTimeOffset>(3, token).ConfigureAwait(false),

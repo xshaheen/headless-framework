@@ -15,7 +15,8 @@ public abstract partial class DataStorageTestsBase
     protected readonly record struct PersistedFailure(
         string? ConsumerIdentity,
         string? ExceptionInfo,
-        string? FailureFingerprint
+        string? FailureFingerprint,
+        string StatusName
     );
 
     /// <summary>Reads a row's stored failure text and fingerprint directly from the store.</summary>
@@ -41,6 +42,7 @@ public abstract partial class DataStorageTestsBase
     protected virtual Task CorruptStoredContentAsync(
         bool published,
         Guid storageId,
+        string content,
         CancellationToken cancellationToken
     )
     {
@@ -240,21 +242,69 @@ public abstract partial class DataStorageTestsBase
             .BeEquivalentTo([("fingerprint-group", "v1:poison"), ("fingerprint-group ", "v1:deserialization")]);
     }
 
-    public virtual async Task should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(bool published)
+    [Fact]
+    public virtual async Task should_throw_when_received_exception_content_deserializes_to_null()
     {
-        // given: a row due for a retry whose stored envelope no longer deserializes
+        // given
         var storage = GetStorage();
-        var message = await _StoreRetryDueAsync(storage, published, "fingerprint-poison-claim");
-        await CorruptStoredContentAsync(published, message.StorageId, AbortToken);
 
-        // when: the retry pickup claims it
-        var claimed = await _PickUpRetriesAsync(storage, published);
+        // when
+        var act = async () =>
+            await storage.StoreReceivedExceptionMessageAsync(
+                "null-exception-content",
+                "null-exception-group",
+                "null",
+                "broken payload",
+                AbortToken
+            );
 
-        // then: the claim skips it and ends it with its own failure text and the fixed poison cause
-        claimed.Should().NotContain(m => m.StorageId == message.StorageId);
-        var stored = await ReadPersistedFailureAsync(published, message.StorageId, AbortToken);
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    public virtual async Task should_store_the_poison_cause_when_a_claim_cannot_read_a_stored_row(
+        bool published,
+        string corruptedContent
+    )
+    {
+        // given: a due row whose stored envelope no longer deserializes, beside a healthy due row
+        var storage = GetStorage();
+        var poison = await _StoreRetryDueAsync(storage, published, "fingerprint-poison-claim");
+        var healthy = await _StoreRetryDueAsync(storage, published, "fingerprint-healthy-claim");
+        await CorruptStoredContentAsync(published, poison.StorageId, corruptedContent, AbortToken);
+
+        // when: the retry pickup claims them
+        var claimed = (await _PickUpRetriesAsync(storage, published)).ToList();
+
+        // then: the claim returns the healthy row and ends the unreadable row as Failed with the fixed poison cause
+        claimed.Should().Contain(m => m.StorageId == healthy.StorageId);
+        claimed.Should().NotContain(m => m.StorageId == poison.StorageId);
+        var stored = await ReadPersistedFailureAsync(published, poison.StorageId, AbortToken);
         stored.Should().NotBeNull();
-        stored!.Value.ExceptionInfo.Should().NotBeNullOrWhiteSpace();
+        stored!.Value.StatusName.Should().Be(nameof(StatusName.Failed));
+        stored.Value.ExceptionInfo.Should().NotBeNullOrWhiteSpace();
+        stored.Value.FailureFingerprint.Should().Be("v1:poison");
+    }
+
+    public virtual async Task should_mark_null_envelope_as_poison_and_return_healthy_row_on_delayed_claim()
+    {
+        // given: a due delayed row whose stored content is JSON null, beside a healthy due delayed row
+        var storage = GetStorage();
+        var claimStorage = (IDelayedMessageClaimStorage)storage;
+        var now = _Now();
+        var poison = await _StoreDelayedMessageAsync(storage, "delayed-null-poison", now.AddSeconds(20));
+        var healthy = await _StoreDelayedMessageAsync(storage, "delayed-null-healthy", now.AddSeconds(25));
+        await CorruptStoredContentAsync(published: true, poison.StorageId, "null", AbortToken);
+
+        // when: delayed pickup claims due rows
+        var claimed = await claimStorage.ClaimDelayedMessagesAsync(AbortToken);
+
+        // then: the healthy row is claimed and the null-envelope row is marked Failed with the poison fingerprint
+        claimed.Select(m => m.StorageId).Should().Contain(healthy.StorageId).And.NotContain(poison.StorageId);
+        var stored = await ReadPersistedFailureAsync(published: true, poison.StorageId, AbortToken);
+        stored.Should().NotBeNull();
+        stored!.Value.StatusName.Should().Be(nameof(StatusName.Failed));
+        stored.Value.ExceptionInfo.Should().NotBeNullOrWhiteSpace();
         stored.Value.FailureFingerprint.Should().Be("v1:poison");
     }
 

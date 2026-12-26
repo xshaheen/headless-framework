@@ -290,6 +290,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             if (query.Lane is { } lane)
             {
+                _ = MessageLaneCompatibility.ToPersistedValue(lane);
                 expression = expression.Where(x => x.Lane == lane);
             }
 
@@ -357,6 +358,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
             if (query.Lane is { } lane)
             {
+                _ = MessageLaneCompatibility.ToPersistedValue(lane);
                 expression = expression.Where(x => x.Lane == lane);
             }
 
@@ -575,6 +577,7 @@ internal sealed class InMemoryMonitoringApi(InMemoryDataStorage storage, TimePro
 
     private IEnumerable<MemoryMessage> _Rows(MessageListQuery query)
     {
+        InMemoryMessageFilter.Validate(query);
         var source =
             query.MessageType == MessageType.Subscribe
                 ? storage.ReceivedMessages.Values

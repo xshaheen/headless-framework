@@ -781,7 +781,6 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
                 _InboxOp(admitted.InboxGeneration!.IncarnationId, "replay after repair", _OperatorAuthorization()),
                 AbortToken
             );
-        _fakeTimeProvider.Advance(_messagingOptions!.Value.RetryPolicy.InitialDispatchGrace + TimeSpan.FromSeconds(1));
         var child = (await _storage.GetReceivedMessagesOfNeedRetryAsync(MessageLane.Queue, null, AbortToken)).Single();
 
         forced.Outcome.Should().Be(InboxOperationOutcome.Applied);

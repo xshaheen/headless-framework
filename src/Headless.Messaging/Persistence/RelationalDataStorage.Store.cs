@@ -330,7 +330,7 @@ internal sealed partial class RelationalDataStorage
         CancellationToken cancellationToken = default
     )
     {
-        var origin = _serializer.Deserialize(content)!;
+        var origin = _serializer.DeserializeRequired(content);
         return await StoreReceivedExceptionMessageAsync(
                 name,
                 consumerIdentity,
@@ -838,9 +838,16 @@ internal sealed partial class RelationalDataStorage
                 )
                 .ConfigureAwait(false);
 
-            if (found || attempt == _ReceivedStoreAttempts)
+            if (found)
             {
                 return (stored, alreadyFailed);
+            }
+
+            if (attempt == _ReceivedStoreAttempts)
+            {
+                throw new InvalidOperationException(
+                    "The conflicting received message row disappeared on every store attempt."
+                );
             }
         }
     }

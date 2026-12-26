@@ -15,6 +15,17 @@ internal static class InMemoryMessageFilter
 {
     public static bool IsRecognizedLane(MessageLane lane) => lane is MessageLane.Bus or MessageLane.Queue;
 
+    /// <summary>
+    /// Refuses a lane the relational stores refuse. Call it once before the rows, so that an empty store answers the same.
+    /// </summary>
+    public static void Validate(MessageListQuery query)
+    {
+        if (query.Lane is { } lane)
+        {
+            _ = MessageLaneCompatibility.ToPersistedValue(lane);
+        }
+    }
+
     public static bool Matches(MemoryMessage message, MessageListQuery query)
     {
         var received = query.MessageType == MessageType.Subscribe;
