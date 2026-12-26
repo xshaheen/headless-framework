@@ -388,12 +388,14 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
     {
         // given: a loop held between its receive and the dispatch, in the report that the broker is back
         var polls = 0;
+        var secondReceive = new TaskCompletionSource<ReceiveMessageResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         _sqs.ReceiveMessageAsync(Arg.Any<ReceiveMessageRequest>(), Arg.Any<CancellationToken>())
             .Returns(_ =>
                 Interlocked.Increment(ref polls) == 1
                     ? throw new HttpRequestException("SQS is unreachable")
-                    // Answered off the clock's thread: the loop is held below, and a held advance fires no more timers.
-                    : Task.Run(() => new ReceiveMessageResponse { Messages = [_Message("receipt-1")] })
+                    : secondReceive.Task
             );
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var dispatch = new ManualResetEventSlim();
@@ -418,6 +420,10 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
             AbortToken
         );
         _time.Advance(TimeSpan.FromSeconds(2));
+
+        // Answered only now that Advance has returned. A loop that finds its receive already answered runs on inside
+        // Advance, on this thread, into the report that blocks until this same thread releases it.
+        secondReceive.SetResult(new ReceiveMessageResponse { Messages = [_Message("receipt-1")] });
         await received.Task.Bounded();
 
         // when: the shutdown budget runs out and the client closes before the loop goes on
