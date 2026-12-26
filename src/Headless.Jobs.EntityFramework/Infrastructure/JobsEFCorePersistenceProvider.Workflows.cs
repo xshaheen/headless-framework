@@ -1529,7 +1529,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         // Nothing repeats a lost release before the next fallback pass. Starting over is safe: an idle completion row
-        // only gets a later due time, and one claimed in between matches no statement.
+        // is only marked due again, and one claimed in between matches no statement.
         return ExecuteWriteWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
