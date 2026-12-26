@@ -33,6 +33,8 @@ A callback is set with `CallbackName` on `PublishOptions` or `QueueOptions`. The
 The responding service declares the responder. It needs no request/reply registration of its own, only a transport that supports request/reply:
 
 ```csharp
+using Headless.Hosting;
+
 // Contracts both services share: the request and the response.
 public sealed record GetQuote(string Sku, int Quantity);
 
@@ -55,6 +57,7 @@ public sealed class GetQuoteResponder(IPriceBook prices, TimeProvider clock) : I
     }
 }
 
+builder.Services.AddModule<Pricing.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseRabbitMq(options =>
@@ -64,7 +67,6 @@ builder.Services.AddHeadlessMessaging(setup =>
         options.Password = builder.Configuration["RabbitMq:Password"]!;
     });
     setup.UsePostgreSqlEntityFramework<AppDbContext>();
-    setup.AddModule<Pricing.MessagingModule>();
 });
 
 builder.Services.ConfigureMessaging(messaging =>
@@ -125,7 +127,7 @@ public sealed record Quote(string Sku, decimal UnitPrice, DateTimeOffset ValidUn
 
 ## Responders
 
-- **Declaration.** A responder is a `[QueueConsumer]` class that implements `IRespond<TRequest, TResponse>`. It is the request's one Queue consumer: a second Queue consumer or responder for the same request fails the build ([HM004](../diagnostics.md#hm004)) or startup. `[BusConsumer]` on a responder is HM011. `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` on one class for the same `T` is HM012, and mixing `IRespond<TRequest, TResponse>` with `IConsumeBatch<T>` is HM015. Two response types for one request is HM013. A `RequestAsync` or `GetReplyAsync` call whose `TResponse` differs from what a visible responder answers is HM014, a warning. A caller that sees no responder, the usual case for another service, is not checked. See [Diagnostics](../messaging.md#messaging-source-generator-diagnostics).
+- **Declaration.** A responder is a `[QueueConsumer]` class that implements `IRespond<TRequest, TResponse>`. It is the request's one Queue consumer: a second Queue consumer or responder for the same request fails the build ([HM004](../diagnostics.md#hm004)) or startup. `[BusConsumer]` on a responder is HM011. `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` on one class for the same `T` is HM012, and mixing `IRespond<TRequest, TResponse>` with `IConsumeBatch<T>` is HM015. Two response types for one request is HM013. A `RequestAsync` or `GetReplyAsync` call whose `TResponse` differs from what a visible responder answers is HM014, a warning. A caller that sees no responder, the usual case for another service, is not checked. See [Consumer build rules](../messaging.md#consumer-build-rules).
 - **Cancellation.** The `RespondAsync` token is canceled when the host stops. It is not tied to the request deadline or the caller's cancellation, because accepted work continues after the caller stops waiting.
 - **Never return null.** A `null` result ends the request at once, with no retry, and the caller gets a `null_response` fault.
 - **No callbacks.** In a responder, `SetResponse`, `SetResponseCallbackName`, and `SetResponseDestination` throw `InvalidOperationException`. The return value is the only answer. A `CallbackName` the request carries is ignored.

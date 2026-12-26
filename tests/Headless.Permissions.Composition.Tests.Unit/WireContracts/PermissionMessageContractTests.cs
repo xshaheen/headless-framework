@@ -15,7 +15,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyMessagingModule = Headless.Permissions.Composition.Tests.Unit.MessagingModule;
+using TestAssemblyModule = Headless.Permissions.Composition.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 
@@ -235,7 +235,7 @@ public sealed class PermissionMessageContractTests : TestBase
         services.AddLogging();
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessPermissions(static setup => setup.UseEntityFramework<ContractTestDbContext>());
-        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
         services.AddHeadlessMessaging(static setup =>
         {
             setup.UseInMemory();
@@ -428,7 +428,7 @@ public sealed class PermissionMessageContractTests : TestBase
                         conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
-                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
             },
             AbortToken
         );

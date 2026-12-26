@@ -111,27 +111,7 @@ internal static class MiddlewareParser
                 continue;
             }
 
-            foreach (var attribute in assembly.GetAttributes())
-            {
-                if (
-                    string.Equals(
-                        attribute.AttributeClass?.ToDisplayString(),
-                        SourceGeneratorConstants.FactAttributeName,
-                        StringComparison.Ordinal
-                    )
-                    && attribute.ConstructorArguments.Length >= 1
-                    && attribute.ConstructorArguments[0].Value is SourceGeneratorConstants.FactKind
-                    && attribute
-                        .NamedArguments.FirstOrDefault(static argument =>
-                            string.Equals(argument.Key, "Identity", StringComparison.Ordinal)
-                        )
-                        .Value.Value
-                        is string identity
-                )
-                {
-                    functions.Add(identity);
-                }
-            }
+            functions.UnionWith(ModuleFactReader.IdentitiesOf(assembly, SourceGeneratorConstants.FactKind));
         }
 
         return functions.ToEquatableArray();

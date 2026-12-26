@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
-using Headless.Messaging.SourceGenerator.Models;
-using Headless.Messaging.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Building;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
 /// Combines the per-attribute results of one assembly into the emission model and the full diagnostic set. Only
@@ -33,20 +31,22 @@ internal static class MessagingRegistrationBuilder
             diagnostics.AddRange(consumer.Diagnostics);
         }
 
-        // A collision would register an ambiguous consumer that startup rejects anyway, so nothing is emitted and the
-        // build fails at the declarations instead.
+        // A collision would register an ambiguous consumer that startup rejects anyway, so no consumer is registered and
+        // the build fails at the declarations instead.
         var collisions = _FindCollisions(consumers);
         if (collisions.Count > 0)
         {
             diagnostics.AddRange(collisions);
-            return new(Model: null, diagnostics.ToEquatableArray());
+            return new(
+                new MessagingRegistrationModel(assemblyName, EquatableArray<ConsumerRegistrationModel>.Empty),
+                diagnostics.ToEquatableArray()
+            );
         }
 
-        var registrations = _NameDispatchers(consumers);
-
-        // An assembly that declares nothing gets no module: a public MessagingModule type would otherwise appear in
-        // every project that references Messaging.
-        var model = registrations.Count == 0 ? null : new MessagingRegistrationModel(assemblyName, registrations);
+        // A consumer that failed a rule still gives the project its module, so the rule is the only error to fix. A project
+        // that declares none adds nothing.
+        var model =
+            consumers.Count == 0 ? null : new MessagingRegistrationModel(assemblyName, _NameDispatchers(consumers));
 
         return new(model, diagnostics.ToEquatableArray());
     }

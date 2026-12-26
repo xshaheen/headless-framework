@@ -1,13 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Messaging.SourceGenerator.Models;
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Emitting;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
-/// Writes the per-assembly registration source from a <see cref="MessagingRegistrationModel"/>. This is the generator's
-/// only emit path.
+/// Writes the module's messaging part from a <see cref="MessagingRegistrationModel"/>.
 /// </summary>
 /// <remarks>
 /// Every type is written fully qualified, so the generated file never depends on a <see langword="using"/> and cannot be captured
@@ -15,53 +13,26 @@ namespace Headless.Messaging.SourceGenerator.Emitting;
 /// </remarks>
 internal static class MessagingSourceEmitter
 {
-    /// <summary>
-    /// The generated module's type name, in the namespace named after the assembly (see <see cref="NamespaceName.From"/>).
-    /// </summary>
-    public const string ModuleClassName = "MessagingModule";
-
     private const string _ConsumeContext = "global::Headless.Messaging.ConsumeContext";
     private const string _ConsumeBatchContext = "global::Headless.Messaging.ConsumeBatchContext";
     private const string _Consume = "global::Headless.Messaging.IConsume";
     private const string _ConsumeBatch = "global::Headless.Messaging.IConsumeBatch";
-    private const string _Respond = "global::Headless.Messaging.IRespond";
+    private const string _Respond = SourceGeneratorConstants.RespondInterfaceTypeName;
     private const string _Lifecycle = "global::Headless.Messaging.IConsumerLifecycle";
     private const string _SubscriptionHook = "global::Headless.Messaging.IOnSubscriptionEstablished";
     private const string _ServiceProvider = "global::System.IServiceProvider";
     private const string _CancellationToken = "global::System.Threading.CancellationToken";
 
-    public static string Emit(MessagingRegistrationModel model)
+    public static string Emit(string section, MessagingRegistrationModel model)
     {
-        var writer = new SourceCodeBuilder();
-
-        writer.AppendLine("//Messaging readonly auto-generated file.");
-        writer.AppendLine("#pragma warning disable CS1591 // Missing XML comment for publicly visible type or member");
-        writer.NewLine();
-
-        // Publishes each responder's pair so the generator in a referencing project can check its RequestAsync calls.
-        var responders = model.Consumers.SelectMany(registration => registration.Consumer.Responders).ToList();
-        foreach (var responder in responders)
-        {
-            writer.AppendLine(
-                $"[assembly: global::Headless.Messaging.ResponderMetadataAttribute(typeof({responder.RequestTypeName}), typeof({responder.ResponseTypeName}))]"
-            );
-        }
-
-        if (responders.Count > 0)
-        {
-            writer.NewLine();
-        }
-
-        writer.AppendLine($"namespace {NamespaceName.From(model.AssemblyName)}");
-        writer.OpenBracket();
-        // Public so a module's entry point can name it in AddModule<T>(); the registration itself is an explicit
-        // interface implementation, reachable only through that call, which runs it once per host.
-        writer.AppendLine(
-            "/// <summary>Generated Messaging registration for this assembly. Add it with <c>AddModule&lt;MessagingModule&gt;()</c>.</summary>"
+        var writer = ModuleSource.OpenSection(
+            model.AssemblyName,
+            section,
+            "global::Headless.Messaging.IMessagingModule"
         );
-        writer.AppendLine($"public sealed class {ModuleClassName} : global::Headless.Messaging.IMessagingModule");
-        writer.OpenBracket();
-        writer.AppendLine($"private {ModuleClassName}() {{ }}");
+
+        writer.AppendLine($"global::Headless.Messaging.GeneratedConsumers.Record<{ModuleSource.ClassName}>(services);");
+        writer.CloseBracket();
         writer.NewLine();
         _WriteRegister(writer, model);
 
@@ -297,16 +268,10 @@ internal static class MessagingSourceEmitter
         writer.OpenBracket();
         writer.AppendLine($"await (({_Lifecycle})consumer).OnStoppingAsync(cancellationToken).ConfigureAwait(false);");
         writer.CloseBracket();
-        // Consumer projects often run ErrorProne.NET, which analyzes generated code too; the swallow is deliberate, so the
-        // pragma keeps it from failing their build.
-        writer.AppendLine(
-            "#pragma warning disable ERP022 // A failing stop hook must not mask the delivery's outcome; the hook logs its own failures."
-        );
         writer.AppendLine("catch");
         writer.OpenBracket();
-        writer.AppendLine("// The delivery's own outcome wins.");
+        writer.AppendLine("// The delivery's own outcome wins; the hook logs its own failures.");
         writer.CloseBracket();
-        writer.AppendLine("#pragma warning restore ERP022");
         writer.CloseBracket();
     }
 

@@ -36,7 +36,8 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
 
     /// <summary>
     /// Delivers each send through the Headless Messaging queue lane. <c>unit.Notifications</c> writes the message to
-    /// the outbox in the caller's transaction. Needs <c>AddHeadlessMessaging</c>.
+    /// the outbox in the caller's transaction. Needs <c>AddHeadlessMessaging</c>, before or after
+    /// <c>AddHeadlessNotifications</c>; a host without it fails to start.
     /// </summary>
     public HeadlessNotificationsSetupBuilder UseMessagingDelivery()
     {
@@ -50,8 +51,8 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
                     MessageLanes.Queue,
                     "1"
                 );
-                messaging.AddModule<MessagingModule>();
             });
+            GeneratedConsumers.Record<AppModule>(s);
         });
 
         return this;

@@ -137,8 +137,8 @@ public sealed class HeadlessTabularImportsSetupBuilder
     }
 
     /// <summary>
-    /// Contributes the built-in Headless Messaging outbox queue consumer (<c>tabular.import-confirm</c>). Inert unless
-    /// the host also calls <c>AddHeadlessMessaging</c>.
+    /// Contributes the built-in Headless Messaging outbox queue consumer (<c>tabular.import-confirm</c>). Needs
+    /// <c>AddHeadlessMessaging</c>, before or after this call; a host without it fails to start.
     /// </summary>
     public HeadlessTabularImportsSetupBuilder UseOutboxConfirm()
     {
@@ -146,14 +146,9 @@ public sealed class HeadlessTabularImportsSetupBuilder
         {
             OutboxConfirmEnabled = true;
             Services.ConfigureMessaging(static messaging =>
-            {
-                messaging.AddModule<Headless.Tabular.Imports.MessagingModule>();
-                messaging.Message<TabularImportConfirmArgs>(
-                    TabularImportConfirmArgs.QueueName,
-                    MessageLanes.Queue,
-                    "1"
-                );
-            });
+                messaging.Message<TabularImportConfirmArgs>(TabularImportConfirmArgs.QueueName, MessageLanes.Queue, "1")
+            );
+            GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(Services);
         }
 
         return this;

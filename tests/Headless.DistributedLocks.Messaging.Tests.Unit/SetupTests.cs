@@ -4,6 +4,7 @@ using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -26,6 +27,41 @@ public sealed class SetupTests : TestBase
             .GetRequiredService<IDistributedLockReleaseSignal>()
             .Should()
             .BeOfType<MessagingDistributedLockReleaseSignal>();
+    }
+
+    [Fact]
+    public async Task should_fail_the_start_when_messaging_is_absent()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<IBus>());
+        services.AddHeadlessDistributedLocks(setup => setup.UseInMemory().UseMessagingReleaseSignal());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _RunStartupChecksAsync(provider);
+
+        // then
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
+    }
+
+    [Fact]
+    public void should_register_one_lock_released_consumer_when_the_signal_is_added_twice()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDistributedLocks(setup =>
+            setup.UseInMemory().UseMessagingReleaseSignal().UseMessagingReleaseSignal()
+        );
+        services.AddHeadlessMessaging(_ => { });
+
+        // when
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // then
+        _SingleLockReleasedConsumer(provider);
     }
 
     [Fact]
@@ -115,6 +151,15 @@ public sealed class SetupTests : TestBase
                 Arg.Is<PublishOptions?>(options => options!.DeliveryMode == DeliveryMode.Direct),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    // What the host runs before it starts any hosted service.
+    private static async Task _RunStartupChecksAsync(IServiceProvider provider)
+    {
+        foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
+        {
+            await service.StartingAsync(AbortToken);
+        }
     }
 
     // Selecting candidates applies the recorded contributions to the registry, as the bootstrapper does at startup.

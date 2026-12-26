@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using Headless.Dashboard;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Notifications;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -76,9 +77,7 @@ internal sealed class NotificationsHost : IAsyncDisposable
 
         if (useRealInMemory)
         {
-            // The notifications sweep is a job, so a host without the Jobs setup does not start.
-            builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
-            builder.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
+            AddNotificationsWithMessaging(builder.Services);
         }
         else if (inspector is not null)
         {
@@ -119,6 +118,19 @@ internal sealed class NotificationsHost : IAsyncDisposable
         }
 
         return new NotificationsHost(app, fakeInspector);
+    }
+
+    /// <summary>Adds in-memory notifications with what a host needs to start them: messaging for delivery, jobs for the sweep.</summary>
+    public static void AddNotificationsWithMessaging(IServiceCollection services)
+    {
+        services.AddHeadlessMessaging(static setup =>
+        {
+            setup.UseInMemory();
+            setup.UseInMemoryStorage();
+            setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
+        });
+        services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
+        services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
     }
 
     public async Task<string> SignInAsync(string role, CancellationToken cancellationToken)

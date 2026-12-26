@@ -17,7 +17,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
 | `HF2001`–`HF2006`, `HF2008`, `HF2010` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
-| `HM001`–`HM015` | `Headless.Messaging.SourceGenerator` | `Headless.Messaging`, `Headless.Reliability` |
+| `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
 
 The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments.
@@ -2098,7 +2098,7 @@ public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 
 ## HM002
 
-**Error.** One identity names two consumers on the same lane (both `[BusConsumer]`, or both `[QueueConsumer]`). Nothing is generated for any consumer in the project until the clash is gone.
+**Error.** One identity names two consumers on the same lane (both `[BusConsumer]`, or both `[QueueConsumer]`). The [generated module](core.md#generated-module) registers no consumer of the project until the clash is gone.
 
 **Wrong**
 
@@ -2178,7 +2178,7 @@ public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 
 ## HM004
 
-**Error.** Two Queue consumers, responders, or batch consumers in one project handle the same message type. A queue message goes to one handler. Nothing is generated for any consumer in the project until the clash is gone.
+**Error.** Two Queue consumers, responders, or batch consumers in one project handle the same message type. A queue message goes to one handler. The [generated module](core.md#generated-module) registers no consumer of the project until the clash is gone.
 
 **Wrong**
 
@@ -2374,7 +2374,7 @@ public sealed class AuditConsumer : IConsume<OrderPlaced>
 
 ## HM009
 
-**Error.** One class declares both `[BusConsumer]` and `[QueueConsumer]`. A class consumes from one lane.
+**Error.** One class declares both `[BusConsumer]` and `[QueueConsumer]`. A class consumes from one lane. The [generated module](core.md#generated-module) registers no consumer of the project until one attribute is gone.
 
 **Wrong**
 
@@ -2576,7 +2576,7 @@ public sealed class GetOrderSummaryResponder : IRespond<GetOrderSummary, OrderSu
 
 ## HM014
 
-**Warning.** `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` names a response type that none of the responders the build can see returns for that request. When such a reply arrives under another message contract name or version, the call throws `ResponseContractMismatchException`.
+**Warning.** `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` names a response type that none of the responders the build can see returns for that request. The build sees the responders of the project and of every referenced project whose [generated module](core.md#generated-module) registers them. When such a reply arrives under another message contract name or version, the call throws `ResponseContractMismatchException`.
 
 **Wrong**
 

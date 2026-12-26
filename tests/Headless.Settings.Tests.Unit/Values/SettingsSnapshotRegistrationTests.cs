@@ -139,4 +139,30 @@ public sealed class SettingsSnapshotRegistrationTests : TestBase
         first.Should().BeSameAs(second);
         provider.GetServices<IHostedService>().OfType<SettingsSnapshotHostedService>().Should().ContainSingle();
     }
+
+    [Fact]
+    public async Task should_pass_the_startup_checks_of_a_host_without_messaging()
+    {
+        // given - the snapshot still refreshes on its backstop, so its change consumer is optional
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Substitute.For<ISettingManager>());
+        services.AddSingleton(Substitute.For<ISettingDefinitionManager>());
+        services.AddSettingsSnapshot<string>(snapshot =>
+            snapshot.Settings(Setting.FromRuntimeName<string?>("App.Theme")).Bind(_ => "x")
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = async () =>
+        {
+            foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
+            {
+                await service.StartingAsync(AbortToken);
+            }
+        };
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
 }

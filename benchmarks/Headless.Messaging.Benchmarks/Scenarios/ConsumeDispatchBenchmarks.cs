@@ -18,9 +18,9 @@ namespace Headless.Messaging.Benchmarks.Scenarios;
 [MemoryDiagnoser]
 public class ConsumeDispatchBenchmarks
 {
-    // The dispatch the Messaging source generator emitted for NoOpBenchmarkConsumer, read from the generated module the
+    // The dispatch the build generated for NoOpBenchmarkConsumer, read from the generated module the
     // way a host's catalog receives it, so the measured path runs the same dispatch a real delivery does.
-    private static readonly MessageConsumerDispatch _GeneratedDispatch = _ReadGeneratedDispatch<MessagingModule>();
+    private static readonly MessageConsumerDispatch _GeneratedDispatch = _ReadGeneratedDispatch<AppModule>();
 
     private ServiceProvider _provider = null!;
     private ConsumeMiddlewarePipeline _pipeline = null!;

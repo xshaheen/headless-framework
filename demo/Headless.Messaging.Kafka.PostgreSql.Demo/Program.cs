@@ -12,10 +12,9 @@ var builder = WebApplication.CreateBuilder(args);
 // Configure services
 builder.Services.AddDbContext<AppDbContext>(opt => opt.UseNpgsql(AppConstants.DbConnectionString));
 
+builder.Services.AddModule<Headless.Messaging.Kafka.PostgreSql.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.Kafka.PostgreSql.Demo.MessagingModule>();
-
     //setup.UsePostgreSqlEntityFramework<AppDbContext>();
     //docker run --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=mysecretpassword -d postgres
     setup.UsePostgreSql(AppConstants.DbConnectionString);

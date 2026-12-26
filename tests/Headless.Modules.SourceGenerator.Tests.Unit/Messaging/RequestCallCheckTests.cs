@@ -1,9 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Text;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 /// <summary>
 /// HM014: a <c>RequestAsync&lt;TRequest, TResponse&gt;</c> call is checked against the responders the project can see,
@@ -87,32 +90,133 @@ public sealed class RequestCallCheckTests : TestBase
         _HM014(driver).Should().BeEmpty();
     }
 
-    [Fact]
-    public void should_check_the_call_against_a_responder_published_by_a_referenced_assembly()
+    public static MatrixTheoryData<ReferenceForm, bool, bool> ReferencedResponders { get; } =
+        new(Enum.GetValues<ReferenceForm>(), [true, false], [true, false]);
+
+    /// <summary>
+    /// A build hands the compiler the responder's assembly as a compiled file, a reference assembly without method bodies
+    /// or private members when the project produces one, and an IDE hands it the other project's compilation.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ReferencedResponders))]
+    public void should_check_the_call_against_a_responder_of_a_referenced_assembly(
+        ReferenceForm form,
+        bool isPublic,
+        bool matches
+    )
     {
         // given
-        var responderAssembly = _GenerateResponderAssembly();
-        var source = _Usings + _Caller("Pricing.OtherQuote");
+        var responder = isPublic
+            ? _Responder
+            : _Responder.Replace("public sealed class", "internal sealed class", StringComparison.Ordinal);
+        var responders = _Reference(_Generate(responder), form);
+        var source = _Usings + _Caller(matches ? "Pricing.Quote" : "Pricing.OtherQuote");
 
         // when
-        var driver = GeneratorTestHelper.Run("Checkout", source, [responderAssembly], out _, out _);
+        var driver = GeneratorTestHelper.Run("Checkout", source, [responders], out var diagnostics, out _);
 
         // then
-        var diagnostic = _Single(driver);
-        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("with 'Pricing.Quote'");
+        Tests.GeneratorTestHelper.Errors(diagnostics).Should().BeEmpty();
+
+        if (matches)
+        {
+            _HM014(driver).Should().BeEmpty();
+        }
+        else
+        {
+            _Single(driver).GetMessage(CultureInfo.InvariantCulture).Should().Contain("with 'Pricing.Quote'");
+        }
     }
 
     [Fact]
-    public void should_not_warn_when_a_referenced_responder_answers_with_the_expected_response()
+    public void should_check_the_call_when_the_responder_takes_its_interface_from_a_base_the_caller_does_not_reference()
     {
         // given
-        var responderAssembly = _GenerateResponderAssembly();
-        var source = _Usings + _Caller("Pricing.Quote");
+        const string bases =
+            _Usings
+            + """
+                namespace Bases
+                {
+                    public abstract class Responder<TRequest, TResponse> : IRespond<TRequest, TResponse>
+                        where TRequest : class
+                        where TResponse : class
+                    {
+                        public abstract ValueTask<TResponse> RespondAsync(ConsumeContext<TRequest> context, CancellationToken cancellationToken);
+                    }
+                }
+                """;
+        const string responder = """
+            namespace Pricing
+            {
+                [QueueConsumer("pricing.get-quote")]
+                public sealed class GetQuoteResponder : Bases.Responder<GetQuote, Quote>
+                {
+                    public override ValueTask<Quote> RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken) =>
+                        new(new Quote(1m));
+                }
+            }
+            """;
+        var basesReference = _Reference(
+            GeneratorTestHelper.CreateCompilation("Bases", [("Bases.cs", bases)]),
+            ReferenceForm.Assembly
+        );
+        var responders = _Reference(_Generate(responder, basesReference), ReferenceForm.Assembly);
+        var source = _Usings + _Caller("Pricing.OtherQuote");
 
         // when
-        var driver = GeneratorTestHelper.Run("Checkout", source, [responderAssembly], out _, out _);
+        var driver = GeneratorTestHelper.Run("Checkout", source, [responders], out var diagnostics, out _);
 
         // then
+        Tests.GeneratorTestHelper.Errors(diagnostics).Should().BeEmpty();
+        _Single(driver).GetMessage(CultureInfo.InvariantCulture).Should().Contain("with 'Pricing.Quote'");
+    }
+
+    [Fact]
+    public void should_not_read_facts_of_a_format_it_does_not_know()
+    {
+        // given - an assembly built by a later framework, whose facts may mean something else
+        var responders = _Generate(_Responder);
+        var facts = responders.SyntaxTrees.Single(tree =>
+            tree.FilePath.EndsWith("AppModule.Facts.g.cs", StringComparison.Ordinal)
+        );
+        var later = facts
+            .GetText(AbortToken)
+            .ToString()
+            .Replace("ModuleManifest(1,", "ModuleManifest(99,", StringComparison.Ordinal);
+        later.Should().Contain("ModuleManifest(99,");
+        var reference = responders
+            .ReplaceSyntaxTree(facts, facts.WithChangedText(SourceText.From(later, Encoding.UTF8)))
+            .ToMetadataReference();
+        var source = _Usings + _Caller("Pricing.OtherQuote");
+
+        // when
+        var driver = GeneratorTestHelper.Run("Checkout", source, [reference], out _, out _);
+
+        // then
+        _HM014(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_see_a_responder_of_a_project_that_opted_out_of_its_module()
+    {
+        // given
+        var responders = GeneratorTestHelper.CreateCompilation(
+            "Pricing.Responders",
+            [("Pricing.cs", _Usings + _Contracts + _Responder)]
+        );
+        var source = _Usings + _Caller("Pricing.OtherQuote");
+
+        // when
+        var driver = GeneratorTestHelper.Run(
+            "Checkout",
+            source,
+            [responders.ToMetadataReference()],
+            out var diagnostics,
+            out _
+        );
+
+        // then
+        Tests.GeneratorTestHelper.Errors(diagnostics).Should().BeEmpty();
         _HM014(driver).Should().BeEmpty();
     }
 
@@ -201,27 +305,22 @@ public sealed class RequestCallCheckTests : TestBase
     }
 
     [Fact]
-    public void should_publish_each_responder_as_assembly_metadata()
+    public void should_state_each_responder_as_a_module_fact()
     {
         // given
         const string source = _Usings + _Contracts + _Responder;
 
         // when
-        GeneratorTestHelper.Run(source, out var diagnostics, out var output);
+        var driver = GeneratorTestHelper.Run(source, out var diagnostics);
 
         // then
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning);
-        var metadata = output
-            .Assembly.GetAttributes()
+        Tests
+            .GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs")
             .Should()
-            .ContainSingle(attribute =>
-                attribute.AttributeClass!.ToDisplayString() == "Headless.Messaging.ResponderMetadataAttribute"
-            )
-            .Which;
-        metadata
-            .ConstructorArguments.Select(argument => ((ITypeSymbol)argument.Value!).ToDisplayString())
-            .Should()
-            .Equal("Pricing.GetQuote", "Pricing.Quote");
+            .Contain(
+                """ModuleFact("responder", typeof(global::Pricing.GetQuoteResponder), Identity = "pricing.get-quote", Related = typeof(global::Headless.Messaging.IRespond<global::Pricing.GetQuote, global::Pricing.Quote>))"""
+            );
     }
 
     [Fact]
@@ -266,18 +365,43 @@ public sealed class RequestCallCheckTests : TestBase
         }
         """;
 
-    /// <summary>Compiles the contracts and the responder, with the generator, into an assembly a caller can reference.</summary>
-    private static MetadataReference _GenerateResponderAssembly()
+    /// <summary>Compiles the contracts and the responder, with the generator.</summary>
+    private static Compilation _Generate(string responder, params MetadataReference[] references)
     {
         GeneratorTestHelper.Run(
             "Pricing.Responders",
-            _Usings + _Contracts + _Responder,
-            [],
+            _Usings + _Contracts + responder,
+            references,
             out var diagnostics,
             out var output
         );
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning);
-        return output.ToMetadataReference();
+
+        return output;
+    }
+
+    private static MetadataReference _Reference(Compilation compilation, ReferenceForm form)
+    {
+        if (form == ReferenceForm.Project)
+        {
+            return compilation.ToMetadataReference();
+        }
+
+        using var image = new MemoryStream();
+        var options = new EmitOptions(
+            metadataOnly: form == ReferenceForm.ReferenceAssembly,
+            includePrivateMembers: form != ReferenceForm.ReferenceAssembly
+        );
+        compilation.Emit(image, options: options).Success.Should().BeTrue();
+
+        return MetadataReference.CreateFromImage(image.ToArray());
+    }
+
+    public enum ReferenceForm
+    {
+        Project,
+        Assembly,
+        ReferenceAssembly,
     }
 
     private static IEnumerable<Diagnostic> _HM014(GeneratorDriver driver) =>

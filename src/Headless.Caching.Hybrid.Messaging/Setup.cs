@@ -19,8 +19,9 @@ public static class SetupHybridCacheMessaging
         /// <remarks>
         /// <para>
         /// Requires <c>AddHeadlessMessaging</c>, before or after <c>AddHeadlessCaching</c>, on a transport with
-        /// every-instance delivery. The message is published under <see cref="CacheInvalidationMessage.MessageName"/> at
-        /// contract version <c>1</c> with <c>DeliveryMode.Direct</c> as a system message, and the consumer's identity is
+        /// every-instance delivery; a host without it fails to start. The message is published under
+        /// <see cref="CacheInvalidationMessage.MessageName"/> at contract version <c>1</c> with
+        /// <c>DeliveryMode.Direct</c> as a system message, and the consumer's identity is
         /// <see cref="HybridCacheInvalidationConsumer.Identity"/>, so hosts on earlier versions and this one still
         /// invalidate each other.
         /// </para>
@@ -43,8 +44,8 @@ public static class SetupHybridCacheMessaging
                         MessageLanes.Bus,
                         "1"
                     );
-                    messaging.AddModule<Hybrid.Messaging.MessagingModule>();
                 });
+                GeneratedConsumers.Record<Hybrid.Messaging.AppModule>(services);
             });
 
             return setup;

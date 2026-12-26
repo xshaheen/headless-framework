@@ -117,14 +117,14 @@ public sealed class MessagingContributionBuilder
     }
 
     /// <summary>
-    /// Contributes one assembly's generated consumers, for example <c>AddModule&lt;Billing.MessagingModule&gt;()</c>.
-    /// Contributing a module more than once, from here or from the <c>AddHeadlessMessaging</c> setup, is harmless: the
-    /// host registers it once.
+    /// Contributes only the consumers of one generated module, and leaves a host without <c>AddHeadlessMessaging</c>
+    /// running without them. An application calls <c>services.AddModule&lt;Billing.AppModule&gt;()</c> instead, which
+    /// registers everything the project declares and refuses to start such a host.
     /// </summary>
     /// <remarks>
-    /// The Messaging source generator emits one <see cref="IMessagingModule"/> per assembly that declares
-    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> consumers. Its consumers register when
-    /// messaging starts, so the call may come before or after <c>AddHeadlessMessaging</c>.
+    /// For a library whose consumers are optional. Contributing a module more than once, by any of these calls, is harmless:
+    /// the host registers it once. The consumers register when messaging starts, so the call may come before or after
+    /// <c>AddHeadlessMessaging</c>.
     /// </remarks>
     /// <typeparam name="TModule">The generated <see cref="IMessagingModule"/> of the assembly.</typeparam>
     /// <returns>This builder, for chaining.</returns>

@@ -3,8 +3,8 @@
 namespace Headless.Messaging;
 
 /// <summary>
-/// Declares a Queue consumer that the Messaging source generator registers in the assembly's generated
-/// <c>MessagingModule</c>. The consumer receives messages sent point-to-point on the Queue lane.
+/// Declares a Queue consumer, which the build registers in the project's generated <c>AppModule</c>. The consumer receives
+/// messages sent point-to-point on the Queue lane.
 /// </summary>
 /// <remarks>
 /// Apply it to a non-abstract, non-generic <see langword="public"/> or <see langword="internal"/> class that implements

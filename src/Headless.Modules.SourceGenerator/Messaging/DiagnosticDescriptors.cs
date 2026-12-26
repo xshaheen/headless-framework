@@ -3,23 +3,23 @@
 using System.Resources;
 using Microsoft.CodeAnalysis;
 
-namespace Headless.Messaging.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
-/// <summary>Contains all diagnostic descriptors used by the Messaging source generator.</summary>
+/// <summary>Contains every diagnostic descriptor the messaging section reports.</summary>
 /// <remarks>
 /// Every descriptor is declared with a literal ID, category, and severity so the release-tracking analyzer can check it
 /// against <c>AnalyzerReleases.Shipped.md</c> and <c>AnalyzerReleases.Unshipped.md</c>. Text comes from
-/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
+/// <c>MessagingDiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
 /// </remarks>
 internal static class DiagnosticDescriptors
 {
-    private const string _Category = "Headless.Messaging.SourceGenerator";
+    private const string _Category = "Headless.Modules.SourceGenerator";
 
     private const string _HelpLinkBase =
         "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#";
 
     private static readonly ResourceManager _Resources = new(
-        "Headless.Messaging.SourceGenerator.Resources.DiagnosticMessages",
+        "Headless.Modules.SourceGenerator.Resources.MessagingDiagnosticMessages",
         typeof(DiagnosticDescriptors).Assembly
     );
 

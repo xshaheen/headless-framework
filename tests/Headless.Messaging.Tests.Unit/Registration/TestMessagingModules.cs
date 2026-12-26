@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Registration;
 
-// Hand-written equivalents of generated MessagingModule types. They stand in for separate module assemblies, so a test
+// Hand-written equivalents of generated AppModule types. They stand in for separate module assemblies, so a test
 // can put two modules that declare one identity or one Queue message into a single host.
 
 public sealed record InvoiceIssued(string Number);

@@ -2,7 +2,7 @@
 
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Models;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>Everything the emitter needs about one consumer class, captured as values.</summary>
 /// <param name="TypeName">

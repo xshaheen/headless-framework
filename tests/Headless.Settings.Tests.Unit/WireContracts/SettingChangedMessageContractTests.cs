@@ -15,7 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyMessagingModule = Headless.Settings.Tests.Unit.MessagingModule;
+using TestAssemblyModule = Headless.Settings.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 
@@ -43,7 +43,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
                         conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
-                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
             },
             AbortToken
         );

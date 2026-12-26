@@ -10,6 +10,7 @@ using Headless.Messaging.Testing;
 using Headless.Tabular;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -229,6 +230,22 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         var completed = await inspector.GetAsync(staged.ImportId, AbortToken);
         completed!.Status.Should().Be(TabularImportStatus.Completed);
         completed.Progress.CommittedNewCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_fail_the_start_when_outbox_confirm_has_no_messaging()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Services.AddSingleton<IBlobStorage>(new InMemoryTestBlobStorage());
+        builder.Services.AddHeadlessTabularImports(tabular => tabular.UseInMemory().UseOutboxConfirm());
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
     }
 
     [Fact]

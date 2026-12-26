@@ -886,7 +886,7 @@
       "headless.messaging.generatedmodulefixture": {
         "type": "Project",
         "dependencies": {
-          "Headless.Messaging": "[1.0.0, )"
+          "Headless.Messaging.Abstractions": "[1.0.0, )"
         }
       },
       "headless.messaging.inmemory": {

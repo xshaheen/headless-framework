@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Tabular;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,46 +39,58 @@ public sealed class TabularImportJobPolicyTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
-    [Fact]
-    public void should_record_the_jobs_of_its_module_and_nothing_else_the_module_holds()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void should_record_only_what_its_confirm_choices_need_of_the_module(bool jobsConfirm, bool outboxConfirm)
     {
         // given what each call records for the package's module
-        var jobs = _ServiceTypes(
+        var jobs = _Registrations(
             new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>())
         );
-        var everythingElse = _ServiceTypes(new ServiceCollection().AddModule<Headless.Tabular.Imports.AppModule>())
-            .Except(jobs)
+        var recorded = new ServiceCollection();
+        GeneratedConsumers.Record<Headless.Tabular.Imports.AppModule>(recorded);
+        var consumers = _Registrations(recorded);
+        string[] needed = [.. jobsConfirm ? jobs : [], .. outboxConfirm ? consumers : []];
+        // The record of the jobs also brings the shared options services, which every setup adds.
+        var everythingElse = _Registrations(new ServiceCollection().AddModule<Headless.Tabular.Imports.AppModule>())
+            .Except(needed)
+            .Where(static registration => registration.Contains("Headless", StringComparison.Ordinal))
             .ToArray();
 
-        // when
+        // when a choice is made twice, as two modules of an application may do
         var services = new ServiceCollection();
-        services.AddHeadlessTabularImports(tabular => tabular.UseInMemory().UseJobsConfirm().UseJobsConfirm());
+        services.AddHeadlessTabularImports(tabular =>
+        {
+            tabular.UseInMemory();
+
+            if (jobsConfirm)
+            {
+                tabular.UseJobsConfirm().UseJobsConfirm();
+            }
+
+            if (outboxConfirm)
+            {
+                tabular.UseOutboxConfirm().UseOutboxConfirm();
+            }
+        });
 
         // then
         everythingElse.Should().NotBeEmpty("adding the whole module leaves a mark of its own");
-        _ServiceTypes(services).Should().Contain(jobs).And.NotIntersectWith(everythingElse);
-    }
-
-    [Fact]
-    public void should_record_no_jobs_when_the_host_does_not_confirm_through_jobs()
-    {
-        // given
-        var jobs = _ServiceTypes(
-            new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.AppModule>())
-        );
-
-        // when
-        var services = new ServiceCollection();
-        services.AddHeadlessTabularImports(tabular => tabular.UseInMemory());
-
-        // then
-        services.Select(static descriptor => descriptor.ServiceType).Should().NotContain(jobs.Where(_IsOfJobs));
+        var registrations = _Registrations(services);
+        needed.Should().BeSubsetOf(registrations);
+        registrations.Should().NotIntersectWith(everythingElse);
     }
 
     /// <summary>What a setup registers, without how often.</summary>
-    private static Type[] _ServiceTypes(IServiceCollection services) =>
-        [.. services.Select(static descriptor => descriptor.ServiceType).Distinct()];
-
-    // The record of the start check also brings the shared options services, which every setup adds.
-    private static bool _IsOfJobs(Type type) => type.ToString().Contains("Headless.Jobs", StringComparison.Ordinal);
+    private static string[] _Registrations(IServiceCollection services) =>
+        [
+            .. services
+                .Select(static descriptor =>
+                    $"{descriptor.ServiceType}: {descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()}"
+                )
+                .Distinct(StringComparer.Ordinal),
+        ];
 }

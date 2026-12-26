@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Jobs;
+using Headless.Messaging;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -48,11 +49,15 @@ public sealed class NotificationJobPolicyTests : TestBase
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void should_record_the_jobs_of_its_module_and_nothing_else_the_module_holds(bool jobsDelivery)
+    public void should_record_only_what_its_delivery_needs_of_the_module(bool jobsDelivery)
     {
         // given what each call records for the package's module
-        var jobs = _ServiceTypes(new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<AppModule>()));
-        var everythingElse = _ServiceTypes(new ServiceCollection().AddModule<AppModule>()).Except(jobs).ToArray();
+        var jobs = _Registrations(new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<AppModule>()));
+        var recorded = new ServiceCollection();
+        GeneratedConsumers.Record<AppModule>(recorded);
+        var consumers = _Registrations(recorded);
+        var needed = jobsDelivery ? jobs : [.. jobs, .. consumers];
+        var everythingElse = _Registrations(new ServiceCollection().AddModule<AppModule>()).Except(needed).ToArray();
 
         // when
         var services = new ServiceCollection();
@@ -64,7 +69,7 @@ public sealed class NotificationJobPolicyTests : TestBase
 
         // then
         everythingElse.Should().NotBeEmpty("adding the whole module leaves a mark of its own");
-        _ServiceTypes(services).Should().Contain(jobs).And.NotIntersectWith(everythingElse);
+        _Registrations(services).Should().Contain(needed).And.NotIntersectWith(everythingElse);
     }
 
     [Theory]
@@ -92,6 +97,12 @@ public sealed class NotificationJobPolicyTests : TestBase
     }
 
     /// <summary>What a setup registers, without how often.</summary>
-    private static Type[] _ServiceTypes(IServiceCollection services) =>
-        [.. services.Select(static descriptor => descriptor.ServiceType).Distinct()];
+    private static string[] _Registrations(IServiceCollection services) =>
+        [
+            .. services
+                .Select(static descriptor =>
+                    $"{descriptor.ServiceType}: {descriptor.ImplementationType ?? descriptor.ImplementationInstance?.GetType()}"
+                )
+                .Distinct(StringComparer.Ordinal),
+        ];
 }

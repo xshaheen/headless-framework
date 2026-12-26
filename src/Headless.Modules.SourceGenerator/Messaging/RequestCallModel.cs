@@ -2,7 +2,7 @@
 
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Models;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>One <c>IRequestClient.RequestAsync&lt;TRequest, TResponse&gt;</c> call with concrete type arguments.</summary>
 /// <param name="RequestTypeName">The fully qualified <c>TRequest</c>.</param>

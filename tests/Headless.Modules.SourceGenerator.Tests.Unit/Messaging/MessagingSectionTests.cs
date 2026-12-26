@@ -1,16 +1,17 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using Headless.Modules.SourceGenerator.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 /// <summary>
-/// The declaration rules of the Messaging generator: what one consumer class registers, and every rule that fails or
+/// The declaration rules of the messaging section: what one consumer class registers, and every rule that fails or
 /// warns at build time instead of at startup.
 /// </summary>
-public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
+public sealed class MessagingSectionTests : TestBase
 {
     private const string _Usings = """
         using System.Threading;
@@ -142,7 +143,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         var diagnostic = _Single(driver, "HM003");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         _Text(diagnostic).Should().Be("QueueConsumer(\"billing.nothing\")");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -176,7 +177,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         var diagnostic = _Single(driver, "HM004");
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("Billing.IssueInvoiceCommand");
         _Text(diagnostic).Should().Be("QueueConsumer(\"billing.issue-invoice-again\")");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -254,7 +255,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 
         // then
         _Single(driver, "HM001").Severity.Should().Be(DiagnosticSeverity.Error);
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
         if (isCompilerError)
         {
             // CS0182: an attribute argument must be a constant expression.
@@ -302,10 +303,10 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         diagnostic
             .Location.SourceSpan.Start.Should()
             .Be(duplicate.LastIndexOf("BusConsumer(\"billing.projection\")", StringComparison.Ordinal));
-        duplicateDriver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(duplicateDriver);
         acrossLanes.Should().NotBe(duplicate);
         acrossLanesDiagnostics.Should().NotContain(x => x.Severity == DiagnosticSeverity.Error);
-        acrossLanesDriver.GetRunResult().GeneratedTrees.Should().ContainSingle();
+        _RegistrationLines(GeneratorTestHelper.Source(acrossLanesDriver)).Should().HaveCount(2);
     }
 
     [Theory]
@@ -335,7 +336,9 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         // then
         _Single(driver, "HM006").Severity.Should().Be(DiagnosticSeverity.Warning);
         diagnostics.Should().NotContain(x => x.Severity == DiagnosticSeverity.Error);
-        driver.GetRunResult().GeneratedTrees.Should().ContainSingle("a warning does not stop registration");
+        _RegistrationLines(GeneratorTestHelper.Source(driver))
+            .Should()
+            .ContainSingle("a warning does not stop registration");
     }
 
     [Fact]
@@ -380,7 +383,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
                 first => first.Should().Contain("Billing.Outer.Hidden"),
                 second => second.Should().Contain("Billing.PrivateMessage.Secret")
             );
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -440,7 +443,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 
         // then
         _Single(driver, "HM008").Severity.Should().Be(DiagnosticSeverity.Error);
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -467,7 +470,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 
         // then
         _Single(driver, "HM009").GetMessage(CultureInfo.InvariantCulture).Should().Contain("Billing.BothLanes");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Theory]
@@ -563,7 +566,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         var diagnostic = _Single(driver, "HM005");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("Billing.").And.Contain("Charge");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -598,7 +601,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("PriceCache");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().NotContain(x => x.Id == "HM005");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -695,7 +698,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("GetQuoteResponder");
         _Text(diagnostic).Should().Be("BusConsumer(\"pricing.get-quote\")");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().NotContain(x => x.Id == "HM003");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -732,7 +735,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
             .And.Contain("Pricing.GetQuote");
         _Text(diagnostic).Should().Be("QueueConsumer(\"pricing.get-quote\")");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().NotContain(x => x.Id == "HM004");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -772,7 +775,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
             .And.Contain("Pricing.Quote")
             .And.Contain("Pricing.OtherQuote");
         _Text(diagnostic).Should().Be("QueueConsumer(\"pricing.get-quote\")");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -808,7 +811,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         var diagnostic = _Single(driver, "HM004");
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("Pricing.GetQuote");
         _Text(diagnostic).Should().Be("QueueConsumer(\"pricing.get-quote-audit\")");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -837,7 +840,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 
         // then
         _Single(driver, "HM007").GetMessage(CultureInfo.InvariantCulture).Should().Contain("GetQuoteResponder.Secret");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -897,7 +900,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()
             .Contain("BaseEventHost.SecretEvent");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -974,7 +977,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("OrderProjection");
         _Text(diagnostic).Should().Be("BusConsumer(\"sales.order-projection\")");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle();
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -1008,7 +1011,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("MixedResponder");
         _Text(diagnostic).Should().Be("QueueConsumer(\"pricing.mixed-responder\")");
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle();
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -1045,7 +1048,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
             .Should()
             .Contain("GetQuoteBatchResponder")
             .And.Contain("Pricing.GetQuote");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -1077,7 +1080,7 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
 
         // then
         _Single(driver, "HM004").GetMessage(CultureInfo.InvariantCulture).Should().Contain("Sales.LineAdded");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        _ShouldRegisterNothing(driver);
     }
 
     [Fact]
@@ -1091,17 +1094,54 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().BeEmpty();
     }
 
-    [Fact]
-    public void should_use_the_messaging_diagnostic_prefix_for_every_descriptor()
+    [Theory]
+    [InlineData("false")]
+    [InlineData(null)]
+    public void should_register_nothing_and_report_no_rule_when_the_project_opted_out(string? property)
     {
-        var descriptorsType =
-            typeof(Headless.Messaging.SourceGenerator.MessagingIncrementalSourceGenerator).Assembly.GetType(
-                "Headless.Messaging.SourceGenerator.Validation.DiagnosticDescriptors"
-            );
+        // given - a consumer class that breaks HM001
+        var compilation = GeneratorTestHelper.CreateCompilation(
+            "Billing",
+            [("Billing.cs", _Usings + """[BusConsumer("billing.plain")] public sealed class Plain;""")]
+        );
 
-        descriptorsType.Should().NotBeNull();
+        // when
+        var driver = Tests.GeneratorTestHelper.Run(compilation, out _, property: property);
 
-        descriptorsType!
+        // then
+        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        GeneratorTestHelper.GeneratorDiagnostics(driver).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_a_consumer_dependency_that_does_not_exist_yet()
+    {
+        // given - a type another source generator writes, which this one cannot see
+        const string source =
+            _Usings
+            + """
+                namespace Billing;
+
+                public sealed record InvoiceIssued(string Number);
+
+                [BusConsumer("billing.projection")]
+                public sealed class Projection(Generated.Clock clock) : IConsume<InvoiceIssued>
+                {
+                    public ValueTask ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken) => default;
+                }
+                """;
+
+        // when
+        var driver = GeneratorTestHelper.Run(source);
+
+        // then
+        _Single(driver, "HA002").GetMessage(CultureInfo.InvariantCulture).Should().Contain("Generated.Clock");
+    }
+
+    [Fact]
+    public void should_keep_the_id_of_every_messaging_rule()
+    {
+        typeof(DiagnosticDescriptors)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
             .Select(field => field.GetValue(null))
             .OfType<DiagnosticDescriptor>()
@@ -1114,16 +1154,16 @@ public sealed class MessagingIncrementalSourceGeneratorTests : TestBase
     {
         var driver = GeneratorTestHelper.Run(source, out var diagnostics);
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning);
-        return driver.GetRunResult().GeneratedTrees.Should().ContainSingle().Which.ToString();
+        return GeneratorTestHelper.Source(driver);
     }
 
-    private static string[] _RegistrationLines(string generated) =>
-        [
-            .. generated
-                .Split('\n')
-                .Select(line => line.Trim())
-                .Where(line => line.StartsWith("catalog.Add", StringComparison.Ordinal)),
-        ];
+    private static string[] _RegistrationLines(string generated) => GeneratorTestHelper.RegistrationLines(generated);
+
+    /// <summary>
+    /// The module exists, so the host's <c>AddModule&lt;AppModule&gt;()</c> compiles and the rule is the only error to fix.
+    /// </summary>
+    private static void _ShouldRegisterNothing(GeneratorDriver driver) =>
+        _RegistrationLines(GeneratorTestHelper.Source(driver)).Should().BeEmpty();
 
     private static Diagnostic _Single(GeneratorDriver driver, string id) =>
         GeneratorTestHelper.GeneratorDiagnostics(driver).Should().ContainSingle(x => x.Id == id).Which;

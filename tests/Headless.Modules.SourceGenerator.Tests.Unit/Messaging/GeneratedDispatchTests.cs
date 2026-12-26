@@ -7,7 +7,7 @@ using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 /// <summary>What the consumers compiled by <see cref="GeneratedDispatchTests"/> did, read back by the test.</summary>
 public sealed class DispatchProbe
@@ -33,7 +33,7 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed record InvoicePaid(string Number);
 
         [BusConsumer("billing.invoice-projection")]
-        public sealed class InvoiceProjection(Tests.DispatchProbe probe)
+        public sealed class InvoiceProjection(Tests.Messaging.DispatchProbe probe)
             : IConsume<InvoiceIssued>, IConsume<InvoicePaid>, IConsumerLifecycle, IDisposable
         {
             ValueTask IConsume<InvoiceIssued>.ConsumeAsync(ConsumeContext<InvoiceIssued> context, CancellationToken cancellationToken)
@@ -66,7 +66,7 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed record PriceChanged(string Number);
 
         [BusConsumer("billing.price-cache", EveryInstance = true)]
-        public sealed class PriceCache(Tests.DispatchProbe probe) : IConsume<PriceChanged>, IOnSubscriptionEstablished, IDisposable
+        public sealed class PriceCache(Tests.Messaging.DispatchProbe probe) : IConsume<PriceChanged>, IOnSubscriptionEstablished, IDisposable
         {
             public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken)
             {
@@ -87,7 +87,7 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed record Quote(string Number);
 
         [QueueConsumer("pricing.get-quote")]
-        public sealed class GetQuoteResponder(Tests.DispatchProbe probe) : IRespond<GetQuote, Quote>
+        public sealed class GetQuoteResponder(Tests.Messaging.DispatchProbe probe) : IRespond<GetQuote, Quote>
         {
             async ValueTask<Quote> IRespond<GetQuote, Quote>.RespondAsync(ConsumeContext<GetQuote> context, CancellationToken cancellationToken)
             {
@@ -113,16 +113,16 @@ public sealed class GeneratedDispatchTests : TestBase
         [BusConsumer("billing.ledger-audit")]
         public sealed class LedgerAudit : IConsume<LedgerPosted>
         {
-            private readonly Tests.DispatchProbe _probe;
+            private readonly Tests.Messaging.DispatchProbe _probe;
             private readonly string _constructor;
 
-            public LedgerAudit(Tests.DispatchProbe probe)
+            public LedgerAudit(Tests.Messaging.DispatchProbe probe)
             {
                 _probe = probe;
                 _constructor = "short";
             }
 
-            public LedgerAudit(Tests.DispatchProbe probe, LedgerClock clock)
+            public LedgerAudit(Tests.Messaging.DispatchProbe probe, LedgerClock clock)
             {
                 _probe = probe;
                 _constructor = "long";
@@ -152,17 +152,17 @@ public sealed class GeneratedDispatchTests : TestBase
         [BusConsumer("billing.ledger-audit")]
         public sealed class LedgerAudit : IConsume<LedgerPosted>
         {
-            private readonly Tests.DispatchProbe _probe;
+            private readonly Tests.Messaging.DispatchProbe _probe;
             private readonly string _constructor;
 
             [ActivatorUtilitiesConstructor]
-            public LedgerAudit(Tests.DispatchProbe probe)
+            public LedgerAudit(Tests.Messaging.DispatchProbe probe)
             {
                 _probe = probe;
                 _constructor = "preferred";
             }
 
-            public LedgerAudit(Tests.DispatchProbe probe, LedgerClock clock)
+            public LedgerAudit(Tests.Messaging.DispatchProbe probe, LedgerClock clock)
             {
                 _probe = probe;
                 _constructor = "long";
@@ -189,7 +189,7 @@ public sealed class GeneratedDispatchTests : TestBase
         public sealed record OrderCancelled(string Number);
 
         [QueueConsumer("billing.order-projection")]
-        public sealed class OrderProjection(Tests.DispatchProbe probe)
+        public sealed class OrderProjection(Tests.Messaging.DispatchProbe probe)
             : IConsumeBatch<OrderPlaced>, IConsumeBatch<OrderCancelled>, IConsumerLifecycle, IDisposable
         {
             ValueTask IConsumeBatch<OrderPlaced>.ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken)
@@ -563,7 +563,7 @@ public sealed class GeneratedDispatchTests : TestBase
             .Where(type => !type.IsNested && string.Equals(type.Namespace, "Billing", StringComparison.Ordinal))
             .ToDictionary(type => type.Name, StringComparer.Ordinal);
 
-        var module = assembly.GetType($"{GeneratorTestHelper.AssemblyName}.MessagingModule", throwOnError: true)!;
+        var module = assembly.GetType($"{GeneratorTestHelper.AssemblyName}.AppModule", throwOnError: true)!;
         var register = module.GetInterfaceMap(typeof(IMessagingModule)).TargetMethods.Single();
         var catalog = new MessagingCatalogBuilder();
         catalog.AddModule(module, builder => register.Invoke(null, [builder]));

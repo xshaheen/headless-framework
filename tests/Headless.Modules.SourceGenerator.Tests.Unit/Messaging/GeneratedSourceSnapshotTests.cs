@@ -2,10 +2,10 @@
 
 using Microsoft.CodeAnalysis;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 /// <summary>
-/// Golden snapshots of the complete generated registration source, one per emit branch. They exist so a change to how
+/// Golden snapshots of the generated messaging part and its facts, one per emit branch. They exist so a change to how
 /// the generator builds its output cannot silently change what it emits: any difference shows up as a snapshot diff.
 /// </summary>
 public sealed class GeneratedSourceSnapshotTests
@@ -245,6 +245,9 @@ public sealed class GeneratedSourceSnapshotTests
         var driver = GeneratorTestHelper.Run(source, out var diagnostics);
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        return Verify(driver).UseDirectory("Snapshots");
+        // The part that calls each section is the same for every project, and has a snapshot of its own.
+        return Verify(driver)
+            .IgnoreGeneratedResult(result => string.Equals(result.HintName, "AppModule.g.cs", StringComparison.Ordinal))
+            .UseDirectory("Snapshots");
     }
 }

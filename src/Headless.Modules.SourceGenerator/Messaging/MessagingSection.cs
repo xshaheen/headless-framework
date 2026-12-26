@@ -1,51 +1,45 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Text;
-using Headless.Messaging.SourceGenerator.Building;
-using Headless.Messaging.SourceGenerator.Emitting;
-using Headless.Messaging.SourceGenerator.Models;
-using Headless.Messaging.SourceGenerator.Parsing;
-using Headless.Messaging.SourceGenerator.Utilities;
-using Headless.Messaging.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
 
-namespace Headless.Messaging.SourceGenerator;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
-/// Roslyn incremental source generator that discovers <c>[BusConsumer]</c> and <c>[QueueConsumer]</c> classes and emits
-/// one <c>MessagingModule</c> per assembly, with a typed dispatcher for each consumer class.
+/// Registers every <c>[BusConsumer]</c> and <c>[QueueConsumer]</c> class of the project, with a typed dispatcher for each,
+/// and checks each request call against the responders the project can see.
 /// </summary>
 /// <remarks>
 /// Declarations are found with <c>ForAttributeWithMetadataName</c> and reduced to value-equal models in their
 /// transform, so every later step compares by value and is skipped when an edit does not change what it produces.
-/// Diagnostics travel beside the models as <see cref="DiagnosticInfo"/> and are reported separately, so reporting never
-/// forces source to be re-emitted.
+/// Diagnostics travel beside the models as <see cref="DiagnosticInfo"/>, so a consumer that only moves never re-emits its
+/// source.
 /// </remarks>
-[Generator]
-public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
+internal sealed class MessagingSection : ModuleSection
 {
+    private const string _Name = "Messaging";
+
     /// <summary>Tracking names of the pipeline steps; tests assert these stay cached on unrelated edits.</summary>
     internal static class TrackingNames
     {
         public const string BusConsumers = nameof(BusConsumers);
         public const string QueueConsumers = nameof(QueueConsumers);
-        public const string AssemblyName = nameof(AssemblyName);
         public const string GenerationResult = nameof(GenerationResult);
         public const string RegistrationModel = nameof(RegistrationModel);
-        public const string Diagnostics = nameof(Diagnostics);
+        public const string Registrations = nameof(Registrations);
+        public const string ConsumerDiagnostics = nameof(ConsumerDiagnostics);
         public const string RequestCalls = nameof(RequestCalls);
         public const string LocalResponders = nameof(LocalResponders);
         public const string ReferencedResponders = nameof(ReferencedResponders);
         public const string RequestDiagnostics = nameof(RequestDiagnostics);
     }
 
-    /// <summary>Registers the incremental pipeline.</summary>
-    public void Initialize(IncrementalGeneratorInitializationContext context)
+    public override string Name => _Name;
+
+    public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context)
     {
         var busConsumers = context
-            .SyntaxProvider.ForAttributeWithMetadataName(
+            .Generator.SyntaxProvider.ForAttributeWithMetadataName(
                 SourceGeneratorConstants.BusConsumerAttributeMetadataName,
                 ConsumerParser.IsCandidate,
                 ConsumerParser.ParseBus
@@ -54,7 +48,7 @@ public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
             .WithTrackingName(TrackingNames.BusConsumers);
 
         var queueConsumers = context
-            .SyntaxProvider.ForAttributeWithMetadataName(
+            .Generator.SyntaxProvider.ForAttributeWithMetadataName(
                 SourceGeneratorConstants.QueueConsumerAttributeMetadataName,
                 ConsumerParser.IsCandidate,
                 ConsumerParser.ParseQueue
@@ -62,14 +56,10 @@ public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
             .WhereNotNull()
             .WithTrackingName(TrackingNames.QueueConsumers);
 
-        var assemblyName = context
-            .CompilationProvider.SelectAssemblyName()
-            .WithTrackingName(TrackingNames.AssemblyName);
-
         var generation = busConsumers
             .Collect()
             .Combine(queueConsumers.Collect())
-            .Combine(assemblyName)
+            .Combine(context.AssemblyName)
             .Select(
                 static (source, _) =>
                     MessagingRegistrationBuilder.Build(source.Left.Left, source.Left.Right, source.Right)
@@ -80,36 +70,62 @@ public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
             .Select(static (result, _) => result.Model)
             .WithTrackingName(TrackingNames.RegistrationModel);
 
-        context.RegisterSourceOutput(registrationModel, static (productionContext, model) =>
-        {
-            if (model is null)
-            {
-                return;
-            }
+        var registrations = registrationModel
+            .Select(static (model, _) => model is null ? SectionOutput.Empty : _Register(model))
+            .WithTrackingName(TrackingNames.Registrations);
 
-            productionContext.AddSource(
-                SourceGeneratorConstants.GeneratedFileName,
-                SourceText.From(MessagingSourceEmitter.Emit(model), Encoding.UTF8)
+        var consumerDiagnostics = generation
+            .Select(static (result, _) => result.Diagnostics)
+            .WithTrackingName(TrackingNames.ConsumerDiagnostics);
+
+        return registrations
+            .Combine(consumerDiagnostics)
+            .Combine(_CheckRequestCalls(context.Generator, registrationModel))
+            .Select(
+                static (source, _) =>
+                    source.Left.Left with
+                    {
+                        Diagnostics = source.Left.Right.Concat(source.Right).ToEquatableArray(),
+                    }
             );
-        });
+    }
 
-        context.RegisterDiagnosticsOutput(
-            generation.Select(static (result, _) => result.Diagnostics).WithTrackingName(TrackingNames.Diagnostics)
-        );
+    private static SectionOutput _Register(MessagingRegistrationModel model) =>
+        SectionOutput.Empty with
+        {
+            Source = MessagingSourceEmitter.Emit(_Name, model),
+            Facts = model.Consumers.SelectMany(registration => _Facts(registration.Consumer)).ToEquatableArray(),
+        };
 
-        _RegisterRequestCallChecks(context, registrationModel);
+    private static IEnumerable<ModuleFact> _Facts(ConsumerModel consumer)
+    {
+        var kind =
+            consumer.Lane is ConsumerLane.Bus
+                ? SourceGeneratorConstants.BusConsumerFactKind
+                : SourceGeneratorConstants.QueueConsumerFactKind;
+        var consumed = consumer
+            .MessageTypeNames.Concat(consumer.BatchMessageTypeNames)
+            .Select(message => new ModuleFact(kind, consumer.TypeName, consumer.Identity, message));
+        var answered = consumer.Responders.Select(responder => new ModuleFact(
+            SourceGeneratorConstants.ResponderFactKind,
+            consumer.TypeName,
+            consumer.Identity,
+            $"{SourceGeneratorConstants.RespondInterfaceTypeName}<{responder.RequestTypeName}, {responder.ResponseTypeName}>"
+        ));
+
+        return consumed.Concat(answered);
     }
 
     /// <summary>
     /// Checks every <c>RequestAsync&lt;TRequest, TResponse&gt;</c> and <c>GetReplyAsync&lt;TRequest, TResponse&gt;</c>
     /// call against the responders the project can see: the ones this assembly registers and the ones its references
-    /// publish as generated metadata.
+    /// state as module facts.
     /// </summary>
     /// <remarks>
     /// Referenced metadata is read from the compilation, which changes on every edit, so it is read only while the
     /// project makes such a call; the read is equal between edits, so the check after it stays cached.
     /// </remarks>
-    private static void _RegisterRequestCallChecks(
+    private static IncrementalValueProvider<EquatableArray<DiagnosticInfo>> _CheckRequestCalls(
         IncrementalGeneratorInitializationContext context,
         IncrementalValueProvider<MessagingRegistrationModel?> registrationModel
     )
@@ -141,15 +157,12 @@ public sealed class MessagingIncrementalSourceGenerator : IIncrementalGenerator
             )
             .WithTrackingName(TrackingNames.ReferencedResponders);
 
-        context.RegisterDiagnosticsOutput(
-            requestCalls
-                .Combine(localResponders)
-                .Combine(referencedResponders)
-                .Select(
-                    static (source, _) =>
-                        RequestCallValidator.Validate(source.Left.Left, source.Left.Right, source.Right)
-                )
-                .WithTrackingName(TrackingNames.RequestDiagnostics)
-        );
+        return requestCalls
+            .Combine(localResponders)
+            .Combine(referencedResponders)
+            .Select(
+                static (source, _) => RequestCallValidator.Validate(source.Left.Left, source.Left.Right, source.Right)
+            )
+            .WithTrackingName(TrackingNames.RequestDiagnostics);
     }
 }

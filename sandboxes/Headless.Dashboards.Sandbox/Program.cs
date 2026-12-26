@@ -202,9 +202,9 @@ builder.Services.AddHeadlessJobs(options =>
     }
 });
 
+builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Dashboards.Sandbox.MessagingModule>();
     // The sandbox consumer's failures are deliberate, so they fail terminally instead of following the default
     // consume policy (immediate, then delayed retries). A terminal Failed generation is what inbox operations such
     // as Force reprocess act on; one still waiting for a retry is refused as Active. RetryPolicy would not do this:

@@ -1416,9 +1416,6 @@
           "StackExchange.Redis": "[3.6.0, )"
         }
       },
-      "headless.messaging.sourcegenerator": {
-        "type": "Project"
-      },
       "headless.messaging.storage.inmemory": {
         "type": "Project",
         "dependencies": {

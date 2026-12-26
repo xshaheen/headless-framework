@@ -119,14 +119,10 @@ public sealed partial class MessagingSetupBuilder : IMessagingBuilder
     }
 
     /// <summary>
-    /// Adds one assembly's generated consumers, for example <c>AddModule&lt;Billing.MessagingModule&gt;()</c>. Equivalent
-    /// to the same call on <c>services.ConfigureMessaging(...)</c>; adding a module more than once is harmless.
+    /// Adds only the consumers of one generated module. An application calls
+    /// <c>services.AddModule&lt;Billing.AppModule&gt;()</c> instead, which registers everything the project declares. Adding
+    /// a module more than once, by either call, is harmless.
     /// </summary>
-    /// <remarks>
-    /// The Messaging source generator emits one <see cref="IMessagingModule"/> per assembly that declares
-    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> consumers. Its consumers register when
-    /// messaging starts.
-    /// </remarks>
     /// <typeparam name="TModule">The generated <see cref="IMessagingModule"/> of the assembly.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     public MessagingSetupBuilder AddModule<TModule>()
