@@ -2421,10 +2421,11 @@ public sealed class RedisCache(
         // The generation can already be at or past this timestamp, after a clear or flush in the same millisecond or on
         // a host whose clock runs ahead. Sets and counters written since then carry it, so a new clear moves past it. A
         // replayed clear finds its marker in place and must keep what was written after it.
-        // The hybrid cache seeds a clear here before it writes it, so a known generation equal to this timestamp can be
-        // the clear's own seed. Then only the stored generation tells whether another clear or flush came before.
-        var known = KnownNativeFlushGeneration;
-        var previous = known == ms ? stored : known;
+        // The hybrid cache seeds a clear here before it writes it, so the generation this node knows can be that seed.
+        // Such a clear goes by what Redis stores and by the newest flush, which Redis may not have yet.
+        var previous = advanceNativeGeneration
+            ? KnownNativeFlushGeneration
+            : Math.Max(stored, Interlocked.Read(ref _removeMarkerMs));
         var generation = isNewClear || advanceNativeGeneration ? Math.Max(ms, previous + 1) : ms;
 
         // The generation lives in another cluster slot, so it takes a second write. Entries are cleared by now, and a
@@ -2712,13 +2713,11 @@ public sealed class RedisCache(
     }
 
     /// <summary>
-    /// Raises what this node knows to the flush marker and generation just read from Redis, and returns the newer of the
-    /// two stored values.
+    /// Raises what this node knows to the flush marker and generation just read from Redis, and returns that generation.
     /// </summary>
     private long _RaiseNativeFlushGeneration(RedisValue[] markers)
     {
-        var flushMarker = _ParseMarkerMs(markers[0]);
-        _removeMarkerMs.InterlockedRaiseTo(flushMarker);
+        _removeMarkerMs.InterlockedRaiseTo(_ParseMarkerMs(markers[0]));
 
         if (!long.TryParse((string?)markers[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation))
         {
@@ -2727,7 +2726,7 @@ public sealed class RedisCache(
 
         _nativeFlushGeneration.InterlockedRaiseTo(generation);
 
-        return Math.Max(flushMarker, generation);
+        return generation;
     }
 
     private long KnownNativeFlushGeneration =>

@@ -1190,7 +1190,7 @@ public sealed partial class HybridCache
 
         // This node FIRST and unconditional: the local marker bumps are in-process and infallible, so this node's own
         // invalidation always takes effect even when L2 is unreachable.
-        await _ApplyTagInvalidationAsync(tag, invalidatedAt, cancellationToken).ConfigureAwait(false);
+        await _ApplyTagInvalidationAsync(tag, invalidatedAt).ConfigureAwait(false);
 
         // Broadcast carrying the timestamp so peers seed their L1/L2 from the origin clock; publish before the L2
         // bump to minimize the window in which a peer re-populates its L1 from a not-yet-invalidated L2. The same
@@ -1235,7 +1235,7 @@ public sealed partial class HybridCache
         // best-effort L2 under the circuit breaker. Reserves are preserved on all tiers (logical clear, not a
         // physical wipe).
         var invalidatedAt = _timeProvider.GetUtcNow();
-        await _ApplyClearAsync(invalidatedAt, cancellationToken).ConfigureAwait(false);
+        await _ApplyClearAsync(invalidatedAt).ConfigureAwait(false);
 
         var message = new CacheInvalidationMessage
         {
@@ -1400,7 +1400,7 @@ public sealed partial class HybridCache
         var sequencedFlush = l2Cache as ISequencedCacheFlush;
         var sequence = sequencedFlush is null ? 0 : Interlocked.Increment(ref _flushSequence);
 
-        await _ApplyFlushAsync(invalidatedAt, cancellationToken).ConfigureAwait(false);
+        await _ApplyFlushAsync(invalidatedAt).ConfigureAwait(false);
 
         var message = new CacheInvalidationMessage
         {

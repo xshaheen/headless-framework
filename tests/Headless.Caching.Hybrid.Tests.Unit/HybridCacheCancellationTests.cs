@@ -358,6 +358,28 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         (await cache.GetAsync<string>(_Key, AbortToken)).HasValue.Should().BeFalse();
     }
 
+    // This node marks its view of L2 first. A cancel right after that must not leave the old value in L1.
+    [Fact]
+    public async Task should_wipe_l1_when_the_caller_cancels_between_the_two_tiers_of_a_flush()
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var l1 = CreateLocalCache();
+        await l1.UpsertAsync(_Key, "old", _Ttl, AbortToken);
+        var l2 = Substitute.For<IRemoteCache, ISeedableTagMarkerCache>();
+        ((ISeedableTagMarkerCache)l2)
+            .When(markers => markers.SeedRemoveMarker(Arg.Any<DateTimeOffset>()))
+            .Do(_ => caller.Cancel());
+        var cache = CreateHybridCache(l1, l2, backplane: _CreateBackplane([]));
+
+        // when
+        var act = async () => await _WriteAsync(cache, "flush", caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await l1.GetAsync<string>(_Key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

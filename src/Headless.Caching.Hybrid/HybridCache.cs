@@ -164,7 +164,7 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Flush, CacheInvalidationDirection.Receive);
-            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow()).ConfigureAwait(false);
 
             return;
         }
@@ -177,7 +177,7 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Clear, CacheInvalidationDirection.Receive);
-            await _ApplyClearAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+            await _ApplyClearAsync(message.Timestamp ?? _timeProvider.GetUtcNow()).ConfigureAwait(false);
 
             return;
         }
@@ -222,7 +222,7 @@ public sealed partial class HybridCache(
             // Family-2 logical invalidation is version-pinned by entry birth time, so a pending recovery write that
             // landed after this invalidation carries a newer CreatedAt and is naturally not invalidated by the older
             // marker.
-            await _ApplyTagInvalidationAsync(message.Tag, message.Timestamp ?? _timeProvider.GetUtcNow(), ct)
+            await _ApplyTagInvalidationAsync(message.Tag, message.Timestamp ?? _timeProvider.GetUtcNow())
                 .ConfigureAwait(false);
 
             return;
@@ -301,8 +301,11 @@ public sealed partial class HybridCache(
     /// lags the origin would stamp a marker older than the entries it should invalidate. Only an L1 that cannot be seeded
     /// falls back to its own clock.
     /// </para>
+    /// <para>
+    /// Neither step takes the caller's token. A cancel between them would leave an L1 that still serves the old entries.
+    /// </para>
     /// </remarks>
-    private async ValueTask _ApplyTagInvalidationAsync(string tag, DateTimeOffset invalidatedAt, CancellationToken ct)
+    private async ValueTask _ApplyTagInvalidationAsync(string tag, DateTimeOffset invalidatedAt)
     {
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
         {
@@ -315,7 +318,7 @@ public sealed partial class HybridCache(
         }
         else
         {
-            await _L1ForAll().RemoveByTagAsync(tag, ct).ConfigureAwait(false);
+            await _L1ForAll().RemoveByTagAsync(tag, CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -323,7 +326,7 @@ public sealed partial class HybridCache(
     /// Applies a clear to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. Both tiers keep their
     /// fail-safe reserves, unlike a flush.
     /// </summary>
-    private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt, CancellationToken ct)
+    private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt)
     {
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
         {
@@ -336,7 +339,7 @@ public sealed partial class HybridCache(
         }
         else
         {
-            await _L1ForAll().ClearAsync(ct).ConfigureAwait(false);
+            await _L1ForAll().ClearAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -344,7 +347,7 @@ public sealed partial class HybridCache(
     /// Applies a flush to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. The order matters most
     /// here: the physical L1 wipe leaves no marker behind, so nothing would reject an old entry that a read puts back.
     /// </summary>
-    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt, CancellationToken ct)
+    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt)
     {
         // Providers whose flush is physical implement SeedRemoveMarker as a no-op.
         if (l2Cache is ISeedableTagMarkerCache l2Markers)
@@ -352,7 +355,7 @@ public sealed partial class HybridCache(
             l2Markers.SeedRemoveMarker(invalidatedAt);
         }
 
-        await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+        await _L1ForAll().FlushAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private async ValueTask _PublishInvalidationAsync(
