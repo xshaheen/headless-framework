@@ -182,6 +182,7 @@ On the durable store, five sweeps of the fallback loop run on one host of the co
 | `jobs.workflow-retention` | Deletes expired finished workflows past their stored `PurgeAfter` instant, in bounded batches. | `FallbackIntervalChecker` |
 
 - Every host keeps its own timer for each sweep and asks the duty when the timer fires. Re-dispatching timed-out work is not a duty: every host still does it.
+- A sweep that fails logs a warning and runs again after its interval. The host goes on with the other sweeps, and still re-dispatches timed-out work in the same pass.
 - A host whose sweep hangs or keeps throwing while it still heartbeats is replaced within `2 × interval + DeadThreshold + HeartbeatInterval + interval`: 125 seconds for the stall sweep at the defaults. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + interval`: 50 seconds.
 - While a hung host keeps heartbeating, the replacement keeps running the sweep at its normal interval until a higher-ranked host makes progress again.
 - A host whose scheduler is stopped through `IJobsHostScheduler` withdraws its duties, so another host takes the sweeps at the normal interval. It declares them again when the scheduler resumes.

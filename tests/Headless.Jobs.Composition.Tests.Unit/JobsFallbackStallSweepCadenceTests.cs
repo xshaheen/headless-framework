@@ -122,14 +122,58 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task should_run_timed_out_work_when_the_scheduler_requests_a_pass_after_a_failed_sweep()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_still_run_timed_out_work_when_the_stall_sweep_fails(bool reclaimFails)
     {
-        // given: the stall sweep fails, so the first pass ends before it reaches the timed-out work
+        // given: a job is overdue, and the stall sweep fails in one of its two steps
+        var manager = _Manager(drainingPasses: 1);
+        var failure = new TimeoutException("store is busy");
+        if (reclaimFails)
+        {
+            manager.ReclaimStalledResources(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+        else
+        {
+            manager.SweepExpiredDispatchGraceAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // then: the same pass claims the overdue job, so the loop drains instead of waiting out its period
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+
+            // and: the failed sweep waits for its own period, so the drain does not repeat it
+            clock.Advance(_drainSpin);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_run_timed_out_work_when_the_scheduler_requests_a_pass_after_a_failed_one()
+    {
+        // given: the first pass cannot claim the timed-out work
         var manager = _Manager(drainingPasses: 0);
+        var passes = 0;
         manager
-            .ReclaimStalledResources(Arg.Any<CancellationToken>())
-            .ThrowsAsync(new TimeoutException("store is busy"));
+            .RunTimedOutTickers(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                Interlocked.Increment(ref passes) == 1
+                    ? Task.FromException<JobExecutionState[]>(new TimeoutException("store is busy"))
+                    : Task.FromResult<JobExecutionState[]>([])
+            );
         var clock = new TimerSignalingFakeTimeProvider();
         var wake = new JobsFallbackWake();
         await using var harness = _Service(manager, clock, wake: wake);
@@ -138,14 +182,14 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         try
         {
             (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
-            await manager.DidNotReceive().RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
 
             // when: the scheduler requests a pass, and the clock does not move
             wake.Request();
 
-            // then: the pass runs the timed-out work now, and the failed sweep still waits for its own period
+            // then: the pass runs the timed-out work now, and the stall sweep still waits for its own period
             (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
-            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+            await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
             await manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
         }
         finally

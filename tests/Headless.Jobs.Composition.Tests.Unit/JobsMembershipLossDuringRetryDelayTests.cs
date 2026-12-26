@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
@@ -10,6 +11,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute.Core;
 
 namespace Tests;
 
@@ -164,8 +166,8 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         ownerIdentity.MembershipLostToken.Returns(membershipLost.Token);
         var manager = Substitute.For<IInternalJobManager>();
         manager
-            .ReclaimStalledResources(Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<JobReclaimCounts>(new InvalidOperationException("store unavailable")));
+            .RunTimedOutTickers(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<JobExecutionState[]>(new InvalidOperationException("store unavailable")));
         var logger = new CapturingLogger<JobsFallbackBackgroundService>();
 
         await using var serviceProvider = _ServiceProvider(manager);
@@ -196,6 +198,119 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
             );
 
         await service.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(nameof(IInternalJobManager.ReclaimStalledResources))]
+    [InlineData(nameof(IInternalJobManager.GetActiveOwnerIdsAsync))]
+    public async Task should_claim_nothing_when_membership_is_lost_during_a_reclaim_sweep(string sweepStep)
+    {
+        // given: the node loses its membership while the store answers one of the reclaim sweeps
+        using var membershipLost = new CancellationTokenSource();
+        var manager = Substitute.For<IInternalJobManager>();
+        if (string.Equals(sweepStep, nameof(IInternalJobManager.ReclaimStalledResources), StringComparison.Ordinal))
+        {
+            manager.ReclaimStalledResources(Arg.Any<CancellationToken>()).Returns(loseMembership<JobReclaimCounts>);
+        }
+        else
+        {
+            manager.GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>()).Returns(loseMembership<string[]>);
+        }
+
+        var logger = new CapturingLogger<JobsFallbackBackgroundService>();
+        await using var serviceProvider = _ServiceProvider(manager);
+        await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        using var service = _ClusteredFallback(
+            manager,
+            serviceProvider,
+            taskScheduler,
+            Substitute.For<INodeMembership>(),
+            logger,
+            membershipLost.Token
+        );
+
+        // when
+        await service.StartAsync(AbortToken);
+
+        // then: the loop stops on the loss alone, and does not report the interrupted sweep as a failure
+        await _AssertCompletedAsync(service.ExecuteTask);
+        logger.Entries.Should().ContainSingle().Which.EventId.Should().Be(_FallbackStoppedOnMembershipLossEventId);
+        await manager.DidNotReceive().RunTimedOutTickers(Arg.Any<CancellationToken>());
+
+        await service.StopAsync(AbortToken);
+
+        async Task<T> loseMembership<T>(CallInfo call)
+        {
+            await membershipLost.CancelAsync();
+
+            return await Task.FromCanceled<T>(call.Arg<CancellationToken>());
+        }
+    }
+
+    [Theory]
+    [InlineData(
+        nameof(IInternalJobManager.ReclaimStalledResources),
+        nameof(IInternalJobManager.GetActiveOwnerIdsAsync)
+    )]
+    [InlineData(
+        nameof(IInternalJobManager.ReleaseDeadNodeResources),
+        nameof(IInternalJobManager.DeleteExpiredIdempotencyReservationsAsync)
+    )]
+    public async Task should_not_start_the_next_sweep_when_a_reclaim_fails_after_membership_is_lost(
+        string failingStep,
+        string nextSweepStep
+    )
+    {
+        // given: one outage costs the node its membership and then fails the reclaim
+        using var membershipLost = new CancellationTokenSource();
+        var membership = Substitute.For<INodeMembership>();
+        membership.ClusterName.Returns("orders");
+        membership
+            .GetLivenessSnapshotAsync(Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([]));
+        var manager = Substitute.For<IInternalJobManager>();
+        if (string.Equals(failingStep, nameof(IInternalJobManager.ReclaimStalledResources), StringComparison.Ordinal))
+        {
+            manager.ReclaimStalledResources(Arg.Any<CancellationToken>()).Returns(failAfterMembershipLoss);
+        }
+        else
+        {
+            manager
+                .GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<string[]>([NodeOwnerTag.Format("orders", NodeIdentity.Parse("ghost@1"))]));
+            manager
+                .ReleaseDeadNodeResources(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+                .Returns(failAfterMembershipLoss);
+        }
+
+        await using var serviceProvider = _ServiceProvider(manager);
+        await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        using var service = _ClusteredFallback(
+            manager,
+            serviceProvider,
+            taskScheduler,
+            membership,
+            new CapturingLogger<JobsFallbackBackgroundService>(),
+            membershipLost.Token
+        );
+
+        // when
+        await service.StartAsync(AbortToken);
+
+        // then: starting the next sweep would stamp its interval, and the node would wait that out after it rejoins
+        await _AssertCompletedAsync(service.ExecuteTask);
+        var steps = manager.ReceivedCalls().Select(call => call.GetMethodInfo().Name).ToList();
+        steps.Should().Contain(failingStep).And.NotContain(nextSweepStep);
+        steps.Should().NotContain(nameof(IInternalJobManager.RunTimedOutTickers));
+
+        await service.StopAsync(AbortToken);
+
+        async Task<JobReclaimCounts> failAfterMembershipLoss(CallInfo call)
+        {
+            await membershipLost.CancelAsync();
+
+            throw new JobReclaimException(default, [new TimeoutException("store is down")]);
+        }
     }
 
     [Fact]
@@ -354,6 +469,34 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         services.AddSingleton(manager);
 
         return services.BuildServiceProvider();
+    }
+
+    /// <summary>The fallback loop of a node in a cluster, so its passes include the orphaned-owner sweep.</summary>
+    private static JobsFallbackBackgroundService _ClusteredFallback(
+        IInternalJobManager manager,
+        IServiceProvider serviceProvider,
+        JobsTaskScheduler taskScheduler,
+        INodeMembership membership,
+        ILogger<JobsFallbackBackgroundService> logger,
+        CancellationToken membershipLost
+    )
+    {
+        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+        ownerIdentity.MembershipLostToken.Returns(membershipLost);
+
+        return new JobsFallbackBackgroundService(
+            manager,
+            new SchedulerOptionsBuilder(),
+            _Handler(serviceProvider, manager),
+            taskScheduler,
+            new JobFunctionConcurrencyGate(),
+            JobFunctionRegistryBuilder.Build([], [], []),
+            new TimerSignalingFakeTimeProvider(),
+            ownerIdentity,
+            TestActivationBarrier.Opened(),
+            logger,
+            membership
+        );
     }
 
     private static JobsExecutionTaskHandler _Handler(IServiceProvider serviceProvider, IInternalJobManager manager)

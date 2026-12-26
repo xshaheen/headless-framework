@@ -46,6 +46,8 @@ public sealed class JobsMetricsTests : TestBase
     private const string _ReclaimReasonTag = "headless.jobs.reclaim.reason";
     private const string _ReclaimActionTag = "headless.jobs.reclaim.action";
     private const string _ReasonTag = "headless.jobs.deferral_reason";
+    private const int _StallSweepFailedEventId = 3248;
+    private const int _OrphanSweepFailedEventId = 3249;
 
     private static readonly DateTimeOffset _Now = new(2026, 10, 13, 12, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset _Due = _Now.AddSeconds(-30);
@@ -561,9 +563,9 @@ public sealed class JobsMetricsTests : TestBase
             .ReturnsForAnyArgs(_ReclaimFailure(new JobReclaimCounts { Released = 8131 }));
 
         // when
-        var failure = await _RunFailingFallbackTickAsync(manager);
+        var failure = await _RunFailingFallbackSweepAsync(manager, _StallSweepFailedEventId);
 
-        // then: the failure still ends the tick, and the moved rows are counted
+        // then: the sweep reports its failure, and the moved rows are counted
         failure.Should().BeOfType<JobReclaimException>();
         recorder.AssertReclaimRecorded(8131d, "lease_expired", "released");
     }
@@ -590,9 +592,9 @@ public sealed class JobsMetricsTests : TestBase
             .ReturnsForAnyArgs(new ValueTask<IReadOnlyList<NodeLivenessSnapshot>>([]));
 
         // when
-        var failure = await _RunFailingFallbackTickAsync(manager, membership);
+        var failure = await _RunFailingFallbackSweepAsync(manager, _OrphanSweepFailedEventId, membership);
 
-        // then: the failure still ends the tick, and the moved rows are counted
+        // then: the sweep reports its failure, and the moved rows are counted
         failure.Should().BeOfType<JobReclaimException>();
         recorder.AssertReclaimRecorded(8137d, "orphaned_owner", "skipped");
     }
@@ -609,18 +611,19 @@ public sealed class JobsMetricsTests : TestBase
         return handler.ExecuteTaskAsync(job, isDue: false, AbortToken);
     }
 
-    private static async Task<Exception?> _RunFailingFallbackTickAsync(
+    private static async Task<Exception?> _RunFailingFallbackSweepAsync(
         IInternalJobManager manager,
+        int sweepFailedEventId,
         INodeMembership? membership = null
     )
     {
-        var logger = new TickFailureLogger();
+        var logger = new SweepFailureLogger(sweepFailedEventId);
         await using var harness = _FallbackService(manager, logger, membership);
         await harness.Service.StartAsync(AbortToken);
 
         try
         {
-            return await logger.TickFailed.Bounded();
+            return await logger.SweepFailed.Bounded();
         }
         finally
         {
@@ -806,7 +809,7 @@ public sealed class JobsMetricsTests : TestBase
         );
     }
 
-    // A period far longer than any test, so the loop parks after the failing tick instead of sweeping again.
+    // A period far longer than any test, so the loop parks after the failing sweep instead of sweeping again.
     private static FallbackServiceHarness _FallbackService(
         IInternalJobManager manager,
         ILogger<JobsFallbackBackgroundService> logger,
@@ -858,18 +861,16 @@ public sealed class JobsMetricsTests : TestBase
     }
 
     /// <summary>
-    /// Completes with the exception of the first failed fallback tick. The loop logs only after the sweep's own catch
-    /// has run, so a test that awaits it sees every metric the failing sweep recorded.
+    /// Completes with the exception the failing sweep logs. The sweep counts the rows it moved before it logs, so a
+    /// test that awaits it sees every metric the failing sweep recorded.
     /// </summary>
-    private sealed class TickFailureLogger : ILogger<JobsFallbackBackgroundService>
+    private sealed class SweepFailureLogger(int sweepFailedEventId) : ILogger<JobsFallbackBackgroundService>
     {
-        private const int _TickFailedEventId = 3200;
-
-        private readonly TaskCompletionSource<Exception?> _tickFailed = new(
+        private readonly TaskCompletionSource<Exception?> _sweepFailed = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        public Task<Exception?> TickFailed => _tickFailed.Task;
+        public Task<Exception?> SweepFailed => _sweepFailed.Task;
 
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
@@ -884,9 +885,9 @@ public sealed class JobsMetricsTests : TestBase
             Func<TState, Exception?, string> formatter
         )
         {
-            if (eventId.Id == _TickFailedEventId)
+            if (eventId.Id == sweepFailedEventId)
             {
-                _tickFailed.TrySetResult(exception);
+                _sweepFailed.TrySetResult(exception);
             }
         }
     }
