@@ -40,7 +40,7 @@ Each resolves wherever its provider's `IPushNotificationService` resolves.
 
 - Call `AddHeadlessPushNotifications` once per service collection, with at most one default `Use…`. A second call, or two defaults, throws `InvalidOperationException`. The default is optional: with only named services, plain `IPushNotificationService` is not registered.
 - Resolve a named service with `[FromKeyedServices("name")] IPushNotificationService`, or `IPushNotificationServiceProvider.GetService("name")`. The provider never returns the default service.
-- Check `PushNotificationResponse.Status` after every send. An unregistered token returns `false` from both `IsSucceeded()` and `IsFailed()`, so call `IsUnregistered()` and delete that token from your store.
+- Check `PushNotificationResponse.Status` after every send. A response nothing reads fails the build ([`HF3002`](core.md#hf3002)). An unregistered token returns `false` from both `IsSucceeded()` and `IsFailed()`, so call `IsUnregistered()` and delete that token from your store.
 - Depend on `IPushNotificationService`, not a provider type. Take `IFcmPushNotificationService` or `IApnsPushNotificationService` only for what the shared request cannot express, and keep plain alerts and data-only messages on the shared interface so the provider stays swappable.
 - Never call the Firebase Admin SDK (`FirebaseAdmin`, `FirebaseMessaging`) directly. Route every send through these interfaces.
 - Use `UseDevelopment()` (captures, validates like the real providers) or `UseNoop()` (discards, validates nothing) in development and tests, switched on `builder.Environment.IsDevelopment()`, so no real notification goes out. Read captured notifications through `IPushNotificationCaptureStore`.

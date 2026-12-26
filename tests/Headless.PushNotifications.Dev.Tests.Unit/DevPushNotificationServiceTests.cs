@@ -123,7 +123,7 @@ public sealed class DevPushNotificationServiceTests : TestBase
     {
         var service = new DevPushNotificationService(_store);
 
-        await service.SendToDeviceAsync("a", new PushNotificationRequest { Title = "ط", Body = "ب" }, AbortToken);
+        _ = await service.SendToDeviceAsync("a", new PushNotificationRequest { Title = "ط", Body = "ب" }, AbortToken);
 
         // {"notification":{"title":"ط","body":"ب"}} is 39 ASCII bytes plus two 2-byte letters.
         _store.Query(new()).Single().PayloadSizeBytes.Should().Be(43);
@@ -168,7 +168,7 @@ public sealed class DevPushNotificationServiceTests : TestBase
         var ids = new List<string> { "device-1" };
 
         // when
-        await service.SendMulticastAsync(ids, new PushNotificationRequest { Data = data }, AbortToken);
+        _ = await service.SendMulticastAsync(ids, new PushNotificationRequest { Data = data }, AbortToken);
         data["b"] = "2";
         ids.Add("device-2");
 
@@ -189,7 +189,7 @@ public sealed class DevPushNotificationServiceTests : TestBase
         activity.SetIdFormat(ActivityIdFormat.W3C).Start();
 
         // when
-        await service.SendToDeviceAsync("a", new PushNotificationRequest { Title = "t", Body = "b" }, AbortToken);
+        _ = await service.SendToDeviceAsync("a", new PushNotificationRequest { Title = "t", Body = "b" }, AbortToken);
 
         // then
         var captured = _store.Query(new()).Single();

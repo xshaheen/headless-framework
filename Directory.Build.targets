@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    Gives each project of this repository the analyzers that Headless.Checks hands to a consumer, by the consumer's rule:
+    every project that reaches Headless.Checks gets each one once. A ProjectReference never imports buildTransitive, so
+    this mirrors src/Headless.Checks/buildTransitive. It lives at the root to cover src/, tests/, demo/, sandboxes/, and
+    benchmarks/ alike. It reads the resolved references instead of adding a ProjectReference, so no lock file names the
+    analyzers, and Headless.Checks has already built them. scripts/project-graph.py mirrors this rule so an analyzer
+    change still selects these projects.
+  -->
+  <Target Name="_AddHeadlessAnalyzers" BeforeTargets="CoreCompile" DependsOnTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_HeadlessChecksReference Include="@(ReferencePath->WithMetadataValue('Filename', 'Headless.Checks'))" />
+    </ItemGroup>
+    <MSBuild
+      Projects="$(MSBuildThisFileDirectory)src\Headless.Checks\Headless.Checks.csproj"
+      Targets="GetHeadlessAnalyzers"
+      RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained"
+      Condition="'@(_HeadlessChecksReference)' != ''"
+    >
+      <Output TaskParameter="TargetOutputs" ItemName="Analyzer" />
+    </MSBuild>
+  </Target>
+</Project>

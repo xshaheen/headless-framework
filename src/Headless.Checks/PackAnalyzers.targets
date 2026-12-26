@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackHeadlessAnalyzers</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <!-- The projects of this repository call this target through Directory.Build.targets, and the pack step calls it too. -->
+  <Target Name="GetHeadlessAnalyzers" Returns="@(_HeadlessAnalyzerAssembly)">
+    <MSBuild Projects="@(ProjectReference->WithMetadataValue('HeadlessAnalyzer', 'true'))" Targets="GetTargetPath">
+      <Output TaskParameter="TargetOutputs" ItemName="_HeadlessAnalyzerAssembly" />
+    </MSBuild>
+  </Target>
+  <Target Name="_PackHeadlessAnalyzers" DependsOnTargets="GetHeadlessAnalyzers">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(_HeadlessAnalyzerAssembly)" PackagePath="tools/roslyn" />
+    </ItemGroup>
+  </Target>
+</Project>

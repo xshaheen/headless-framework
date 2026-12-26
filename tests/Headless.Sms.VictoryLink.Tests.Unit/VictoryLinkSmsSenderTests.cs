@@ -86,7 +86,7 @@ public sealed class VictoryLinkSmsSenderTests : TestBase, IClassFixture<SmsWireM
     {
         _StubSend(HttpStatusCode.OK, "0");
 
-        await _CreateSender().SendAsync(SmsRequests.Single(code: 20, number: "1001234567"), AbortToken);
+        _ = await _CreateSender().SendAsync(SmsRequests.Single(code: 20, number: "1001234567"), AbortToken);
         var body = _fixture.Server.LogEntries.Single().RequestMessage?.Body;
         body.Should().Contain("201001234567");
     }

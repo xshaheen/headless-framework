@@ -65,7 +65,7 @@ public sealed class RecordingSmsSenderTests : TestBase
     public async Task should_cancel_pending_waits_and_forget_records_and_scripts_on_reset()
     {
         var sender = new RecordingSmsSender();
-        await sender.SendAsync(_Message(), AbortToken);
+        _ = await sender.SendAsync(_Message(), AbortToken);
         var old = sender.Accepted;
         sender.EnqueueResponse(_First, SendSingleSmsResponse.Failed("Stale"));
         var pending = sender.WaitForAttemptAsync(
@@ -86,7 +86,7 @@ public sealed class RecordingSmsSenderTests : TestBase
     public async Task should_discard_a_match_when_reset_occurs_during_the_predicate()
     {
         var sender = new RecordingSmsSender();
-        await sender.SendAsync(_Message(), AbortToken);
+        _ = await sender.SendAsync(_Message(), AbortToken);
         var pending = sender.WaitForAttemptAsync(
             _ =>
             {
@@ -124,7 +124,7 @@ public sealed class RecordingSmsSenderTests : TestBase
     public async Task should_honor_cancellation_even_when_history_matches()
     {
         var sender = new RecordingSmsSender();
-        await sender.SendAsync(_Message(), AbortToken);
+        _ = await sender.SendAsync(_Message(), AbortToken);
         var cancelled = sender.WaitForAttemptAsync(_ => true, new CancellationToken(true));
         await cancelled.Awaiting(t => t.Bounded()).Should().ThrowAsync<OperationCanceledException>();
 
@@ -151,11 +151,11 @@ public sealed class RecordingSmsSenderTests : TestBase
         {
             if (bulk)
             {
-                await sender.SendBulkAsync(new() { Destinations = [_First], Text = null! }, AbortToken);
+                _ = await sender.SendBulkAsync(new() { Destinations = [_First], Text = null! }, AbortToken);
             }
             else
             {
-                await sender.SendAsync(_Message(null!), AbortToken);
+                _ = await sender.SendAsync(_Message(null!), AbortToken);
             }
         };
 

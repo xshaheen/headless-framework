@@ -167,6 +167,7 @@ def load_graph() -> dict[str, Project]:
     _add_implicit_resources_generator_references(projects)
     _add_implicit_configuration_schema_references(projects)
     _add_nested_probe_references(projects)
+    _add_implicit_analyzer_references(projects)
     _add_imported_items(projects)
     _add_shared_inputs(projects)
     # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
@@ -185,6 +186,7 @@ PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)
 
 
 RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
+ANALYZER_CARRIER = "src/Headless.Checks/Headless.Checks.csproj"
 CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
 CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
 CONFIGURATION_SCHEMA_LINKED_FILES = {
@@ -233,6 +235,28 @@ def _add_implicit_configuration_schema_references(projects: dict[str, Project]) 
         project.private_analyzer_references.add(CONFIGURATION_SCHEMA_GENERATOR)
         project.linked_inputs.update(CONFIGURATION_SCHEMA_LINKED_FILES)
         projects[CONFIGURATION_SCHEMA_GENERATOR].dependents.add(key)
+
+
+def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
+    """Mirror Directory.Build.targets, which hands the analyzers Headless.Checks carries to every project that reaches
+    it. No project file names them, so without this a changed rule would select Headless.Checks and none of the projects
+    whose build can now fail."""
+    if ANALYZER_CARRIER not in projects:
+        return
+    carried = projects[ANALYZER_CARRIER].private_analyzer_references
+    reached = {ANALYZER_CARRIER}
+    pending = [ANALYZER_CARRIER]
+    while pending:
+        key = pending.pop()
+        for dependent in projects[key].dependents:
+            if dependent not in reached and key not in projects[dependent].private_analyzer_references:
+                reached.add(dependent)
+                pending.append(dependent)
+    for key in reached - {ANALYZER_CARRIER}:
+        projects[key].references.update(carried)
+        projects[key].private_analyzer_references.update(carried)
+        for analyzer in carried:
+            projects[analyzer].dependents.add(key)
 
 
 def _add_nested_probe_references(projects: dict[str, Project]) -> None:

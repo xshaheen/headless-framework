@@ -50,7 +50,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Set `EmailRequestAttachment.ContentId` to the bare CID (for example `"logo"`, referenced in HTML as `<img src="cid:logo">`) for inline embedded images. Enclosing angle brackets (`<logo>`) are normalized automatically.
 - Check the provider capability matrix before relying on `Tags` or `IdempotencyKey`: unsupported providers silently ignore them so portable callers do not break when swapping providers.
 - For branded or RTL HTML email bodies, render a typed Razor template with `Headless.HtmlRendering` (`renderer.RenderEmailAsync<TTemplate, TModel>(...)`, [HTML Rendering](html-rendering.md#composing-with-headlessemails)) to populate both `MessageHtml` and `MessageText`, keeping `Subject` in `Headless.Generator.Resources` catalogs.
-- Check `response.Success` after every `SendAsync`. A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
+- Check `response.Success` after every `SendAsync`. A response nothing reads fails the build ([`HF3002`](core.md#hf3002)). A provider or transport failure returns a failed `SendSingleEmailResponse` with a non-null `FailureError`. Only cancellation by your token and argument validation throw.
 - Keep an attachment's `File` memory unchanged until `SendAsync` returns. The providers read it during the send, without a copy.
 - With `Headless.Emails.Azure`, verify and link the sender domain in the Communication Services resource. An unverified sender returns a failed response at send time. Nothing checks it earlier.
 
