@@ -1,192 +1,68 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Settings;
 
-/// <summary>Extensions on <see cref="ISettingManager"/> that scope queries to the <see cref="SettingValueProviderNames.User"/> provider.</summary>
+/// <summary>The reads and writes of <see cref="ISettingManager"/> at the level of one user.</summary>
 [PublicAPI]
 public static class UserSettingManagerExtensions
 {
     extension(ISettingManager settingManager)
     {
-        /// <summary>Returns <see langword="true"/> when the named setting value for the specified user equals <c>"true"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="userId">The identifier of the user whose setting is queried.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
+        /// <summary>Reads the value in effect at the level of one user, whoever the current user and tenant are.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to read.</param>
+        /// <param name="userId">The user id.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the user's value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsTrueForUserAsync(
-            string name,
+        /// <returns>The stored value, or what the level inherits, or the default the setting was defined with.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="userId"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+        /// <exception cref="InvalidOperationException">The stored text is not a <typeparamref name="T"/>.</exception>
+        public Task<T> GetForUserAsync<T>(
+            Setting<T> setting,
             string userId,
-            bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
-            return await settingManager
-                .IsTrueAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
-                .ConfigureAwait(false);
+            Argument.IsNotNull(userId);
+
+            return settingManager.ReadTypedAsync(setting, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
-        /// <summary>Returns <see langword="true"/> when the named setting value for the ambient current user equals <c>"true"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found for the current user.</param>
+        /// <summary>Returns the stored text of every setting at the level of one user.</summary>
+        /// <param name="userId">The user id.</param>
+        /// <param name="fallback">When <see langword="true"/>, a setting with no value there shows what it inherits.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the current user's value is the string <c>"true"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsTrueForCurrentUserAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return await settingManager
-                .IsTrueAsync(name, SettingValueProviderNames.User, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <summary>Returns <see langword="true"/> when the named setting value for the specified user equals <c>"false"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="userId">The identifier of the user whose setting is queried.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the user's value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsFalseForUserAsync(
-            string name,
-            string userId,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return await settingManager
-                .IsFalseAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <summary>Returns <see langword="true"/> when the named setting value for the ambient current user equals <c>"false"</c> (case-insensitive).</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found for the current user.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns><see langword="true"/> if the current user's value is the string <c>"false"</c>; otherwise <see langword="false"/>.</returns>
-        public async Task<bool> IsFalseForCurrentUserAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return await settingManager
-                .IsFalseAsync(name, SettingValueProviderNames.User, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        /// <summary>Gets the setting value for the specified user and deserializes it to <typeparamref name="T"/>.</summary>
-        /// <typeparam name="T">The target type to deserialize the stored JSON value into.</typeparam>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="userId">The identifier of the user whose setting is queried.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The deserialized value, or <see langword="default"/> when no value is found for the user.</returns>
-        public Task<T?> GetForUserAsync<T>(
-            string name,
-            string userId,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.GetAsync<T>(
-                name,
-                SettingValueProviderNames.User,
-                userId,
-                fallback,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Gets the setting value for the ambient current user and deserializes it to <typeparamref name="T"/>.</summary>
-        /// <typeparam name="T">The target type to deserialize the stored JSON value into.</typeparam>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found for the current user.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The deserialized value, or <see langword="default"/> when no value is found for the current user.</returns>
-        public Task<T?> GetForCurrentUserAsync<T>(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.GetAsync<T>(
-                name,
-                SettingValueProviderNames.User,
-                providerKey: null,
-                fallback,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Returns the raw string setting value for the specified user.</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="userId">The identifier of the user whose setting is queried.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no user value is found.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The setting value string, or <see langword="null"/> if no value is set for the user.</returns>
-        public async Task<string?> GetForUserAsync(
-            string name,
-            string userId,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var settingValue = await settingManager
-                .GetAsync(name, SettingValueProviderNames.User, userId, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return settingValue.Value;
-        }
-
-        /// <summary>Returns the raw string setting value for the ambient current user.</summary>
-        /// <param name="name">The unique name of the setting.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers if no value is found for the current user.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>The setting value string, or <see langword="null"/> if no value is set for the current user.</returns>
-        public async Task<string?> GetForCurrentUserAsync(
-            string name,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            var settingValue = await settingManager
-                .GetAsync(name, SettingValueProviderNames.User, providerKey: null, fallback, cancellationToken)
-                .ConfigureAwait(false);
-
-            return settingValue.Value;
-        }
-
-        /// <summary>Returns all setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the specified user.</summary>
-        /// <param name="userId">The identifier of the user whose settings are retrieved.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a user value.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the specified user.</returns>
+        /// <returns>One <see cref="SettingValue"/> for each setting that has a value.</returns>
         public Task<IReadOnlyList<SettingValue>> GetAllForUserAsync(
             string userId,
             bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.GetAllAsync(SettingValueProviderNames.User, userId, fallback, cancellationToken);
         }
 
-        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the specified user.</summary>
-        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
-        /// <param name="userId">The identifier of the user whose settings are retrieved.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a user value.</param>
+        /// <summary>Returns the stored text of a set of settings at the level of one user.</summary>
+        /// <param name="settings">The settings to resolve. Duplicate names resolve once.</param>
+        /// <param name="userId">The user id.</param>
+        /// <param name="fallback">When <see langword="true"/>, a setting with no value there shows what it inherits.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
+        /// <returns>One <see cref="SettingValue"/> for each requested setting that has a value.</returns>
         public Task<IReadOnlyList<SettingValue>> GetAllForUserAsync(
-            IReadOnlyCollection<string> settingNames,
+            IReadOnlyCollection<Setting> settings,
             string userId,
             bool fallback = true,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.GetAllAsync(
-                settingNames,
+                settings,
                 SettingValueProviderNames.User,
                 userId,
                 fallback,
@@ -194,144 +70,71 @@ public static class UserSettingManagerExtensions
             );
         }
 
-        /// <summary>Returns all setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the ambient current user.</summary>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current user.</param>
+        /// <summary>Stores a value at the level of one user.</summary>
+        /// <typeparam name="T">The type of the value.</typeparam>
+        /// <param name="setting">The setting to write.</param>
+        /// <param name="value">The value. A <see langword="null"/> clears the stored value, so the level inherits again.</param>
+        /// <param name="userId">The user id.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the current user.</returns>
-        public Task<IReadOnlyList<SettingValue>> GetAllForCurrentUserAsync(
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.GetAllAsync(
-                SettingValueProviderNames.User,
-                providerKey: null,
-                fallback,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Returns a named set of setting values from the <see cref="SettingValueProviderNames.User"/> provider scoped to the ambient current user.</summary>
-        /// <param name="settingNames">The setting names to resolve. Duplicate names resolve once.</param>
-        /// <param name="fallback">When <see langword="true"/>, falls back to subsequent providers for settings without a value for the current user.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        /// <returns>A read-only list of <see cref="SettingValue"/> instances for the requested settings that resolved.</returns>
-        public Task<IReadOnlyList<SettingValue>> GetAllForCurrentUserAsync(
-            IReadOnlyCollection<string> settingNames,
-            bool fallback = true,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.GetAllAsync(
-                settingNames,
-                SettingValueProviderNames.User,
-                providerKey: null,
-                fallback,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Persists a string setting value scoped to the specified user.</summary>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="userId">The identifier of the user for which the setting is stored.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForUserAsync(
-            string name,
-            string? value,
-            string userId,
-            CancellationToken cancellationToken = default
-        )
-        {
-            return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
-        }
-
-        /// <summary>Persists a string setting value scoped to the ambient current user.</summary>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to store, or <see langword="null"/> to clear it.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentUserAsync(string name, string? value, CancellationToken cancellationToken = default)
-        {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.User,
-                providerKey: null,
-                cancellationToken
-            );
-        }
-
-        /// <summary>Serializes <paramref name="value"/> to JSON and persists it scoped to the specified user.</summary>
-        /// <typeparam name="T">The type of the value to serialize.</typeparam>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="userId">The identifier of the user for which the setting is stored.</param>
-        /// <param name="cancellationToken">The abort token.</param>
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="userId"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">
+        /// The setting is not defined or does not allow a value at this level, or no writable provider serves the level.
+        /// </exception>
         public Task SetForUserAsync<T>(
-            string name,
-            T? value,
+            Setting<T> setting,
+            T value,
             string userId,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(name, value, SettingValueProviderNames.User, userId, cancellationToken);
-        }
+            Argument.IsNotNull(userId);
 
-        /// <summary>Serializes <paramref name="value"/> to JSON and persists it scoped to the ambient current user.</summary>
-        /// <typeparam name="T">The type of the value to serialize.</typeparam>
-        /// <param name="name">The unique name of the setting to update.</param>
-        /// <param name="value">The value to serialize and store, or <see langword="null"/> to store a JSON null.</param>
-        /// <param name="cancellationToken">The abort token.</param>
-        public Task SetForCurrentUserAsync<T>(string name, T? value, CancellationToken cancellationToken = default)
-        {
-            return settingManager.SetAsync(
-                name,
-                value,
-                SettingValueProviderNames.User,
-                providerKey: null,
-                cancellationToken
-            );
+            return settingManager.SetAsync(setting, value, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>
-        /// Persists several string setting values scoped to the specified user as one batch, announced in one
-        /// <see cref="SettingChangedMessage"/>.
+        /// Stores several values at the level of one user as one batch, announced in one <see cref="SettingChangedMessage"/>.
         /// </summary>
         /// <param name="values">
-        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
-        /// writes nothing and announces nothing.
+        /// The new values as stored text, keyed by setting name. A <see langword="null"/> value clears that setting. An
+        /// empty dictionary writes nothing and announces nothing.
         /// </param>
-        /// <param name="userId">The identifier of the user for which the settings are stored.</param>
+        /// <param name="userId">The user id.</param>
         /// <param name="cancellationToken">The abort token.</param>
+        /// <remarks>
+        /// Use it instead of consecutive single writes when the values form one policy: every name is checked before
+        /// anything is written, the built-in stores commit the batch in one transaction, and readers never observe a mix of
+        /// old and new values.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="values"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">
+        /// A setting is not defined or does not allow a value at this level, or no writable provider serves the level.
+        /// </exception>
         public Task SetAllForUserAsync(
             IReadOnlyDictionary<string, string?> values,
             string userId,
             CancellationToken cancellationToken = default
         )
         {
+            Argument.IsNotNull(userId);
+
             return settingManager.SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>
-        /// Persists several string setting values scoped to the ambient current user as one batch, announced in one
-        /// <see cref="SettingChangedMessage"/>.
+        /// Removes the value stored at the level of one user, so the level inherits again. It also removes a value the setting no longer
+        /// allows there.
         /// </summary>
-        /// <param name="values">
-        /// The new values keyed by setting name. A <see langword="null"/> value clears that setting. An empty dictionary
-        /// writes nothing and announces nothing.
-        /// </param>
+        /// <param name="setting">The setting to clear.</param>
+        /// <param name="userId">The user id.</param>
         /// <param name="cancellationToken">The abort token.</param>
-        public Task SetAllForCurrentUserAsync(
-            IReadOnlyDictionary<string, string?> values,
-            CancellationToken cancellationToken = default
-        )
+        /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="userId"/> is <see langword="null"/>.</exception>
+        /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+        public Task UnsetForUserAsync(Setting setting, string userId, CancellationToken cancellationToken = default)
         {
-            return settingManager.SetAsync(
-                values,
-                SettingValueProviderNames.User,
-                providerKey: null,
-                cancellationToken
-            );
+            Argument.IsNotNull(userId);
+
+            return settingManager.UnsetAsync(setting, SettingValueProviderNames.User, userId, cancellationToken);
         }
     }
 }

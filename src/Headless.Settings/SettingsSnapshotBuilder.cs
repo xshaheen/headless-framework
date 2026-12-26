@@ -21,24 +21,23 @@ public sealed class SettingsSnapshotBuilder<T>
     /// </summary>
     public static readonly TimeSpan MaxBackstop = TimeSpan.FromDays(30);
 
-    private readonly List<string> _names = [];
+    private readonly List<Setting> _settings = [];
     private Func<IReadOnlyDictionary<string, string?>, T>? _bind;
     private TimeSpan _backstop = DefaultBackstop;
 
     internal SettingsSnapshotBuilder() { }
 
-    /// <summary>Adds the names of the settings the snapshot is bound from. Repeated calls add to the set.</summary>
-    /// <param name="names">Setting names. Each must be a defined setting, or every load throws naming the undefined ones.</param>
+    /// <summary>Adds the settings the snapshot is bound from. Repeated calls add to the set.</summary>
+    /// <param name="settings">The settings. Each must be defined, or every load throws naming the undefined ones.</param>
     /// <returns>This builder.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="names"/> or one of its items is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">A name is empty or whitespace.</exception>
-    public SettingsSnapshotBuilder<T> Names(params string[] names)
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> or one of its items is <see langword="null"/>.</exception>
+    public SettingsSnapshotBuilder<T> Settings(params Setting[] settings)
     {
-        Argument.IsNotNull(names);
+        Argument.IsNotNull(settings);
 
-        foreach (var name in names)
+        foreach (var setting in settings)
         {
-            _names.Add(Argument.IsNotNullOrWhiteSpace(name));
+            _settings.Add(Argument.IsNotNull(setting));
         }
 
         return this;
@@ -77,15 +76,15 @@ public sealed class SettingsSnapshotBuilder<T>
     }
 
     internal (
-        IReadOnlyCollection<string> Names,
+        IReadOnlyCollection<Setting> Settings,
         Func<IReadOnlyDictionary<string, string?>, T> Bind,
         TimeSpan Backstop
     ) Build()
     {
-        if (_names.Count == 0)
+        if (_settings.Count == 0)
         {
             throw new InvalidOperationException(
-                $"The settings snapshot of {typeof(T).Name} names no settings. Call Names(...) with at least one setting name."
+                $"The settings snapshot of {typeof(T).Name} names no settings. Call Settings(...) with at least one setting."
             );
         }
 
@@ -96,6 +95,6 @@ public sealed class SettingsSnapshotBuilder<T>
             );
         }
 
-        return (_names, _bind, _backstop);
+        return (_settings, _bind, _backstop);
     }
 }

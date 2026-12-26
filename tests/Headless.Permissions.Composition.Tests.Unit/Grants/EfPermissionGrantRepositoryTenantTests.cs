@@ -492,7 +492,7 @@ public sealed class EfPermissionGrantRepositoryTenantTests : TestBase
     {
         public void Define(IPermissionDefinitionContext context)
         {
-            context.AddGroup("Users").AddChild(_Permission);
+            context.AddGroup("Users").AddChild(Permission.FromRuntimeName(_Permission));
         }
     }
 }

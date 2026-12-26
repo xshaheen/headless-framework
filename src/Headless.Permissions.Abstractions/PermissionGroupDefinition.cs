@@ -77,12 +77,12 @@ public sealed class PermissionGroupDefinition : ICanAddChildPermission, IHasExtr
     /// Adds a top-level permission to this group and returns it for chaining. Unlike
     /// <see cref="PermissionDefinition.AddChild"/>, the created permission has no <see cref="PermissionDefinition.Parent"/>.
     /// </summary>
-    public PermissionDefinition AddChild(string name, string? displayName = null, bool isEnabled = true)
+    public PermissionDefinition AddChild(Permission permission, string? displayName = null, bool isEnabled = true)
     {
-        var permission = new PermissionDefinition(name, displayName, isEnabled);
-        _permissions.Add(permission);
+        var definition = new PermissionDefinition(Argument.IsNotNull(permission).Name, displayName, isEnabled);
+        _permissions.Add(definition);
 
-        return permission;
+        return definition;
     }
 
     private static PermissionDefinition? _GetPermissionOrDefaultRecursively(

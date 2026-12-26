@@ -24,7 +24,9 @@ namespace Headless.Features;
 /// <c>IMethodInvocationFeatureCheckerService</c> in <c>Headless.Features</c> evaluates the same attribute.
 /// </para>
 /// </remarks>
-/// <param name="features">The feature names to check.</param>
+/// <param name="features">
+/// The feature names to check, as constant strings: an attribute argument cannot be a <see cref="Feature{T}"/> field.
+/// </param>
 [PublicAPI]
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class RequiresFeatureAttribute(params string[]? features) : Attribute, IAuthorizationRequirementData
@@ -48,6 +50,8 @@ public sealed class RequiresFeatureAttribute(params string[]? features) : Attrib
     {
         // Built per call rather than cached: IsAnd is settable after construction, and the authorization middleware
         // caches the combined policy per endpoint, so this runs once per endpoint.
-        return Features.Length == 0 ? [] : [new FeatureRequirement(Features, IsAnd)];
+        return Features.Length == 0
+            ? []
+            : [new FeatureRequirement([.. Features.Select(Feature.FromRuntimeName<bool>)], IsAnd)];
     }
 }

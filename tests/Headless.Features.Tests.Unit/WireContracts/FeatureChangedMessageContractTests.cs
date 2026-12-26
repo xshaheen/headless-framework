@@ -136,7 +136,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         await provider
             .GetRequiredService<IFeatureManager>()
             .SetAsync(
-                "App.Reports",
+                Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
@@ -242,7 +242,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         await provider
             .GetRequiredService<IFeatureManager>()
             .SetAsync(
-                "App.Reports",
+                Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,
                 "tenant-1",
@@ -336,7 +336,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
     private sealed class ContractFeatureDefinitionProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context) =>
-            context.AddGroup("App").AddChild(new() { Name = "App.Reports", DefaultValue = "false" });
+            context.AddGroup("App").AddChild(Feature.FromRuntimeName<string?>("App.Reports"), "false");
     }
 
     private sealed class RecordingProvisioner : ITransportTopologyProvisioner

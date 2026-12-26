@@ -99,7 +99,9 @@ public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
             return null;
         }
 
-        policy = new AuthorizationPolicyBuilder().AddRequirements(new PermissionRequirement(definition.Name)).Build();
+        policy = new AuthorizationPolicyBuilder()
+            .AddRequirements(new PermissionRequirement(Permission.FromRuntimeName(definition.Name)))
+            .Build();
 
         return _policies.GetOrAdd(policyName, policy);
     }
@@ -118,7 +120,7 @@ public sealed class PermissionPolicyProvider : IAuthorizationPolicyProvider
             policy is not null
             && _policies.TryGetValue(policyName, out var permissionPolicy)
             && ReferenceEquals(policy, permissionPolicy)
-            ? ((PermissionRequirement)policy.Requirements[0]).PermissionName
+            ? ((PermissionRequirement)policy.Requirements[0]).Permission.Name
             : null;
     }
 

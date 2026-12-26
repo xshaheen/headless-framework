@@ -12,6 +12,8 @@ namespace Tests.Setup;
 
 public sealed class SettingsEnumNamingTests : TestBase
 {
+    private static readonly Setting<DisplayMode> _Mode = new("mode", SettingScope.User);
+
     [Fact]
     public async Task should_store_typed_values_with_the_host_enum_naming()
     {
@@ -41,14 +43,21 @@ public sealed class SettingsEnumNamingTests : TestBase
         ((IStorageJsonOptionsSource)manager).StorageJsonOptions.Returns(
             new EnumNaming(JsonNamingPolicy.SnakeCaseLower).StorageJsonOptions
         );
-        manager.GetAsync("mode", null, null, true, AbortToken).Returns(new SettingValue("mode", "\"dark_mode\""));
+        manager.GetValueAsync(_Mode, null, null, true, AbortToken).Returns(new SettingValue("mode", "\"dark_mode\""));
 
         // when
-        await manager.SetAsync("mode", DisplayMode.DarkMode, "Global", null, cancellationToken: AbortToken);
-        var read = await manager.GetAsync<DisplayMode>("mode", cancellationToken: AbortToken);
+        await manager.SetAsync(_Mode, DisplayMode.DarkMode, "Global", null, cancellationToken: AbortToken);
+        var read = await manager.GetAsync(_Mode, AbortToken);
 
         // then
-        await manager.Received(1).SetAsync("mode", "\"dark_mode\"", "Global", null, cancellationToken: AbortToken);
+        await manager
+            .Received(1)
+            .SetAsync(
+                Arg.Is<IReadOnlyDictionary<string, string?>>(values => values["mode"] == "\"dark_mode\""),
+                "Global",
+                null,
+                AbortToken
+            );
         read.Should().Be(DisplayMode.DarkMode);
     }
 

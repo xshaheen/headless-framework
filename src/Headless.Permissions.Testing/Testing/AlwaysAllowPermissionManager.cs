@@ -8,13 +8,13 @@ namespace Headless.Permissions.Testing;
 public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager definitionManager) : IPermissionManager
 {
     public Task<GrantedPermissionResult> GetAsync(
-        string permissionName,
+        Permission permission,
         ICurrentUser currentUser,
         string? providerName = null,
         CancellationToken cancellationToken = default
     )
     {
-        return Task.FromResult(new GrantedPermissionResult(permissionName, isGranted: true));
+        return Task.FromResult(new GrantedPermissionResult(permission.Name, isGranted: true));
     }
 
     public async Task<IReadOnlyList<GrantedPermissionResult>> GetAllAsync(
@@ -29,19 +29,19 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
     }
 
     public Task<IReadOnlyList<GrantedPermissionResult>> GetAllAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         ICurrentUser currentUser,
         string? providerName = null,
         CancellationToken cancellationToken = default
     )
     {
         return Task.FromResult<IReadOnlyList<GrantedPermissionResult>>(
-            permissionNames.Select(x => new GrantedPermissionResult(x, isGranted: true)).ToList()
+            permissions.Select(x => new GrantedPermissionResult(x.Name, isGranted: true)).ToList()
         );
     }
 
     public Task SetAsync(
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -52,7 +52,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
     }
 
     public Task SetAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -63,7 +63,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
     }
 
     public Task UnsetAsync(
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -73,7 +73,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
     }
 
     public Task UnsetAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -107,13 +107,14 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
 
     /// <summary>Reports every requested permission granted, under one version that never changes.</summary>
     public Task<VersionedPermissionGrants> GetVersionedAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        var grants = permissionNames
+        var grants = permissions
+            .Select(permission => permission.Name)
             .Distinct(StringComparer.Ordinal)
             .ToDictionary(name => name, _ => (bool?)true, StringComparer.Ordinal);
 

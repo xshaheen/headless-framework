@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.UnitOfWork;
 
 namespace Headless.Permissions;
@@ -27,7 +28,7 @@ public sealed class UnitOfWorkPermissions
     }
 
     /// <summary>Grants or explicitly denies one permission inside the bound unit's transaction.</summary>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="providerName">The grant provider name, for example <c>"User"</c> or <c>"Role"</c>.</param>
     /// <param name="providerKey">The provider-specific subject key.</param>
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write an explicit denial.</param>
@@ -37,7 +38,7 @@ public sealed class UnitOfWorkPermissions
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -46,7 +47,7 @@ public sealed class UnitOfWorkPermissions
     {
         return _permissions.SetAsync(
             _unitOfWork,
-            permissionName,
+            Argument.IsNotNull(permission).Name,
             providerName,
             providerKey,
             isGranted,
@@ -55,7 +56,7 @@ public sealed class UnitOfWorkPermissions
     }
 
     /// <summary>Grants or explicitly denies several permissions inside the bound unit's transaction.</summary>
-    /// <param name="permissionNames">The permission names.</param>
+    /// <param name="permissions">The permissions.</param>
     /// <param name="providerName">The grant provider name, for example <c>"User"</c> or <c>"Role"</c>.</param>
     /// <param name="providerKey">The provider-specific subject key.</param>
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write explicit denials.</param>
@@ -65,7 +66,7 @@ public sealed class UnitOfWorkPermissions
     /// <exception cref="InvalidOperationException">The unit cannot host the write.</exception>
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task SetAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -74,7 +75,7 @@ public sealed class UnitOfWorkPermissions
     {
         return _permissions.SetAsync(
             _unitOfWork,
-            permissionNames,
+            [.. Argument.HasNoNulls(permissions).Select(x => x.Name)],
             providerName,
             providerKey,
             isGranted,
@@ -132,27 +133,39 @@ public sealed class UnitOfWorkPermissions
     /// transaction, returning it to its undefined (inherited) state.
     /// </summary>
     public Task UnsetAsync(
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.UnsetAsync(_unitOfWork, permissionName, providerName, providerKey, cancellationToken);
+        return _permissions.UnsetAsync(
+            _unitOfWork,
+            Argument.IsNotNull(permission).Name,
+            providerName,
+            providerKey,
+            cancellationToken
+        );
     }
 
     /// <summary>
-    /// Removes the grants or explicit denials of <paramref name="permissionNames" /> for a provider subject inside the
+    /// Removes the grants or explicit denials of <paramref name="permissions" /> for a provider subject inside the
     /// bound unit's transaction, returning only those permissions to their undefined (inherited) state.
     /// </summary>
     public Task UnsetAsync(
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.UnsetAsync(_unitOfWork, permissionNames, providerName, providerKey, cancellationToken);
+        return _permissions.UnsetAsync(
+            _unitOfWork,
+            [.. Argument.HasNoNulls(permissions).Select(x => x.Name)],
+            providerName,
+            providerKey,
+            cancellationToken
+        );
     }
 
     /// <summary>Deletes every grant and denial of one provider subject inside the bound unit's transaction.</summary>
@@ -211,70 +224,58 @@ public sealed class UnitOfWorkPermissions
     }
 
     /// <summary>Grants a permission to a user inside the bound unit's transaction.</summary>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    public Task GrantToUserAsync(string permissionName, string userId, CancellationToken cancellationToken = default)
+    public Task GrantToUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
-        return SetAsync(permissionName, PermissionGrantProviderNames.User, userId, isGranted: true, cancellationToken);
+        return SetAsync(permission, PermissionGrantProviderNames.User, userId, isGranted: true, cancellationToken);
     }
 
     /// <summary>Writes an explicit denial of a permission for a user inside the bound unit's transaction.</summary>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    public Task RevokeFromUserAsync(string permissionName, string userId, CancellationToken cancellationToken = default)
+    public Task RevokeFromUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
-        return SetAsync(permissionName, PermissionGrantProviderNames.User, userId, isGranted: false, cancellationToken);
+        return SetAsync(permission, PermissionGrantProviderNames.User, userId, isGranted: false, cancellationToken);
     }
 
     /// <summary>Grants a permission to a role inside the bound unit's transaction.</summary>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="roleName">The role name.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
-    public Task GrantToRoleAsync(string permissionName, string roleName, CancellationToken cancellationToken = default)
+    public Task GrantToRoleAsync(Permission permission, string roleName, CancellationToken cancellationToken = default)
     {
-        return SetAsync(
-            permissionName,
-            PermissionGrantProviderNames.Role,
-            roleName,
-            isGranted: true,
-            cancellationToken
-        );
+        return SetAsync(permission, PermissionGrantProviderNames.Role, roleName, isGranted: true, cancellationToken);
     }
 
     /// <summary>Writes an explicit denial of a permission for a role inside the bound unit's transaction.</summary>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="roleName">The role name.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
     public Task RevokeFromRoleAsync(
-        string permissionName,
+        Permission permission,
         string roleName,
         CancellationToken cancellationToken = default
     )
     {
-        return SetAsync(
-            permissionName,
-            PermissionGrantProviderNames.Role,
-            roleName,
-            isGranted: false,
-            cancellationToken
-        );
+        return SetAsync(permission, PermissionGrantProviderNames.Role, roleName, isGranted: false, cancellationToken);
     }
 
     /// <summary>Removes a user's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
-    public Task UnsetForUserAsync(string permissionName, string userId, CancellationToken cancellationToken = default)
+    public Task UnsetForUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
-        return UnsetAsync(permissionName, PermissionGrantProviderNames.User, userId, cancellationToken);
+        return UnsetAsync(permission, PermissionGrantProviderNames.User, userId, cancellationToken);
     }
 
     /// <summary>Removes a role's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
-    public Task UnsetForRoleAsync(string permissionName, string roleName, CancellationToken cancellationToken = default)
+    public Task UnsetForRoleAsync(Permission permission, string roleName, CancellationToken cancellationToken = default)
     {
-        return UnsetAsync(permissionName, PermissionGrantProviderNames.Role, roleName, cancellationToken);
+        return UnsetAsync(permission, PermissionGrantProviderNames.Role, roleName, cancellationToken);
     }
 }

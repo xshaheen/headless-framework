@@ -28,18 +28,18 @@ internal sealed class ClientVisibleSettingsReader(
         using var tenantScope = currentTenant.Change(context.TenantId);
 
         var definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
-        var names = definitions
+        var settings = definitions
             .Where(definition => definition.IsVisibleToClients)
-            .Select(definition => definition.Name)
+            .Select(definition => (Setting)Setting.FromRuntimeName<string>(definition.Name, definition.Scope))
             .ToArray();
 
-        // The batch read rejects an empty name set.
-        if (names.Length == 0)
+        // The batch read rejects an empty set.
+        if (settings.Length == 0)
         {
             return new Dictionary<string, string?>(StringComparer.Ordinal);
         }
 
-        var values = await settingManager.GetAllAsync(names, cancellationToken).ConfigureAwait(false);
+        var values = await settingManager.GetAllAsync(settings, cancellationToken).ConfigureAwait(false);
 
         return values.ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
     }

@@ -29,7 +29,7 @@ public class PermissionCheckBenchmarks
     private readonly BenchmarkUser _user = new();
     private InMemoryCache _cache = null!;
     private PermissionManager _manager = null!;
-    private string[] _names = null!;
+    private Permission[] _permissions = null!;
 
     [Params(GrantOutcome.Granted, GrantOutcome.Denied)]
     public GrantOutcome Outcome { get; set; }
@@ -37,22 +37,24 @@ public class PermissionCheckBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        _names =
+        _permissions =
         [
             .. Enumerable
                 .Range(0, _Count)
-                .Select(static i => string.Create(CultureInfo.InvariantCulture, $"Orders.Action{i}")),
+                .Select(static i =>
+                    Permission.FromRuntimeName(string.Create(CultureInfo.InvariantCulture, $"Orders.Action{i}"))
+                ),
         ];
         var group = new PermissionGroupDefinition("Orders");
 
-        foreach (var name in _names)
+        foreach (var permission in _permissions)
         {
-            group.AddChild(name);
+            group.AddChild(permission);
         }
 
         _cache = BenchmarkCache.Create();
 
-        foreach (var name in _names)
+        foreach (var name in _permissions.Select(static x => x.Name))
         {
             await _SetAsync(name, PermissionGrantProviderNames.Role, "admin", isGranted: true);
             await _SetAsync(name, PermissionGrantProviderNames.Role, "editor", isGranted: null);
@@ -97,10 +99,10 @@ public class PermissionCheckBenchmarks
     public void Cleanup() => _cache.Dispose();
 
     [Benchmark(Description = "Check one permission")]
-    public Task<GrantedPermissionResult> CheckOne() => _manager.GetAsync(_names[0], _user);
+    public Task<GrantedPermissionResult> CheckOne() => _manager.GetAsync(_permissions[0], _user);
 
     [Benchmark(Description = "Check 20 permissions")]
-    public Task<IReadOnlyList<GrantedPermissionResult>> CheckTwenty() => _manager.GetAllAsync(_names, _user);
+    public Task<IReadOnlyList<GrantedPermissionResult>> CheckTwenty() => _manager.GetAllAsync(_permissions, _user);
 
     private async Task _SetAsync(string name, string providerName, string providerKey, bool? isGranted) =>
         await _cache.UpsertAsync(

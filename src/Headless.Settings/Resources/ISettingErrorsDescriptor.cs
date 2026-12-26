@@ -47,6 +47,18 @@ public interface ISettingErrorsDescriptor
         DefaultSettingErrorsDescriptor.CreateProviderNotAllowed(settingName, providerName);
 
     /// <summary>
+    /// Returns an error descriptor when a write puts a value at a level narrower than the setting's
+    /// <see cref="Headless.Settings.SettingDefinition.Scope"/>.
+    /// </summary>
+    /// <param name="settingName">The name of the setting.</param>
+    /// <param name="settingScope">The narrowest level the setting allows.</param>
+    /// <param name="providerScope">The level of the provider the write named.</param>
+    /// <returns>An <see cref="ErrorDescriptor"/> describing the error.</returns>
+    /// <remarks>A default member, so an existing implementation keeps compiling and returns the built-in message.</remarks>
+    ErrorDescriptor ScopeNotAllowed(string settingName, SettingScope settingScope, SettingScope providerScope) =>
+        DefaultSettingErrorsDescriptor.CreateScopeNotAllowed(settingName, settingScope, providerScope);
+
+    /// <summary>
     /// Returns the error for a versioned write whose settings changed after the caller read their version.
     /// </summary>
     /// <param name="providerName">The provider name of the scope the write targeted.</param>
@@ -82,6 +94,22 @@ internal sealed class DefaultSettingErrorsDescriptor : ISettingErrorsDescriptor
 
     internal static ErrorDescriptor CreateProviderNotAllowed(string settingName, string providerName) =>
         SettingErrors.SettingProviderNotAllowed(settingName, providerName, formatCulture: CultureInfo.InvariantCulture);
+
+    /// <inheritdoc/>
+    public ErrorDescriptor ScopeNotAllowed(string settingName, SettingScope settingScope, SettingScope providerScope) =>
+        CreateScopeNotAllowed(settingName, settingScope, providerScope);
+
+    internal static ErrorDescriptor CreateScopeNotAllowed(
+        string settingName,
+        SettingScope settingScope,
+        SettingScope providerScope
+    ) =>
+        SettingErrors.SettingScopeNotAllowed(
+            settingName,
+            settingScope.ToString(),
+            providerScope.ToString(),
+            formatCulture: CultureInfo.InvariantCulture
+        );
 
     /// <inheritdoc/>
     public ErrorDescriptor VersionMismatch(string providerName) => CreateVersionMismatch(providerName);

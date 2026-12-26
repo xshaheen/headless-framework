@@ -42,32 +42,36 @@ internal sealed class SettingManager(
 
     private readonly ILogger _logger = logger ?? NullLogger<SettingManager>.Instance;
 
+    private volatile ScopedProviders? _scopedProviders;
+
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined.</exception>
-    public Task<SettingValue> GetAsync(
-        string settingName,
+    /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
+    /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
+    public Task<SettingValue> GetValueAsync(
+        Setting setting,
         string? providerName = null,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
-        return _CoreGetOrDefaultAsync(settingName, providerName, providerKey, fallback, cancellationToken);
+        Argument.IsNotNull(setting);
+
+        return _CoreGetOrDefaultAsync(setting.Name, providerName, providerKey, fallback, cancellationToken);
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="settingNames"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="settings"/> is empty.</exception>
     public async Task<Dictionary<string, SettingValue>> GetAllAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(settingNames);
+        Argument.IsNotNullOrEmpty(settings);
 
         // Matching against an ordinal set keeps the definition filter linear and folds duplicate names.
-        var requestedNames = settingNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(settings).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var allSettingDefinitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
         var settingDefinitions = allSettingDefinitions.Where(x => requestedNames.Contains(x.Name)).ToList();
         var definitionMap = settingDefinitions.ToDictionary(x => x.Name, StringComparer.Ordinal);
@@ -99,7 +103,7 @@ internal sealed class SettingManager(
         {
             var provider = chain[i];
             var supportedDefinitions = settingDefinitions
-                .Where(x => !processedNames.Contains(x.Name) && _AllowsProvider(x, provider.Name))
+                .Where(x => !processedNames.Contains(x.Name) && _AllowsProvider(x, provider))
                 .ToArray();
 
             // A provider that supports none of the remaining definitions has nothing to read, and the store
@@ -185,20 +189,20 @@ internal sealed class SettingManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="settingNames"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="settings"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
     public async Task<IReadOnlyList<SettingValue>> GetAllAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         string providerName,
         string? providerKey = null,
         bool fallback = true,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(settingNames);
+        Argument.IsNotNullOrEmpty(settings);
         Argument.IsNotNull(providerName);
 
-        var requestedNames = settingNames.ToHashSet(StringComparer.Ordinal);
+        var requestedNames = Argument.HasNoNulls(settings).Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
         var allDefinitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
 
         // Narrowing to the requested names before the provider walk is the whole point: the caller pays
@@ -260,7 +264,7 @@ internal sealed class SettingManager(
 
         // SkipWhile guarantees the head of the chain is the requested provider, so it takes providerKey.
         var headProvider = providerList[0];
-        notInherited = notInherited.FindAll(setting => _AllowsProvider(setting, headProvider.Name));
+        notInherited = notInherited.FindAll(setting => _AllowsProvider(setting, headProvider));
 
         if (notInherited.Count != 0)
         {
@@ -303,7 +307,7 @@ internal sealed class SettingManager(
             }
 
             var pk = _KeyFor(provider.Name, providerName, providerKey, tenantKey);
-            var allowed = pending.FindAll(setting => _AllowsProvider(setting, provider.Name));
+            var allowed = pending.FindAll(setting => _AllowsProvider(setting, provider));
 
             // A setting restricted to other providers skips this one rather than reading a value it may not hold.
             if (allowed.Count == 0)
@@ -325,7 +329,7 @@ internal sealed class SettingManager(
 
             foreach (var setting in pending)
             {
-                if (_AllowsProvider(setting, provider.Name) && resolved.TryGetValue(setting.Name, out var value))
+                if (_AllowsProvider(setting, provider) && resolved.TryGetValue(setting.Name, out var value))
                 {
                     await _AddSettingValueAsync(settingValues, setting, value, provider, pk, cancellationToken)
                         .ConfigureAwait(false);
@@ -355,7 +359,16 @@ internal sealed class SettingManager(
         return [.. orderedValues];
     }
 
-    /// <summary>Whether <paramref name="setting"/> may be read or written through the provider named <paramref name="providerName"/>; an empty list allows every provider.</summary>
+    /// <summary>
+    /// Whether <paramref name="setting"/> may be read through <paramref name="provider"/>: its provider list includes the
+    /// provider, and its scope includes the provider's level.
+    /// </summary>
+    private static bool _AllowsProvider(SettingDefinition setting, ISettingValueReadProvider provider)
+    {
+        return provider.Scope <= setting.Scope && _AllowsProvider(setting, provider.Name);
+    }
+
+    /// <summary>Whether <paramref name="setting"/> lists the provider named <paramref name="providerName"/>; an empty list allows every provider.</summary>
     private static bool _AllowsProvider(SettingDefinition setting, string providerName)
     {
         return setting.Providers.Count == 0 || setting.Providers.Contains(providerName, StringComparer.Ordinal);
@@ -405,24 +418,6 @@ internal sealed class SettingManager(
     }
 
     /// <inheritdoc/>
-    /// <exception cref="ArgumentNullException"><paramref name="settingName"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.Primitives.ConflictException">The setting named <paramref name="settingName"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
-    public Task SetAsync(
-        string settingName,
-        string? value,
-        string providerName,
-        string? providerKey,
-        CancellationToken cancellationToken = default
-    )
-    {
-        Argument.IsNotNull(settingName);
-
-        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [settingName] = value };
-
-        return SetAsync(values, providerName, providerKey, cancellationToken);
-    }
-
-    /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
     public Task SetAsync(
@@ -444,28 +439,29 @@ internal sealed class SettingManager(
 
     /// <inheritdoc/>
     public async Task<VersionedSettingValues> GetVersionedAsync(
-        IReadOnlyCollection<string> settingNames,
+        IReadOnlyCollection<Setting> settings,
         string providerName,
         string? providerKey = null,
         bool fallback = false,
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNullOrEmpty(settingNames);
+        Argument.IsNotNullOrEmpty(settings);
         Argument.IsNotNull(providerName);
 
-        var settings = new List<SettingDefinition>(settingNames.Count);
+        var definitions = new List<SettingDefinition>(settings.Count);
 
         // Ordinal, like the version: a duplicate in any other comparison is a different setting.
-        foreach (var settingName in settingNames.Distinct(StringComparer.Ordinal))
+        foreach (var name in Argument.HasNoNulls(settings).Select(x => x.Name).Distinct(StringComparer.Ordinal))
         {
-            settings.Add(await _FindWritableAsync(settingName, providerName, cancellationToken).ConfigureAwait(false));
+            definitions.Add(await _FindWritableAsync(name, providerName, cancellationToken).ConfigureAwait(false));
         }
 
         var providers = _ProvidersFrom(providerName);
         var provider = _VersionedProvider(providerName, _WriteProviders(providerName, providers));
+        _EnsureScopesAllow(definitions, provider);
         var stored = await provider
-            .GetAllVersionedAsync(settings, providerKey, cancellationToken)
+            .GetAllVersionedAsync(definitions, providerKey, cancellationToken)
             .ConfigureAwait(false);
         var storedByName = new Dictionary<string, string?>(stored.Values.Count, StringComparer.Ordinal);
 
@@ -474,10 +470,10 @@ internal sealed class SettingManager(
             storedByName[storedValue.Name] = storedValue.Value;
         }
 
-        var resolved = new Dictionary<string, SettingValue>(settings.Count, StringComparer.Ordinal);
+        var resolved = new Dictionary<string, SettingValue>(definitions.Count, StringComparer.Ordinal);
         var inheriting = new List<SettingDefinition>();
 
-        foreach (var setting in settings)
+        foreach (var setting in definitions)
         {
             if (storedByName.GetValueOrDefault(setting.Name) is { } storedValue)
             {
@@ -514,7 +510,7 @@ internal sealed class SettingManager(
             }
         }
 
-        var values = settings.ConvertAll(setting =>
+        var values = definitions.ConvertAll(setting =>
             resolved.TryGetValue(setting.Name, out var value) ? value : new SettingValue(setting.Name, Value: null)
         );
 
@@ -554,6 +550,15 @@ internal sealed class SettingManager(
         }
 
         return setting;
+    }
+
+    /// <summary>Refuses a level narrower than the scope of any of <paramref name="settings"/>.</summary>
+    private void _EnsureScopesAllow(List<SettingDefinition> settings, ISettingValueProvider provider)
+    {
+        if (settings.Find(setting => provider.Scope > setting.Scope) is { } refused)
+        {
+            throw Error.Conflict(errorsDescriptor.ScopeNotAllowed(refused.Name, refused.Scope, provider.Scope));
+        }
     }
 
     /// <summary>Returns the provider chain from the first provider named <paramref name="providerName"/>.</summary>
@@ -677,6 +682,11 @@ internal sealed class SettingManager(
         // A list for the case of more than one provider registered under the same name.
         var writeProviders = _WriteProviders(providerName, providers);
 
+        // A null clears the value, which stays possible at a level the scope excludes: the value may be older than the
+        // scope.
+        var stored = requested.FindAll(static item => item.Value is not null).ConvertAll(static item => item.Key);
+        writeProviders.ForEach(provider => _EnsureScopesAllow(stored, provider));
+
         if (expectedVersion is not null)
         {
             writeProviders = [_VersionedProvider(providerName, writeProviders)];
@@ -691,18 +701,18 @@ internal sealed class SettingManager(
         var currentEncrypted = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (expectedVersion is not null && requested.Exists(item => item.Key.IsEncrypted))
         {
-            IReadOnlyList<SettingValue> stored;
+            IReadOnlyList<SettingValue> current;
 
             if (unitOfWork is null)
             {
                 var group = await writeProviders[0]
                     .GetAllVersionedAsync(requested.ConvertAll(item => item.Key), providerKey, cancellationToken)
                     .ConfigureAwait(false);
-                stored = group.Values;
+                current = group.Values;
             }
             else
             {
-                stored = await writeProviders[0]
+                current = await writeProviders[0]
                     .GetAllEnlistedAsync(
                         unitOfWork,
                         [.. requested.Select(item => item.Key)],
@@ -712,7 +722,7 @@ internal sealed class SettingManager(
                     .ConfigureAwait(false);
             }
 
-            foreach (var item in stored)
+            foreach (var item in current)
             {
                 currentEncrypted[item.Name] = item.Value;
             }
@@ -1136,10 +1146,10 @@ internal sealed class SettingManager(
     /// first, leaving out those the definition does not accept.
     /// </summary>
     /// <remarks>
-    /// Returns <paramref name="providers"/> itself when the read uses all of them, which is the usual read and so the one
-    /// that must not copy. The result is not kept per definition, because a definition's rules can change in place.
+    /// The usual read starts at the first provider and restricts none by name, so it must not copy: it gets a list kept per
+    /// scope. The result is not kept per definition, because a definition's provider list can change in place.
     /// </remarks>
-    private static IReadOnlyList<ISettingValueReadProvider> _GetChain(
+    private IReadOnlyList<ISettingValueReadProvider> _GetChain(
         SettingDefinition definition,
         IReadOnlyList<ISettingValueReadProvider> providers,
         string? providerName,
@@ -1164,7 +1174,7 @@ internal sealed class SettingManager(
 
         if (start == 0 && !namedOnly && definition.Providers.Count == 0)
         {
-            return providers;
+            return _ProvidersWithin(providers, definition.Scope);
         }
 
         var chain = new List<ISettingValueReadProvider>(providers.Count - start);
@@ -1178,7 +1188,7 @@ internal sealed class SettingManager(
                 break;
             }
 
-            if (_AllowsProvider(definition, name))
+            if (_AllowsProvider(definition, providers[i]))
             {
                 chain.Add(providers[i]);
             }
@@ -1186,6 +1196,40 @@ internal sealed class SettingManager(
 
         return chain;
     }
+
+    /// <summary>The providers whose level <paramref name="scope"/> includes, in the order of <paramref name="providers"/>.</summary>
+    private IReadOnlyList<ISettingValueReadProvider> _ProvidersWithin(
+        IReadOnlyList<ISettingValueReadProvider> providers,
+        SettingScope scope
+    )
+    {
+        // The narrowest scope includes every level.
+        if (scope is SettingScope.User)
+        {
+            return providers;
+        }
+
+        // Two reads that race build equal lists, and either may win.
+        var kept = _scopedProviders;
+
+        if (kept is null || !ReferenceEquals(kept.Source, providers))
+        {
+            _scopedProviders = kept = new ScopedProviders(
+                providers,
+                Global: [.. providers.Where(static provider => provider.Scope <= SettingScope.Global)],
+                Tenant: [.. providers.Where(static provider => provider.Scope <= SettingScope.Tenant)]
+            );
+        }
+
+        return scope is SettingScope.Tenant ? kept.Tenant : kept.Global;
+    }
+
+    /// <summary>The providers of <paramref name="Source"/> that a setting of each scope may read.</summary>
+    private sealed record ScopedProviders(
+        IReadOnlyList<ISettingValueReadProvider> Source,
+        ISettingValueReadProvider[] Global,
+        ISettingValueReadProvider[] Tenant
+    );
 
     /// <summary>
     /// Reads the cached entry of every store-backed provider in <paramref name="chain"/> in one cache call, indexed
@@ -1333,7 +1377,7 @@ internal sealed class SettingManager(
 
             for (var s = 0; s < settings.Count; s++)
             {
-                if (!_AllowsProvider(settings[s], chain[i].Name))
+                if (!_AllowsProvider(settings[s], chain[i]))
                 {
                     continue;
                 }

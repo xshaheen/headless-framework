@@ -35,12 +35,28 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
         var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Exports"] = "false" };
 
         // when
-        await features.SetAsync("Reports", "10", "Edition", "pro", cancellationToken: AbortToken);
+        await features.SetAsync(
+            Feature.FromRuntimeName<string>("Reports"),
+            "10",
+            "Edition",
+            "pro",
+            cancellationToken: AbortToken
+        );
         await features.SetAsync(batch, "Tenant", "t1", cancellationToken: AbortToken);
-        await features.SetForTenantAsync("Seats", "5", "t1", cancellationToken: AbortToken);
-        await features.GrantToTenantAsync("Api", "t1", AbortToken);
-        await features.RevokeFromTenantAsync("Sso", "t1", AbortToken);
-        await features.SetForEditionAsync("Seats", "50", "pro", cancellationToken: AbortToken);
+        await features.SetForTenantAsync(
+            Feature.FromRuntimeName<string>("Seats"),
+            "5",
+            "t1",
+            cancellationToken: AbortToken
+        );
+        await features.GrantToTenantAsync(Feature.FromRuntimeName<bool>("Api"), "t1", AbortToken);
+        await features.RevokeFromTenantAsync(Feature.FromRuntimeName<bool>("Sso"), "t1", AbortToken);
+        await features.SetForEditionAsync(
+            Feature.FromRuntimeName<string>("Seats"),
+            "50",
+            "pro",
+            cancellationToken: AbortToken
+        );
         await features.SetVersionedAsync(batch, "Tenant", "t1", "v1", AbortToken);
         await features.DeleteAsync("Tenant", "t1", AbortToken);
 

@@ -23,6 +23,7 @@ namespace Tests.Values;
 public sealed class FeatureManagerEditionScopeTests : TestBase
 {
     private const string _Feature = "MaxUsers";
+    private static readonly Feature<string?> _FeatureKey = new(_Feature);
     private const string _Tenant = "acme";
 
     private readonly FakeFeatureValueStore _store = new();
@@ -48,7 +49,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
 
         // when the administrator sets acme back to 10, which equals the default
         await sut.SetAsync(
-            _Feature,
+            _FeatureKey,
             "10",
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
@@ -69,7 +70,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
 
         // when that user sets acme's value to 10
         await sut.SetAsync(
-            _Feature,
+            _FeatureKey,
             "10",
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
@@ -87,7 +88,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         _principalAccessor.Principal.Returns(_Principal());
         var sut = _CreateManager(_resolver);
         await sut.SetAsync(
-            _Feature,
+            _FeatureKey,
             "50",
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
@@ -96,15 +97,15 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         await _resolver.DidNotReceiveWithAnyArgs().GetEditionIdAsync(default!, AbortToken);
 
         // when "pro" changes
-        await sut.SetForEditionAsync(_Feature, "100", "pro");
+        await sut.SetForEditionAsync(_FeatureKey, "100", "pro", cancellationToken: AbortToken);
 
         // then acme keeps what was set for it
-        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("50");
+        (await sut.GetForTenantAsync(_FeatureKey, _Tenant, cancellationToken: AbortToken)).Should().Be("50");
 
         // and null returns acme to its edition
-        await sut.SetForTenantAsync(_Feature, null, _Tenant);
+        await sut.SetForTenantAsync(_FeatureKey, null, _Tenant, cancellationToken: AbortToken);
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().BeNull();
-        (await sut.GetForTenantAsync(_Feature, _Tenant)).Value.Should().Be("100");
+        (await sut.GetForTenantAsync(_FeatureKey, _Tenant, cancellationToken: AbortToken)).Should().Be("100");
     }
 
     [Fact]
@@ -112,18 +113,18 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
     {
         // given a "trial" edition set to 10, which the default already gives it
         var sut = _CreateManager(editionResolver: null);
-        await sut.SetForEditionAsync(_Feature, "10", "trial");
+        await sut.SetForEditionAsync(_FeatureKey, "10", "trial", cancellationToken: AbortToken);
 
         // when the default changes
         _definition.DefaultValue = "99";
 
         // then the edition keeps what was set for it
-        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("10");
+        (await sut.GetForEditionAsync(_FeatureKey, "trial", cancellationToken: AbortToken)).Should().Be("10");
 
         // and null returns the edition to the default
-        await sut.SetForEditionAsync(_Feature, null, "trial");
+        await sut.SetForEditionAsync(_FeatureKey, null, "trial", cancellationToken: AbortToken);
         _store.Find(_Feature, EditionFeatureValueProvider.ProviderName, "trial").Should().BeNull();
-        (await sut.GetForEditionAsync(_Feature, "trial")).Value.Should().Be("99");
+        (await sut.GetForEditionAsync(_FeatureKey, "trial", cancellationToken: AbortToken)).Should().Be("99");
     }
 
     [Fact]
@@ -136,7 +137,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
 
         // when the user writes the value its edition already supplies
         await sut.SetAsync(
-            _Feature,
+            _FeatureKey,
             "50",
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
@@ -156,7 +157,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(_resolver);
 
         // when
-        var value = await sut.GetAsync(_Feature, cancellationToken: AbortToken);
+        var value = await sut.GetValueAsync(_FeatureKey, cancellationToken: AbortToken);
 
         // then acme's edition value applies, as it does in acme's HTTP requests
         value.Value.Should().Be("50");
@@ -171,8 +172,8 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(_resolver);
 
         // when
-        var single = await sut.GetAsync(
-            _Feature,
+        var single = await sut.GetValueAsync(
+            _FeatureKey,
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
             cancellationToken: AbortToken
@@ -198,8 +199,8 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(editionResolver: null);
 
         // when that user reads acme's value with fallback
-        var value = await sut.GetAsync(
-            _Feature,
+        var value = await sut.GetValueAsync(
+            _FeatureKey,
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
             cancellationToken: AbortToken
@@ -245,17 +246,17 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
             NullLogger<FeatureValueStore>.Instance
         );
         var sut = _CreateManager(_resolver, store, definitions);
-        (await sut.GetAsync(_Feature, cancellationToken: AbortToken)).Value.Should().Be("10");
+        (await sut.GetAsync(_FeatureKey, cancellationToken: AbortToken)).Should().Be("10");
 
         // when the administrator reads acme with fallback, twice so the second read is served from the cache
-        var cold = await sut.GetAsync(
-            _Feature,
+        var cold = await sut.GetValueAsync(
+            _FeatureKey,
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
             cancellationToken: AbortToken
         );
-        var warm = await sut.GetAsync(
-            _Feature,
+        var warm = await sut.GetValueAsync(
+            _FeatureKey,
             TenantFeatureValueProvider.ProviderName,
             _Tenant,
             cancellationToken: AbortToken
@@ -288,8 +289,11 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         );
         var sut = _CreateManager(_resolver, store, definitions);
 
-        (await sut.GetAsync(_Feature, cancellationToken: AbortToken)).Value.Should().Be("25");
-        var batch = await sut.GetAllAsync(new HashSet<string>(StringComparer.Ordinal) { _Feature }, AbortToken);
+        (await sut.GetAsync(_FeatureKey, cancellationToken: AbortToken)).Should().Be("25");
+        var batch = await sut.GetAllAsync(
+            [.. new HashSet<string>(StringComparer.Ordinal) { _Feature }.Select(Feature.FromRuntimeName<string?>)],
+            AbortToken
+        );
         batch[_Feature].Value.Should().Be("25");
     }
 

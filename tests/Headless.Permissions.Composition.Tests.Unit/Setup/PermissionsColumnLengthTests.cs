@@ -137,7 +137,10 @@ public sealed class PermissionsColumnLengthTests : TestBase
     {
         // given — a permission name one character past the default column
         var group = new PermissionGroupDefinition("Group", "Group");
-        var permission = group.AddChild(new string('p', PermissionDefinitionRecordConstants.NameMaxLength + 1), "P");
+        var permission = group.AddChild(
+            Permission.FromRuntimeName(new string('p', PermissionDefinitionRecordConstants.NameMaxLength + 1)),
+            "P"
+        );
 
         // when
         var refuse = () => _Serializer(new PermissionsStorageOptions()).Serialize(permission, group);

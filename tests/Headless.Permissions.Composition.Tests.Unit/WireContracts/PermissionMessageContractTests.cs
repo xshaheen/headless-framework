@@ -144,7 +144,13 @@ public sealed class PermissionMessageContractTests : TestBase
 
         await provider
             .GetRequiredService<IPermissionManager>()
-            .SetAsync("Orders.Create", PermissionGrantProviderNames.Role, "admin", isGranted: true, AbortToken);
+            .SetAsync(
+                Permission.FromRuntimeName("Orders.Create"),
+                PermissionGrantProviderNames.Role,
+                "admin",
+                isGranted: true,
+                AbortToken
+            );
 
         var unit = Substitute.For<IUnitOfWork>();
         await provider
@@ -264,7 +270,13 @@ public sealed class PermissionMessageContractTests : TestBase
         // when
         await provider
             .GetRequiredService<IPermissionManager>()
-            .SetAsync("Orders.Create", PermissionGrantProviderNames.Role, "admin", isGranted: true, AbortToken);
+            .SetAsync(
+                Permission.FromRuntimeName("Orders.Create"),
+                PermissionGrantProviderNames.Role,
+                "admin",
+                isGranted: true,
+                AbortToken
+            );
         await provider.GetRequiredService<IDynamicPermissionDefinitionStore>().SaveAsync(AbortToken);
 
         // then
@@ -366,7 +378,7 @@ public sealed class PermissionMessageContractTests : TestBase
     private sealed class ContractPermissionDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context) =>
-            context.AddGroup("Orders").AddChild("Orders.Create");
+            context.AddGroup("Orders").AddChild(Permission.FromRuntimeName("Orders.Create"));
     }
 
     private sealed class RecordingProvisioner : ITransportTopologyProvisioner

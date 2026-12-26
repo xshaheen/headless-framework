@@ -101,56 +101,53 @@ public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProp
     }
 
     /// <summary>
-    /// Declares an advisory prerequisite permission name for this permission and returns this instance for chaining.
+    /// Declares an advisory prerequisite permission for this permission and returns this instance for chaining.
     /// Duplicate names (ordinal) are ignored.
     /// </summary>
-    /// <param name="permissionName">Name of the prerequisite permission.</param>
+    /// <param name="permission">The prerequisite permission.</param>
     /// <returns>This <see cref="PermissionDefinition"/> instance.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="permissionName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="permissionName"/> is empty or white space.</exception>
-    public PermissionDefinition AddDependency(string permissionName)
+    /// <exception cref="ArgumentNullException"><paramref name="permission"/> is <see langword="null"/>.</exception>
+    public PermissionDefinition AddDependency(Permission permission)
     {
-        Argument.IsNotNullOrWhiteSpace(permissionName);
+        Argument.IsNotNull(permission);
 
-        if (!_dependsOn.Contains(permissionName, StringComparer.Ordinal))
+        if (!_dependsOn.Contains(permission.Name, StringComparer.Ordinal))
         {
-            _dependsOn.Add(permissionName);
+            _dependsOn.Add(permission.Name);
         }
 
         return this;
     }
 
     /// <summary>
-    /// Declares multiple advisory prerequisite permission names for this permission and returns this instance for
+    /// Declares several advisory prerequisite permissions for this permission and returns this instance for
     /// chaining. Duplicate names (ordinal) are ignored.
     /// </summary>
-    /// <param name="permissionNames">Names of the prerequisite permissions.</param>
+    /// <param name="permissions">The prerequisite permissions.</param>
     /// <returns>This <see cref="PermissionDefinition"/> instance.</returns>
-    /// <exception cref="ArgumentNullException">Any element in <paramref name="permissionNames"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException">Any element in <paramref name="permissionNames"/> is empty or white space.</exception>
-    public PermissionDefinition AddDependencies(params ReadOnlySpan<string> permissionNames)
+    /// <exception cref="ArgumentNullException">Any element in <paramref name="permissions"/> is <see langword="null"/>.</exception>
+    public PermissionDefinition AddDependencies(params ReadOnlySpan<Permission> permissions)
     {
-        foreach (var permissionName in permissionNames)
+        foreach (var permission in permissions)
         {
-            AddDependency(permissionName);
+            AddDependency(permission);
         }
 
         return this;
     }
 
     /// <summary>
-    /// Removes an advisory prerequisite permission name from <see cref="DependsOn"/> if present, and returns this
+    /// Removes an advisory prerequisite permission from <see cref="DependsOn"/> if present, and returns this
     /// instance for chaining.
     /// </summary>
-    /// <param name="permissionName">Name of the prerequisite permission to remove.</param>
+    /// <param name="permission">The prerequisite permission to remove.</param>
     /// <returns>This <see cref="PermissionDefinition"/> instance.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="permissionName"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="permissionName"/> is empty or white space.</exception>
-    public PermissionDefinition RemoveDependency(string permissionName)
+    /// <exception cref="ArgumentNullException"><paramref name="permission"/> is <see langword="null"/>.</exception>
+    public PermissionDefinition RemoveDependency(Permission permission)
     {
-        Argument.IsNotNullOrWhiteSpace(permissionName);
+        Argument.IsNotNull(permission);
 
-        var index = _dependsOn.FindIndex(name => string.Equals(name, permissionName, StringComparison.Ordinal));
+        var index = _dependsOn.FindIndex(name => string.Equals(name, permission.Name, StringComparison.Ordinal));
 
         if (index >= 0)
         {
@@ -174,9 +171,12 @@ public sealed class PermissionDefinition : ICanAddChildPermission, IHasExtraProp
     /// Adds a child permission whose <see cref="Parent"/> is set to this permission for display and structural
     /// grouping, and returns it for further chaining.
     /// </summary>
-    public PermissionDefinition AddChild(string name, string? displayName = null, bool isEnabled = true)
+    public PermissionDefinition AddChild(Permission permission, string? displayName = null, bool isEnabled = true)
     {
-        var child = new PermissionDefinition(name, displayName, isEnabled) { Parent = this };
+        var child = new PermissionDefinition(Argument.IsNotNull(permission).Name, displayName, isEnabled)
+        {
+            Parent = this,
+        };
 
         _children.Add(child);
 
