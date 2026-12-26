@@ -484,6 +484,57 @@ public sealed class DataProtectionBuilderExtensionsTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_replace_prior_blob_storage_registration_when_called_twice()
+    {
+        // given: shared host setup registers unkeyed PersistKeysToBlobStorage(), and the app overrides it with a
+        // keyed store without registering an unkeyed IBlobStorage at all.
+        const string key = "dp-keys";
+        var services = new ServiceCollection();
+        var keyedStorage = Substitute.For<IBlobStorage>();
+        var keyedManager = Substitute.For<IBlobContainerManager>();
+        services.AddKeyedSingleton(key, keyedStorage);
+        services.AddKeyedSingleton(key, keyedManager);
+
+        // when
+        services.AddDataProtection().PersistKeysToBlobStorage().PersistKeysToBlobStorage(serviceKey: key);
+
+        // then: the superseded unkeyed registration never runs, and the overriding keyed store wins.
+        var repository = _ResolveRepository(services);
+        repository.ContainerManager.Should().BeSameAs(keyedManager);
+        repository.StoreElement(new XElement("key"), "override-key");
+        await _AssertUploadedToAsync(keyedStorage, "DataProtection", "override-key.xml");
+    }
+
+    [Fact]
+    public async Task should_preserve_last_call_wins_ordering_when_re_registering_after_another_repository()
+    {
+        // given: an initial blob registration, overridden by another repository, then overridden again by blob storage.
+        var services = new ServiceCollection();
+        var firstFactoryCalled = false;
+        var finalStorage = Substitute.For<IBlobStorage>();
+        var finalManager = Substitute.For<IBlobContainerManager>();
+
+        services
+            .AddDataProtection()
+            .PersistKeysToBlobStorage(_ =>
+            {
+                firstFactoryCalled = true;
+                throw new InvalidOperationException("Superseded registration should not run.");
+            });
+        services.Configure<KeyManagementOptions>(options =>
+            options.XmlRepository = Substitute.For<Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository>()
+        );
+        services.AddDataProtection().PersistKeysToBlobStorage(finalStorage, finalManager);
+
+        // when / then
+        var repository = _ResolveRepository(services);
+        firstFactoryCalled.Should().BeFalse();
+        repository.ContainerManager.Should().BeSameAs(finalManager);
+        repository.StoreElement(new XElement("key"), "final-key");
+        await _AssertUploadedToAsync(finalStorage, "DataProtection", "final-key.xml");
+    }
+
     #endregion
 
     #region Overload resolution pins

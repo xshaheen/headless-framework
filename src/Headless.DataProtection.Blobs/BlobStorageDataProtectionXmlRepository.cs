@@ -20,9 +20,10 @@ namespace Headless.DataProtection;
 /// On <see cref="GetAllElements"/>, every blob in that container is enumerated except the reserved
 /// <see cref="WriteProbeBlobName"/> sentinel; blobs that cannot be
 /// downloaded (e.g. deleted between the listing and the read) are silently skipped.
-/// Blobs whose content is not well-formed XML (<see cref="System.Xml.XmlException"/>) or cannot be
-/// read due to I/O failures are also skipped and logged at <c>Warning</c> level — they do not abort
-/// the load of the remaining keys. Loading is bounded to 1 MiB of actual streamed bytes per XML blob,
+/// Blobs whose content is not well-formed XML (<see cref="System.Xml.XmlException"/>) are also skipped and logged
+/// at <c>Warning</c> level — they do not abort the load of the remaining keys. I/O failures reading a blob
+/// propagate so ASP.NET Core Data Protection retains any cached key ring instead of treating a storage outage as an
+/// empty or partial ring. Loading is bounded to 1 MiB of actual streamed bytes per XML blob,
 /// 1,000 XML blobs, and 16 MiB of aggregate XML; exceeding any bound aborts the entire key-ring load.
 /// XML is parsed with DTD processing prohibited.
 /// </para>
@@ -161,53 +162,52 @@ internal sealed class BlobStorageDataProtectionXmlRepository : IXmlRepository
             }
 
             await using var xmlBuffer = new MemoryStream();
+            long blobBytesRead = 0;
+
+            while (true)
+            {
+                var remainingBlobBytes = MaxXmlBlobSizeBytes - blobBytesRead;
+                var remainingAggregateBytes = MaxAggregateXmlBytes - aggregateBytesRead;
+                var remainingBytes = Math.Min(remainingBlobBytes, remainingAggregateBytes);
+                var readLength = (int)Math.Min(readBuffer.Length, remainingBytes + 1);
+                var bytesRead = await downloadResult
+                    .Stream.ReadAsync(readBuffer.AsMemory(0, readLength), CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                blobBytesRead += bytesRead;
+                if (blobBytesRead > MaxXmlBlobSizeBytes)
+                {
+                    throw new InvalidOperationException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Data Protection XML blob '{blob.BlobKey}' exceeded the {MaxXmlBlobSizeBytes:N0}-byte limit."
+                        )
+                    );
+                }
+
+                aggregateBytesRead += bytesRead;
+                if (aggregateBytesRead > MaxAggregateXmlBytes)
+                {
+                    throw new InvalidOperationException(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Data Protection key-ring loading exceeded the {MaxAggregateXmlBytes:N0}-byte aggregate XML limit."
+                        )
+                    );
+                }
+
+                await xmlBuffer
+                    .WriteAsync(readBuffer.AsMemory(0, bytesRead), CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
 
             try
             {
-                long blobBytesRead = 0;
-
-                while (true)
-                {
-                    var remainingBlobBytes = MaxXmlBlobSizeBytes - blobBytesRead;
-                    var remainingAggregateBytes = MaxAggregateXmlBytes - aggregateBytesRead;
-                    var remainingBytes = Math.Min(remainingBlobBytes, remainingAggregateBytes);
-                    var readLength = (int)Math.Min(readBuffer.Length, remainingBytes + 1);
-                    var bytesRead = await downloadResult
-                        .Stream.ReadAsync(readBuffer.AsMemory(0, readLength), CancellationToken.None)
-                        .ConfigureAwait(false);
-
-                    if (bytesRead == 0)
-                    {
-                        break;
-                    }
-
-                    blobBytesRead += bytesRead;
-                    if (blobBytesRead > MaxXmlBlobSizeBytes)
-                    {
-                        throw new InvalidOperationException(
-                            string.Create(
-                                CultureInfo.InvariantCulture,
-                                $"Data Protection XML blob '{blob.BlobKey}' exceeded the {MaxXmlBlobSizeBytes:N0}-byte limit."
-                            )
-                        );
-                    }
-
-                    aggregateBytesRead += bytesRead;
-                    if (aggregateBytesRead > MaxAggregateXmlBytes)
-                    {
-                        throw new InvalidOperationException(
-                            string.Create(
-                                CultureInfo.InvariantCulture,
-                                $"Data Protection key-ring loading exceeded the {MaxAggregateXmlBytes:N0}-byte aggregate XML limit."
-                            )
-                        );
-                    }
-
-                    await xmlBuffer
-                        .WriteAsync(readBuffer.AsMemory(0, bytesRead), CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-
                 xmlBuffer.Position = 0;
                 using var xmlReader = XmlReader.Create(
                     xmlBuffer,
@@ -225,20 +225,20 @@ internal sealed class BlobStorageDataProtectionXmlRepository : IXmlRepository
                 elements.Add(element);
                 _logger.LogLoadedElement(blob.BlobKey);
             }
-            catch (Exception ex) when (ex is XmlException or IOException)
+            catch (XmlException ex)
             {
                 _logger.LogMalformedElement(blob.BlobKey, ex);
             }
         }
 
-        if (xmlBlobCount == 0)
+        if (elements.Count == 0)
         {
             _logger.LogNoElementsFound();
 
             return [];
         }
 
-        _logger.LogFoundElements(xmlBlobCount);
+        _logger.LogFoundElements(elements.Count);
 
         return elements.AsReadOnly();
     }
@@ -275,7 +275,9 @@ internal sealed class BlobStorageDataProtectionXmlRepository : IXmlRepository
         {
             await _RetryPipeline.ExecuteAsync(storeElementAsync, (this, element, location)).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        // StoreElement takes no caller token, so an OperationCanceledException (e.g. an HttpClient or SDK timeout)
+        // is a backend failure and gets the same container and remediation context as any other terminal failure.
+        catch (Exception exception)
         {
             throw new InvalidOperationException(_BuildTerminalStoreFailureMessage(location.Path), exception);
         }
@@ -319,7 +321,8 @@ internal sealed class BlobStorageDataProtectionXmlRepository : IXmlRepository
         {
             await _RetryPipeline.ExecuteAsync(probeAsync, (this, location), cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             throw new InvalidOperationException(_BuildTerminalStoreFailureMessage(location.Path), exception);
         }

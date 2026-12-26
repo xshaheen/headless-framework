@@ -150,6 +150,28 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         result.Select(x => x.Attribute("id")?.Value).Should().BeEquivalentTo(["1", "3"]);
     }
 
+    [Fact]
+    public void should_propagate_io_exception_when_reading_key_blob_stream_fails()
+    {
+        var storage = _StorageWithBlobs("valid.xml", "broken-read.xml");
+        _StubDownload(storage, "valid.xml", "<key id=\"1\"/>");
+        var failingStream = new FailingReadStream(new IOException("Simulated stream read failure"));
+        storage
+            .OpenReadStreamAsync(
+                Arg.Is<BlobLocation>(location => location.Path == "broken-read.xml"),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                ValueTask.FromResult<BlobDownloadResult?>(new BlobDownloadResult(failingStream, "broken-read.xml"))
+            );
+        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+
+        var act = sut.GetAllElements;
+
+        act.Should().Throw<IOException>().WithMessage("Simulated stream read failure");
+        failingStream.IsDisposed.Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("empty.xml", "")]
     [InlineData(
@@ -391,6 +413,20 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         await storage.ReceivedWithAnyArgs(1).UploadAsync(default!, default!, null, null, AbortToken);
     }
 
+    [Fact]
+    public void should_wrap_backend_timeout_on_store_element_with_container_context()
+    {
+        // StoreElement takes no caller token, so a TaskCanceledException from an HttpClient or SDK timeout is a
+        // backend failure rather than caller cancellation and must carry the container and remediation context.
+        var storage = Substitute.For<IBlobStorage>();
+        _StubUploadFailure(storage, new TaskCanceledException("Simulated backend timeout"));
+        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+
+        var act = () => sut.StoreElement(_TestKey(), "test-key");
+
+        _AssertWrappedStoreFailure<TaskCanceledException>(act);
+    }
+
     [Theory]
     [InlineData("../../../etc/passwd")]
     [InlineData("..\\..\\Windows\\System32\\config")]
@@ -487,6 +523,44 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
             .WithMessage("*'DataProtection'*")
             .WithMessage("*resources provision -k DataProtectionKeys*")
             .WithInnerException<InvalidOperationException, NotSupportedException>();
+    }
+
+    [Fact]
+    public async Task should_wrap_backend_timeout_on_write_probe_with_container_context()
+    {
+        // When the caller's token is not cancelled, a TaskCanceledException from the storage client is an internal
+        // timeout and must be wrapped with the container and remediation context.
+        var storage = Substitute.For<IBlobStorage>();
+        _StubUploadFailure(storage, new TaskCanceledException("Simulated backend timeout"));
+        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+
+        var act = async () => await sut.ProbeWriteAccessAsync(AbortToken);
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("*'DataProtection'*")
+            .WithMessage("*resources provision -k DataProtectionKeys*")
+            .WithInnerException<InvalidOperationException, TaskCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_propagate_caller_cancellation_on_write_probe()
+    {
+        var storage = Substitute.For<IBlobStorage>();
+        storage
+            .UploadAsync(default!, default!, null, null, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return ValueTask.CompletedTask;
+            });
+        var sut = new BlobStorageDataProtectionXmlRepository(storage);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = async () => await sut.ProbeWriteAccessAsync(cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     #endregion
@@ -628,6 +702,46 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
     private sealed class TrackingMemoryStream(byte[] buffer) : MemoryStream(buffer)
     {
         public bool IsDisposed { get; private set; }
+
+        public override ValueTask DisposeAsync()
+        {
+            IsDisposed = true;
+            return base.DisposeAsync();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class FailingReadStream(Exception failure) : Stream
+    {
+        public bool IsDisposed { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw failure;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            ValueTask.FromException<int>(failure);
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
         public override ValueTask DisposeAsync()
         {
