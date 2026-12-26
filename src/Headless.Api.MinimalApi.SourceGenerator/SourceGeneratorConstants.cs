@@ -9,12 +9,4 @@ internal static class SourceGeneratorConstants
     public const string EndpointGroupNamespace = "Headless.Api";
     public const string ModuleClassName = "EndpointsModule";
     public const string GeneratedFileName = "EndpointsModule.g.cs";
-    public const string MapExtensionsTypeName = "Microsoft.AspNetCore.Builder.EndpointRouteBuilderExtensions";
-
-    // The MapFallback overloads that take a RequestDelegate live in a class of their own.
-    public const string FallbackMapExtensionsTypeName =
-        "Microsoft.AspNetCore.Builder.FallbackEndpointRouteBuilderExtensions";
-
-    public const string ResultTypeName = "Headless.Primitives.Result";
-    public const string ResultOfTTypeName = "Headless.Primitives.Result`1";
 }

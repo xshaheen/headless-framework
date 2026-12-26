@@ -2,17 +2,22 @@
 
 using System.Collections.Immutable;
 using Headless.Analyzers;
+using Headless.Api;
 using Headless.Emails;
 using Headless.Primitives;
 using Headless.PushNotifications;
 using Headless.Sms;
+using Mediator;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Tests;
 
-/// <summary>Runs the analyzer over test sources compiled against the real packages.</summary>
+/// <summary>Runs the analyzers over test sources compiled against the real packages.</summary>
 internal static class AnalyzerHarness
 {
     private const string _Prelude = """
@@ -28,7 +33,7 @@ internal static class AnalyzerHarness
 
         """;
 
-    private static readonly ImmutableArray<MetadataReference> _References =
+    public static ImmutableArray<MetadataReference> References { get; } =
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(Result).Assembly,
             typeof(Headless.Checks.Argument).Assembly,
@@ -37,13 +42,20 @@ internal static class AnalyzerHarness
             typeof(IPushNotificationService).Assembly,
             typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
             typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
-            typeof(NSubstitute.Substitute).Assembly
+            typeof(NSubstitute.Substitute).Assembly,
+            typeof(ApiErrorHttpResult).Assembly,
+            typeof(ISender).Assembly,
+            typeof(IEndpointRouteBuilder).Assembly,
+            typeof(IEndpointConventionBuilder).Assembly,
+            typeof(EndpointRouteBuilderExtensions).Assembly,
+            typeof(RouteData).Assembly,
+            typeof(TypedResults).Assembly
         );
 
     /// <summary>Compiles <paramref name="source"/>, which must have no errors.</summary>
     public static CSharpCompilation Compile(string source, CancellationToken cancellationToken)
     {
-        var compilation = GeneratorCompilation.Create("Tests.Sources", [("Source.cs", _Prelude + source)], _References);
+        var compilation = GeneratorCompilation.Create("Tests.Sources", [("Source.cs", _Prelude + source)], References);
 
         compilation
             .GetDiagnostics(cancellationToken)
@@ -91,7 +103,7 @@ internal static class AnalyzerHarness
     )
     {
         var diagnostics = await Compile(source, cancellationToken)
-            .WithAnalyzers([new IgnoredResultAnalyzer()])
+            .WithAnalyzers([new IgnoredResultAnalyzer(), new RawResultEndpointAnalyzer()])
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];

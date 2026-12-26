@@ -30,10 +30,4 @@
   <data name="InaccessibleEndpointGroupMessage" xml:space="preserve">
     <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local</value>
   </data>
-  <data name="RawResultEndpointTitle" xml:space="preserve">
-    <value>Endpoint returns a raw Result</value>
-  </data>
-  <data name="RawResultEndpointMessage" xml:space="preserve">
-    <value>The endpoint returns a raw '{0}', which ASP.NET Core cannot turn into a response; return result.ToHttpResult(), or ToCreatedHttpResult or ToAcceptedHttpResult for a 201 or 202</value>
-  </data>
 </root>

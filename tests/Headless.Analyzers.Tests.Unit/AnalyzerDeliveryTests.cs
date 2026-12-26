@@ -20,6 +20,9 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     private const string _AnalyzerFileName = "Headless.Analyzers.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
     private const string _EmailProject = "src/Headless.Emails.Abstractions/Headless.Emails.Abstractions.csproj";
+    private const string _PrimitivesProject = "src/Headless.Primitives/Headless.Primitives.csproj";
+    private const string _PrimitivesAbstractionsProject =
+        "src/Headless.Generator.Primitives.Abstractions/Headless.Generator.Primitives.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
 
     // The configuration this test was built in is the one whose build output exists to pack and resolve.
@@ -76,6 +79,40 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
         build.ExitCode.Should().NotBe(0);
         build.Output.ToString().Should().Contain("error HF3002");
+    }
+
+    [Fact]
+    public async Task should_fail_the_build_of_an_indirect_consumer_that_maps_a_raw_result_once()
+    {
+        const string source = """
+            using Headless.Primitives;
+            using Microsoft.AspNetCore.Builder;
+            using Microsoft.AspNetCore.Routing;
+
+            public static class Endpoints
+            {
+                public static void Map(IEndpointRouteBuilder app) => app.MapGet("/", () => Result.Success);
+            }
+            """;
+        var project = await feed.WriteProjectAsync(
+            "Consumer",
+            ["ResultRelay"],
+            source,
+            AbortToken,
+            """<FrameworkReference Include="Microsoft.AspNetCore.App" />"""
+        );
+
+        // 'dotnet build' prints every error again in a summary, which would hide a rule that ran twice.
+        var build = await _RunDotNetAsync(["msbuild", project, "-restore", "-nologo", "-clp:NoSummary"], AbortToken);
+
+        build.ExitCode.Should().NotBe(0);
+        build
+            .Output.Select(line => line.Text)
+            .Where(text => text.Contains("error ", StringComparison.Ordinal))
+            .Should()
+            .ContainSingle(build.Output.ToString())
+            .Which.Should()
+            .Contain("error HE004");
     }
 
     [Theory]
@@ -167,7 +204,16 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 """
             );
 
-            foreach (var project in new[] { _CarrierProject, _EmailProject, _SmsProject })
+            string[] projects =
+            [
+                _CarrierProject,
+                _EmailProject,
+                _PrimitivesAbstractionsProject,
+                _PrimitivesProject,
+                _SmsProject,
+            ];
+
+            foreach (var project in projects)
             {
                 await _PackAsync(
                     RepositoryFiles.FullPath(project),
@@ -177,10 +223,19 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 );
             }
 
-            await _PackAsync(
-                await WriteProjectAsync("Relay", ["Headless.Emails.Abstractions"], "", CancellationToken.None),
-                $"-p:Version={_Version}"
-            );
+            foreach (
+                var (name, package) in new[]
+                {
+                    ("Relay", "Headless.Emails.Abstractions"),
+                    ("ResultRelay", "Headless.Primitives"),
+                }
+            )
+            {
+                await _PackAsync(
+                    await WriteProjectAsync(name, [package], "", CancellationToken.None),
+                    $"-p:Version={_Version}"
+                );
+            }
         }
 
         public ValueTask DisposeAsync()
@@ -195,7 +250,8 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             string name,
             IEnumerable<string> packages,
             string source,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            string items = ""
         )
         {
             var folder = Directory.CreateDirectory(Path.Combine(_root, $"{name}{++_projects}")).FullName;
@@ -210,7 +266,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 $"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
-                  <ItemGroup>{string.Concat(references)}</ItemGroup>
+                  <ItemGroup>{string.Concat(references)}{items}</ItemGroup>
                 </Project>
                 """,
                 cancellationToken

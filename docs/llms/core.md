@@ -99,17 +99,18 @@ The package adds analyzers to every C# project that reaches it, through any numb
 
 | Rule | Reported when | Fix |
 | --- | --- | --- |
+| <a id="he004"></a>HE004 | A Minimal API handler returns a raw `Result` or `Result<T>` from a `Map*` call. | Return `result.ToHttpResult()`. [Minimal API](api/minimal-api.md#design-constraints) has the other conversions and what the rule cannot see. |
 | <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
 | <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
 
-Both are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
+All are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
 
 ```csharp
 await orders.CancelAsync(id);                      // HF3001: a refused cancel looks like a success
 (await orders.CancelAsync(id)).ThrowIfFailed();    // a job or consumer: the retry policy sees the error
 ```
 
-The rules do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, or code in a `.razor` or `.cshtml` file. Check those yourself.
+`HF3001` and `HF3002` do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, or code in a `.razor` or `.cshtml` file. Check those yourself.
 
 In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
 
