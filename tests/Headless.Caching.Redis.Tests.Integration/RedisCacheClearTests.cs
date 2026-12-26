@@ -47,7 +47,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
     }
 
-    // The hybrid cache tells its peers about a clear before it writes the clear to Redis.
+    // The hybrid cache marks a clear on its own node and on its peers before it writes the clear to Redis.
     [Fact]
     public async Task should_keep_counters_and_sets_that_a_peer_writes_before_the_clear_reaches_redis()
     {
@@ -65,6 +65,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var clearedAt = clock.GetUtcNow();
 
         // when
+        ((ISeedableTagMarkerCache)origin).SeedClearMarker(clearedAt);
         ((ISeedableTagMarkerCache)peer).SeedClearMarker(clearedAt);
         var clearedCounter = await peer.GetAsync<long>(counterKey, AbortToken);
         var newCounter = await peer.IncrementAsync(counterKey, 1L, _Expiration, AbortToken);
@@ -82,10 +83,11 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
     // than the next clear.
     [Theory]
     [InlineData(2, 0)]
-    [InlineData(1, 5)]
+    [InlineData(1, 1)]
+    [InlineData(1, 5000)]
     public async Task should_clear_counters_and_sets_when_earlier_flushes_are_ahead_of_the_clear(
         int flushes,
-        int secondsAhead
+        int millisecondsAhead
     )
     {
         // given
@@ -93,7 +95,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var prefix = $"{Faker.Random.AlphaNumeric(8)}:";
         var clock = CreateFakeClock();
         var flushClock = CreateFakeClock();
-        flushClock.Advance(TimeSpan.FromSeconds(secondsAhead));
+        flushClock.Advance(TimeSpan.FromMilliseconds(millisecondsAhead));
         using var cache = CreateCache(prefix, timeProvider: clock);
         using var flushingHost = CreateCache(prefix, timeProvider: flushClock);
 
@@ -111,6 +113,7 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         var markers = (ISeedableTagMarkerCache)cache;
 
         // when - this is how the hybrid cache clears its Redis tier
+        markers.SeedClearMarker(clearedAt);
         await markers.WriteClearMarkerAsync(clearedAt, AbortToken);
 
         // then

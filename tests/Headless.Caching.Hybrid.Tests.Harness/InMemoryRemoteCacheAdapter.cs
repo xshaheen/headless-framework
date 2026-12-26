@@ -1,10 +1,19 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Caching;
 
 namespace Tests;
 
-/// <summary>Simple adapter to use InMemoryCache as IRemoteCache for testing.</summary>
+/// <summary>
+/// An L2 stand-in for tests: one node's connection to a shared store, which an <see cref="InMemoryCache"/> holds.
+/// </summary>
+/// <remarks>
+/// As on a real L2, a <c>Write*Marker</c> call changes the store for every node, while a <c>Seed*Marker</c> call changes
+/// only what this node reads: the framed reads, which the hybrid cache uses, report an entry older than a seeded marker
+/// as expired, or as absent when the marker is a flush. The scalar reads skip the seeded markers, so a test that calls
+/// them sees what the other nodes read.
+/// </remarks>
 public class InMemoryRemoteCacheAdapter : IRemoteCache, IFactoryCacheStore, ISeedableTagMarkerCache
 {
     private readonly InMemoryCache? _cache;
@@ -18,14 +27,16 @@ public class InMemoryRemoteCacheAdapter : IRemoteCache, IFactoryCacheStore, ISee
 
     protected virtual InMemoryCache Inner => _cache!;
 
-    /// <summary>Records backplane marker pushes so tests can assert the hybrid receiver seeds the L2 marker Inner.</summary>
-    public List<(string Tag, DateTimeOffset At)> SeededTagMarkers { get; } = [];
+    /// <summary>The tag markers the hybrid cache seeded, for its own invalidations and for those of its peers.</summary>
+    public ConcurrentBag<(string Tag, DateTimeOffset At)> SeededTagMarkers { get; } = [];
 
-    /// <summary>Records clear-generation pushes received from the backplane receiver.</summary>
-    public List<DateTimeOffset> SeededClearMarkers { get; } = [];
+    /// <summary>The clear markers the hybrid cache seeded, for its own invalidations and for those of its peers.</summary>
+    public ConcurrentBag<DateTimeOffset> SeededClearMarkers { get; } = [];
 
-    /// <summary>Records remove-generation (logical flush) pushes received from the backplane receiver.</summary>
-    public List<DateTimeOffset> SeededRemoveMarkers { get; } = [];
+    /// <summary>
+    /// The remove (logical flush) markers the hybrid cache seeded, for its own invalidations and for those of its peers.
+    /// </summary>
+    public ConcurrentBag<DateTimeOffset> SeededRemoveMarkers { get; } = [];
 
     public virtual void SeedTagMarker(string tag, DateTimeOffset invalidatedAt)
     {
@@ -78,26 +89,59 @@ public class InMemoryRemoteCacheAdapter : IRemoteCache, IFactoryCacheStore, ISee
     /// <summary>Counts bulk framed reads issued against this L2 stand-in (proves the O(1) bulk-read fix).</summary>
     public int TryGetAllEntriesCalls { get; private set; }
 
-    public virtual ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
+    public virtual async ValueTask<CacheStoreEntry<T>> TryGetEntryAsync<T>(
         string key,
         FactoryCacheReadOptions readOptions = default,
         CancellationToken cancellationToken = default
     )
     {
         TryGetEntryCalls++;
-        return ((IFactoryCacheStore)Inner).TryGetEntryAsync<T>(key, readOptions, cancellationToken);
+        var entry = await ((IFactoryCacheStore)Inner)
+            .TryGetEntryAsync<T>(key, readOptions, cancellationToken)
+            .ConfigureAwait(false);
+
+        return _ApplySeededMarkers(entry);
     }
 
     // Delegates to the inner Inner's bulk primitive (not this adapter's single-key path), so a bulk cold read
     // registers exactly one TryGetAllEntriesCalls and zero TryGetEntryCalls at the L2 boundary.
-    public virtual ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
+    public virtual async ValueTask<CacheStoreEntry<T>[]> TryGetAllEntriesAsync<T>(
         IReadOnlyList<string> keys,
         FactoryCacheReadOptions readOptions = default,
         CancellationToken cancellationToken = default
     )
     {
         TryGetAllEntriesCalls++;
-        return ((IFactoryCacheStore)Inner).TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken);
+        var entries = await ((IFactoryCacheStore)Inner)
+            .TryGetAllEntriesAsync<T>(keys, readOptions, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Array.ConvertAll(entries, _ApplySeededMarkers);
+    }
+
+    private CacheStoreEntry<T> _ApplySeededMarkers<T>(CacheStoreEntry<T> entry)
+    {
+        if (!entry.Found || isOlderThanAny(SeededRemoveMarkers))
+        {
+            return CacheStoreEntry<T>.NotFound;
+        }
+
+        var tagMarkers = SeededTagMarkers
+            .Where(marker => entry.Tags?.Contains(marker.Tag) is true)
+            .Select(marker => marker.At);
+
+        return isOlderThanAny(SeededClearMarkers.Concat(tagMarkers))
+            ? entry with
+            {
+                LogicalExpiresAt = DateTime.UnixEpoch,
+                SlidingExpiration = null,
+            }
+            : entry;
+
+        bool isOlderThanAny(IEnumerable<DateTimeOffset> markers)
+        {
+            return markers.Any(at => CacheTagInvalidation.IsInvalidated(entry.CreatedAt, at.UtcDateTime));
+        }
     }
 
     public virtual ValueTask<bool> SetEntryAsync<T>(

@@ -365,22 +365,6 @@ internal sealed class TogglableRemoteCache : OwnedRemoteCacheAdapter
         return _GuardMarkerBump(() => base.FlushAsync(cancellationToken));
     }
 
-    // ISeedableTagMarkerCache: Seed* delegate to the inner cache's local marker state; Write* honor FailMarkerBumps.
-    public override void SeedTagMarker(string tag, DateTimeOffset invalidatedAt)
-    {
-        Inner.SeedTagMarker(tag, invalidatedAt);
-    }
-
-    public override void SeedClearMarker(DateTimeOffset invalidatedAt)
-    {
-        Inner.SeedClearMarker(invalidatedAt);
-    }
-
-    public override void SeedRemoveMarker(DateTimeOffset invalidatedAt)
-    {
-        Inner.SeedRemoveMarker(invalidatedAt);
-    }
-
     public override ValueTask WriteTagMarkerAsync(
         string tag,
         DateTimeOffset invalidatedAt,

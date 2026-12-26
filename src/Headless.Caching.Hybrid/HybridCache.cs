@@ -164,53 +164,20 @@ public sealed partial class HybridCache(
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Flush, CacheInvalidationDirection.Receive);
-            // Seed the L2 provider's remove-generation marker from the origin timestamp FIRST, then wipe L1. The
-            // order matters: if L1 were wiped first, a concurrent read in the window before the L2 marker is seeded
-            // would miss the wiped L1 and fall through to L2 (marker not yet seeded), serving the stale entry. The
-            // remove marker only invalidates entries older than the flush timestamp, so seeding it before the wipe
-            // cannot hide a still-valid entry. Providers whose flush is physical implement SeedRemoveMarker as a
-            // no-op (FusionCache's payload-carrying backplane — the timestamp travels with the notification).
-            if (l2Cache is ISeedableTagMarkerCache l2Markers)
-            {
-                l2Markers.SeedRemoveMarker(message.Timestamp ?? _timeProvider.GetUtcNow());
-            }
-
-            // Physically wipe this receiver's L1 (drops its local fail-safe reserves, matching the originator).
-            await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+            await _ApplyFlushAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
 
             return;
         }
 
         if (message.Clear)
         {
-            var clearAt = message.Timestamp ?? _timeProvider.GetUtcNow();
             CachingMetrics.RecordInvalidation(
                 _metricCacheName,
                 CachingMetrics.InvalidationClear,
                 CachingMetrics.DirectionReceive
             );
             _coordinator.EventsHub.OnInvalidation(CacheInvalidationKind.Clear, CacheInvalidationDirection.Receive);
-
-            // Seed the L1 clear-generation marker from the ORIGINATOR's timestamp (raise-only), not via ClearAsync
-            // which would stamp the receiver's own clock: under cross-node clock skew a receiver lagging the origin
-            // would write a marker older than a freshly-born local entry and fail to invalidate it. Reserves are
-            // preserved (unlike FlushAll). Fall back to a local-clock ClearAsync only when L1 cannot be seeded.
-            if (LocalCache is ISeedableTagMarkerCache l1Markers)
-            {
-                l1Markers.SeedClearMarker(clearAt);
-            }
-            else
-            {
-                await _L1ForAll().ClearAsync(ct).ConfigureAwait(false);
-            }
-
-            // Seed the L2 provider's process-local marker cache too (when it caches markers): without this, an
-            // L1-miss read on this peer would fall through to L2 and observe the clear only after L2's refresh
-            // window. The notification carries the timestamp, so no L2 round-trip is needed (FusionCache pattern).
-            if (l2Cache is ISeedableTagMarkerCache l2Markers)
-            {
-                l2Markers.SeedClearMarker(clearAt);
-            }
+            await _ApplyClearAsync(message.Timestamp ?? _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
 
             return;
         }
@@ -241,7 +208,6 @@ public sealed partial class HybridCache(
 
         if (!string.IsNullOrEmpty(message.Tag))
         {
-            var tagAt = message.Timestamp ?? _timeProvider.GetUtcNow();
             CachingMetrics.RecordInvalidation(
                 _metricCacheName,
                 CachingMetrics.InvalidationTag,
@@ -253,28 +219,11 @@ public sealed partial class HybridCache(
                 message.Tag
             );
 
-            // Seed the L1 tag marker from the ORIGINATOR's timestamp (raise-only), not via RemoveByTagAsync which
-            // stamps the receiver's local clock — under clock skew a lagging receiver would record a marker older
-            // than the invalidated entries' CreatedAt and miss the invalidation. Family-2 logical invalidation is
-            // version-pinned by entry birth time, so a pending recovery write that landed after this invalidation
-            // carries a newer CreatedAt and is naturally not invalidated by the older marker. Fall back to a
-            // local-clock RemoveByTagAsync only when L1 cannot be seeded.
-            if (LocalCache is ISeedableTagMarkerCache l1Markers)
-            {
-                l1Markers.SeedTagMarker(message.Tag, tagAt);
-            }
-            else
-            {
-                await _L1ForAll().RemoveByTagAsync(message.Tag, ct).ConfigureAwait(false);
-            }
-
-            // Seed the L2 provider's process-local marker cache too so an L1-miss read on this peer observes the
-            // invalidation immediately rather than after L2's refresh window. The notification carries the
-            // timestamp, so no L2 round-trip is needed (FusionCache's payload-carrying-backplane optimization).
-            if (l2Cache is ISeedableTagMarkerCache l2Markers)
-            {
-                l2Markers.SeedTagMarker(message.Tag, tagAt);
-            }
+            // Family-2 logical invalidation is version-pinned by entry birth time, so a pending recovery write that
+            // landed after this invalidation carries a newer CreatedAt and is naturally not invalidated by the older
+            // marker.
+            await _ApplyTagInvalidationAsync(message.Tag, message.Timestamp ?? _timeProvider.GetUtcNow(), ct)
+                .ConfigureAwait(false);
 
             return;
         }
@@ -332,6 +281,79 @@ public sealed partial class HybridCache(
     }
 
     #region Private Helpers
+
+    /// <summary>
+    /// Applies a tag invalidation to this node, for its own call and for a message from a peer: seeds the markers that
+    /// L2 keeps in this process, then the L1 marker.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// L2 comes first. A read that runs between the two steps misses L1 and falls through to L2, and unless L2's local
+    /// markers have the invalidation by then, it returns the old entry and puts it back into L1. A marker cannot hide an
+    /// entry that is still valid, because it only invalidates entries born before <paramref name="invalidatedAt"/>.
+    /// </para>
+    /// <para>
+    /// The seed also covers the originator whose L2 write fails, is skipped by an open circuit, or is cancelled. The old
+    /// entries are then still valid in the shared store, and this node must not read back what it has invalidated.
+    /// </para>
+    /// <para>
+    /// Both seeds take the ORIGINATOR's timestamp (raise-only), not this node's clock. Under clock skew, a receiver that
+    /// lags the origin would stamp a marker older than the entries it should invalidate. Only an L1 that cannot be seeded
+    /// falls back to its own clock.
+    /// </para>
+    /// </remarks>
+    private async ValueTask _ApplyTagInvalidationAsync(string tag, DateTimeOffset invalidatedAt, CancellationToken ct)
+    {
+        if (l2Cache is ISeedableTagMarkerCache l2Markers)
+        {
+            l2Markers.SeedTagMarker(tag, invalidatedAt);
+        }
+
+        if (LocalCache is ISeedableTagMarkerCache l1Markers)
+        {
+            l1Markers.SeedTagMarker(tag, invalidatedAt);
+        }
+        else
+        {
+            await _L1ForAll().RemoveByTagAsync(tag, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Applies a clear to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. Both tiers keep their
+    /// fail-safe reserves, unlike a flush.
+    /// </summary>
+    private async ValueTask _ApplyClearAsync(DateTimeOffset invalidatedAt, CancellationToken ct)
+    {
+        if (l2Cache is ISeedableTagMarkerCache l2Markers)
+        {
+            l2Markers.SeedClearMarker(invalidatedAt);
+        }
+
+        if (LocalCache is ISeedableTagMarkerCache l1Markers)
+        {
+            l1Markers.SeedClearMarker(invalidatedAt);
+        }
+        else
+        {
+            await _L1ForAll().ClearAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Applies a flush to this node, in the order <see cref="_ApplyTagInvalidationAsync"/> explains. The order matters most
+    /// here: the physical L1 wipe leaves no marker behind, so nothing would reject an old entry that a read puts back.
+    /// </summary>
+    private async ValueTask _ApplyFlushAsync(DateTimeOffset invalidatedAt, CancellationToken ct)
+    {
+        // Providers whose flush is physical implement SeedRemoveMarker as a no-op.
+        if (l2Cache is ISeedableTagMarkerCache l2Markers)
+        {
+            l2Markers.SeedRemoveMarker(invalidatedAt);
+        }
+
+        await _L1ForAll().FlushAsync(ct).ConfigureAwait(false);
+    }
 
     private async ValueTask _PublishInvalidationAsync(
         CacheInvalidationMessage message,

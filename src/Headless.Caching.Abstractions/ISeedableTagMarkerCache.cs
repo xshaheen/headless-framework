@@ -5,13 +5,14 @@ namespace Headless.Caching;
 /// <summary>
 /// Optional capability for a cache that keeps a process-local copy of Family-2 tag, clear, and remove
 /// invalidation markers. It exposes two families: <c>Seed*</c> members update only the <em>process-local</em>
-/// copy from knowledge gained out-of-band (for example a backplane notification carrying the originator
-/// timestamp), so the local view updates immediately instead of waiting for the next lazy refresh window;
-/// <c>Write*</c> members write the marker to the <em>durable shared store</em> (then update the local copy),
-/// and a multi-tier host uses them for live invalidation and for auto-recovery replay after an L2 outage.
-/// Mirrors FusionCache's payload-carrying-backplane optimization.
+/// copy from knowledge gained out-of-band (a backplane notification carrying the originator timestamp, or an
+/// invalidation this host has started and not written yet), so the local view updates immediately instead of
+/// waiting for the next lazy refresh window; <c>Write*</c> members write the marker to the <em>durable shared
+/// store</em> (then update the local copy), and a multi-tier host uses them for live invalidation and for
+/// auto-recovery replay after an L2 outage. Mirrors FusionCache's payload-carrying-backplane optimization.
 /// </summary>
 /// <remarks>
+/// <para>
 /// All operations are <em>raise-only</em>: a pushed or written timestamp must never lower a marker the store
 /// already knows to be newer. This invariant is load-bearing for recovery. A replay may carry an <em>older</em>
 /// original timestamp than a bump that already landed, and only an atomic raise-only durable write (for example
@@ -21,6 +22,12 @@ namespace Headless.Caching;
 /// interface so it can receive single-clock seeds, including in-process caches: <c>InMemoryCache</c> implements
 /// the tag and clear seeds, and its <see cref="SeedRemoveMarker"/> and <see cref="WriteRemoveMarkerAsync"/>
 /// are no-ops because its <c>FlushAsync</c> wipes physically and it has no logical remove-generation marker.
+/// </para>
+/// <para>
+/// A multi-tier host seeds its own invalidation before it writes it, so that it cannot read the old entries back
+/// when the write fails. A <c>Write*</c> call therefore finds its own timestamp in the local copy. That value is
+/// neither proof that the shared store has the marker nor an earlier invalidation: write the durable marker anyway.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public interface ISeedableTagMarkerCache

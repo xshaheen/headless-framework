@@ -330,6 +330,34 @@ public sealed class HybridCacheCancellationTests : HybridCacheTestBase
         (await l2.GetAsync<string>(_Key, AbortToken)).Value.Should().Be(stored, "the other nodes read it from L2");
     }
 
+    // The marker never reaches L2 and nothing replays it, so only this node's own view of L2 keeps the old value out.
+    [Theory]
+    [InlineData("remove-by-tag")]
+    [InlineData("clear")]
+    public async Task should_not_read_the_old_value_here_when_the_caller_cancels_before_l2_is_marked(string operation)
+    {
+        // given
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var backplane = Substitute.For<IHybridCacheBackplane>();
+        var (cache, _, _, _) = CreateTogglableCache(backplane: backplane);
+        await cache.UpsertEntryAsync(_Key, "old", new CacheEntryOptions { Duration = _Ttl, Tags = [_Tag] }, AbortToken);
+        FakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        backplane
+            .PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                caller.Cancel();
+                return ValueTask.FromCanceled(caller.Token);
+            });
+
+        // when
+        var act = async () => await _WriteAsync(cache, operation, caller.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        (await cache.GetAsync<string>(_Key, AbortToken)).HasValue.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -1188,17 +1188,9 @@ public sealed partial class HybridCache
         // so every node — origin and peers — version-pins this invalidation against the same instant.
         var invalidatedAt = _timeProvider.GetUtcNow();
 
-        // L1 FIRST and unconditional: the local marker bump is in-process and infallible, so this node's own
-        // invalidation always takes effect even when L2 is unreachable. Seed it with invalidatedAt (not the local
-        // store's own clock) so L1 agrees with the broadcast timestamp peers will apply.
-        if (LocalCache is ISeedableTagMarkerCache l1Markers)
-        {
-            l1Markers.SeedTagMarker(tag, invalidatedAt);
-        }
-        else
-        {
-            await _L1ForAll().RemoveByTagAsync(tag, cancellationToken).ConfigureAwait(false);
-        }
+        // This node FIRST and unconditional: the local marker bumps are in-process and infallible, so this node's own
+        // invalidation always takes effect even when L2 is unreachable.
+        await _ApplyTagInvalidationAsync(tag, invalidatedAt, cancellationToken).ConfigureAwait(false);
 
         // Broadcast carrying the timestamp so peers seed their L1/L2 from the origin clock; publish before the L2
         // bump to minimize the window in which a peer re-populates its L1 from a not-yet-invalidated L2. The same
@@ -1239,18 +1231,11 @@ public sealed partial class HybridCache
         _ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Single-clock model (see RemoveByTagAsync): L1 first and unconditional, then broadcast, then best-effort
-        // L2 under the circuit breaker. Reserves are preserved on all tiers (logical clear, not a physical wipe).
+        // Single-clock model (see RemoveByTagAsync): this node first and unconditional, then broadcast, then
+        // best-effort L2 under the circuit breaker. Reserves are preserved on all tiers (logical clear, not a
+        // physical wipe).
         var invalidatedAt = _timeProvider.GetUtcNow();
-
-        if (LocalCache is ISeedableTagMarkerCache l1Markers)
-        {
-            l1Markers.SeedClearMarker(invalidatedAt);
-        }
-        else
-        {
-            await _L1ForAll().ClearAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await _ApplyClearAsync(invalidatedAt, cancellationToken).ConfigureAwait(false);
 
         var message = new CacheInvalidationMessage
         {
@@ -1296,7 +1281,7 @@ public sealed partial class HybridCache
     /// <summary>
     /// Applies a Family-2 marker bump (tag/clear/remove) to L2 as a best-effort operation: skipped when the
     /// distributed-cache circuit is open, and on failure it trips the circuit and logs rather than propagating —
-    /// the caller has already applied the infallible L1 bump and broadcast the invalidation. When the L2 supports
+    /// the caller has already applied the invalidation to this node and broadcast it. When the L2 supports
     /// timestamped marker writes (<see cref="ISeedableTagMarkerCache"/>) and auto-recovery is enabled, a
     /// skipped/failed bump is queued and replayed at its <em>original</em> timestamp (raise-only durable write) on
     /// recovery; otherwise the shared-store marker is bounded by each entry's physical TTL. A successful bump
@@ -1407,16 +1392,15 @@ public sealed partial class HybridCache
         _ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Single-clock model (see RemoveByTagAsync): physically wipe L1 first and unconditionally (in-process,
-        // infallible — this drops the local fail-safe reserves), then broadcast FlushAll carrying the timestamp,
-        // then bump the L2 remove-generation marker best-effort under the circuit breaker. On a distributed tier
-        // FlushAsync is a logical remove marker (cluster-safe, no physical wipe); receivers physically wipe their
-        // own L1 on the FlushAll broadcast and seed their L2 remove marker from the origin timestamp.
+        // Single-clock model (see RemoveByTagAsync): this node first and unconditional (the physical L1 wipe drops
+        // the local fail-safe reserves), then broadcast FlushAll carrying the timestamp, then bump the L2
+        // remove-generation marker best-effort under the circuit breaker. On a distributed tier FlushAsync is a
+        // logical remove marker (cluster-safe, no physical wipe).
         var invalidatedAt = _timeProvider.GetUtcNow();
         var sequencedFlush = l2Cache as ISequencedCacheFlush;
         var sequence = sequencedFlush is null ? 0 : Interlocked.Increment(ref _flushSequence);
 
-        await _L1ForAll().FlushAsync(cancellationToken).ConfigureAwait(false);
+        await _ApplyFlushAsync(invalidatedAt, cancellationToken).ConfigureAwait(false);
 
         var message = new CacheInvalidationMessage
         {

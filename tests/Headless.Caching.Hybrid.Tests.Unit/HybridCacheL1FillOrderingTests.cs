@@ -66,9 +66,9 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
         const string tag = "entry-tag";
         var options = new CacheEntryOptions { Duration = TimeSpan.FromMinutes(5), Tags = [tag] };
         await l2.GetOrAddAsync(key, _ => ValueTask.FromResult<string?>("value"), options, AbortToken);
-        l2.ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        l2.ReadResponseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var read = cache.GetAsync<string>(key, AbortToken).AsTask();
-        await l2.ReadStarted.Task.Bounded();
+        await l2.ReadSnapshotCaptured.Task.Bounded();
 
         _timeProvider.Advance(TimeSpan.FromSeconds(1));
         try
@@ -80,7 +80,7 @@ public sealed class HybridCacheL1FillOrderingTests : TestBase
         }
         finally
         {
-            l2.ReadGate.SetResult();
+            l2.ReadResponseGate.SetResult();
         }
 
         (await read).Value.Should().Be("value");

@@ -90,16 +90,17 @@ Implement it on any cache that keeps a process-local copy of its markers, and on
 
 | Member | Contract |
 | --- | --- |
-| `SeedTagMarker(tag, invalidatedAt)`, `SeedClearMarker(invalidatedAt)`, `SeedRemoveMarker(invalidatedAt)` | Raise only the process-local copy, from a timestamp learned elsewhere, such as a backplane message. Write nothing to the shared store. |
+| `SeedTagMarker(tag, invalidatedAt)`, `SeedClearMarker(invalidatedAt)`, `SeedRemoveMarker(invalidatedAt)` | Raise only the process-local copy, for an invalidation learned from a backplane message or one of this host that `Write*` has yet to store. Write nothing to the shared store. |
 | `WriteTagMarkerAsync(tag, invalidatedAt, ct)`, `WriteClearMarkerAsync(invalidatedAt, ct)`, `WriteRemoveMarkerAsync(invalidatedAt, ct)` | Raise the marker in the shared store at the given timestamp, raise-only, then raise the local copy. `WriteTagMarkerAsync` throws `ArgumentNullException` for a `null` tag and `ArgumentException` for an empty one. |
 
 - A store whose `FlushAsync` deletes physically implements `SeedRemoveMarker` and `WriteRemoveMarkerAsync` as no-ops, as `Headless.Caching.InMemory` does.
 - Never implement `Write*` as `Seed*`. A hybrid uses `Write*` for live invalidation and for auto-recovery replay, so a local-only write leaves the shared marker unwritten and breaks recovery.
+- Never skip a `Write*` because the local copy already has that timestamp. A hybrid seeds its own invalidation before it writes it, so the two are equal on every live write.
 
 **How a hybrid uses it.**
 
-- **Receiving.** On a tag, clear, or flush message from another host, the hybrid seeds its L1 and its L2 with the sender's timestamp. Then an L1 miss that falls through to L2 sees the invalidation at once instead of after L2's refresh window. An L1 that does not implement it gets a local `RemoveByTagAsync` or `ClearAsync` instead, which stamps the receiver's own clock.
-- **Sending.** `RemoveByTagAsync`, `ClearAsync`, and `FlushAsync` on the hybrid write the L2 marker through `Write*` with the original timestamp. Under `EnableAutoRecovery` a failed write is replayed later with that same timestamp. An L2 that does not implement it gets `RemoveByTagAsync` or `ClearAsync` instead, stamped with its own clock.
+- **Seeding.** For its own tag, clear, or flush and for one from another host, the hybrid seeds its L2, then its L1 (a flush wipes L1 instead), with the sender's timestamp. Then an L1 miss that falls through to L2 sees the invalidation at once, instead of after L2's refresh window or, when the write to the shared store fails, not at all. An L1 that does not implement it gets a local `RemoveByTagAsync` or `ClearAsync` instead, which stamps its own clock.
+- **Writing.** After it has published, the host that invalidates writes the L2 marker through `Write*` with the original timestamp. Under `EnableAutoRecovery` a failed write is replayed later with that same timestamp. An L2 that does not implement it gets `RemoveByTagAsync`, `ClearAsync`, or `FlushAsync` instead, stamped with its own clock.
 
 ## Direct writes must agree with reads
 
