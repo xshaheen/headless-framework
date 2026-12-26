@@ -1095,4 +1095,68 @@ public sealed class FeatureManagerTests : TestBase
         // then
         result.Value.Should().Be("10");
     }
+
+    [Fact]
+    public async Task should_follow_the_current_definition_when_its_provider_rules_change_between_reads()
+    {
+        // given: a definition a dynamic reload can replace, or code can change in place
+        var seats = new FeatureDefinition("Billing.Seats");
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(seats);
+        IFeatureValueReadProvider[] providers = [_ReadProvider("Tenant", "500"), _ReadProvider("Edition", "10")];
+        _valueProviderManager.ValueProviders.Returns(providers);
+        var before = await _sut.GetAsync("Billing.Seats", cancellationToken: AbortToken);
+
+        // when: the same definition stops accepting the tenant provider
+        seats.Providers.Add("Edition");
+        var changed = await _sut.GetAsync("Billing.Seats", cancellationToken: AbortToken);
+
+        // when: a reload publishes a new definition under the name that accepts every provider again
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(new FeatureDefinition("Billing.Seats"));
+        var reloaded = await _sut.GetAsync("Billing.Seats", cancellationToken: AbortToken);
+
+        // then
+        before.Value.Should().Be("500");
+        changed.Value.Should().Be("10");
+        reloaded.Value.Should().Be("500");
+    }
+
+    [Theory]
+    [InlineData("Edition", true, "10")]
+    [InlineData("Edition", false, null)]
+    [InlineData("Default", false, "10")]
+    [InlineData("Missing", true, null)]
+    [InlineData("Missing", false, null)]
+    public async Task should_read_from_the_named_provider_down_and_stop_at_it_without_fallback(
+        string providerName,
+        bool fallback,
+        string? expected
+    )
+    {
+        // given
+        _definitionManager.FindAsync("Billing.Seats", AbortToken).Returns(new FeatureDefinition("Billing.Seats"));
+        IFeatureValueReadProvider[] providers =
+        [
+            _ReadProvider("Tenant", "500"),
+            _ReadProvider("Edition", null),
+            _ReadProvider("Default", "10"),
+        ];
+        _valueProviderManager.ValueProviders.Returns(providers);
+
+        // when
+        var result = await _sut.GetAsync("Billing.Seats", providerName, null, fallback, AbortToken);
+
+        // then
+        result.Value.Should().Be(expected);
+    }
+
+    private static IFeatureValueProvider _ReadProvider(string name, string? value)
+    {
+        var provider = Substitute.For<IFeatureValueProvider>();
+        provider.Name.Returns(name);
+        provider
+            .GetOrDefaultAsync(Arg.Any<FeatureDefinition>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(value);
+
+        return provider;
+    }
 }
