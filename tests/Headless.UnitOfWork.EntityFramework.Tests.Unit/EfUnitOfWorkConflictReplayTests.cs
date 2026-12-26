@@ -303,7 +303,7 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_replay_a_conflict_when_the_context_tracked_entities_before_the_block()
+    public async Task should_refuse_an_opted_in_block_when_the_context_tracked_entities_before_it()
     {
         await using var host = await EfUnitOfWorkHost.CreateAsync();
         var id = await _SeedCounterAsync(host, counter: 5);
@@ -327,8 +327,9 @@ public sealed class EfUnitOfWorkConflictReplayTests : TestBase
                 AbortToken
             );
 
-        await act.Should().ThrowAsync<DbUpdateConcurrencyException>();
-        blockRuns.Should().Be(1, "a replay cannot restore entities the caller tracked before the block");
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*tracks 1 entity (VersionedRow)*");
+        blockRuns.Should().Be(0, "the row's stale token would lose the check on every attempt");
+        (await _ReadCounterAsync(host, id)).Should().Be(5);
     }
 
     [Fact]

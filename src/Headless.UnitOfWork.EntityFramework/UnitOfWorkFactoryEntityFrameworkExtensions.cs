@@ -31,7 +31,8 @@ namespace Headless.UnitOfWork;
 /// atomically in one unit. A second <c>BeginAsync</c> or <c>Enlist</c> on a bound context, or on one whose
 /// connection carries a live unit, is refused instead, because an owning handle over someone else's transaction
 /// has no honest semantics, and so is any EF entry point on a context whose connection a raw-ADO unit owns, which
-/// an EF block cannot join.
+/// an EF block cannot join. An owned <c>RunAsync</c> block also refuses a context that already tracks an entity, with
+/// or without a retrying strategy: load, add, and edit inside the block.
 /// <para>
 /// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
 /// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
@@ -126,7 +127,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="operation">The block receiving the unit and the caller's cancellation token.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, or a joined block
         /// completed, rolled back, or disposed the owner's unit.
         /// </exception>
@@ -160,7 +162,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, a joined block
         /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
         /// a weaker isolation level than <paramref name="isolation" />.
@@ -205,11 +208,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </para>
         /// <para>
         /// The policy never replays a block whose commit started (it may be durable, or in doubt), one that called
-        /// <see cref="IUnitOfWork.PreventRetry()" />, one that ended its own unit, one whose context tracked entities
-        /// before the call, or one in which a second context that joined the unit over the same connection still
-        /// tracks an entity (its tracker keeps the failed attempt's edits). Those faults surface to the caller, and
-        /// when the strategy or policy would have replayed the fault, the factory's logger records a warning naming
-        /// why replay was prevented. A call that joins a live unit with a policy is refused before its block runs,
+        /// <see cref="IUnitOfWork.PreventRetry()" />, one that ended its own unit, or one in which a
+        /// second context that joined the unit over the same connection still tracks an entity (its tracker keeps the
+        /// failed attempt's edits). Those faults surface to the caller, and when the strategy or policy would have
+        /// replayed the fault, the factory's logger records a warning naming why replay was prevented. A call that joins a live unit with a policy is refused before its block runs,
         /// because the owner decides any replay.
         /// </para>
         /// <para>
@@ -227,7 +229,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </para>
         /// </remarks>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, a joined block
         /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
         /// a weaker isolation level than <paramref name="isolation" /> or passed a <paramref name="retry" /> policy.
@@ -254,7 +257,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
         public Task RunAsync(
@@ -271,7 +277,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at the requested isolation level.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
         public Task RunAsync(
@@ -289,7 +298,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at the requested isolation level with the supplied replay policy.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         public Task RunAsync(
             DbContext db,
@@ -329,7 +341,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <returns>The result produced by <paramref name="operation" />.</returns>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, or a joined block
         /// completed, rolled back, or disposed the owner's unit.
         /// </exception>
@@ -357,7 +370,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, a joined block
         /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
         /// a weaker isolation level than <paramref name="isolation" />.
@@ -393,7 +407,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
         /// <returns>The final block's result, including after an explicit rollback.</returns>
         /// <exception cref="InvalidOperationException">
-        /// The context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
+        /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
+        /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
         /// side), the context uses a transaction other than the unit's on that connection, a joined block
         /// completed, rolled back, or disposed the owner's unit, or the call joins a unit whose transaction runs at
         /// a weaker isolation level than <paramref name="isolation" /> or passed a <paramref name="retry" /> policy.
@@ -420,7 +435,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at <see cref="IsolationLevel.ReadCommitted" />.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
         public Task<TResult> RunAsync<TResult>(
@@ -437,7 +455,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at the requested isolation level.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         [OverloadResolutionPriority(-1)] // Keep positional default literals bound to the existing isolation overload.
         public Task<TResult> RunAsync<TResult>(
@@ -455,7 +476,10 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// Runs <paramref name="operation" /> at the requested isolation level with the supplied replay policy.
         /// Use <see cref="UnitOfWorkScopeOption.RejectAmbient" /> when the block must own its transaction.
         /// </summary>
-        /// <exception cref="InvalidOperationException">The resource is already bound and the call cannot join it, or a joined block ends the unit.</exception>
+        /// <exception cref="InvalidOperationException">
+        /// The call begins its own unit on a context that already tracks an entity, the resource is already bound and
+        /// the call cannot join it, or a joined block ends the unit.
+        /// </exception>
         /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">The scope option is undefined.</exception>
         public Task<TResult> RunAsync<TResult>(
             DbContext db,
@@ -491,10 +515,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                     // stale unit is abandoned inline, so its transaction is gone before the begin below.
                     await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
 
-                    if (db.Database.CurrentTransaction is not null)
-                    {
-                        throw new InvalidOperationException(_ExistingTransactionMessage);
-                    }
+                    _ThrowIfInTransaction(db);
 
                     if (rejectRetryingStrategy)
                     {
@@ -523,6 +544,14 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         return unit;
     }
 
+    private static void _ThrowIfInTransaction(DbContext db)
+    {
+        if (db.Database.CurrentTransaction is not null)
+        {
+            throw new InvalidOperationException(_ExistingTransactionMessage);
+        }
+    }
+
     private static Task<TResult> _RunCoreAsync<TResult>(
         IUnitOfWorkFactory factory,
         DbContext db,
@@ -545,7 +574,22 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             : new EfConflictReplayExecutionStrategy(strategy, retry);
 
         return UnitOfWorkRunner.RunAsync(
-            scope => DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope),
+            async scope =>
+            {
+                var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope).ConfigureAwait(false);
+
+                // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
+                // owner tracks. An open transaction is named first: enlisting it lets the block join with its
+                // tracked entities, while an empty tracker alone would still meet this refusal at the begin. The
+                // lookup already abandoned a stale unit, so its transaction is not reported here.
+                if (joined is null)
+                {
+                    _ThrowIfInTransaction(db);
+                    replayGuard.ThrowIfTracksEntities();
+                }
+
+                return joined;
+            },
             // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and
             // a transient failure replays with a fresh unit and transaction.
             ct =>

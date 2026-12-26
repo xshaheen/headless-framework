@@ -140,6 +140,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
             );
         }
 
+        db.ChangeTracker.Clear();
         await unitOfWorkFactory.RunAsync(
             db,
             async (_, ct) =>
@@ -173,29 +174,26 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         await using var scope = fixture.ServiceProvider.CreateAsyncScope();
         await using var db = scope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
         var unitOfWorkFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-        var entity = await _SeedForChangeAsync(db, change);
+        var id = await _SeedForChangeAsync(change);
 
         // when
-        await unitOfWorkFactory.RunAsync(
+        var entity = await unitOfWorkFactory.RunAsync(
             db,
             async (_, ct) =>
             {
-                _ApplyChange(db, entity, change, stampAsNone: true);
+                var tracked = await db.Tests.IgnoreQueryFilters().SingleAsync(x => x.Id == id, ct);
+                _ApplyChange(db, tracked, change, stampAsNone: true);
                 await db.SaveChangesAsync(ct);
-            },
-            cancellationToken: AbortToken
-        );
-        var skipped = await _ReadAsync(entity.Id);
 
-        await unitOfWorkFactory.RunAsync(
-            db,
-            async (_, ct) =>
-            {
-                await _ApplyNextChangeAsync(db, entity, change, ct);
+                return tracked;
             },
             cancellationToken: AbortToken
         );
-        var next = await _ReadAsync(entity.Id);
+        var skipped = await _ReadAsync(id);
+
+        // Saved through the same tracked entry, which is what carried the override.
+        await _ApplyNextChangeAsync(db, entity, change, AbortToken);
+        var next = await _ReadAsync(id);
 
         // then
         _ActorOf(skipped, change).Should().BeNull();
@@ -213,24 +211,26 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         await using var scope = fixture.ServiceProvider.CreateAsyncScope();
         await using var db = scope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
         var unitOfWorkFactory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-        var entity = await _SeedForChangeAsync(db, change);
-
-        // Another writer moves the row on, so the tracked concurrency stamp is stale and the first save conflicts
-        // after the audit stamps ran, without aborting the PostgreSQL transaction.
-        await using (var otherScope = fixture.ServiceProvider.CreateAsyncScope())
-        {
-            await using var other = otherScope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
-            await other
-                .Tests.IgnoreQueryFilters()
-                .Where(x => x.Id == entity.Id)
-                .ExecuteUpdateAsync(x => x.SetProperty(e => e.ConcurrencyStamp, "moved-on"), AbortToken);
-        }
+        var id = await _SeedForChangeAsync(change);
 
         // when
         await unitOfWorkFactory.RunAsync(
             db,
             async (_, ct) =>
             {
+                var entity = await db.Tests.IgnoreQueryFilters().SingleAsync(x => x.Id == id, ct);
+
+                // Another writer moves the row on after the read, so the tracked concurrency stamp is stale and the
+                // first save conflicts after the audit stamps ran, without aborting the PostgreSQL transaction.
+                await using (var otherScope = fixture.ServiceProvider.CreateAsyncScope())
+                {
+                    await using var other = otherScope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
+                    await other
+                        .Tests.IgnoreQueryFilters()
+                        .Where(x => x.Id == id)
+                        .ExecuteUpdateAsync(x => x.SetProperty(e => e.ConcurrencyStamp, "moved-on"), ct);
+                }
+
                 _ApplyChange(db, entity, change, stampAsNone: true);
                 var conflicted = async () => await db.SaveChangesAsync(ct);
                 await conflicted.Should().ThrowAsync<DbUpdateConcurrencyException>();
@@ -242,13 +242,15 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
         );
 
         // then
-        var saved = await _ReadAsync(entity.Id);
+        var saved = await _ReadAsync(id);
         _TimestampOf(saved, change).Should().NotBeNull();
         _ActorOf(saved, change).Should().BeNull("a failed save keeps the override for the retry");
     }
 
-    private static async Task<TestEntity> _SeedForChangeAsync(TestHeadlessDbContext db, string change)
+    private async Task<Guid> _SeedForChangeAsync(string change)
     {
+        await using var scope = fixture.ServiceProvider.CreateAsyncScope();
+        await using var db = scope.ServiceProvider.GetRequiredService<TestHeadlessDbContext>();
         var entity = new TestEntity { Name = "seeded", TenantId = "T1" };
         db.Tests.Add(entity);
         await db.SaveChangesAsync(AbortToken);
@@ -259,7 +261,7 @@ public sealed class HeadlessDbContextTests(HeadlessDbContextTestFixture fixture)
             await db.SaveChangesAsync(AbortToken);
         }
 
-        return entity;
+        return entity.Id;
     }
 
     private static void _ApplyChange(TestHeadlessDbContext db, TestEntity entity, string change, bool stampAsNone)
