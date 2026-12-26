@@ -4080,35 +4080,36 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // LEASE-DEADLINE WRITE — stays AUTOCOMMIT, so the database clock that stamps the expiry is the statement's,
         // not a surrounding transaction's start. Each candidate binds its id and version token, so the grant runs in
         // chunks that stay under SQL Server's 2100 parameters per request; each chunk is its own autocommit grant.
-        var granted = new List<JobsGrantedRow>(candidates.Length);
+        var granted = await GrantImmediateClaimAsync(
+                candidates,
+                chunk =>
+                {
+                    var set = JobsRowSet.For<TTimeJob>(dbContext);
+                    var idColumn = set.Column(nameof(TimeJobEntity.Id));
+                    var updatedColumn = set.Column(nameof(TimeJobEntity.UpdatedAt));
+                    var backoffColumn = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+                    var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+                    var tokenPairs = string.Join(
+                        " OR ",
+                        chunk.Select(c =>
+                            $"({idColumn} = {set.Parameter(nameof(TimeJobEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), c.UpdatedAt)})"
+                        )
+                    );
+                    var tokens = $"({tokenPairs}) AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
+                    if (
+                        WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, TimeProvider.GetUtcNow()) is
+                        { } deadlineGate
+                    )
+                    {
+                        tokens += $" AND {deadlineGate}";
+                    }
+                    set.Value(nameof(TimeJobEntity.Status), status).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                    if (status == JobStatus.InProgress)
+                    {
+                        set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
+                    }
 
-        foreach (var chunk in candidates.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
-        {
-            var set = JobsRowSet.For<TTimeJob>(dbContext);
-            var idColumn = set.Column(nameof(TimeJobEntity.Id));
-            var updatedColumn = set.Column(nameof(TimeJobEntity.UpdatedAt));
-            var backoffColumn = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
-            var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
-            var tokenPairs = string.Join(
-                " OR ",
-                chunk.Select(c =>
-                    $"({idColumn} = {set.Parameter(nameof(TimeJobEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), c.UpdatedAt)})"
-                )
-            );
-            var tokens = $"({tokenPairs}) AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
-            if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, TimeProvider.GetUtcNow()) is { } deadlineGate)
-            {
-                tokens += $" AND {deadlineGate}";
-            }
-            set.Value(nameof(TimeJobEntity.Status), status).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
-            if (status == JobStatus.InProgress)
-            {
-                set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
-            }
-
-            granted.AddRange(
-                await JobsLeaseGrant
-                    .GrantAsync<TTimeJob>(
+                    return JobsLeaseGrant.GrantAsync<TTimeJob>(
                         JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
                         dbContext,
                         set,
@@ -4121,11 +4122,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         // started takes a new generation, which fences off the earlier dispatch.
                         reclaimOwn: true,
                         supersededBefore: null,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false)
-            );
-        }
+                        CancellationToken.None
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         if (granted.Count == 0)
         {
@@ -4151,6 +4153,48 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
 
         return (granted, claimedByRoot);
+    }
+
+    /// <summary>
+    /// Runs the grant statements of one immediate claim and returns every row they claimed.
+    /// </summary>
+    /// <remarks>
+    /// Each statement commits on its own, so a claim that ends partway must still return what it was granted: a row
+    /// left out stays leased to this node, undispatched, until its lease ends. A cancel is therefore honored only between
+    /// statements, because cancelling one in flight can lose the reply to a grant that already committed.
+    /// </remarks>
+    private protected async Task<List<JobsGrantedRow>> GrantImmediateClaimAsync<TCandidate>(
+        TCandidate[] candidates,
+        Func<TCandidate[], Task<List<JobsGrantedRow>>> grantStatement,
+        CancellationToken cancellationToken
+    )
+    {
+        var granted = new List<JobsGrantedRow>(candidates.Length);
+
+        foreach (var chunk in candidates.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            if (granted.Count == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            else if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            try
+            {
+                granted.AddRange(await grantStatement(chunk).ConfigureAwait(false));
+            }
+            catch (Exception exception) when (granted.Count > 0)
+            {
+                Logger.LogImmediateClaimStopped(exception, granted.Count, candidates.Length);
+
+                break;
+            }
+        }
+
+        return granted;
     }
 
     public async Task<bool> UpdateTimeJobProgressAsync(
@@ -6737,4 +6781,18 @@ internal static partial class BasePersistenceProviderLog
             + "stand); any other cause leaves this node's schedule unseeded until the next boot reconciles it."
     )]
     internal static partial void LogCronSeedConflictDiscarded(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 3005,
+        EventName = "ImmediateClaimStopped",
+        Level = LogLevel.Warning,
+        Message = "A grant statement failed after {GrantedCount} of {CandidateCount} rows were claimed for immediate "
+            + "dispatch; the claimed rows are dispatched and the rest are left for the scheduler."
+    )]
+    internal static partial void LogImmediateClaimStopped(
+        this ILogger logger,
+        Exception exception,
+        int grantedCount,
+        int candidateCount
+    );
 }
