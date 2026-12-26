@@ -12,7 +12,6 @@ internal static class SourceGeneratorConstants
     public const string GenericJobInterfaceMetadataName = "Headless.Jobs.IJob`1";
     public const string ScheduleMiddlewareAttributeMetadataName = "Headless.Jobs.JobScheduleMiddlewareAttribute`1";
     public const string ExecuteMiddlewareAttributeMetadataName = "Headless.Jobs.JobExecuteMiddlewareAttribute`1";
-    public const string FactAttributeName = "Headless.Hosting.ModuleFactAttribute";
 
     /// <summary>The kind of the module fact that states one job. Its identity is the job's identity.</summary>
     public const string FactKind = "job";

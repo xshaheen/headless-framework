@@ -1,14 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
-using Headless.Messaging.SourceGenerator.Models;
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
 /// Checks each <c>RequestAsync&lt;TRequest, TResponse&gt;</c> call against the responders the project can see: those it
-/// declares and those its references publish in generated metadata.
+/// declares and those its references state as module facts.
 /// </summary>
 /// <remarks>
 /// A call is reported only when a visible responder answers <c>TRequest</c> and none answers it with

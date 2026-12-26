@@ -2,7 +2,7 @@
 
 using Headless.SourceGenerators;
 
-namespace Headless.Messaging.SourceGenerator.Models;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>The complete input of the emitter for one assembly. Contains no locations or diagnostics.</summary>
 internal sealed record MessagingRegistrationModel(
@@ -33,8 +33,8 @@ internal sealed record ConsumerRegistrationModel(ConsumerModel Consumer, string 
 }
 
 /// <summary>
-/// The combined outcome for one assembly. <see cref="Model"/> is <see langword="null"/> when nothing may be emitted,
-/// such as when consumer identities collide.
+/// The combined outcome for one assembly. <see cref="Model"/> is <see langword="null"/> when the project declares no
+/// consumer.
 /// </summary>
 internal sealed record MessagingGenerationResult(
     MessagingRegistrationModel? Model,

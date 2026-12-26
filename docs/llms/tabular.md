@@ -28,7 +28,7 @@ The tabular packages split cleanly into two independent layers:
 - Leave `TabularImportPreviewRequest.IncludeCellValues` and `TabularReadOptions.IncludeCellValues` off unless the caller may read the file. They return raw cell text, whole malformed records, and match keys, which can hold personal data.
 - Do not put cell values in `TabularRowError.Message`, `TabularRowError.Code`, or a handler's exception message. The framework returns the first two as they are and logs the exception. It also stores the message of a `TabularException` in `TabularImportRun.FailureMessage`.
 - Provision the staging blob container before the first `StageAsync` call (`IBlobContainerManager.EnsureContainerAsync` or IaC), and run `resources provision` before starting the host when using `UsePostgreSql` or `UseSqlServer`.
-- Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport).
+- Opt into `tabular.UseJobsConfirm()` or `tabular.UseOutboxConfirm()` only for the confirm transport your host wires (`AddHeadlessJobs` or `AddHeadlessMessaging` with a Queue transport). A host that calls `UseOutboxConfirm()` and never `AddHeadlessMessaging` fails to start.
 - Keep `UseInMemory()` out of multi-instance production hosts: its ledger lives in process memory and cannot enlist in a relational `IUnitOfWork`.
 
 ## Core Concepts

@@ -1,12 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
+using Headless.Hosting;
 using Headless.Messaging;
-using Headless.Messaging.SourceGenerator;
+using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 internal static class GeneratorTestHelper
 {
@@ -14,8 +16,8 @@ internal static class GeneratorTestHelper
 
     private static readonly Lazy<ImmutableArray<MetadataReference>> _References = new(() =>
         GeneratorCompilation.LoadedAssemblyReferences(
+            typeof(IModule).Assembly,
             typeof(BusConsumerAttribute).Assembly,
-            typeof(Headless.Messaging.MessagingContributionBuilder).Assembly, // Messaging, which samples call ConfigureMessaging from
             typeof(IRequestClient).Assembly, // Messaging.Queue.Abstractions, which request samples call
             // The catalog's consumer methods take a failure policy factory, so generated modules compile against it.
             typeof(Headless.Reliability.FailurePolicy).Assembly,
@@ -23,6 +25,44 @@ internal static class GeneratorTestHelper
             typeof(GeneratorTestHelper).Assembly
         )
     );
+
+    /// <summary>
+    /// The assemblies a project gets when it references only <c>Headless.Messaging.Abstractions</c>: that assembly, what
+    /// it references, and the shared framework.
+    /// </summary>
+    public static ImmutableArray<MetadataReference> ContractsOnlyReferences()
+    {
+        var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var pending = new Queue<Assembly>([typeof(BusConsumerAttribute).Assembly]);
+        var contracts = new HashSet<string>(StringComparer.Ordinal);
+
+        while (pending.TryDequeue(out var assembly))
+        {
+            if (
+                string.Equals(Path.GetDirectoryName(assembly.Location), runtime, StringComparison.Ordinal)
+                || !contracts.Add(assembly.Location)
+            )
+            {
+                continue;
+            }
+
+            foreach (var reference in assembly.GetReferencedAssemblies())
+            {
+                pending.Enqueue(Assembly.Load(reference));
+            }
+        }
+
+        // The runtime folder also holds native libraries, which are no references; the host's own list names only the
+        // managed ones.
+        return
+        [
+            .. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+                .Split(Path.PathSeparator)
+                .Where(path => string.Equals(Path.GetDirectoryName(path), runtime, StringComparison.Ordinal))
+                .Concat(contracts)
+                .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path)),
+        ];
+    }
 
     public static GeneratorDriver Run(string source) => Run(source, out _);
 
@@ -54,8 +94,9 @@ internal static class GeneratorTestHelper
         );
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
-            [new MessagingIncrementalSourceGenerator().AsSourceGenerator()],
-            parseOptions: GeneratorCompilation.ParseOptions
+            [new AppModuleGenerator().AsSourceGenerator()],
+            parseOptions: GeneratorCompilation.ParseOptions,
+            optionsProvider: Tests.GeneratorTestHelper.Options("true")
         );
         var result = driver.RunGeneratorsAndUpdateCompilation(
             compilation,
@@ -66,7 +107,20 @@ internal static class GeneratorTestHelper
         return result;
     }
 
-    /// <summary>Diagnostics the generator itself reported, which carry the HM prefix.</summary>
+    /// <summary>The messaging part of the generated module.</summary>
+    public static string Source(GeneratorDriver driver) =>
+        Tests.GeneratorTestHelper.Source(driver, "AppModule.Messaging.g.cs");
+
+    /// <summary>The calls that register a consumer, one per consumed message.</summary>
+    public static string[] RegistrationLines(string source) =>
+        [
+            .. source
+                .Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.StartsWith("catalog.Add", StringComparison.Ordinal)),
+        ];
+
+    /// <summary>Diagnostics the generator itself reported.</summary>
     public static IEnumerable<Diagnostic> GeneratorDiagnostics(GeneratorDriver driver) =>
         driver.GetRunResult().Diagnostics;
 

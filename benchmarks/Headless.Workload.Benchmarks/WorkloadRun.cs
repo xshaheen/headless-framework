@@ -219,9 +219,9 @@ internal static class WorkloadRun
             }
         });
 
+        builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessMessaging(setup =>
         {
-            setup.AddModule<MessagingModule>();
             setup.UseInMemory();
             // One consumer behind many callers would measure the queue in front of it instead of the framework.
             setup.Tune("workload.order-placed", consumer =>

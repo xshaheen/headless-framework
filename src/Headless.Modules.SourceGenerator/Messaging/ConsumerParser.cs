@@ -1,13 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Messaging.SourceGenerator.Models;
-using Headless.Messaging.SourceGenerator.Utilities;
-using Headless.Messaging.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Headless.Messaging.SourceGenerator.Parsing;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
 /// Turns one <c>[BusConsumer]</c> or <c>[QueueConsumer]</c> class into a <see cref="ConsumerResult"/>. All semantic
@@ -54,6 +51,10 @@ internal static class ConsumerParser
         var typeName = _Name(classSymbol);
 
         ConsumerValidator.ValidateClass(classSymbol, classIdentifier, diagnostics);
+        if (UnresolvedDependency.Find(classSymbol, cancellationToken) is { } unresolved)
+        {
+            diagnostics.Add(unresolved);
+        }
 
         var messageTypes = _ResolveMessageTypes(compilation, classSymbol);
         var batchMessageTypes = _ResolveBatchMessageTypes(compilation, classSymbol);

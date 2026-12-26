@@ -1,12 +1,13 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Messaging.SourceGenerator;
+using Headless.Modules.SourceGenerator;
+using Headless.Modules.SourceGenerator.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Tests;
+namespace Tests.Messaging;
 
 /// <summary>
 /// Proves the generator is incremental: an edit that does not change a declaration reuses every tracked step, and no
@@ -19,16 +20,21 @@ public sealed class IncrementalCachingTests : TestBase
 
     private static readonly string[] _TrackedSteps =
     [
-        "BusConsumers",
-        "QueueConsumers",
-        "AssemblyName",
-        "GenerationResult",
-        "RegistrationModel",
-        "Diagnostics",
-        "RequestCalls",
-        "LocalResponders",
-        "ReferencedResponders",
-        "RequestDiagnostics",
+        MessagingSection.TrackingNames.BusConsumers,
+        MessagingSection.TrackingNames.QueueConsumers,
+        MessagingSection.TrackingNames.GenerationResult,
+        MessagingSection.TrackingNames.RegistrationModel,
+        MessagingSection.TrackingNames.Registrations,
+        MessagingSection.TrackingNames.ConsumerDiagnostics,
+        MessagingSection.TrackingNames.RequestCalls,
+        MessagingSection.TrackingNames.LocalResponders,
+        MessagingSection.TrackingNames.ReferencedResponders,
+        MessagingSection.TrackingNames.RequestDiagnostics,
+        AppModuleGenerator.TrackingNames.Output("Messaging"),
+        AppModuleGenerator.TrackingNames.Source("Messaging"),
+        AppModuleGenerator.TrackingNames.Module,
+        AppModuleGenerator.TrackingNames.Facts,
+        AppModuleGenerator.TrackingNames.Diagnostics,
     ];
 
     // The Queue consumer comes first, so an edit to the Bus consumer does not move it and its result stays equal.
@@ -103,7 +109,7 @@ public sealed class IncrementalCachingTests : TestBase
 
         // Locations live beside the emission model, so moving code refreshes diagnostics but not generated source.
         IncrementalGeneratorAssertions
-            .StepReasons(result, "RegistrationModel")
+            .StepReasons(result, AppModuleGenerator.TrackingNames.Source("Messaging"))
             .Should()
             .OnlyContain(reason =>
                 reason == IncrementalStepRunReason.Cached || reason == IncrementalStepRunReason.Unchanged
@@ -141,7 +147,12 @@ public sealed class IncrementalCachingTests : TestBase
             .StepReasons(result, "RegistrationModel")
             .Should()
             .Contain(IncrementalStepRunReason.Modified);
-        result.GeneratedSources.Single().SourceText.ToString().Should().Contain("everyInstance: true");
+        result
+            .GeneratedSources.Should()
+            .ContainSingle(source => source.HintName == "AppModule.Messaging.g.cs")
+            .Which.SourceText.ToString()
+            .Should()
+            .Contain("everyInstance: true");
     }
 
     private static (GeneratorDriver Driver, CSharpCompilation Compilation) _RunInitial()
@@ -151,13 +162,13 @@ public sealed class IncrementalCachingTests : TestBase
             [(_ConsumersPath, _ConsumersSource), (_UnrelatedPath, "public sealed class Unrelated { }")]
         );
         var driver = GeneratorCompilation
-            .CreateTrackingDriver(new MessagingIncrementalSourceGenerator())
+            .CreateTrackingDriver(new AppModuleGenerator(), Tests.GeneratorTestHelper.Options("true"))
             .RunGenerators(compilation);
 
         var initial = driver.GetRunResult().Results.Single();
         initial.Exception.Should().BeNull();
         initial.Diagnostics.Should().BeEmpty();
-        initial.GeneratedSources.Should().ContainSingle();
+        initial.GeneratedSources.Should().HaveCount(3, "the module, its messaging part, and the facts");
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(initial, _TrackedSteps);
         return (driver, compilation);
     }

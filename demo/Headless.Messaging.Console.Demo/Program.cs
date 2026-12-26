@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Demo;
+using Headless.Hosting;
 using Headless.Messaging;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -10,10 +11,11 @@ var container = new ServiceCollection();
 
 container.AddLogging(x => x.AddConsole());
 
+container.AddModule<Headless.Messaging.Console.Demo.AppModule>();
+
 container
     .AddHeadlessMessaging(setup =>
     {
-        setup.AddModule<Headless.Messaging.Console.Demo.MessagingModule>();
         // Console app does not support dashboard
         setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
         setup.UseInMemoryStorage();

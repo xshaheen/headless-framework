@@ -24,7 +24,7 @@ Choose an entry point:
 - **`MessagingTestHarness.CreateAsync(...)`** builds and owns a standalone test `ServiceProvider`. Dispose the harness after each test.
 - **`services.ReplaceMessagingTransportWithInMemory()`** swaps the broker transport an application registered (RabbitMQ, Kafka, Amazon SQS, Azure Service Bus, NATS, Redis, or a custom `IMessagesOptionsExtension`) for the in-memory transport, so the application's own registration runs without a broker. Each [named transport](transports.md#named-transports) becomes a named in-memory transport of its own, so routing stays as in production, and `AddMessagingTestHarness()` records publishes through every transport. Call it after `AddHeadlessMessaging` and before `AddMessagingTestHarness()`. The swapped transport declares the `Messaging.InMemoryTransport` [development-only rule](../utilities.md#development-only-rules), so run that host as `Development`, the `WebApplicationFactory` default, or `Test`.
 
-Consumers under test register as in production: attribute-declared classes and `AddModule<…MessagingModule>()`.
+Consumers under test register as in production: attribute-declared classes and `services.AddModule<…AppModule>()`.
 
 ```csharp
 using AwesomeAssertions;
@@ -74,7 +74,7 @@ await harness.WaitForConsumedAsync<OrderPlaced>(TimeSpan.FromSeconds(5), cancell
 - **`ResetAsync()`** drains in-flight publish and consume work, then clears a shared harness. It flushes open batches first, as `FlushBatchesAsync()` does. `ResetAsync(MessagingHarnessResetOptions, cancellationToken)` takes the same reset with options: `Timeout` (`null` means `DefaultTimeout`) and `StorageWait`, which selects the stored rows it waits on. `StorageWaitScope.All`, the default and the behavior of `ResetAsync()`, waits on every row in the storage. `StorageWaitScope.ThisHost` waits only on rows this host stored or picked up. See [Share a database across hosts](#share-a-database-across-hosts).
 - **`FlushBatchesAsync(timeout, cancellationToken)`** closes every batch a [batch consumer](consumers.md#batch-consumers) is still gathering, hands it to its consumer, and waits for the batches and in-flight work to settle. Pass `StorageWaitScope.ThisHost` as the first argument to limit the storage wait to this host. See [Test batch consumers](#test-batch-consumers).
 - **`IServiceProvider.ResetMessagingHarnessAsync()`** resets the registered harness and completes immediately when there is none. It defaults to `StorageWaitScope.All`. Pass `StorageWaitScope.ThisHost` when the host shares its database with other hosts.
-- **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so the source generator cannot register it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
+- **`TestConsumer<T>`** captures consume contexts with no handler logic. It is generic and carries no consumer attribute, so no generated module registers it. Attach it as a runtime subscription: `subscriber.SubscribeAsync<OrderPlaced>((context, _, ct) => testConsumer.ConsumeAsync(context, ct), new RuntimeSubscriptionOptions { HandlerId = "tests.order-placed" })`.
 
 ### Rules and behavior
 

@@ -293,7 +293,7 @@ public sealed class MessagingCatalogBuilder
 }
 
 /// <summary>
-/// Runs one attribute-declared consumer for one delivery. The Messaging source generator emits one per consumer class:
+/// Runs one attribute-declared consumer for one delivery. The build generates one per consumer class:
 /// it builds the class from the delivery's service scope, switches on the message type of <paramref name="context"/>, and
 /// calls the matching <see cref="IConsume{TMessage}.ConsumeAsync"/> with the typed context. For a request the class
 /// answers, it calls <see cref="IRespond{TRequest, TResponse}.RespondAsync"/> instead and records the returned value on
@@ -311,7 +311,7 @@ public delegate ValueTask MessageConsumerDispatch(
 );
 
 /// <summary>
-/// Runs one attribute-declared batch consumer for one batch. The Messaging source generator emits one per consumer class
+/// Runs one attribute-declared batch consumer for one batch. The build generates one per consumer class
 /// that implements <see cref="IConsumeBatch{TMessage}"/>: it builds the class from the batch's service scope, switches on
 /// the message type of <paramref name="context"/>, and calls the matching
 /// <see cref="IConsumeBatch{TMessage}.ConsumeAsync"/> with the typed batch context.
@@ -329,7 +329,7 @@ public delegate ValueTask MessageConsumerBatchDispatch(
 
 /// <summary>
 /// Runs <see cref="IOnSubscriptionEstablished.OnSubscriptionEstablishedAsync"/> on one attribute-declared every-instance
-/// consumer. The Messaging source generator emits one per consumer class that implements the hook: it builds the class
+/// consumer. The build generates one per consumer class that implements the hook: it builds the class
 /// the same way its <see cref="MessageConsumerDispatch"/> does, calls the hook, and releases the instance it created.
 /// </summary>
 /// <param name="services">The service provider of the hook's scope.</param>

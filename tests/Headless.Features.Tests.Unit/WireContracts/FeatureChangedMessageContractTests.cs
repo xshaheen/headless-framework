@@ -14,7 +14,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using TestAssemblyMessagingModule = Headless.Features.Tests.Unit.MessagingModule;
+using TestAssemblyModule = Headless.Features.Tests.Unit.AppModule;
 
 namespace Tests.WireContracts;
 
@@ -42,7 +42,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
                         conventions.UseKebabCaseMessageNames().WithMessageNameSuffix(".event")
                     );
                 });
-                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+                services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
             },
             AbortToken
         );
@@ -201,7 +201,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessCaching(static setup => setup.UseInMemory());
         services.AddHeadlessFeatures(static setup => setup.UseEntityFramework<ContractTestDbContext>());
-        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyMessagingModule>());
+        services.ConfigureMessaging(static messaging => messaging.AddModule<TestAssemblyModule>());
         services.AddHeadlessMessaging(static setup =>
         {
             setup.UseInMemory();

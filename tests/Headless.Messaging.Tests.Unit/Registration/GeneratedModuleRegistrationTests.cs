@@ -9,7 +9,7 @@ using Fixture = Headless.Messaging.GeneratedModuleFixture;
 namespace Tests.Registration;
 
 /// <summary>
-/// Drives consumers compiled by the real source generator: a module adds the generated <c>MessagingModule</c>, its
+/// Drives consumers compiled by the real source generator: a module adds the generated <c>AppModule</c>, its
 /// consumers register with the identity, lane, and data their attributes declare, and a delivery runs the generated
 /// dispatcher through the consume pipeline, which builds the consumer from the delivery's scope.
 /// </summary>
@@ -20,7 +20,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
         );
 
         // when
@@ -33,7 +33,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         projection.Lane.Should().Be(MessageLane.Bus);
         projection.ConsumerIdentity.Should().Be(Fixture.InvoiceProjection.Identity);
         projection.EveryInstance.Should().BeTrue();
-        projection.DeclaringModule.Should().Be(typeof(Fixture.MessagingModule).FullName);
+        projection.DeclaringModule.Should().Be(typeof(Fixture.AppModule).FullName);
 
         var issue = consumers.Single(x => x.ConsumerType == typeof(Fixture.IssueInvoice));
         issue.MessageType.Should().Be<Fixture.IssueInvoiceCommand>();
@@ -65,10 +65,10 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
         // given
         using var provider = _BuildProvider(services =>
         {
-            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.MessagingModule>());
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>());
+            services.ConfigureMessaging(messaging => messaging.AddModule<Fixture.AppModule>());
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>());
             services.ConfigureMessaging(messaging =>
-                messaging.AddModule<Fixture.MessagingModule>().AddModule<Fixture.MessagingModule>()
+                messaging.AddModule<Fixture.AppModule>().AddModule<Fixture.AppModule>()
             );
         });
 
@@ -110,7 +110,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
             services.ConfigureMessaging(messaging =>
             {
                 messaging.Message<Fixture.InvoiceIssued>("fixture.invoice-issued", MessageLanes.Bus, "2");
-                messaging.AddModule<Fixture.MessagingModule>();
+                messaging.AddModule<Fixture.AppModule>();
             });
             services.AddHeadlessMessaging(_ => { });
         });
@@ -128,7 +128,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.InvoiceProjection.Identity);
 
@@ -149,7 +149,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.IssueInvoice.Identity);
 
@@ -170,7 +170,7 @@ public sealed class GeneratedModuleRegistrationTests : TestBase
     {
         // given
         await using var provider = _BuildProvider(services =>
-            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.MessagingModule>())
+            services.AddHeadlessMessaging(setup => setup.AddModule<Fixture.AppModule>())
         );
         var descriptor = _Descriptor(provider, Fixture.OrderProjection.Identity);
         var batch = new ConsumeBatchContext<Fixture.OrderPlaced>

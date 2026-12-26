@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests.Helpers;
 
 /// <summary>
-/// Registers one attribute-declared consumer class the way the generated <c>MessagingModule</c> does: one catalog entry
+/// Registers one attribute-declared consumer class the way the generated <c>AppModule</c> does: one catalog entry
 /// per <see cref="IConsume{TMessage}"/> the class implements, under the identity, lane, and policy of its
 /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/>, dispatched to a fresh instance built from
 /// the delivery's scope.

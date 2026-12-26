@@ -42,12 +42,13 @@ public static class SetupMessaging
     /// <remarks>
     /// <para>
     /// This method configures messaging infrastructure. Consumers declare themselves with
-    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> and register through their assembly's
-    /// generated <see cref="IMessagingModule"/>, added here or from a module's <c>ConfigureMessaging</c> contribution.
+    /// <see cref="BusConsumerAttribute"/> or <see cref="QueueConsumerAttribute"/> and register through their
+    /// project's generated <c>AppModule</c>, added with <c>services.AddModule&lt;Orders.AppModule&gt;()</c>.
     /// </para>
     /// <para>
     /// <strong>Example:</strong>
     /// <code>
+    /// services.AddModule&lt;Orders.AppModule&gt;();
     /// services.AddHeadlessMessaging(setup =>
     /// {
     ///     // Configure infrastructure
@@ -60,7 +61,6 @@ public static class SetupMessaging
     ///         rabbit.Port = 5672;
     ///     });
     ///
-    ///     setup.AddModule&lt;Orders.MessagingModule&gt;();
     ///     setup.Tune(OrderPlacedHandler.Identity, consumer => consumer.Concurrency(5));
     /// });
     /// </code>

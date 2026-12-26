@@ -38,12 +38,5 @@
     <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
-    <!-- Generates this assembly's MessagingModule at build time; consumers need no dependency on the generator. -->
-    <ProjectReference
-      Include="..\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj"
-      OutputItemType="Analyzer"
-      ReferenceOutputAssembly="false"
-      PrivateAssets="all"
-    />
   </ItemGroup>
 </Project>

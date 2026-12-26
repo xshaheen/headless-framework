@@ -20,9 +20,10 @@ public static class SetupDistributedLocksMessaging
         /// </summary>
         /// <remarks>
         /// Requires <c>AddHeadlessMessaging</c>, before or after <c>AddHeadlessDistributedLocks</c>: the lock
-        /// providers resolve <see cref="IBus"/> when they are first built. The message is published under
-        /// <see cref="DistributedLockReleased.MessageName"/> at contract version <c>1</c>, and the consumer's identity
-        /// is <c>headless.distributed-locks.release</c>. Replaces any release signal registered earlier.
+        /// providers resolve <see cref="IBus"/> when they are first built, and a host without it fails to start. The
+        /// message is published under <see cref="DistributedLockReleased.MessageName"/> at contract version <c>1</c>, and
+        /// the consumer's identity is <c>headless.distributed-locks.release</c>. Replaces any release signal registered
+        /// earlier.
         /// </remarks>
         /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
         public HeadlessDistributedLocksSetupBuilder UseMessagingReleaseSignal()
@@ -43,8 +44,8 @@ public static class SetupDistributedLocksMessaging
                         MessageLanes.Bus,
                         "1"
                     );
-                    messaging.AddModule<Messaging.MessagingModule>();
                 });
+                GeneratedConsumers.Record<Messaging.AppModule>(services);
             });
 
             return setup;

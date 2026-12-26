@@ -5,7 +5,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
-using Headless.Messaging.SourceGenerator;
 using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -16,7 +15,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace Tests;
 
 /// <summary>
-/// Compiles one guide example on its own, against the guide's prelude, with the Messaging and module source generators
+/// Compiles one guide example on its own, against the guide's prelude, with the module source generator
 /// running, and returns the diagnostics that make it wrong.
 /// </summary>
 /// <remarks>
@@ -129,10 +128,7 @@ public static partial class ExampleCompiler
 
         CSharpGeneratorDriver
             .Create(
-                [
-                    new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
-                    new AppModuleGenerator().AsSourceGenerator(),
-                ],
+                [new AppModuleGenerator().AsSourceGenerator()],
                 parseOptions: _ParseOptions,
                 optionsProvider: new BuildOptionsProvider()
             )
@@ -273,37 +269,21 @@ public static partial class ExampleCompiler
             .AppendLine("#line default");
     }
 
-    private static List<(string Namespace, string FullName, string Kind)> _ModuleReferences(string code)
+    private static List<(string Namespace, string FullName)> _ModuleReferences(string code)
     {
-        return
-        [
-            .. _ModuleReference
-                .Matches(code)
-                .Select(match => (match.Groups["ns"].Value, match.Value, match.Groups["kind"].Value))
-                .Distinct(),
-        ];
+        return [.. _ModuleReference.Matches(code).Select(match => (match.Groups["ns"].Value, match.Value)).Distinct()];
     }
 
-    private static string _Stub((string Namespace, string FullName, string Kind) module)
+    private static string _Stub((string Namespace, string FullName) module)
     {
-        var (contract, parameter) = module.Kind switch
-        {
-            "MessagingModule" => (
-                "global::Headless.Messaging.IMessagingModule",
-                "global::Headless.Messaging.MessagingCatalogBuilder catalog"
-            ),
-            _ => (
-                "global::Headless.Hosting.IModule",
-                "global::Microsoft.Extensions.DependencyInjection.IServiceCollection services"
-            ),
-        };
-
+        // The other project may hold consumers, which adds the contract that ConfigureMessaging takes.
         return $$"""
             namespace {{module.Namespace}}
             {
-                public sealed class {{module.Kind}} : {{contract}}
+                public sealed class AppModule : global::Headless.Hosting.IModule, global::Headless.Messaging.IMessagingModule
                 {
-                    static void {{contract}}.Register({{parameter}}) { }
+                    static void global::Headless.Hosting.IModule.Register(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
+                    static void global::Headless.Messaging.IMessagingModule.Register(global::Headless.Messaging.MessagingCatalogBuilder catalog) { }
                 }
             }
             """;
@@ -319,7 +299,7 @@ public static partial class ExampleCompiler
     private static partial Regex _UsingDeclaration { get; }
 
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|AppModule)\b",
+        @"\b(?<ns>[A-Za-z_][\w.]*)\.AppModule\b",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]

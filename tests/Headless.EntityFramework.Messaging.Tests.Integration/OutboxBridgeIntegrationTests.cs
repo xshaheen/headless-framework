@@ -788,7 +788,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
     #region Setup
 
-    // The project's generated MessagingModule declares the consumers, so a test drives one through the same descriptor
+    // The project's generated AppModule declares the consumers, so a test drives one through the same descriptor
     // the subscribe executor would receive, and the delivery runs the generated dispatch.
     private static ConsumerExecutorDescriptor _GetDescriptor<TConsumer>(IServiceProvider provider) =>
         provider
@@ -845,7 +845,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             messaging.Message<OrderInvoiced>("orders.invoiced", MessageLanes.Bus, "3");
             messaging.Message<ShipOrder>("orders.ship", MessageLanes.Bus, "2");
             messaging.Message<TenantOrderCompleted>("orders.tenant-completed", MessageLanes.Bus, "1");
-            messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.MessagingModule>();
+            messaging.AddModule<global::Headless.EntityFramework.Messaging.Tests.Integration.AppModule>();
         });
 
         services.AddSingleton<EmissionEvidence>();

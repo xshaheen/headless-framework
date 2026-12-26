@@ -685,9 +685,6 @@
           "Headless.Messaging.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.messaging.sourcegenerator": {
-        "type": "Project"
-      },
       "headless.modules.sourcegenerator": {
         "type": "Project"
       },

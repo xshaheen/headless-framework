@@ -1,10 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Messaging.SourceGenerator.Utilities;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 
-namespace Headless.Messaging.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Messaging;
 
 /// <summary>
 /// The per-class consumer rules. Rules that compare consumers with each other run after collection.

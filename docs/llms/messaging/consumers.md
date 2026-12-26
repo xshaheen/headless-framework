@@ -12,13 +12,15 @@ packages:
 A consumer is a class that implements `IConsume<T>` for each message it handles, or `IConsumeBatch<T>` to receive the messages in batches (see [Batch consumers](#batch-consumers)), and carries exactly one lane attribute: `[BusConsumer(identity)]` or `[QueueConsumer(identity)]`. One class may handle several messages. No fluent call declares a consumer, and nothing scans assemblies at runtime.
 
 - **Lanes.** Bus is broadcast. Every consumer identity gets one copy, shared by the processes that register it. Queue is point-to-point. A message has at most one Queue consumer and one destination keyed by the message name. The publisher verb selects the lane (`IBus.PublishAsync` or `IQueue.EnqueueAsync`), and the attribute selects the consumer's lane. For fan-out, use `[BusConsumer]`.
-- **Identity.** The identity is the consumer's durable name, in `owner.name` form, at most 200 characters (`ConsumerMetadata.ConsumerIdentityMaxLength`), with the first segment naming the owning module. The generator checks it at build time ([HM001](../diagnostics.md#hm001)).
+- **Identity.** The identity is the consumer's durable name, in `owner.name` form, at most 200 characters (`ConsumerMetadata.ConsumerIdentityMaxLength`), with the first segment naming the owning module. The build checks it ([HM001](../diagnostics.md#hm001)).
 - **What the identity keys.** On the Bus lane it is the broker subscription name (see [Bus subscription names](transports.md#bus-subscription-names)), so processes that register one identity compete for each message wherever the module runs. It also keys the consumer's inbox rows, circuit breaker, metrics, `Tune`, configuration, and `ConsumeOnly`. A consumer is keyed by lane, identity, message name, and contract version, so one identity covers every message its class handles.
 - **Renaming.** The identity is independent of the CLR type name, so you can rename or move the class freely. Renaming the identity starts a new consumer with empty inbox history. Changing a contract version is not a way to reset deduplication.
 - **Both lanes for one message.** A Bus consumer and a Queue consumer of the same message have independent subscriptions, inbox rows, middleware, circuits, and retry state. Every built-in dual-lane transport keeps the two lanes' topology apart. Kafka is Queue-only: a Bus consumer on Kafka fails startup, and a Bus publish fails when attempted.
 - **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../diagnostics.md#hm004)) within an assembly and fails startup across assemblies. A batch consumer counts as the message's Queue consumer.
 
 ```csharp
+using Headless.Hosting;
+
 [BusConsumer("orders.projection")]
 public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
 {
@@ -33,12 +35,12 @@ public sealed class FulfilOrder : IConsume<FulfilOrderCommand>
         ValueTask.CompletedTask;
 }
 
+services.AddModule<Orders.AppModule>();
 services.AddHeadlessMessaging(setup =>
 {
     setup.UseInMemory();
     setup.UseInMemoryStorage();
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
-    setup.AddModule<Orders.MessagingModule>();
 });
 
 services.ConfigureMessaging(messaging =>
@@ -141,16 +143,28 @@ services.ConfigureMessaging(m => m.RestrictTo<OrderPlaced>(MessageLane.Queue));
 
 ## Modules and registration
 
-The Messaging source generator emits one `<AssemblyName>.MessagingModule` per assembly that declares consumers (see [Headless.Messaging.SourceGenerator](../messaging.md#headlessmessagingsourcegenerator)). Nothing registers until a call adds the module.
+The build registers a project's consumers in its generated `<AssemblyName>.AppModule` (see [Generated registration](../messaging.md#generated-registration)). Nothing registers until `services.AddModule<Orders.AppModule>()` adds it. That one call covers everything the project declares, so a new consumer class needs no other line.
 
 - The host calls `AddHeadlessMessaging(...)` exactly once, for transport, storage, and options.
-- A module contributes from its own `Add{Module}` entry point with `services.ConfigureMessaging(m => { m.AddModule<X.MessagingModule>(); m.Message<T>(...); })`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
-- Adding a module twice registers it once. An assembly that declares no consumer gets no module.
+- A module adds its consumers and contracts from its own `Add{Module}` entry point with `services.AddModule<X.AppModule>()` and `services.ConfigureMessaging(m => m.Message<T>(...))`, before or after the host's call. Never call `AddHeadlessMessaging` a second time from a module.
+- Adding a module twice registers it once. A framework package registers its own consumers in its setup method, so an application adds nothing for them.
 - Every contribution and `WithMessageNameMapping` call is folded once per service provider, when messaging first builds its consumer registry: at startup, or at an earlier publish that needs a message name. Identical contributions merge there. One identity on two consumer classes in the same lane, a conflicting contract, or one type mapped to two names fails at that point and names both sources.
-- In a host that never calls `AddHeadlessMessaging`, contributions stay inert.
-- A library that declares consumers references `Headless.Messaging` (it carries the generator), ships the generated module compiled in, and exposes an `Add{Module}` entry point. A library never calls `AddHeadlessMessaging`. `ConfigureMessaging`, `Message<T>`, `AddModule<T>`, and `IMessagingModule` live in `Headless.Messaging.Abstractions`. `Tune` needs `Headless.Messaging`.
+- A host that adds a module with consumers and never calls `AddHeadlessMessaging` fails to start, naming the module and the missing call. `ConfigureMessaging` alone stays inert in such a host.
+- A library that declares consumers references `Headless.Messaging.Abstractions`, sets `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` so an application [cannot bind to its module by mistake](../core.md#generated-module), and exposes an `Add{Module}` entry point. A library never calls `AddHeadlessMessaging`. `Tune` needs `Headless.Messaging`.
 
 **Verify:** a conflicting contribution throws at startup naming both sources. A missing `AddModule` call shows as an absent consumer in the `describe` output.
+
+### Optional consumers
+
+A library that also works in a host without messaging, such as one that refreshes a cache sooner when a message arrives, adds its consumers through `ConfigureMessaging` instead. So does a library where the host chooses which features run, for the consumers of a feature the host chose:
+
+```csharp
+services.ConfigureMessaging(messaging => messaging.AddModule<Orders.AppModule>());
+```
+
+This registers the module's consumers and nothing else the project declares. In a host without `AddHeadlessMessaging` it does nothing, so document what the library does there. An application calls `services.AddModule` instead, which reports the missing setup.
+
+**Verify:** the library's tests start a host without `AddHeadlessMessaging`, and one with it where `describe` lists the consumer.
 
 ## Host controls
 
@@ -272,6 +286,8 @@ A batch consumer implements `IConsumeBatch<T>` instead of `IConsume<T>`. The hos
 4. Tune the limits by identity on the host.
 
 ```csharp
+using Headless.Hosting;
+
 public sealed record StockChanged(string Sku, int Quantity);
 
 public sealed class StockLevel
@@ -305,10 +321,10 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
     }
 }
 
+builder.Services.AddModule<Inventory.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
     // ... transport + storage ...
-    setup.AddModule<Inventory.MessagingModule>();
     setup.Tune(StockLevelProjection.Identity, consumer => consumer
         .Batch(maxSize: 500, maxWait: TimeSpan.FromSeconds(1))
         .Concurrency(2));

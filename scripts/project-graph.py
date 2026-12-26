@@ -914,7 +914,7 @@ CI_UNIT_WEIGHTS: dict[str, float] = {
     "Headless.Caching.Tests.Unit": 7.0,
     "Headless.Payments.Paymob.CashIn.Tests.Unit": 7.0,
     "Headless.Idempotency.InMemory.Tests.Unit": 7.0,
-    "Headless.Messaging.SourceGenerator.Tests.Unit": 7.0,
+    "Headless.Modules.SourceGenerator.Tests.Unit": 7.0,
     "Headless.Fencing.InMemory.Tests.Unit": 7.0,
 }
 DEFAULT_UNIT_WEIGHT = 2.5

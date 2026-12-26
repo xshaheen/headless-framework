@@ -6,7 +6,6 @@ using Headless.Analyzers;
 using Headless.Generator.Primitives;
 using Headless.Generator.Resources;
 using Headless.Generator.Resources.Diagnostics;
-using Headless.Messaging.SourceGenerator;
 using Headless.Modules.SourceGenerator;
 using Headless.UnitOfWork.Analyzers;
 using Microsoft.CodeAnalysis;
@@ -244,7 +243,7 @@ internal static class SnippetCompiler
             ),
             ['H', 'M', ..] => new(
                 ["Headless.Messaging", "Headless.Reliability"],
-                () => new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
+                () => new AppModuleGenerator().AsSourceGenerator(),
                 []
             ),
             ['H', 'F', '0', ..] => new(

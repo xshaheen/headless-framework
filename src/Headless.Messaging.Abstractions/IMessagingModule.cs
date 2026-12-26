@@ -4,13 +4,13 @@ namespace Headless.Messaging;
 
 /// <summary>
 /// One assembly's generated Messaging registration: its <see cref="BusConsumerAttribute"/> and
-/// <see cref="QueueConsumerAttribute"/> consumers. The Messaging source generator emits one implementation per assembly
-/// as <c>&lt;AssemblyName&gt;.MessagingModule</c>.
+/// <see cref="QueueConsumerAttribute"/> consumers. The build implements it on the project's
+/// <c>&lt;AssemblyName&gt;.AppModule</c>, which a host adds with <c>services.AddModule&lt;AppModule&gt;()</c>.
 /// </summary>
 /// <remarks>
-/// A module adds its generated type explicitly from its own entry point, so an assembly whose module is not added
-/// contributes no consumers even when it is loaded. Message contracts are not part of the module: they belong to the
-/// message schema and are declared with <c>Message&lt;T&gt;(name, lanes, version)</c>.
+/// An assembly whose module is not added contributes no consumers even when it is loaded. Message contracts are not part
+/// of the module: they belong to the message schema and are declared with
+/// <c>Message&lt;T&gt;(name, lanes, version)</c>.
 /// </remarks>
 public interface IMessagingModule
 {

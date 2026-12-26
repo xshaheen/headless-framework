@@ -745,7 +745,7 @@ Pushes lock-release wake-ups to every host over the messaging bus.
 
 ### Design constraints
 
-- Requires `AddHeadlessMessaging(...)` in the host, in either order. Without messaging, resolving the lock fails because no `IBus` is registered.
+- Requires `AddHeadlessMessaging(...)` in the host, in either order. Without it the host fails to start.
 - The transport must support every-instance delivery. AWS SNS/SQS does not: a host that combines it with `UseMessagingReleaseSignal()` fails at startup naming the consumer and the provider. Use `UseRedisReleaseSignal()` there. `ConsumeOnly` never filters every-instance consumers.
 - The publish is `DeliveryMode.Direct`, a system message with no tenant, sent with `CancellationToken.None`. The release does not wait for the broker. A publish failure logs `LockReleasePublishFailed` (`EventId = 17`, Warning). Each delivered release logs `ProcessingLockReleased` (`EventId = 14`, Debug).
 - A release published while a process is not subscribed never arrives there; its waiters wake on their backoff poll.

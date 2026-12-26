@@ -25,13 +25,6 @@
     <ProjectReference Include="..\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
-    <!-- Generates this assembly's MessagingModule at build time; consumers need no dependency on the generator. -->
-    <ProjectReference
-      Include="..\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj"
-      OutputItemType="Analyzer"
-      ReferenceOutputAssembly="false"
-      PrivateAssets="all"
-    />
     <ProjectReference Include="..\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Tabular.Imports.Abstractions\Headless.Tabular.Imports.Abstractions.csproj" />

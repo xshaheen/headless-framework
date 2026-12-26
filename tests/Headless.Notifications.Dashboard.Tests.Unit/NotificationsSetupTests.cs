@@ -118,8 +118,7 @@ public sealed class NotificationsSetupTests : TestBase
             addModule: static dashboard =>
             {
                 dashboard.AddNotifications();
-                dashboard.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
-                dashboard.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
+                NotificationsHost.AddNotificationsWithMessaging(dashboard.Services);
             }
         );
 

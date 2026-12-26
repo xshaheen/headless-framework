@@ -27,6 +27,7 @@ dotnet add package Headless.Messaging.Kafka
 
 ```csharp
 using Confluent.Kafka;
+using Headless.Hosting;
 
 setup.UseKafka(options => options.Servers = "localhost:9092");
 
@@ -35,13 +36,12 @@ setup.Tune(PlaceOrderWorker.Identity, consumer =>
 );
 
 // In the Orders module:
+services.AddModule<Orders.AppModule>();
 services.ConfigureMessaging(messaging =>
-{
-    messaging.AddModule<Orders.MessagingModule>();
     messaging
         .Message<PlaceOrder>("orders.place", MessageLanes.Queue)
-        .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())));
-});
+        .OnQueue(queue => queue.UseKafka(kafka => kafka.PartitionBy(order => order.CustomerId.ToString())))
+);
 
 [QueueConsumer(Identity)]
 public sealed class PlaceOrderWorker : IConsume<PlaceOrder>

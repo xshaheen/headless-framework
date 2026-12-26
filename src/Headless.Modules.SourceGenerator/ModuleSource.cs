@@ -14,8 +14,9 @@ internal static class ModuleSource
     public const string ClassName = "AppModule";
     public const string ServiceCollection = "global::Microsoft.Extensions.DependencyInjection.IServiceCollection";
 
-    // Raise it when a change to the fact attributes would make an older reader misread them.
-    private const int _FactFormat = 1;
+    /// <summary>Raise it when a change to the fact attributes would make an older reader misread them.</summary>
+    public const int FactFormat = 1;
+
     private const string _GeneratorName = "Headless.Modules.SourceGenerator";
 
     /// <summary>The part that declares the module and calls each section that has something to register.</summary>
@@ -94,7 +95,7 @@ internal static class ModuleSource
         var writer = _OpenFile();
         var module = hasModule ? $", Module = typeof(global::{NamespaceName.From(assemblyName)}.{ClassName})" : "";
 
-        writer.AppendLine($"[assembly: global::Headless.Hosting.ModuleManifest({_FactFormat}{module})]");
+        writer.AppendLine($"[assembly: global::Headless.Hosting.ModuleManifest({FactFormat}{module})]");
 
         foreach (var fact in facts)
         {

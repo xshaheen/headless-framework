@@ -5,7 +5,6 @@ using System.Text.RegularExpressions;
 using Headless.Analyzers;
 using Headless.Generator.Primitives;
 using Headless.Generator.Resources;
-using Headless.Messaging.SourceGenerator;
 using Headless.Modules.SourceGenerator;
 using Headless.UnitOfWork.Analyzers;
 using Microsoft.CodeAnalysis;
@@ -19,7 +18,6 @@ internal static partial class DiagnosticRules
     [
         typeof(AppModuleGenerator).Assembly,
         typeof(RawResultEndpointAnalyzer).Assembly,
-        typeof(MessagingIncrementalSourceGenerator).Assembly,
         typeof(PrimitiveGenerator).Assembly,
         typeof(ResourceCatalogGenerator).Assembly,
         typeof(AutonomousReceiverAnalyzer).Assembly,

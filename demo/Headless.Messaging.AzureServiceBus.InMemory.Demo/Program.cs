@@ -14,9 +14,9 @@ builder.Services.ConfigureMessaging(messaging =>
     messaging.Message<SampleMessage>("messaging.sample.tests", MessageLanes.Bus)
 );
 
+builder.Services.AddModule<Headless.Messaging.AzureServiceBus.InMemory.Demo.AppModule>();
 builder.Services.AddHeadlessMessaging(setup =>
 {
-    setup.AddModule<Headless.Messaging.AzureServiceBus.InMemory.Demo.MessagingModule>();
     setup.Options.MinimumInboxGuarantee = InboxGuarantee.ProcessLocal;
     setup.UseInMemoryStorage();
     setup.UseAzureServiceBus(asb =>
