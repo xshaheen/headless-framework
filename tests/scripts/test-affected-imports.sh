@@ -56,6 +56,11 @@ write_project src/Headless.Mail/Headless.Mail.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" /></ItemGroup>'
 write_project demo/Mail.Demo/Mail.Demo.csproj \
   '  <ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
+{
+  printf '<Solution>\n'
+  find src tests demo -name '*.csproj' -exec printf '  <Project Path="%s" />\n' {} +
+  printf '</Solution>\n'
+} > headless-framework.slnx
 git add -A
 git commit -qm 'Base'
 
@@ -126,3 +131,8 @@ affected_by() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected -
 [ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
   || fail "a changed rule should select every project that reaches Headless.Checks and no other: $(affected_by src/Headless.Analyzers/Rule.cs)"
 echo 'PASS: changed rule selects every project that reaches Headless.Checks'
+
+python3 scripts/project-graph.py affected --base HEAD~1 --out-dir "$scratch/out" > /dev/null
+[ ! -s "$scratch/out/changed-names.txt" ] \
+  || fail "a changed rule should analyze every built project, not only its own: $(cat "$scratch/out/changed-names.txt")"
+echo 'PASS: changed rule is run on every project it selects'

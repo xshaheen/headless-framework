@@ -35,6 +35,8 @@ internal static class AnalyzerHarness
             typeof(IEmailSender).Assembly,
             typeof(ISmsSender).Assembly,
             typeof(IPushNotificationService).Assembly,
+            typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
+            typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
             typeof(NSubstitute.Substitute).Assembly
         );
 

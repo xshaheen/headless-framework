@@ -152,7 +152,7 @@ public sealed class FcmTypedApiTests : TestBase
         };
 
         // when
-        await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
 
         // then
         var body = _rig.Http.Requests.Should().ContainSingle().Subject.Body;

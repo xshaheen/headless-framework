@@ -862,10 +862,12 @@ def write_category_files(out_dir: Path, report: dict[str, object], solution: Pat
         for project in missing:
             print(f"[affected] not in {solution.name}, left out of {category}.slnf and {category}.txt: {project}", file=sys.stderr)
     # Emit project names for HeadlessAnalyzeProjectsFile (Headless.NET.Sdk 0.11.0+) on non-global changes
-    # so unchanged ProjectReference dependencies skip redundant Roslyn analyzer passes during proof builds.
+    # so unchanged ProjectReference dependencies skip redundant Roslyn analyzer passes during proof builds. A changed
+    # rule can report in any project it reaches, so then the list stays empty and every built project is analyzed.
     changed_path = out_dir / "changed.txt"
     changed_listed = [line for line in changed_path.read_text(encoding="utf-8").splitlines() if line] if changed_path.is_file() else []
-    narrowed_names = sorted({PurePosixPath(p).stem for p in changed_listed}) if changed_listed and not report.get("global_triggers") else []
+    analyze_all = report.get("global_triggers") or any(is_analyzer_or_generator(p) for p in changed_listed)
+    narrowed_names = [] if analyze_all else sorted({PurePosixPath(p).stem for p in changed_listed})
     (out_dir / "changed-names.txt").write_text("".join(f"{name}\n" for name in narrowed_names), encoding="utf-8")
 
 

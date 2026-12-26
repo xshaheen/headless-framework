@@ -41,6 +41,8 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
 
             start.RegisterOperationAction(operation => _AnalyzeReturn(operation, types), OperationKind.Return);
 
+            start.RegisterOperationAction(operation => _AnalyzeArgument(operation, types), OperationKind.Argument);
+
             start.RegisterOperationAction(
                 operation => _AnalyzeMethodGroup(operation, types),
                 OperationKind.DelegateCreation
@@ -59,13 +61,21 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         }
 
         // An assignment has a type too, so only a call or an await counts. That is also why '_ =' stays silent.
-        if (
-            expression is IInvocationOperation or IAwaitOperation
-            && types.GetOutcome(expression.Type) is { } outcome
-            && !_ReturnsItsArgument(expression)
-        )
+        if (expression is not (IInvocationOperation or IAwaitOperation))
         {
-            _Report(context, types, expression, outcome, "this statement");
+            return;
+        }
+
+        if (types.GetOutcome(expression.Type) is { } outcome)
+        {
+            if (!_ReturnsItsArgument(expression) && !_IsStillReadable(expression))
+            {
+                _Report(context, types, expression, outcome, "this statement");
+            }
+        }
+        else if (expression is IAwaitOperation { Operation: var awaited } && types.IsPlainTask(awaited.Type))
+        {
+            _AnalyzePlainTask(context, types, awaited);
         }
     }
 
@@ -78,12 +88,40 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         }
     }
 
+    /// <summary>
+    /// Finds a call whose <c>Task&lt;Result&gt;</c> goes straight into a <c>Task</c> parameter, as in
+    /// <c>CancelAsync().Forget()</c>. A variable stays silent, because the caller can still read it.
+    /// </summary>
+    private static void _AnalyzeArgument(OperationAnalysisContext context, OutcomeTypes types)
+    {
+        if (
+            ((IArgumentOperation)context.Operation).Value is IConversionOperation conversion
+            && types.IsPlainTask(conversion.Type)
+            && types.GetOutcome(conversion.Operand.Type) is { } outcome
+            && _GetSource(conversion.Operand) is IInvocationOperation
+        )
+        {
+            _Report(context, types, conversion.Operand, outcome, _PassedOn);
+        }
+    }
+
     private static void _AnalyzePlainTask(OperationAnalysisContext context, OutcomeTypes types, IOperation value)
     {
+        if (types.GetOutcome(value.Type) is { } outcome)
+        {
+            _Report(context, types, value, outcome, _PassedOn);
+            return;
+        }
+
         switch (value)
         {
-            case IConversionOperation conversion when types.GetOutcome(conversion.Operand.Type) is { } outcome:
-                _Report(context, types, conversion.Operand, outcome, _PassedOn);
+            // Arms with no common type are converted one by one, inside a conversion of the whole expression.
+            case IConversionOperation conversion:
+                _AnalyzePlainTask(context, types, conversion.Operand);
+                break;
+            case ICoalesceOperation coalesce:
+                _AnalyzePlainTask(context, types, coalesce.Value);
+                _AnalyzePlainTask(context, types, coalesce.WhenNull);
                 break;
             case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
                 _AnalyzePlainTask(context, types, conditional.WhenTrue);
@@ -149,22 +187,65 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// Whether the call hands back the value it was given, as a guard clause such as <c>Argument.IsNotNull(response)</c>
-    /// does. The caller still holds that value, so nothing is dropped.
+    /// Whether the call hands back a value the caller still holds, as a guard clause such as
+    /// <c>Argument.IsNotNull(response)</c> does. A value made by a call in the argument itself is held by nobody.
     /// </summary>
     private static bool _ReturnsItsArgument(IOperation expression)
     {
         if (
             expression is not IInvocationOperation invocation
-            || invocation.TargetMethod.OriginalDefinition is not { ReturnType: ITypeParameterSymbol returned } method
+            || invocation.TargetMethod.OriginalDefinition.ReturnType is not ITypeParameterSymbol returned
         )
         {
             return false;
         }
 
-        foreach (var parameter in method.Parameters)
+        foreach (var argument in invocation.Arguments)
         {
-            if (SymbolEqualityComparer.Default.Equals(parameter.Type, returned))
+            if (SymbolEqualityComparer.Default.Equals(argument.Parameter?.OriginalDefinition.Type, returned))
+            {
+                return argument.Value is not (IInvocationOperation or IAwaitOperation);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the statement only waits for a task that other code can still read: one held in a member, one in a
+    /// variable that is used again below, or the tasks given to <c>Task.WhenAny</c>.
+    /// </summary>
+    private static bool _IsStillReadable(IOperation expression)
+    {
+        var source = _GetSource(expression);
+
+        switch (source)
+        {
+            case IFieldReferenceOperation or IPropertyReferenceOperation:
+                return true;
+            case IInvocationOperation { TargetMethod: { Name: "WhenAny", ContainingType.Name: "Task" } }:
+                return true;
+            case ILocalReferenceOperation or IParameterReferenceOperation:
+                break;
+            default:
+                return false;
+        }
+
+        var root = expression;
+
+        while (root.Parent is { } parent)
+        {
+            root = parent;
+        }
+
+        var variable = _GetVariable(source);
+
+        foreach (var operation in root.Descendants())
+        {
+            if (
+                operation.Syntax.SpanStart >= expression.Syntax.Span.End
+                && SymbolEqualityComparer.Default.Equals(_GetVariable(operation), variable)
+            )
             {
                 return true;
             }
@@ -173,9 +254,19 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         return false;
     }
 
+    private static ISymbol? _GetVariable(IOperation operation)
+    {
+        return operation switch
+        {
+            ILocalReferenceOperation local => local.Local,
+            IParameterReferenceOperation parameter => parameter.Parameter,
+            _ => null,
+        };
+    }
+
     /// <summary>
     /// Whether the call configures or verifies a substitute, as <c>sender.Received(1).SendAsync(...)</c> and a lambda
-    /// passed to <c>When</c> or <c>Received.InOrder</c> do. No operation runs, so its value says nothing.
+    /// passed to <c>When</c> or <c>Received.InOrder</c> do, or a value given to <c>Returns</c>. No operation runs, so its value says nothing.
     /// </summary>
     private static bool _IsMockCall(IOperation dropped)
     {
@@ -189,7 +280,7 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
 
         for (var parent = dropped.Parent; parent is not null; parent = parent.Parent)
         {
-            if (parent is IArgumentOperation { Value: IDelegateCreationOperation, Parent: IInvocationOperation call })
+            if (parent is IArgumentOperation { Parent: IInvocationOperation call })
             {
                 return _IsMockApi(call);
             }
@@ -236,6 +327,9 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
                     break;
                 case IInvocationOperation { Instance: { } instance } invocation when _IsTaskPlumbing(invocation):
                     operation = instance;
+                    break;
+                case IConditionalAccessOperation access:
+                    operation = access.WhenNotNull;
                     break;
                 default:
                     return operation;

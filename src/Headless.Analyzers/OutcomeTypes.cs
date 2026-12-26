@@ -18,6 +18,11 @@ internal sealed class OutcomeTypes
         "Headless.Sms.SendBulkSmsResponse",
         "Headless.PushNotifications.PushNotificationResponse",
         "Headless.PushNotifications.BatchPushNotificationResponse",
+        "Headless.PushNotifications.Firebase.FcmSendResult",
+        "Headless.PushNotifications.Firebase.FcmBatchSendResult",
+        "Headless.PushNotifications.Apns.ApnsSendResult",
+        "Headless.PushNotifications.Apns.ApnsBatchSendResult",
+        "Headless.PushNotifications.Apns.ApnsBroadcastResult",
     ];
 
     private static readonly string[] _TaskNames =

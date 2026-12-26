@@ -6,7 +6,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
-    <PackageReference Include="NSubstitute" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -19,6 +18,8 @@
     <ProjectReference Include="..\..\src\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
     <ProjectReference Include="..\..\src\Headless.PushNotifications.Abstractions\Headless.PushNotifications.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.PushNotifications.Apns\Headless.PushNotifications.Apns.csproj" />
+    <ProjectReference Include="..\..\src\Headless.PushNotifications.Firebase\Headless.PushNotifications.Firebase.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
