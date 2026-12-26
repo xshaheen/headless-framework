@@ -100,26 +100,6 @@ public sealed class ErrorExceptionTests
     }
 
     [Fact]
-    public void should_list_every_reason_of_a_conflict_in_the_log_message()
-    {
-        // given
-        var error = Error.Conflict(_Descriptor, new ErrorDescriptor("order:paid", "The order is paid."));
-
-        // when
-        var exception = error.ToException();
-
-        // then
-        exception
-            .Message.Split(Environment.NewLine)
-            .Should()
-            .Equal(
-                "conflict:multiple_errors: 2 conflicts occurred.",
-                "-- order:closed: The order is closed.",
-                "-- order:paid: The order is paid."
-            );
-    }
-
-    [Fact]
     public void should_list_every_field_of_a_validation_error_in_the_log_message()
     {
         // given
@@ -203,22 +183,6 @@ public sealed class ErrorExceptionTests
         Action act = () => throw new VersionMismatchException(Error.Conflict(_Descriptor), innerException: _Cause);
 
         act.Should().Throw<ConflictException>().Which.Error.Should().Be(Error.Conflict(_Descriptor));
-    }
-
-    [Fact]
-    public void should_expose_the_reasons_of_a_conflict_on_its_exception_and_on_the_types_derived_from_it()
-    {
-        // given
-        var error = Error.Conflict(_Descriptor, new ErrorDescriptor("order:paid", "The order is paid."));
-
-        // then
-        error.ToException().Errors.Should().BeSameAs(error.Errors);
-        new VersionMismatchException(error).Errors.Should().BeSameAs(error.Errors);
-        new OrderAlreadyShippedException(42)
-            .Errors.Should()
-            .ContainSingle()
-            .Which.Code.Should()
-            .Be("order:already_shipped");
     }
 
     [Fact]

@@ -36,16 +36,14 @@ public static class HeadlessPhoneNumberValidators
         ErrorDescriptor descriptor
     )
     {
-        var (code, description, severity) = descriptor;
-
         // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholder here
         // rather than leaving a literal "{PropertyValue}" token in the rendered message.
-        var message = description.Replace("{PropertyValue}", number, StringComparison.Ordinal);
+        var message = descriptor.Message.Replace("{PropertyValue}", number, StringComparison.Ordinal);
 
         // The number stays out of the params: a 422 never echoes the caller's submitted value.
         var failureDescriptor = descriptor.Params is { } parameters
-            ? new ErrorDescriptor(code, message, parameters, severity)
-            : new ErrorDescriptor(code, message, severity);
+            ? new ErrorDescriptor(descriptor.Code, message, parameters)
+            : new ErrorDescriptor(descriptor.Code, message);
 
         context.AddFailure(failureDescriptor.ToValidationFailure(context.PropertyPath, number));
     }

@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Headless.Api;
+using Headless.Context;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
@@ -48,6 +51,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 401,
                   "detail": "You must be authenticated to access this resource.",
                   "instance": "/public/some-endpoint",
+                  "error": { "code": "g:unauthenticated", "message": "You must be authenticated to access this resource." },
                   {{_Diagnostics}}
                 }
                 """
@@ -63,6 +67,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 403,
                   "detail": "You do not have permission to access this resource.",
                   "instance": "/public/some-endpoint",
+                  "error": { "code": "g:forbidden", "message": "You do not have permission to access this resource." },
                   {{_Diagnostics}}
                 }
                 """
@@ -78,6 +83,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 404,
                   "detail": "The requested resource was not found.",
                   "instance": "/public/some-endpoint",
+                  "error": { "code": "g:not_found", "message": "The requested resource was not found." },
                   {{_Diagnostics}}
                 }
                 """
@@ -91,9 +97,9 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
                   "title": "conflict-request",
                   "status": 409,
-                  "detail": "The request violates one or more business rules.",
+                  "detail": "The order is already closed.",
                   "instance": "/public/some-endpoint",
-                  "errors": [{ "code": "business_error", "description": "Some business rule failed." }],
+                  "error": { "code": "order:closed", "message": "The order is already closed." },
                   {{_Diagnostics}}
                 }
                 """
@@ -111,11 +117,11 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "instance": "/public/some-endpoint",
                   "errors": {
                     "email": [
-                      { "code": "auth:invalid_email_format", "description": "The email address format is invalid." },
-                      { "code": "auth:email_already_exists", "description": "The specified email address is already in use." }
+                      { "code": "auth:invalid_email_format", "message": "The email address format is invalid." },
+                      { "code": "auth:email_domain_not_allowed", "message": "The domain of the email address is not allowed." }
                     ],
                     "username": [
-                      { "code": "auth:username_too_short", "description": "The username must be at least 6 characters long." }
+                      { "code": "auth:username_too_short", "message": "The username must be at least 6 characters long." }
                     ]
                   },
                   {{_Diagnostics}}
@@ -133,7 +139,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 428,
                   "detail": "A strong If-Match entity tag is required.",
                   "instance": "/public/some-endpoint",
-                  "error": { "code": "g:if_match_required", "description": "A strong If-Match entity tag is required." },
+                  "error": { "code": "g:if_match_required", "message": "A strong If-Match entity tag is required." },
                   {{_Diagnostics}}
                 }
                 """
@@ -149,6 +155,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 429,
                   "detail": "Too many requests. Try again later.",
                   "instance": "/public/some-endpoint",
+                  "error": { "code": "g:rate_limited", "message": "Too many requests. Try again later." },
                   "retryAfter": 60,
                   {{_Diagnostics}}
                 }
@@ -226,6 +233,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "detail": "The service is temporarily unavailable. Try again later.",
                   "instance": "/public/some-endpoint",
                   "retryAfter": 30,
+                  "error": { "code": "g:unavailable", "message": "The service is temporarily unavailable. Try again later." },
                   {{_Diagnostics}}
                 }
                 """
@@ -249,6 +257,57 @@ public sealed class ProblemDetailsTransformerTests : TestBase
 
         var expected = JsonNode.Parse(expectedExample);
         JsonNode.DeepEquals(example, expected).Should().BeTrue($"the {status} example is {example?.ToJsonString()}");
+    }
+
+    [Theory]
+    [InlineData("/orders/{id}", "get", StatusCodes.Status401Unauthorized)]
+    [InlineData("/orders/{id}", "get", StatusCodes.Status403Forbidden)]
+    [InlineData("/api/products/{id}", "get", StatusCodes.Status404NotFound)]
+    [InlineData("/orders/{id}", "put", StatusCodes.Status412PreconditionFailed)]
+    [InlineData("/orders", "post", StatusCodes.Status429TooManyRequests)]
+    [InlineData("/errors", "get", StatusCodes.Status503ServiceUnavailable)]
+    public async Task should_publish_the_body_the_framework_writes_for_a_failure_that_names_no_error(
+        string path,
+        string method,
+        int status
+    )
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHttpContextAccessor();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(Substitute.For<IBuildInformationAccessor>());
+        services.AddHeadlessProblemDetails();
+        await using var provider = services.BuildServiceProvider();
+        var creator = provider.GetRequiredService<IProblemDetailsCreator>();
+
+        // when
+        var written = status switch
+        {
+            StatusCodes.Status401Unauthorized => creator.Unauthorized(),
+            StatusCodes.Status403Forbidden => creator.Forbidden(),
+            StatusCodes.Status404NotFound => creator.EntityNotFound(),
+            StatusCodes.Status412PreconditionFailed => creator.PreconditionFailed(),
+            StatusCodes.Status429TooManyRequests => creator.TooManyRequests(60),
+            _ => creator.ServiceUnavailable(30),
+        };
+
+        // then
+        var document = await SampleApi.Documents.ReadAsync("v1", AbortToken);
+        var code = status.ToString(CultureInfo.InvariantCulture);
+        var example = document.Operation(path, method)["responses"]![code]!["content"]!["application/problem+json"]![
+            "example"
+        ]!;
+        var body = JsonSerializer.SerializeToNode(written, JsonSerializerOptions.Web)!;
+
+        foreach (var member in new[] { "title", "status", "detail", "error", "retryAfter" })
+        {
+            JsonNode
+                .DeepEquals(example[member], body[member])
+                .Should()
+                .BeTrue($"{member}: the example has {example[member]} and the body has {body[member]}");
+        }
     }
 
     [Fact]

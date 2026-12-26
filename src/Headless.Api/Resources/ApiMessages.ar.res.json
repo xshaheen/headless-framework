@@ -18,7 +18,6 @@
       "request_timeout": "انتهت مهلة الطلب.",
       "not_implemented": "هذه الوظيفة غير منفّذة بعد.",
       "payload_too_large": "حجم بيانات الطلب كبير جداً ولا يمكن معالجته.",
-      "precondition_failed": "لم يتحقق الشرط المسبق الذي أرسله الطلب.",
       "precondition_required": "يتطلب هذا الطلب إرسال ترويسة شرط مسبق.",
       "service_unavailable": "الخدمة غير متاحة مؤقتاً. حاول مرة أخرى لاحقاً.",
       "if_match_unsupported": "تحتوي قيمة If-Match على ETag لا تدعمه هذه الواجهة البرمجية."

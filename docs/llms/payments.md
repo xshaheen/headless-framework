@@ -485,7 +485,7 @@ public sealed class PayoutService(ICashOutService cashOut)
 
         if (result.IsRejected)
         {
-            throw new InvalidOperationException(result.Error.Description);
+            throw new InvalidOperationException(result.Error.Message);
         }
     }
 }

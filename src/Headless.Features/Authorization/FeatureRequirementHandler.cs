@@ -76,7 +76,7 @@ internal sealed class FeatureRequirementHandler(IFeatureManager featureManager) 
             {
                 // Resolved here, during the request, so the text follows the request culture.
                 context.Fail(
-                    new AuthorizationFailureReason(this, FeatureErrors.FeatureCurrentlyNotAvailable().Description)
+                    new AuthorizationFailureReason(this, FeatureErrors.FeatureCurrentlyNotAvailable().Message)
                 );
             }
         }

@@ -14,7 +14,7 @@ namespace Headless.Api;
 /// <para>
 /// A mapped failure answers with the registered status and the shared Headless problem shape. A described exception
 /// and a mapped error carry their <see cref="ErrorDescriptor"/> in the <c>error</c> extension and its localized
-/// description as the <c>detail</c>; an exception's own message never reaches the response.
+/// message as the <c>detail</c>; an exception's own message never reaches the response.
 /// </para>
 /// <para>
 /// A mapping applies to the registered type and every type derived from it; the most derived registration wins, and
@@ -35,8 +35,8 @@ public sealed class HeadlessProblemDetailsOptions
     /// <typeparam name="TException">The exception type to map.</typeparam>
     /// <param name="statusCode">The response status, from 400 to 599.</param>
     /// <param name="describe">
-    /// Returns the descriptor the body carries, or <see langword="null"/> for a body with only the standard fields.
-    /// Omit it to write no descriptor.
+    /// Returns the descriptor the body carries, or <see langword="null"/> for a body with only the standard fields,
+    /// which include the default <c>error</c> of a status that has one. Omit it to describe no exception.
     /// </param>
     /// <returns>These options, for chaining.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="statusCode"/> is outside 400 to 599.</exception>

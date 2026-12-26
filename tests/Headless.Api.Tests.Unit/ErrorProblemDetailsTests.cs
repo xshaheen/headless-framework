@@ -57,10 +57,10 @@ public sealed class ErrorProblemDetailsTests : TestBase
         var errors = problem
             .Extensions["errors"]
             .Should()
-            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>()
+            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ProblemDetailsError>>>()
             .Subject;
         errors.Keys.Should().BeEquivalentTo("name", "lines[0].quantity");
-        errors["name"].Select(x => x.Description).Should().Equal("Name is required.", "Name is too short.");
+        errors["name"].Select(x => x.Message).Should().Equal("Name is required.", "Name is too short.");
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public sealed class ErrorProblemDetailsTests : TestBase
 
         // then
         problem.Detail.Should().Be("المالك فقط يمكنه الأرشفة");
-        problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:no_access");
+        problem.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Code.Should().Be("app:no_access");
     }
 
     [Fact]
@@ -135,7 +135,12 @@ public sealed class ErrorProblemDetailsTests : TestBase
 
         // then
         problem.Detail.Should().Be(creator.Unauthorized().Detail);
-        problem.Extensions.Should().NotContainKey("error");
+        problem
+            .Extensions["error"]
+            .Should()
+            .BeEquivalentTo(
+                new ProblemDetailsError { Code = CommonErrorCodes.Unauthenticated, Message = problem.Detail! }
+            );
     }
 
     [Fact]

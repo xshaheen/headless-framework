@@ -104,7 +104,7 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
         ]!["error"]!
             .ToJsonString()
             .Should()
-            .Be("""{"code":"g:tenant_required","description":"This operation requires a tenant, but none was set."}""");
+            .Be("""{"code":"g:tenant_required","message":"This operation requires a tenant, but none was set."}""");
 
         // No fallback policy: an endpoint without authorization metadata stays anonymous.
         _ResponseCodes(document.Operation("/plain", "get")).Should().Equal("200", "404", "409", "422");

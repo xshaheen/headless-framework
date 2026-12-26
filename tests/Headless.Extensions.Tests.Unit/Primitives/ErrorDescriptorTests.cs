@@ -1,25 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using Headless.Primitives;
 
 namespace Tests.Primitives;
 
 public sealed class ErrorDescriptorTests
 {
-    [Fact]
-    public void should_default_to_error_severity_for_every_constructor()
-    {
-        var descriptor = new ErrorDescriptor("code", "description");
-        var descriptorWithParams = new ErrorDescriptor(
-            "code",
-            "description",
-            new Dictionary<string, object?>(StringComparer.Ordinal)
-        );
-
-        descriptor.Severity.Should().Be(ValidationSeverity.Error);
-        descriptorWithParams.Severity.Should().Be(ValidationSeverity.Error);
-    }
-
     [Fact]
     public void should_accept_a_parameter_tuple_without_chaining()
     {
@@ -30,7 +17,6 @@ public sealed class ErrorDescriptorTests
             .ContainSingle()
             .Which.Should()
             .Be(new KeyValuePair<string, object?>("email", "a@b.com"));
-        descriptor.Severity.Should().Be(ValidationSeverity.Error);
     }
 
     [Fact]
@@ -85,20 +71,6 @@ public sealed class ErrorDescriptorTests
     }
 
     [Fact]
-    public void should_accept_severity_with_tuple_parameters()
-    {
-        var descriptor = new ErrorDescriptor(
-            "user:duplicate_email",
-            "Email already exists",
-            ValidationSeverity.Warning,
-            ("email", "a@b.com")
-        );
-
-        descriptor.Severity.Should().Be(ValidationSeverity.Warning);
-        descriptor.Params.Should().ContainKey("email").WhoseValue.Should().Be("a@b.com");
-    }
-
-    [Fact]
     public void should_return_new_instance_on_with_param_and_with_params_without_mutating_original()
     {
         var original = new ErrorDescriptor("order:cancelled", "Order is cancelled.");
@@ -119,5 +91,20 @@ public sealed class ErrorDescriptorTests
         withOne.Params!["orderId"].Should().Be(10);
 
         unchanged.Should().BeSameAs(withMany);
+    }
+
+    [Fact]
+    public void should_serialize_params_only_when_set()
+    {
+        var options = JsonSerializerOptions.Web;
+
+        JsonSerializer
+            .Serialize(new ErrorDescriptor("order:closed", "Closed."), options)
+            .Should()
+            .Be("""{"code":"order:closed","message":"Closed."}""");
+        JsonSerializer
+            .Serialize(new ErrorDescriptor("order:closed", "Closed.", ("orderId", 7)), options)
+            .Should()
+            .Be("""{"code":"order:closed","message":"Closed.","params":{"orderId":7}}""");
     }
 }

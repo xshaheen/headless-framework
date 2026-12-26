@@ -180,6 +180,9 @@ public sealed partial class HeadlessWireContractTests : TestBase
                 "g:unavailable"
             );
         FrameworkErrorCodes.Read().Select(entry => entry.Code).Should().Contain(errors.Select(error => error.Code));
+
+        // A 404 body names no entity, so its code is not the one the error carries in the process.
+        CommonErrorCodes.NotFound.Should().Be("g:not_found");
     }
 
     [Theory]

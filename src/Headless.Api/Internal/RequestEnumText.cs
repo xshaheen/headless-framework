@@ -46,6 +46,6 @@ internal static class RequestEnumText
 
         var error = GeneralErrors.InvalidParameterValue(parameter);
 
-        return TypedResults.Problem(creator.BadRequest(error.Description, error)).ExecuteAsync(context);
+        return TypedResults.Problem(creator.BadRequest(error.Message, error)).ExecuteAsync(context);
     }
 }

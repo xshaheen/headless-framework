@@ -75,12 +75,6 @@ public closed record Error
     /// <returns>The error, which answers HTTP 409.</returns>
     public static ConflictError Conflict(ErrorDescriptor descriptor) => new(descriptor);
 
-    /// <summary>Creates a conflict that lists every broken rule.</summary>
-    /// <param name="descriptors">The broken rules.</param>
-    /// <returns>The error, which answers HTTP 409.</returns>
-    /// <exception cref="ArgumentException"><paramref name="descriptors"/> is empty or contains a <see langword="null"/> item.</exception>
-    public static ConflictError Conflict(params IReadOnlyCollection<ErrorDescriptor> descriptors) => new(descriptors);
-
     /// <summary>Creates a validation error from field and message pairs. A repeated field keeps every message.</summary>
     /// <param name="errors">The field names and what is wrong with each.</param>
     /// <returns>The error, which answers HTTP 422.</returns>
@@ -230,11 +224,11 @@ public closed record Error
 
         return this switch
         {
-            ConflictError conflict => find(conflict.Errors),
             ValidationError validation => validation
                 .Errors.Values.Select(find)
                 .FirstOrDefault(match => match is not null),
             _ when !string.Equals(Code, code, StringComparison.Ordinal) => null,
+            ConflictError conflict => conflict.Descriptor,
             ForbiddenError forbidden => forbidden.Descriptor,
             UnauthenticatedError { Descriptor: { } descriptor } => descriptor,
             PreconditionFailedError { Descriptor: { } descriptor } => descriptor,
@@ -318,7 +312,7 @@ public sealed record UnauthenticatedError : Error
     public override string Code => Descriptor?.Code ?? CommonErrorCodes.Unauthenticated;
 
     /// <inheritdoc/>
-    public override string Message => Descriptor?.Description ?? "Authentication required.";
+    public override string Message => Descriptor?.Message ?? "Authentication required.";
 
     /// <inheritdoc/>
     public override UnauthenticatedException ToException(Exception? innerException = null, string? message = null)
@@ -355,13 +349,13 @@ public sealed record ForbiddenError : Error
     public ErrorDescriptor Descriptor { get; }
 
     /// <summary>The reason the operation is not permitted.</summary>
-    public string Reason => Descriptor.Description;
+    public string Reason => Descriptor.Message;
 
     /// <inheritdoc/>
     public override string Code => Descriptor.Code;
 
     /// <inheritdoc/>
-    public override string Message => Descriptor.Description;
+    public override string Message => Descriptor.Message;
 
     /// <inheritdoc/>
     public override ForbiddenException ToException(Exception? innerException = null, string? message = null)
@@ -382,7 +376,8 @@ public sealed record ForbiddenError : Error
 }
 
 /// <summary>
-/// Business rule conflict (duplicate, invalid state, etc.).
+/// Business rule conflict (duplicate, invalid state, etc.). It names one broken rule; input that breaks several is a
+/// <see cref="ValidationError"/>.
 /// </summary>
 public sealed record ConflictError : Error
 {
@@ -392,32 +387,21 @@ public sealed record ConflictError : Error
     public ConflictError(string code, string message)
         : this(new ErrorDescriptor(code, message)) { }
 
-    /// <summary>Initializes a conflict from one descriptor.</summary>
-    /// <param name="descriptor">The descriptor describing the conflict.</param>
+    /// <summary>Initializes a conflict from a descriptor.</summary>
+    /// <param name="descriptor">The descriptor exposed in the 409 ProblemDetails response.</param>
     public ConflictError(ErrorDescriptor descriptor)
     {
-        Errors = [Argument.IsNotNull(descriptor)];
+        Descriptor = Argument.IsNotNull(descriptor);
     }
 
-    /// <summary>Initializes a conflict from one or more descriptors.</summary>
-    /// <param name="errors">The descriptors describing all conflicting conditions.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="errors"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="errors"/> is empty or contains a <see langword="null"/> item.</exception>
-    public ConflictError(params IReadOnlyCollection<ErrorDescriptor> errors)
-    {
-        var checkedErrors = Argument.IsNotNullOrEmpty(errors);
-        Argument.HasNoNulls(checkedErrors);
-        Errors = [.. checkedErrors];
-    }
-
-    /// <summary>The descriptors describing all conflicting conditions.</summary>
-    public IReadOnlyList<ErrorDescriptor> Errors { get; }
+    /// <summary>The descriptor exposed in the 409 ProblemDetails response.</summary>
+    public ErrorDescriptor Descriptor { get; }
 
     /// <inheritdoc/>
-    public override string Code => Errors.Count == 1 ? Errors[0].Code : "conflict:multiple_errors";
+    public override string Code => Descriptor.Code;
 
     /// <inheritdoc/>
-    public override string Message => Errors.Count == 1 ? Errors[0].Description : $"{Errors.Count} conflicts occurred.";
+    public override string Message => Descriptor.Message;
 
     /// <inheritdoc/>
     public override ConflictException ToException(Exception? innerException = null, string? message = null)
@@ -425,14 +409,16 @@ public sealed record ConflictError : Error
         return new ConflictException(this, message, innerException);
     }
 
-    /// <summary>Determines equality from the ordered descriptor codes and messages.</summary>
+    /// <summary>Determines equality from the public code and message, independent of descriptor identity.</summary>
     /// <param name="other">The conflict error to compare with.</param>
-    /// <returns><see langword="true"/> when both errors carry equivalent descriptors in the same order.</returns>
+    /// <returns><see langword="true"/> when both errors carry the same code and message.</returns>
     public bool Equals(ConflictError? other) =>
-        other is not null && ErrorDescriptorEquality.SequenceEquals(Errors, other.Errors);
+        other is not null
+        && string.Equals(Code, other.Code, StringComparison.Ordinal)
+        && string.Equals(Message, other.Message, StringComparison.Ordinal);
 
     /// <inheritdoc/>
-    public override int GetHashCode() => ErrorDescriptorEquality.GetSequenceHashCode(Errors);
+    public override int GetHashCode() => HashCode.Combine(Code, Message);
 }
 
 /// <summary>
@@ -461,7 +447,7 @@ public sealed record PreconditionFailedError : Error
     public override string Code => Descriptor?.Code ?? CommonErrorCodes.PreconditionFailed;
 
     /// <inheritdoc/>
-    public override string Message => Descriptor?.Description ?? "A precondition the request sent evaluated to false.";
+    public override string Message => Descriptor?.Message ?? "A precondition the request sent evaluated to false.";
 
     /// <inheritdoc/>
     public override PreconditionFailedException ToException(Exception? innerException = null, string? message = null)
@@ -528,7 +514,7 @@ public sealed record RateLimitedError : Error
     public override string Code => Descriptor?.Code ?? CommonErrorCodes.RateLimited;
 
     /// <inheritdoc/>
-    public override string Message => Descriptor?.Description ?? "Too many requests. Try again later.";
+    public override string Message => Descriptor?.Message ?? "Too many requests. Try again later.";
 
     /// <inheritdoc/>
     public override RateLimitedException ToException(Exception? innerException = null, string? message = null)
@@ -584,8 +570,7 @@ public sealed record UnavailableError : Error
     public override string Code => Descriptor?.Code ?? CommonErrorCodes.Unavailable;
 
     /// <inheritdoc/>
-    public override string Message =>
-        Descriptor?.Description ?? "The service is temporarily unavailable. Try again later.";
+    public override string Message => Descriptor?.Message ?? "The service is temporarily unavailable. Try again later.";
 
     /// <inheritdoc/>
     public override UnavailableException ToException(Exception? innerException = null, string? message = null)
@@ -623,7 +608,7 @@ public sealed record ValidationError : Error
     public IReadOnlyDictionary<string, IReadOnlyList<string>> FieldErrors =>
         Errors.ToDictionary(
             pair => pair.Key,
-            IReadOnlyList<string> (pair) => pair.Value.Select(error => error.Description).ToList(),
+            IReadOnlyList<string> (pair) => pair.Value.Select(error => error.Message).ToList(),
             StringComparer.Ordinal
         );
 
@@ -646,7 +631,7 @@ public sealed record ValidationError : Error
     public override IReadOnlyDictionary<string, object?> Metadata =>
         Errors.ToDictionary(
             pair => pair.Key,
-            object? (pair) => pair.Value.Select(error => error.Description).ToList(),
+            object? (pair) => pair.Value.Select(error => error.Message).ToList(),
             StringComparer.Ordinal
         );
 
@@ -712,7 +697,7 @@ file static class ErrorDescriptorEquality
         foreach (var error in errors)
         {
             hash.Add(error.Code, StringComparer.Ordinal);
-            hash.Add(error.Description, StringComparer.Ordinal);
+            hash.Add(error.Message, StringComparer.Ordinal);
         }
 
         return hash.ToHashCode();
@@ -755,6 +740,6 @@ file static class ErrorDescriptorEquality
     private static bool _DescriptorEquals(ErrorDescriptor left, ErrorDescriptor right)
     {
         return string.Equals(left.Code, right.Code, StringComparison.Ordinal)
-            && string.Equals(left.Description, right.Description, StringComparison.Ordinal);
+            && string.Equals(left.Message, right.Message, StringComparison.Ordinal);
     }
 }

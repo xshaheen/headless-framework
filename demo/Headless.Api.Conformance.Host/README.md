@@ -41,7 +41,7 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `POST /orders` `{ item, delayMs? }` + `Idempotency-Key` | 201. A repeat with the same key replays the response with `Idempotent-Replayed: true`. A concurrent repeat while `delayMs` holds the first: 409 `g:idempotency_in_flight` with `Retry-After`. No key: 400 `g:idempotency_key_required`. |
 | `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |
 | `POST /problems/validation` `{ name }` | 422 with `errors.name[].code` (for example `g:must_be_not_empty`). |
-| `POST /problems/conflict` | 409 with `errors[].code` `g:concurrency_failure` (a conflict lists its errors; the other problems above carry one `error.code`). |
+| `POST /problems/conflict` | 409 with `error.code` `g:concurrency_failure`. |
 | `GET /openapi/v1.json` | The OpenAPI document, with every `x-headless-*` client semantics extension: the idempotency key of `POST /orders`, the `If-Match` codes and tag source of `PUT /notes/{id}`, and the declared `g:concurrency_failure` of `POST /problems/conflict`. |
 | `GET /problems/rate-limited` | 200 once per host lifetime hour, then 429 `g:rate_limited` with `Retry-After`. |
 

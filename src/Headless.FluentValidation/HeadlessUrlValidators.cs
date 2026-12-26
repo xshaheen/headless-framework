@@ -207,11 +207,9 @@ public static class HeadlessUrlValidators
         string? scheme = null
     )
     {
-        var (code, description, severity) = descriptor;
-
         // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholders here
         // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
-        var message = description.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
+        var message = descriptor.Message.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
 
         // The scheme goes to the 422 as a param. The origin stays out: a 422 never echoes the caller's submitted value.
         var parameters = new Dictionary<string, object?>(
@@ -226,7 +224,7 @@ public static class HeadlessUrlValidators
         }
 
         context.AddFailure(
-            new ErrorDescriptor(code, message, parameters, severity).ToValidationFailure(context.PropertyPath, origin)
+            new ErrorDescriptor(descriptor.Code, message, parameters).ToValidationFailure(context.PropertyPath, origin)
         );
     }
 }

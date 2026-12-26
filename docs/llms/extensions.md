@@ -99,7 +99,7 @@ public void Ship()
 | --- | --- | --- | --- |
 | `Error.NotFound(entity, key)` | `NotFoundError` | `NotFoundException` | 404 |
 | `Error.Validation(...)`: `(field, message)` pairs, or descriptors keyed by field | `ValidationError` | `ValidationFailedException` | 422 |
-| `Error.Conflict(...)`: a message, a code and message, or one or more `ErrorDescriptor`s | `ConflictError` | `ConflictException` | 409 |
+| `Error.Conflict(...)`: a message, a code and message, or an `ErrorDescriptor` | `ConflictError` | `ConflictException` | 409 |
 | `Error.Unauthenticated(...)`: nothing, a message, or a descriptor | `UnauthenticatedError` | `UnauthenticatedException` | 401 |
 | `Error.Forbidden(...)`: a message or a descriptor | `ForbiddenError` | `ForbiddenException` | 403 |
 | `Error.PreconditionFailed(...)`: nothing, a message, or a descriptor | `PreconditionFailedError` | `PreconditionFailedException` | 412 |
@@ -109,7 +109,7 @@ public void Ship()
 
 An error without a code of its own takes one from `CommonErrorCodes`: `g:conflict`, `g:unauthenticated`, `g:forbidden`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`, or `CommonErrorCodes.ValidationFailed` for a `(field, message)` pair.
 
-To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. An error without a descriptor uses its code, message, and metadata.
+To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks the descriptors of a validation error in order, skipping its group code. You get the original descriptor with its `Params`. An error without a descriptor uses its code, message, and metadata.
 
 `Result<T>` is a C# union, so `result switch { Order order => ..., NotFoundError missing => ..., Error error => ... }` works on it. `Result` has no value to match on and is not a union: a `switch` over error kinds does not work on the result itself. Take the error first:
 
@@ -132,7 +132,7 @@ public async Task<Result> CancelAsync(Guid id, CancellationToken ct)
 `throw Error.X(...)` raises the exception in the table, because an `Error` converts to it. `GetValueOrThrow()` on a `Result<T>` and `ThrowIfFailed()` on a `Result` throw the same exception for a failed result.
 
 - **Catch by kind.** `catch (NotFoundException)` catches every thrown `NotFoundError`, and `catch (ErrorException)` every thrown error. The framework's refusals join the kind they answer with: `MissingTenantContextException` and `TenantMismatchException` are `ForbiddenException`s, `CrossTenantWriteException` and `VersionMismatchException` are `ConflictException`s, and `AttemptLimiterUnavailableException` is an `UnavailableException`. When you retry on a conflict, exclude `CrossTenantWriteException` first.
-- **Read the error.** `exception.Error` is the `Error` that was thrown. `ConflictException.Errors` and `ValidationFailedException.Errors` (by field name) give its descriptors directly, and `RateLimitedException.RetryAfter` and `UnavailableException.RetryAfter` (`null` when not known) give its delay. Match on the kind for anything else it adds: `if (exception.Error is RateLimitedError { Limit: var limit })`.
+- **Read the error.** `exception.Error` is the `Error` that was thrown, with its `Code` and `Message`. `ValidationFailedException.Errors` gives the descriptors by field name, and `RateLimitedException.RetryAfter` and `UnavailableException.RetryAfter` (`null` when not known) give the delay. Match on the kind for anything else it adds: `if (exception.Error is RateLimitedError { Limit: var limit })`.
 - **Add a cause or a log message with `ToException`.** `throw Error.Conflict("order:closed", "The order is closed.").ToException(exception, $"Order {id} was closed by {userId}.");`. Both arguments are optional and reach only the logs. The client reads the error's own code and message. Without a log message, the exception's message is the error's code and message.
 - **Derive a type only when code catches it by name,** and throw that type by its constructor. `public sealed class OrderClosedException(Guid id) : ConflictException(Error.Conflict("order:closed", "The order is closed."), $"Order {id} is closed.");`. It answers as its base does, with no mapping. An exception that needs another base class implements `IHasError` instead, as `LockAcquisitionTimeoutException` does over `DistributedLockException`.
 - **Mind the conversion.** An `Error` passed where a parameter expects an `Exception` converts to its exception too, one with no stack trace. Log the error's `Code` instead of passing the error to a logger's `exception` parameter.
@@ -386,10 +386,7 @@ public async Task<Result<User>> GetUserAsync(Guid id, CancellationToken ct)
     return user;
 }
 
-var conflict = Error.Conflict(
-    new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", email)),
-    new ErrorDescriptor("user:duplicate_phone", "Phone already exists")
-);
+var conflict = Error.Conflict(new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", email)));
 
 var duplicateEmail = conflict.FindDescriptor("user:duplicate_email")?.Params?.GetValueOrDefault("email");
 

@@ -43,7 +43,7 @@ public static class SameOriginRequestValidator
 
         if (creator is not null)
         {
-            return creator.Forbidden(error.Description, error);
+            return creator.Forbidden(error.Message, error);
         }
 
         var problem = new ProblemDetails
@@ -51,10 +51,10 @@ public static class SameOriginRequestValidator
             Status = StatusCodes.Status403Forbidden,
             Type = HeadlessProblemDetailsConstants.Types.Forbidden,
             Title = HeadlessProblemDetailsConstants.Titles.Forbidden,
-            Detail = error.Description,
+            Detail = error.Message,
             Instance = context.Request.Path.Value,
         };
-        problem.Extensions["error"] = error;
+        problem.Extensions["error"] = ProblemDetailsError.From(error);
         return problem;
     }
 

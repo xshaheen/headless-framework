@@ -41,7 +41,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         derivedStatus.Should().Be(HttpStatusCode.Conflict);
         baseStatus.Should().Be(HttpStatusCode.Conflict);
         JsonNode.DeepEquals(derivedBody, baseBody).Should().BeTrue($"{derivedBody} should equal {baseBody}");
-        derivedBody["errors"]!.ToJsonString().Should().Contain("order_already_shipped");
+        ((string?)derivedBody["error"]!["code"]).Should().Be("order_already_shipped");
         derivedRaw.Should().NotContain(_LogOnlyMessage);
     }
 
@@ -149,6 +149,170 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
             {
                 response.Headers.CacheControl!.NoStore.Should().BeTrue(route);
             }
+        }
+    }
+
+    // The bodies a client reads. The unwrapped route answers the same ones, which the parity test above proves.
+    public static TheoryData<string, string> Bodies =>
+        new()
+        {
+            {
+                "unauthenticated",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.2",
+                  "title": "unauthorized",
+                  "status": 401,
+                  "detail": "Your session expired.",
+                  "error": { "code": "app:session_expired", "message": "Your session expired." }
+                }
+                """
+            },
+            {
+                "unauthenticated_default",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.2",
+                  "title": "unauthorized",
+                  "status": 401,
+                  "detail": "You must be authenticated to access this resource.",
+                  "error": { "code": "g:unauthenticated", "message": "You must be authenticated to access this resource." }
+                }
+                """
+            },
+            {
+                "forbidden",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.4",
+                  "title": "forbidden",
+                  "status": 403,
+                  "detail": "Only the owner can do this.",
+                  "error": { "code": "order:not_owner", "message": "Only the owner can do this." }
+                }
+                """
+            },
+            {
+                "not_found",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.5",
+                  "title": "entity-not-found",
+                  "status": 404,
+                  "detail": "The requested resource was not found.",
+                  "error": { "code": "g:not_found", "message": "The requested resource was not found." }
+                }
+                """
+            },
+            {
+                "conflict",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+                  "title": "conflict-request",
+                  "status": 409,
+                  "detail": "The order is closed.",
+                  "error": { "code": "order:closed", "message": "The order is closed." }
+                }
+                """
+            },
+            {
+                "conflict_params",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.10",
+                  "title": "conflict-request",
+                  "status": 409,
+                  "detail": "Only 3 are left.",
+                  "error": { "code": "order:out_of_stock", "message": "Only 3 are left.", "params": { "available": 3 } }
+                }
+                """
+            },
+            {
+                "precondition_failed",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.5.13",
+                  "title": "precondition-failed",
+                  "status": 412,
+                  "detail": "The resource no longer matches the precondition the request sent. Read it again, then retry.",
+                  "error": { "code": "g:precondition_failed", "message": "The resource no longer matches the precondition the request sent. Read it again, then retry." }
+                }
+                """
+            },
+            {
+                "validation",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc4918#section-11.2",
+                  "title": "validation-problem",
+                  "status": 422,
+                  "detail": "One or more validation errors occurred.",
+                  "errors": { "email": [{ "code": "g:validation_failed", "message": "Email is required." }] }
+                }
+                """
+            },
+            {
+                "rate_limited",
+                """
+                {
+                  "title": "too-many-requests",
+                  "status": 429,
+                  "detail": "Slow down.",
+                  "retryAfter": 15,
+                  "error": { "code": "app:rate_limit", "message": "Slow down." }
+                }
+                """
+            },
+            {
+                "unavailable",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+                  "title": "service-unavailable",
+                  "status": 503,
+                  "detail": "Try later.",
+                  "error": { "code": "app:store_down", "message": "Try later." }
+                }
+                """
+            },
+            {
+                "unavailable_default",
+                """
+                {
+                  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+                  "title": "service-unavailable",
+                  "status": 503,
+                  "detail": "The service is temporarily unavailable. Try again later.",
+                  "error": { "code": "g:unavailable", "message": "The service is temporarily unavailable. Try again later." }
+                }
+                """
+            },
+        };
+
+    [Theory]
+    [MemberData(nameof(Bodies))]
+    public async Task should_write_one_error_shape_for_every_kind_when_returned_from_mvc_and_minimal_api(
+        string kind,
+        string expectedBody
+    )
+    {
+        // given
+        await using var app = await _CreateParityAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var expected = JsonNode.Parse(expectedBody);
+
+        foreach (var host in new[] { "minimal", "mvc" })
+        {
+            // when
+            using var response = await client.GetAsync($"/parity/{host}/{kind}", AbortToken);
+
+            // then
+            var body = await _NormalizedJsonAsync(response);
+            body.AsObject().Remove("buildNumber").Should().BeTrue();
+            body.AsObject().Remove("commitNumber").Should().BeTrue();
+            ((int)response.StatusCode).Should().Be((int)expected!["status"]!, host);
+            JsonNode.DeepEquals(body, expected).Should().BeTrue($"{host}: {body} should equal {expected}");
         }
     }
 
@@ -319,14 +483,19 @@ public sealed class ResultParityController(IProblemDetailsCreator creator) : Con
             "not_found" => Error.NotFound("Order", 7),
             "validation" => ValidationError.FromFields(("email", "Email is required.")),
             "conflict" => Error.Conflict("order:closed", "The order is closed."),
+            "conflict_params" => Error.Conflict(
+                new ErrorDescriptor("order:out_of_stock", "Only 3 are left.", ("available", 3))
+            ),
             "forbidden" => Error.Forbidden(new ErrorDescriptor("order:not_owner", "Only the owner can do this.")),
             "unauthenticated" => Error.Unauthenticated("Your session expired.", "app:session_expired"),
+            "unauthenticated_default" => Error.Unauthenticated(),
             "precondition_failed" => Error.PreconditionFailed(),
             "rate_limited" => Error.RateLimited(
                 TimeSpan.FromSeconds(15),
                 new ErrorDescriptor("app:rate_limit", "Slow down.")
             ),
             "unavailable" => Error.Unavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            "unavailable_default" => Error.Unavailable(),
             "unavailable_retry" => Error.Unavailable(
                 new ErrorDescriptor("app:store_down", "Try later."),
                 TimeSpan.FromSeconds(20)

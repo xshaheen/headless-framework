@@ -21,7 +21,6 @@
       "request_timeout": "The request timed out.",
       "not_implemented": "This functionality is not implemented.",
       "payload_too_large": "The request payload is too large to process.",
-      "precondition_failed": "A precondition the request sent evaluated to false.",
       "precondition_required": "This request requires a precondition header.",
       "service_unavailable": "The service is temporarily unavailable. Try again later.",
       "if_match_unsupported": "If-Match contains an entity tag that this API does not support."

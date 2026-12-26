@@ -184,7 +184,7 @@ await ProblemDetailsHttpAssertions.ShouldBeProblemAsync(
 ```
 
 - The response must answer `statusCode` with content type `application/problem+json`.
-- The code counts wherever the framework puts one: the single `error` descriptor that answers such as 401, 403, 404, and 428 carry, the `errors` list of a 409 conflict, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
+- The code counts wherever the framework puts one: the single `error` that answers such as 401, 403, 404, 409, and 428 carry, or the `errors` map of a 422 validation problem. Omit `field` to accept the code anywhere.
 - `field` names a key of the 422 `errors` map. Every validation failure is keyed by its camelCase property path, such as `name` or `address.street`. That includes an `Error.Validation(...)`, returned or thrown: a field written as `nameof(request.Name)` answers under `name`. The match is exact, so `"Name"` does not match `name`. Only a 422 carries fields, so naming a field on any other problem fails.
 - Codes match exactly, including app codes such as `orders:already_shipped`.
 - Every failure message quotes the body. A missing code or field also lists the codes the body carries, grouped by field.

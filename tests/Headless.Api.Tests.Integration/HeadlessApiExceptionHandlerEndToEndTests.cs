@@ -49,7 +49,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(403);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Message);
         root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         root.GetProperty("instance").GetString().Should().Be("/throw");
@@ -129,10 +129,9 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     public async Task should_map_conflict_exception_to_normalized_409()
     {
         // given
-        var errors = new[] { new ErrorDescriptor("conflict_code", "Already exists") };
         await using var app = await _CreateAppAsync(
             handlerSetup: _ => { },
-            endpoint: () => throw Error.Conflict(errors)
+            endpoint: () => throw Error.Conflict("conflict_code", "Already exists")
         );
         using var client = _CreateClient(app);
 
@@ -151,8 +150,8 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         root.GetProperty("status").GetInt32().Should().Be(409);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
         root.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
-        // The errors extension is preserved through the pipeline.
-        root.TryGetProperty("errors", out _).Should().BeTrue();
+        // The thrown error keeps its own code through the pipeline.
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be("conflict_code");
     }
 
     [Fact]
@@ -291,10 +290,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(409);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Conflict);
-        root.GetProperty("errors")
-            .EnumerateArray()
-            .Should()
-            .Contain(error => error.GetProperty("code").GetString() == TenancyErrors.Codes.CrossTenantWrite);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.CrossTenantWrite);
     }
 
     [Fact]
@@ -612,12 +608,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
         var root = doc.RootElement;
         root.GetProperty("status").GetInt32().Should().Be(status);
 
-        // A 409 carries a descriptor collection in errors; a 401 and a 403 carry one descriptor in error.
-        var descriptor =
-            status == StatusCodes.Status409Conflict
-                ? root.GetProperty("errors").EnumerateArray().Single()
-                : root.GetProperty("error");
-        descriptor.GetProperty("code").GetString().Should().Be(code);
+        root.GetProperty("error").GetProperty("code").GetString().Should().Be(code);
         json.Should().NotContain("g:error");
     }
 

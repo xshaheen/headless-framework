@@ -201,16 +201,6 @@ public abstract class ApiControllerBase : ControllerBase
         return base.NotFound(ProblemDetailsCreator.EntityNotFound());
     }
 
-    /// <summary>Returns a 409 Conflict problem-details response with multiple error descriptors.</summary>
-    /// <param name="errorDescriptors">The error descriptors to include in the problem body.</param>
-    /// <returns>409 Conflict with a problem-details body.</returns>
-    /// <exception cref="InvalidOperationException"><c>IProblemDetailsCreator</c> is not registered in the DI container.</exception>
-    [NonAction]
-    protected ConflictObjectResult ConflictProblemDetails(IReadOnlyCollection<ErrorDescriptor> errorDescriptors)
-    {
-        return base.Conflict(ProblemDetailsCreator.Conflict(errorDescriptors));
-    }
-
     /// <summary>Returns a 409 Conflict problem-details response with a single error descriptor.</summary>
     /// <param name="errorDescriptor">The error descriptor to include in the problem body.</param>
     /// <returns>409 Conflict with a problem-details body.</returns>
@@ -218,6 +208,6 @@ public abstract class ApiControllerBase : ControllerBase
     [NonAction]
     protected ConflictObjectResult ConflictProblemDetails(ErrorDescriptor errorDescriptor)
     {
-        return base.Conflict(ProblemDetailsCreator.Conflict([errorDescriptor]));
+        return base.Conflict(ProblemDetailsCreator.Conflict(error: errorDescriptor));
     }
 }

@@ -10,7 +10,8 @@ namespace Headless.Primitives;
 /// <remarks>
 /// Each failure status has its own default code, so a client can tell an unauthenticated, a forbidden, and a conflict
 /// error apart by <c>code</c> alone: <see cref="Unauthenticated"/> (401), <see cref="Forbidden"/> (403), and
-/// <see cref="Conflict"/> (409).
+/// <see cref="Conflict"/> (409). A problem response of a status listed here carries that code when the failure names no
+/// other.
 /// </remarks>
 public static class CommonErrorCodes
 {
@@ -25,6 +26,9 @@ public static class CommonErrorCodes
     /// error created from a message alone.
     /// </summary>
     public const string Forbidden = "g:forbidden";
+
+    /// <summary>What the request asked for does not exist: the code of a 404 response that carries no more specific one.</summary>
+    public const string NotFound = "g:not_found";
 
     /// <summary>The operation conflicts with the current state of the resource or a business rule: the default code of a
     /// conflict (409) error created from a message alone.
@@ -69,6 +73,14 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
             _Package,
             _TypeName,
             nameof(CommonErrorCodes.Forbidden),
+            _Group
+        ),
+        new(
+            CommonErrorCodes.NotFound,
+            ResourceCatalogKind.Error,
+            _Package,
+            _TypeName,
+            nameof(CommonErrorCodes.NotFound),
             _Group
         ),
         new(

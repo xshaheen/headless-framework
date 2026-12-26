@@ -23,7 +23,7 @@ public sealed class ParamsIdentityError : IdentityError
         return new()
         {
             Code = error.Code,
-            Description = error.Description,
+            Description = error.Message,
             Params = error.Params,
         };
     }

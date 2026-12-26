@@ -221,8 +221,7 @@ internal static class CatalogEmitter
             if (entry.Parameters.Count == 0)
             {
                 sb.AppendLine($"case {SymbolDisplay.FormatLiteral(entry.WireCode, quote: true)}:");
-                sb.AppendIndentation()
-                    .ContinueLine($"return {typeExprPrefix}.{entry.MemberName}(uiCulture).Description;");
+                sb.AppendIndentation().ContinueLine($"return {typeExprPrefix}.{entry.MemberName}(uiCulture).Message;");
                 continue;
             }
 
@@ -268,7 +267,7 @@ internal static class CatalogEmitter
 
                 args.Add("uiCulture");
                 args.Add("formatCulture");
-                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Description;");
+                sb.AppendLine($"return {typeExprPrefix}.{entry.MemberName}({string.Join(", ", args)}).Message;");
                 sb.CloseBracket();
             }
         }
@@ -537,19 +536,19 @@ internal static class CatalogEmitter
             return;
         }
 
-        _EmitCultureAssignment(sb, "var description", localizedTemplates, neutralTemplate, RenderLocale);
+        _EmitCultureAssignment(sb, "var __message", localizedTemplates, neutralTemplate, RenderLocale);
         sb.NewLine();
 
         if (kind == CatalogSectionKind.Messages)
         {
-            sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+            sb.AppendLine($"return new {returnType}({codeExpr}, __message);");
         }
         else
         {
             var capturedParams = entry.Parameters.Where(p => p.IsParam).ToList();
             if (capturedParams.Count == 0)
             {
-                sb.AppendLine($"return new {returnType}({codeExpr}, description);");
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message);");
             }
             else
             {
@@ -559,7 +558,7 @@ internal static class CatalogEmitter
                         $"({SymbolDisplay.FormatLiteral(p.Name, quote: true)}, (object?){p.EscapedParameterName})"
                     )
                 );
-                sb.AppendLine($"return new {returnType}({codeExpr}, description, {tuples});");
+                sb.AppendLine($"return new {returnType}({codeExpr}, __message, {tuples});");
             }
         }
 

@@ -47,7 +47,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         httpContext.Response.ContentType.Should().StartWith("application/problem+json");
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status409Conflict);
-        body.GetProperty("errors")[0].GetProperty("code").GetString().Should().Be("item:taken");
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be("item:taken");
     }
 
     [Fact]

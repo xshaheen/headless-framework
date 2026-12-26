@@ -872,8 +872,6 @@ public sealed class FeatureManagerTests : TestBase
         (await act.Should().ThrowAsync<ConflictException>())
             .Which.Error.Should()
             .BeOfType<ConflictError>()
-            .Which.Errors.Should()
-            .ContainSingle()
             .Which.Code.Should()
             .Be(FeatureErrors.Codes.FeatureProviderReadonly);
     }
@@ -916,9 +914,7 @@ public sealed class FeatureManagerTests : TestBase
         var error = (await act.Should().ThrowAsync<ConflictException>())
             .Which.Error.Should()
             .BeOfType<ConflictError>()
-            .Which.Errors.Should()
-            .ContainSingle()
-            .Which;
+            .Which.Descriptor;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");
