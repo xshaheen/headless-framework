@@ -50,7 +50,7 @@ public static class HtmlRendererExtensions
 
             var parameters = new Dictionary<string, object?>(1, StringComparer.Ordinal)
             {
-                [nameof(IHtmlTemplate<TModel>.Model)] = model,
+                [nameof(IHtmlTemplate<>.Model)] = model,
             };
 
             return renderer.RenderAsync<TComponent>(parameters, options, cancellationToken);
@@ -147,7 +147,7 @@ public static class HtmlRendererExtensions
 
             var parameters = new Dictionary<string, object?>(1, StringComparer.Ordinal)
             {
-                [nameof(IHtmlTemplate<TModel>.Model)] = model,
+                [nameof(IHtmlTemplate<>.Model)] = model,
             };
 
             return _RenderEmailCoreAsync<TComponent>(
