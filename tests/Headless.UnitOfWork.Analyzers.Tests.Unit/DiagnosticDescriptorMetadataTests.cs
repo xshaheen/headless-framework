@@ -8,15 +8,11 @@ using Microsoft.CodeAnalysis;
 namespace Tests;
 
 /// <summary>
-/// Keeps every rule consistent: text comes from resources, the rule is a suggestion by default, and the help link points
-/// at the rule's own row in the unit-of-work guide, which must exist. Release tracking of IDs and severities is enforced
-/// separately at build time.
+/// Keeps every rule consistent: text comes from resources and the rule is a suggestion by default. Release tracking
+/// of IDs and severities is enforced separately at build time.
 /// </summary>
 public sealed class DiagnosticDescriptorMetadataTests : TestBase
 {
-    private const string _HelpLinkBase =
-        "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/unit-of-work.md#";
-
     public static TheoryData<string> DiagnosticIds => [.. _Descriptors().Select(descriptor => descriptor.Id)];
 
     [Fact]
@@ -62,19 +58,6 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Info);
         descriptor.IsEnabledByDefault.Should().BeTrue();
     }
-
-    [Theory]
-    [MemberData(nameof(DiagnosticIds))]
-    public async Task should_link_to_the_rule_row_in_the_unit_of_work_guide(string id)
-    {
-        var anchor = id.ToLowerInvariant();
-
-        _Descriptor(id).HelpLinkUri.Should().Be(_HelpLinkBase + anchor);
-        (await _ReadGuideAsync()).Should().Contain($"""<a id="{anchor}"></a>{id}""");
-    }
-
-    private static Task<string> _ReadGuideAsync() =>
-        File.ReadAllTextAsync(RepositoryFiles.FullPath("docs/llms/unit-of-work.md"), AbortToken);
 
     private static DiagnosticDescriptor _Descriptor(string id) =>
         _Descriptors().Single(descriptor => string.Equals(descriptor.Id, id, StringComparison.Ordinal));

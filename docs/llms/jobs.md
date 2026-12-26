@@ -225,31 +225,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 ## Generator diagnostics
 
-Every `Headless.Jobs.SourceGenerator` rule is a compile error in category `Headless.Jobs.SourceGenerator`. Each rule's help link points to its row here.
-
-| Rule | Reported when | Fix |
-| --- | --- | --- |
-| <a id="hf001"></a>HF001 | The `[Job]` class is neither public nor internal, or is `file`-local. | Make the class `public` or `internal` (no modifier on a top-level class is internal). |
-| <a id="hf003"></a>HF003 | The `Cron` value is not a valid six-field (seconds-first) expression. A value starting with `%` names a configuration key and is checked at startup instead. | Use six fields, for example `"0 */5 * * * *"` or `"0 0 9 * * MON-FRI"`, or a `%Section:Key` configuration key. Month and day names follow the [cron rules](jobs/recurring.md#cron-expressions-and-time-zones). |
-| <a id="hf004"></a>HF004 | The identity is not in `owner.name` form: it is empty, longer than 200 characters, has no `.` separator or an empty segment, has surrounding white space, or contains a control character. | Pass an identity such as `"billing.close-day"`, whose first segment names the owning module. |
-| <a id="hf005"></a>HF005 | Two `[Job]` classes in one compilation use the same identity. Nothing is generated. | Give each job a unique identity; use `ContractVersion` to version one job, not a second identity. |
-| <a id="hf007"></a>HF007 | The `[Job]` class is abstract or generic, so a run cannot construct it. | Put `[Job]` on a concrete, non-generic class. |
-| <a id="hf008"></a>HF008 | The `[Job]` class is nested in another type. | Move the class to the top level. |
-| <a id="hf009"></a>HF009 | The `[Job]` class implements neither `IJob` nor `IJob<TArgs>`, or implements more than one of them. | Implement exactly one: `IJob` for a job without arguments, `IJob<TArgs>` for a job with arguments. |
-| <a id="hf011"></a>HF011 | Two `[Job]` classes in one compilation implement `IJob<TArgs>` with the same `TArgs`. Nothing is generated. | Give each job its own argument type; scheduling finds a job by its argument type. |
-| <a id="hf012"></a>HF012 | `Priority` is not a defined `JobPriority` value. | Pass a `JobPriority` member. |
-| <a id="hf013"></a>HF013 | `MaxConcurrency` or `ClusterMaxConcurrency` is negative. | Pass `0` for unlimited or a positive limit. |
-| <a id="hf014"></a>HF014 | An assembly-level middleware `Function` names no job identity published by a referenced assembly. | Correct the identity, or reference the assembly that declares the job. |
-| <a id="hf015"></a>HF015 | The same middleware type is declared twice for the same stage, target, and priority. | Remove the duplicate declaration. |
-| <a id="hf016"></a>HF016 | Class-level middleware is declared on a class without `[Job]`. | Put the middleware attribute on a `[Job]` class, or move it to the assembly. |
-| <a id="hf017"></a>HF017 | Class-level middleware sets `Function`. | Remove `Function`; the decorated `[Job]` class is the target. |
-| <a id="hf018"></a>HF018 | Assembly-level middleware `Function` names a job declared in the same assembly. | Declare the middleware on that `[Job]` class instead. |
-| <a id="hf019"></a>HF019 | The middleware type, or a type containing it, is private, protected, or `file`-local, so generated code cannot resolve it. | Make the type `public` or `internal`. |
-| <a id="hf020"></a>HF020 | `OnMissedRun` is not a defined `MissedRunPolicy` value. | Pass a `MissedRunPolicy` member. |
-| <a id="hf021"></a>HF021 | `MissedRunGraceSeconds` is zero or negative. | Pass a positive number of seconds, or leave it unset to inherit the scheduler default. |
-| <a id="hf022"></a>HF022 | `OnOverlap` is not a defined `CronOverlapPolicy` value. | Pass a `CronOverlapPolicy` member. |
-| <a id="hf023"></a>HF023 | The `FailurePolicy` type does not derive from `Headless.Reliability.FailurePolicy`, is not a class, is abstract, still has an open type parameter (its own or a containing type's), is private, protected, or `file`-local, or has no public parameterless constructor, so the generated factory cannot construct it. A closed generic such as `RetryTwice<Payments>` is accepted. Nothing is generated. | Point `FailurePolicy` at a concrete, closed `public` or `internal` class derived from `FailurePolicy` with a public parameterless constructor. |
-| <a id="hf024"></a>HF024 | `TimeoutSeconds` is negative or greater than 2,592,000 seconds (30 days). | Pass `0` to turn off any host default, a value between `1` and `2_592_000`, or omit `TimeoutSeconds` to inherit the host default. |
+`Headless.Jobs.SourceGenerator` rules are `HF001`–`HF024`, all compile errors. [Headless diagnostics](diagnostics.md#hf001) explains each one with the wrong code, the fix, and what suppressing it loses.
 
 ## Topics
 

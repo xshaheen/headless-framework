@@ -121,41 +121,19 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project.
 - The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
 
-| Rule | Reported when | Fix |
-| --- | --- | --- |
-| <a id="ha001"></a>HA001 | The project already has a type named `AppModule` in the module's namespace. An error. | Rename the type, or turn the module off for the project. |
-| <a id="ha002"></a>HA002 | A constructor of a class that the module registers and the container creates takes a type that does not exist yet, because its name is wrong or another source generator writes it. A warning. An endpoint group is never created, so it is not reported. | Correct the name. For a type that another generator writes, register it by hand and suppress the warning on the class. |
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, and [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find.
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
 
 ### Build rules
 
-The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project whose references hold none of a rule's types pays nothing for that rule. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
+The package adds analyzers to every C# project that reaches it, through any number of packages, once each. All of them report errors. [Headless diagnostics](diagnostics.md) explains each rule, what it cannot see, and how to change its severity:
 
-| Rule | Reported when | Fix |
-| --- | --- | --- |
-| <a id="he004"></a>HE004 | A Minimal API handler returns a raw `Result` or `Result<T>` from a `Map*` call. | Return `result.ToHttpResult()`. [Minimal API](api/minimal-api.md#design-constraints) has the other conversions and what the rule cannot see. |
-| <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Each arm of a conditional, a `??`, or a switch expression counts on its own, so `await (cancel ? orders.CancelAsync(id) : Task.CompletedTask)` is reported. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
-| <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
-| <a id="hf3003"></a>HF3003 | A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one would commit. | Return the `Result` from the block, and call `ToHttpResult()` or `ToActionResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block). |
-| <a id="hf3004"></a>HF3004 | A literal, a constant, or an interpolation of constants is given to a cache as a key, to a lock as a resource, or to a `DistributedReadWriteLockRequest` or `DistributedSemaphoreRequest`. The keys of a collection written at the call and the branches of a conditional count. A computed string is not reported, nor is `PostgreSqlAdvisoryLockKey.FromString`, which also reads keys other programs chose. | Declare the key once in a `static readonly` [`CacheEntry`](caching.md#typed-keys) or [`LockKey`](distributed-locks.md#lock-keys) field and pass the field. The suggested name replaces `:`; to keep the stored string, use a `string` key type as those sections show. |
-| <a id="hf3005"></a>HF3005 | A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use. The name is a constant that is `null`, empty, or white space; a setting's scope is not a member of `SettingScope`; a cache entry or lock that takes no key has `:` in its name; a key type has no text form and no function formats it; or the function that formats the key is `null`. | Give the key a name with text, or the setting a defined scope. For a cache entry or lock, use another separator (`legacy.seed`), pass a function that formats the key, or remove a `null` one when the key type has a text form. HF3006 is reported for the same declaration only after this is fixed. |
-| <a id="hf3006"></a>HF3006 | A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too. | Declare the key once in a `static readonly` field and use the field. For a permission, setting, or feature name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`. |
-
-All are errors. A project that implements a cache or lock provider and calls the string members itself turns HF3004 off with `dotnet_diagnostic.HF3004.severity = none` in its `.editorconfig`. The rules about endpoint groups, HE006 and HE007, are in the [Minimal API guide](api/minimal-api.md#build-errors).
-
-To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
-
-```csharp
-await orders.CancelAsync(id);                      // HF3001: a refused cancel looks like a success
-(await orders.CancelAsync(id)).ThrowIfFailed();    // a job or consumer: the retry policy sees the error
-```
-
-`HF3001` and `HF3002` do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, a task that a guard clause hands back, as in `await Argument.IsNotNull(pending)`, or code in a `.razor` or `.cshtml` file. Check those yourself. Waiting for a task that other code can still read is not reported either: one held in a field, a property, or an array, or in a local variable that the code below uses again.
-
-In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
-
-Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
+- [HE004](diagnostics.md#he004): a Minimal API handler returns a raw `Result`.
+- [HE006](diagnostics.md#he006) and [HE007](diagnostics.md#he007): an endpoint group is mapped by hand, or under a condition that does not leave it out.
+- [HF3001](diagnostics.md#hf3001) and [HF3002](diagnostics.md#hf3002): a result or a send response that nobody reads.
+- [HF3003](diagnostics.md#hf3003): a unit-of-work block returns a type that hides its error.
+- [HF3004](diagnostics.md#hf3004), [HF3005](diagnostics.md#hf3005), and [HF3006](diagnostics.md#hf3006): a cache key, lock resource, or definition key that is not declared once.
 
 **Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.
 

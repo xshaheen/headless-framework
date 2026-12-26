@@ -8,13 +8,11 @@ using Microsoft.CodeAnalysis;
 namespace Tests;
 
 /// <summary>
-/// Keeps every generator rule consistent: text comes from resources, and the help link points at the rule's own row in
-/// the Jobs guide, which must exist. Release tracking of IDs and severities is enforced separately at build time.
+/// Keeps every generator rule consistent: text comes from resources. Release tracking of IDs and severities is enforced
+/// separately at build time.
 /// </summary>
 public sealed class DiagnosticDescriptorMetadataTests : TestBase
 {
-    private const string _HelpLinkBase = "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/jobs.md#";
-
     public static TheoryData<string> DiagnosticIds => [.. _Descriptors().Select(descriptor => descriptor.Id)];
 
     [Theory]
@@ -38,19 +36,6 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptor.Category.Should().Be("Headless.Jobs.SourceGenerator");
         descriptor.IsEnabledByDefault.Should().BeTrue();
     }
-
-    [Theory]
-    [MemberData(nameof(DiagnosticIds))]
-    public async Task should_link_to_the_rule_row_in_the_jobs_guide(string id)
-    {
-        var anchor = id.ToLowerInvariant();
-
-        _Descriptor(id).HelpLinkUri.Should().Be(_HelpLinkBase + anchor);
-        (await _ReadJobsGuideAsync()).Should().Contain($"""<a id="{anchor}"></a>{id}""");
-    }
-
-    private static Task<string> _ReadJobsGuideAsync() =>
-        File.ReadAllTextAsync(RepositoryFiles.FullPath("docs/llms/jobs.md"), AbortToken);
 
     private static DiagnosticDescriptor _Descriptor(string id) =>
         _Descriptors().Single(descriptor => string.Equals(descriptor.Id, id, StringComparison.Ordinal));

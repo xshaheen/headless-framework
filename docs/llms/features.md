@@ -38,7 +38,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 ## Agent Rules
 
 - Inject `IFeatureManager` to read and write feature values. Do not use `Microsoft.FeatureManagement`. It is a separate system with a different model.
-- Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](core.md#hf3006). For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
+- Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
 - Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Register it with `services.AddFeatureDefinitionProvider<T>()`.
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.

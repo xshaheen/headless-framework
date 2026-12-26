@@ -24,12 +24,4 @@
     <EmbeddedResource Remove="Snapshots\**" />
     <None Remove="Snapshots\**" />
   </ItemGroup>
-  <ItemGroup>
-    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
-  </ItemGroup>
-  <ItemGroup Label="Guides whose anchors the diagnostics' help links name">
-    <None Include="..\..\docs\llms\core.md" Link="Docs\core.md" />
-    <None Include="..\..\docs\llms\api\minimal-api.md" Link="Docs\minimal-api.md" />
-    <None Include="..\..\docs\llms\mediator.md" Link="Docs\mediator.md" />
-  </ItemGroup>
 </Project>

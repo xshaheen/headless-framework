@@ -1,0 +1,3046 @@
+---
+domain: Diagnostics
+packages:
+---
+
+# Headless diagnostics
+
+> What each build diagnostic from a Headless generator or analyzer means, the code that causes it, and the code that fixes it.
+
+Search this file for the ID in the build output. Each rule has one section headed by its ID, so `## HF001` is at `#hf001`, and every rule's help link points there.
+
+| IDs | Reported by | Namespaces the snippets assume |
+| --- | --- | --- |
+| `HA001`–`HA006` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Mediator` |
+| `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
+| `HF001`–`HF024` | `Headless.Jobs.SourceGenerator` | `Headless.Jobs`, `Headless.Reliability` |
+| `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
+| `HF2001`–`HF2006` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Microsoft.EntityFrameworkCore` |
+| `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
+| `HM001`–`HM015` | `Headless.Messaging.SourceGenerator` | `Headless.Messaging`, `Headless.Reliability` |
+| `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
+
+The snippets also assume implicit usings.
+
+`Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
+
+A source generator leaves the declaration it rejects out of the code it writes. `#pragma warning disable`, `NoWarn`, and `.editorconfig` hide the message and do not bring the declaration back, so suppressing a generator error turns a failed build into a missing registration.
+
+## HA001
+
+**Error.** The project already has a type named `AppModule` in the namespace of the [generated module](core.md#generated-module), which is the assembly name. The build writes no module, so nothing the project declares is registered. The rule is reported only when the project has a class the module would register.
+
+**Wrong**
+
+`Consumer` stands for the assembly name.
+
+```csharp
+namespace Consumer;
+
+public static class AppModule { }
+
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Right**
+
+Rename the type.
+
+```csharp
+namespace Consumer;
+
+public static class ApplicationDefaults { }
+
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+A project that needs no module keeps its type and sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`.
+
+**Suppress:** never. Nothing is registered.
+
+## HA002
+
+**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers a request handler.
+
+**Wrong**
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        store.CancelAsync(request.Id, cancellationToken);
+}
+```
+
+**Right**
+
+Correct the type name, or declare the type.
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public interface IOrderStore
+{
+    ValueTask CancelAsync(Guid id, CancellationToken cancellationToken);
+}
+
+public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) =>
+        store.CancelAsync(request.Id, cancellationToken);
+}
+```
+
+**Suppress:** fair when another source generator writes the type: put `#pragma warning disable HA002 // <why>` around the class.
+
+## HA003
+
+**Error.** Two classes of one project handle the same request with the same response type. Only one of them can be registered. The same two classes in two different projects are not reported here: the second registration throws when the application starts.
+
+**Wrong**
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class ForceCancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Delete one, make it abstract if it is only a base class, or give it a request of its own.
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed record ForceCancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class ForceCancelOrderHandler : IRequestHandler<ForceCancelOrder>
+{
+    public ValueTask Handle(ForceCancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The second class is not registered.
+
+## HA004
+
+**Error.** A request handler is generic, or is nested in a generic type, and no class of the project derives from it. Generated code has no type argument to register it with.
+
+**Wrong**
+
+```csharp
+public sealed record DeleteEntity<TEntity>(Guid Id) : IRequest;
+
+public sealed class DeleteHandler<TEntity> : IRequestHandler<DeleteEntity<TEntity>>
+{
+    public ValueTask Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Make it non-generic, or make it abstract and derive one non-generic handler for each request.
+
+```csharp
+public sealed record DeleteEntity<TEntity>(Guid Id) : IRequest;
+
+public abstract class DeleteHandler<TEntity> : IRequestHandler<DeleteEntity<TEntity>>
+{
+    public ValueTask Handle(DeleteEntity<TEntity> request, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+public sealed record Order(Guid Id);
+
+public sealed class DeleteOrderHandler : DeleteHandler<Order>;
+```
+
+**Suppress:** never. The class is not registered. A base that only other projects derive from is declared `abstract`, which is not reported.
+
+## HA005
+
+**Error.** A request handler, its request, or its response is `private`, `protected`, or `file`-local, or is nested in such a type. Generated code cannot name it.
+
+**Wrong**
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+file sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Make each of them `public` or `internal`.
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+internal sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](mediator.md#register-handlers-without-a-module) sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+
+## HA006
+
+**Error.** A request or a request handler is a struct. The rule needs a handler, so a struct request with no handler is not reported.
+
+**Wrong**
+
+```csharp
+public record struct CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Declare it as a class or a record class.
+
+```csharp
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The handler is not registered.
+
+## HE001
+
+**Error.** A type that lists `IEndpointGroup` is abstract or is an interface, and no class in the project derives from it. Its endpoints are mapped nowhere. A base that a group of the same project derives from is not reported.
+
+**Wrong**
+
+```csharp
+public abstract class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Right**
+
+Make it a concrete class, or derive one from it.
+
+```csharp
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Suppress:** fair when only other projects derive from it, as with a base class that a library ships: put `#pragma warning disable HE001 // <why>` around the declaration. Anywhere else, never, because the group's routes are not mapped.
+
+## HE002
+
+**Error.** An endpoint group is generic, or is nested in a generic type, and no class in the project derives from it. Generated code has no type argument to map it with.
+
+**Wrong**
+
+```csharp
+public sealed class CrudEndpoints<TEntity> : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Right**
+
+Declare one closed group per route set. A shared generic helper is fine as long as it does not list `IEndpointGroup` itself. A generic base that a non-generic group derives from is not reported either.
+
+```csharp
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) => CrudRoutes<Order>.Map(endpoints);
+}
+
+public static class CrudRoutes<TEntity>
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public sealed record Order(Guid Id);
+```
+
+**Suppress:** fair when only other projects derive from it, as with a base class that a library ships: put `#pragma warning disable HE002 // <why>` around the declaration. Anywhere else, never, because the group's routes are not mapped.
+
+## HE003
+
+**Error.** An endpoint group, or a type that contains it, is `private`, `protected`, or `file`-local. Generated code cannot name it.
+
+**Wrong**
+
+```csharp
+file sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Right**
+
+```csharp
+internal sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Suppress:** never. The group's routes are not mapped. A project that maps its groups by hand sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+
+## HE004
+
+**Error.** A Minimal API handler returns a raw `Result` or `Result<T>` from `MapGet`, `MapPost`, `MapPut`, `MapPatch`, `MapDelete`, `MapMethods`, `Map`, or `MapFallback`. ASP.NET Core cannot turn a result into a response. The rule reads the lambda, the method group, or the delegate type at the call.
+
+**Wrong**
+
+```csharp
+public sealed record Order(Guid Id);
+
+public static class OrderRoutes
+{
+    public static void MapRoutes(WebApplication app) => app.MapGet("orders/{id:guid}", (Guid id) => Find(id));
+
+    private static Result<Order> Find(Guid id) => new Order(id);
+}
+```
+
+**Right**
+
+Convert the result. [Minimal API](api/minimal-api.md#design-constraints) has `ToCreatedHttpResult` and the other conversions.
+
+```csharp
+public sealed record Order(Guid Id);
+
+public static class OrderRoutes
+{
+    public static void MapRoutes(WebApplication app) =>
+        app.MapGet("orders/{id:guid}", (Guid id) => Find(id).ToHttpResult());
+
+    private static Result<Order> Find(Guid id) => new Order(id);
+}
+```
+
+The rule cannot see a handler held in a variable or parameter of type `Delegate`, one passed to your own mapping method, or a result that a conditional, a `switch`, or a cast turns into `object`. Such a handler fails at run time instead:
+
+- A declared `Result` return type that the rule cannot see stops ASP.NET Core from building any endpoint, so every route answers 500.
+- A handler that returns the result as `object` answers 500 on its own route.
+- A handler held as a `RequestDelegate` answers an empty 200, even for a failure. [HF3001](#hf3001) reports it where it becomes one.
+
+A lambda that takes only the `HttpContext` becomes a `RequestDelegate` in the `Map*` call, so this rule and HF3001 both report it there, and the fix is the same. To discard or store a result there, assign it: `_ = await service.PingAsync()` is not reported when the handler returns nothing.
+
+**Suppress:** never. The route cannot answer with the result.
+
+## HE005
+
+**Error.** An endpoint group runs the `Map` method of another type. It inherits `Map` from a type that is mapped itself, or from a base that another group already inherits from, so the same routes would map twice. Or it declares a `Map` of its own that never runs, because its base list does not name `IEndpointGroup`.
+
+**Wrong**
+
+```csharp
+public class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public sealed class ArchivedOrderEndpoints : OrderEndpoints
+{
+    public static new void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Right**
+
+Add `IEndpointGroup` to the base list of the derived group and give it a `Map` method of its own.
+
+```csharp
+public class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public sealed class ArchivedOrderEndpoints : OrderEndpoints, IEndpointGroup
+{
+    public static new void Map(IEndpointRouteBuilder endpoints) { }
+}
+```
+
+**Suppress:** never. The group's routes are not mapped, or are not the ones it declares.
+
+## HE006
+
+**Error.** Code calls a group's `Map` method directly, or uses it as a delegate. The application then does not know that the group is mapped, and `MapEndpoints()` maps it again without your prefix and policy. A group may call the `Map` of its own abstract or generic base.
+
+**Wrong**
+
+```csharp
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public static class Routes
+{
+    public static void MapRoutes(WebApplication app) => OrderEndpoints.Map(app);
+}
+```
+
+**Right**
+
+```csharp
+public sealed class OrderEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public static class Routes
+{
+    public static void MapRoutes(WebApplication app) => app.MapEndpoints<OrderEndpoints>();
+}
+```
+
+**Suppress:** never. The group's routes map twice.
+
+## HE007
+
+**Error.** `MapEndpoints<TGroup>()` runs on some paths of a method only, through an `if`, a `switch`, a conditional expression, or an early return, and `MapEndpoints()` in the same method maps the group on the other paths. The condition does not leave the group out. It maps it with no prefix and no policy. The same holds for a condition around the call that maps a module, and for a nested group.
+
+**Wrong**
+
+```csharp
+public sealed class DiagnosticsEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints) { }
+}
+
+public static class Routes
+{
+    public static void MapRoutes(WebApplication app)
+    {
+        if (app.Environment.IsDevelopment())
+        {
+            app.MapEndpoints<DiagnosticsEndpoints>();
+        }
+
+        app.MapEndpoints();
+    }
+}
+```
+
+**Right**
+
+Return early from the group's own `Map`.
+
+```csharp
+public sealed class DiagnosticsEndpoints : IEndpointGroup
+{
+    public static void Map(IEndpointRouteBuilder endpoints)
+    {
+        if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
+        {
+            return;
+        }
+    }
+}
+
+public static class Routes
+{
+    public static void MapRoutes(WebApplication app) => app.MapEndpoints();
+}
+```
+
+Calling `MapEndpoints<TGroup>()` on every path, or putting the same condition around `AddModule`, fixes it too. The rule reads one method, lambda, or local function at a time. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
+
+**Suppress:** fair when the module is added under the same condition in another method, such as `ConfigureServices` of a `Startup` class: suppress at the call and give that reason.
+
+## HF001
+
+**Error.** A `[Job]` class is `private`, `protected`, or `file`-local. The generated catalog cannot name it.
+
+**Wrong**
+
+```csharp
+[Job("orders.cleanup")]
+file sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered and never runs.
+
+## HF003
+
+**Error.** `Cron` is not a valid expression. A Headless cron expression has six fields and starts with seconds. A value that starts with `%` names a configuration key and is not checked at build time.
+
+Month and day names follow the [cron rules](jobs/recurring.md#cron-expressions-and-time-zones).
+
+**Wrong**
+
+```csharp
+[Job("orders.cleanup", Cron = "0 * * * *")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup", Cron = "0 0 * * * *")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF004
+
+**Error.** The job identity is not `owner.name`: at least two dot-separated segments, no empty segment, no surrounding whitespace or control character, and at most 200 characters. The identity is stored with every job, so choose it to outlive the class name.
+
+**Wrong**
+
+```csharp
+[Job("cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF005
+
+**Error.** Two `[Job]` classes in one project use the same identity. Nothing is generated for any job in the project until the clash is gone.
+
+**Wrong**
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+[Job("orders.cleanup")]
+public sealed class ArchiveOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+To version one job, change `ContractVersion` on it instead of adding a second identity.
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+[Job("orders.archive")]
+public sealed class ArchiveOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. No job in the project is registered.
+
+## HF007
+
+**Error.** A `[Job]` class is abstract or generic. The generated code cannot construct it.
+
+**Wrong**
+
+```csharp
+[Job("orders.export")]
+public sealed class ExportJob<TRow> : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.export")]
+public sealed class ExportOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF008
+
+**Error.** A `[Job]` class is nested inside another type. A job must be a top-level class.
+
+**Wrong**
+
+```csharp
+public static class OrderJobs
+{
+    [Job("orders.cleanup")]
+    public sealed class Cleanup : IJob
+    {
+        public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF009
+
+**Error.** A `[Job]` class does not implement exactly one of `IJob` or `IJob<TArgs>`. One class is one job with one entry point.
+
+**Wrong**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+[Job("orders.send-receipt")]
+public sealed class SendReceipt
+{
+    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+[Job("orders.send-receipt")]
+public sealed class SendReceipt : IJob<SendReceiptArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF011
+
+**Error.** Two jobs take the same `TArgs` type. Scheduling picks the job from the argument type, so each type belongs to one job. Nothing is generated for any job in the project until the clash is gone.
+
+**Wrong**
+
+```csharp
+public sealed record OrderArgs(Guid OrderId);
+
+[Job("orders.send-receipt")]
+public sealed class SendReceipt : IJob<OrderArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+[Job("orders.archive")]
+public sealed class ArchiveOrder : IJob<OrderArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<OrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed record ArchiveOrderArgs(Guid OrderId);
+
+[Job("orders.send-receipt")]
+public sealed class SendReceipt : IJob<SendReceiptArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<SendReceiptArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+[Job("orders.archive")]
+public sealed class ArchiveOrder : IJob<ArchiveOrderArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<ArchiveOrderArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. No job in the project is registered.
+
+## HF012
+
+**Error.** `Priority` is not a `JobPriority` value.
+
+**Wrong**
+
+```csharp
+[Job("orders.rebuild", Priority = (JobPriority)9)]
+public sealed class RebuildOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.rebuild", Priority = JobPriority.LongRunning)]
+public sealed class RebuildOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF013
+
+**Error.** `MaxConcurrency` or `ClusterMaxConcurrency` is negative. Zero means no limit.
+
+**Wrong**
+
+```csharp
+[Job("orders.rebuild", MaxConcurrency = -1)]
+public sealed class RebuildOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.rebuild", MaxConcurrency = 1)]
+public sealed class RebuildOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF014
+
+**Error.** An assembly-level job middleware attribute sets `Function` to an identity that no referenced assembly publishes. Check the spelling, and that the project references the assembly that declares the job.
+
+**Wrong**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.clenup")]
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+The job lives in a referenced project:
+
+```csharp
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+The project that references it names its identity:
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. The middleware is not registered for any job.
+
+## HF015
+
+**Error.** The same job middleware type is declared twice for the same stage, target, and priority.
+
+**Wrong**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>]
+[assembly: JobExecuteMiddleware<AuditMiddleware>]
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>]
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. Remove the duplicate.
+
+## HF016
+
+**Error.** A class-level job middleware attribute is on a class that has no `[Job]`.
+
+**Wrong**
+
+```csharp
+[JobExecuteMiddleware<AuditMiddleware>]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+[JobExecuteMiddleware<AuditMiddleware>]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. The middleware is not registered.
+
+## HF017
+
+**Error.** A class-level job middleware attribute sets `Function`. On a class, the attribute already targets that job.
+
+**Wrong**
+
+```csharp
+[Job("orders.cleanup")]
+[JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+[JobExecuteMiddleware<AuditMiddleware>]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. The middleware is not registered.
+
+## HF018
+
+**Error.** An assembly-level job middleware attribute sets `Function` to a job declared in the same project. Put the attribute on the job class instead.
+
+**Wrong**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>(Function = "orders.cleanup")]
+
+[Job("orders.cleanup")]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.cleanup")]
+[JobExecuteMiddleware<AuditMiddleware>]
+public sealed class CleanupOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+public sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. The middleware is not registered.
+
+## HF019
+
+**Error.** A job middleware type, or a type that contains it, is `private`, `protected`, or `file`-local. The generated code cannot name it.
+
+**Wrong**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>]
+
+file sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+[assembly: JobExecuteMiddleware<AuditMiddleware>]
+
+internal sealed class AuditMiddleware : IJobExecuteMiddleware
+{
+    public Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    ) => next(cancellationToken);
+}
+```
+
+**Suppress:** never. The middleware is not registered.
+
+## HF020
+
+**Error.** `OnMissedRun` is not `MissedRunPolicy.Coalesce` or `MissedRunPolicy.Skip`.
+
+**Wrong**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", OnMissedRun = (MissedRunPolicy)7)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", OnMissedRun = MissedRunPolicy.Skip)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF021
+
+**Error.** `MissedRunGraceSeconds` is zero or negative. Leave it unset to use the scheduler's default.
+
+**Wrong**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", MissedRunGraceSeconds = 0)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", MissedRunGraceSeconds = 300)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF022
+
+**Error.** `OnOverlap` is not `CronOverlapPolicy.Allow` or `CronOverlapPolicy.Skip`.
+
+**Wrong**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", OnOverlap = (CronOverlapPolicy)7)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.report", Cron = "0 0 6 * * *", OnOverlap = CronOverlapPolicy.Skip)]
+public sealed class DailyReport : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF023
+
+**Error.** A job's `FailurePolicy` type cannot be used. It must be a concrete, closed class that derives from `FailurePolicy`, is `public` or `internal` along with every type that contains it, and has a public parameterless constructor.
+
+**Wrong**
+
+```csharp
+public sealed class ExportFailures(int retries) : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(retries);
+}
+
+[Job("orders.export", FailurePolicy = typeof(ExportFailures))]
+public sealed class ExportOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed class ExportFailures : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(retries: 3);
+}
+
+[Job("orders.export", FailurePolicy = typeof(ExportFailures))]
+public sealed class ExportOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF024
+
+**Error.** `TimeoutSeconds` is negative or above 2,592,000 (30 days). Zero or unset means the scheduler's default.
+
+**Wrong**
+
+```csharp
+[Job("orders.export", TimeoutSeconds = -1)]
+public sealed class ExportOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+[Job("orders.export", TimeoutSeconds = 600)]
+public sealed class ExportOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The job is not registered.
+
+## HF1000
+
+**Error.** The primitives generator threw while writing code. The message carries the exception. No primitive in the project may have been generated, so the build usually reports many follow-up errors.
+
+No source code is known to cause this rule. It reports a defect in the generator. Report it with the exception text and the primitive declarations.
+
+**Suppress:** never. Suppressing it leaves only the follow-up errors.
+
+## HF1001
+
+**Error.** A primitive wraps a type the generator does not support, such as a custom class or a nullable value type. Wrap a string, `Guid`, `bool`, `char`, a numeric, date, or time type, or another primitive.
+
+**Wrong**
+
+```csharp
+public sealed partial class AppVersion : IPrimitive<Version>
+{
+    public static PrimitiveValidationResult Validate(Version value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+public sealed partial class AppVersion : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) =>
+        Version.TryParse(value, out _)
+            ? PrimitiveValidationResult.Ok
+            : PrimitiveValidationResult.Error("Not a version number.");
+}
+```
+
+**Suppress:** never. Nothing is generated for the type.
+
+## HF1002
+
+**Error.** A primitive is not declared `partial`, so the generator cannot add members to it.
+
+**Wrong**
+
+```csharp
+public sealed class CustomerName : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+public sealed partial class CustomerName : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** never. The generated members do not compile without `partial`.
+
+## HF1004
+
+**Error.** A primitive is nested inside another type. A primitive must be a top-level type.
+
+**Wrong**
+
+```csharp
+public static class Catalog
+{
+    public sealed partial class Sku : IPrimitive<string>
+    {
+        public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+    }
+}
+```
+
+**Right**
+
+```csharp
+public sealed partial class Sku : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** never. Nothing is generated for the type.
+
+## HF1005
+
+**Error.** A primitive is generic. Declare one primitive per meaning.
+
+**Wrong**
+
+```csharp
+public sealed partial class Code<TOwner> : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+public sealed partial class ProductCode : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** never. Nothing is generated for the type.
+
+## HF1006
+
+**Error.** `[IdPrefix]` is on a primitive that does not wrap `string` directly. The prefix is ignored.
+
+**Wrong**
+
+```csharp
+public sealed partial class Reference : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<Reference>
+{
+    public static PrimitiveValidationResult Validate(Reference value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<string>;
+```
+
+**Suppress:** never. Without the prefix check, another type's ID is accepted.
+
+## HF1007
+
+**Error.** An `[IdPrefix]` value is empty or contains whitespace.
+
+**Wrong**
+
+```csharp
+[IdPrefix("")]
+public sealed partial class OrderId : IPrimitive<string>;
+```
+
+**Right**
+
+```csharp
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<string>;
+```
+
+**Suppress:** never. The type gets no prefix check.
+
+## HF1008
+
+**Error.** Two ID prefixes in one project are equal, or one starts with the other. The shorter prefix would accept the other type's values.
+
+**Wrong**
+
+```csharp
+[IdPrefix("ord")]
+public sealed partial class OrderId : IPrimitive<string>;
+
+[IdPrefix("order")]
+public sealed partial class OrderLineId : IPrimitive<string>;
+```
+
+**Right**
+
+```csharp
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<string>;
+
+[IdPrefix("orl-")]
+public sealed partial class OrderLineId : IPrimitive<string>;
+```
+
+**Suppress:** never. One type accepts the other's IDs, which is the mistake a prefix exists to stop.
+
+## HF1012
+
+**Error.** `[SerializationFormat]` is on a primitive that does not wrap `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, or `TimeSpan`. The format is ignored.
+
+**Wrong**
+
+```csharp
+[SerializationFormat("yyyy")]
+public sealed partial class FiscalYear : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+[SerializationFormat("yyyy-MM-dd")]
+public readonly partial struct FiscalYearStart : IPrimitive<DateOnly>
+{
+    public static PrimitiveValidationResult Validate(DateOnly value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** never. Remove the attribute; it has no effect here.
+
+## HF1013
+
+**Error.** `[SupportedOperations]` is on a primitive that does not wrap a numeric type. No operators are generated.
+
+**Wrong**
+
+```csharp
+[SupportedOperations(Addition = true)]
+public sealed partial class Label : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+[SupportedOperations(Addition = true)]
+public readonly partial struct Quantity : IPrimitive<int>
+{
+    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** never. Remove the attribute; it has no effect here.
+
+## HF1015
+
+**Warning.** A `class` primitive wraps a value type, so every value is a heap allocation.
+
+**Wrong**
+
+```csharp
+public sealed partial class Quantity : IPrimitive<int>
+{
+    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+public readonly partial struct Quantity : IPrimitive<int>
+{
+    public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** fair when you chose a class on purpose, for example because `null` must mean "not set" for a serializer that does not handle a nullable struct. Give that reason in the pragma.
+
+## HF1016
+
+**Warning.** A `struct` primitive wraps a reference type. `default` of the struct holds no value, and reading it throws `InvalidPrimitiveValueException`.
+
+**Wrong**
+
+```csharp
+public readonly partial struct Sku : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Right**
+
+```csharp
+public sealed partial class Sku : IPrimitive<string>
+{
+    public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+}
+```
+
+**Suppress:** fair when you chose a struct to avoid the allocation and no path can produce a `default` one, including arrays and unset fields. Give that reason in the pragma.
+
+## HF2001
+
+**Info.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
+
+The code fix rewrites the `(content, cancellationToken)` overload. The overloads that take options or a builder get no fix, because the outbox does not take those options.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed class PlaceOrder(IBus bus)
+{
+    public Task HandleAsync(IUnitOfWork unit, OrderPlaced placed, CancellationToken cancellationToken) =>
+        bus.PublishAsync(placed, cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed class PlaceOrder
+{
+    public Task HandleAsync(IUnitOfWork unit, OrderPlaced placed, CancellationToken cancellationToken) =>
+        unit.Outbox.PublishAsync(placed, cancellationToken);
+}
+```
+
+**Suppress:** fair for a message that must go out even if the unit rolls back, such as a failed-payment alert. Write that reason: `#pragma warning disable HF2001 // <why>`. Also suppress it on a host whose unit uses a different database from the message storage, where `unit.Outbox` refuses the unit.
+
+## HF2002
+
+**Info.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
+
+The members that enlist are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete never enlist. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. It offers nothing when `T` has no public parameterless constructor or has `required` members.
+
+**Wrong**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed class PlaceOrder(IJobScheduler scheduler)
+{
+    public async Task HandleAsync(IUnitOfWork unit, Guid orderId, CancellationToken cancellationToken) =>
+        await scheduler.EnqueueAsync(new SendReceiptArgs(orderId), cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed class PlaceOrder
+{
+    public async Task HandleAsync(IUnitOfWork unit, Guid orderId, CancellationToken cancellationToken) =>
+        await unit.Jobs.EnqueueAsync(new SendReceiptArgs(orderId), cancellationToken);
+}
+```
+
+**Suppress:** fair when the job must run even if the unit rolls back. The analyzer also reports a unit accessor that reaches the call through a parameter, or through a local assigned more than once; suppress that case and say so in the pragma.
+
+## HF2003
+
+**Info.** A distributed lock is acquired through `IDistributedLock` or `IDistributedReadWriteLock` while a unit of work is in scope. The lock is not tied to the transaction.
+
+The exclusive, shared, and mixed members of `unit.TransactionLocks` are the transaction-scoped form. Semaphore composites have none and are not reported. There is no code fix, because the transaction lock takes an acquire timeout and returns a different handle.
+
+**Wrong**
+
+```csharp
+public sealed class PlaceOrder(IDistributedLock locks)
+{
+    public async Task HandleAsync(IUnitOfWork unit, CancellationToken cancellationToken)
+    {
+        await using var lease = await locks.AcquireAsync("orders:numbering", cancellationToken: cancellationToken);
+    }
+}
+```
+
+**Right**
+
+The database releases a transaction lock when the unit commits or rolls back.
+
+```csharp
+public sealed class PlaceOrder
+{
+    public async Task HandleAsync(IUnitOfWork unit, CancellationToken cancellationToken) =>
+        await unit.TransactionLocks.AcquireAsync("orders:numbering", cancellationToken: cancellationToken);
+}
+```
+
+**Suppress:** fair when the lock must outlive the transaction, for example to cover a call to another system after the commit.
+
+## HF2004
+
+**Info.** `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. The lease can be settled for work that rolled back, or stay held after the work committed.
+
+`SweepExpiredAsync` and `PurgeAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Leases`.
+
+**Wrong**
+
+```csharp
+public sealed class ImportFile(IFencedLeases leases)
+{
+    public async Task HandleAsync(IUnitOfWork unit, FencedLease lease, CancellationToken cancellationToken) =>
+        await leases.SettleAsync(lease, cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed class ImportFile
+{
+    public async Task HandleAsync(IUnitOfWork unit, FencedLease lease, CancellationToken cancellationToken) =>
+        await unit.Leases.SettleAsync(lease, cancellationToken);
+}
+```
+
+**Suppress:** fair when the lease change must persist even if the unit rolls back, such as releasing a claim after a failure.
+
+## HF2005
+
+**Info.** An `IIdempotentOperations` write (admit, complete, recovery point, tag, replace, or release) is called while a unit of work is in scope. A retry can then replay a result whose effect rolled back, or repeat an effect whose record was lost.
+
+`RenewAsync`, `PeekAsync`, and `GetResultAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Idempotency`.
+
+**Wrong**
+
+```csharp
+public sealed class PlaceOrder(IIdempotentOperations idempotency)
+{
+    public async Task HandleAsync(
+        IUnitOfWork unit,
+        IdempotentAdmission admission,
+        CancellationToken cancellationToken
+    ) => await idempotency.CompleteAsync(admission, ReadOnlyMemory<byte>.Empty, "v1", cancellationToken: cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed class PlaceOrder
+{
+    public async Task HandleAsync(
+        IUnitOfWork unit,
+        IdempotentAdmission admission,
+        CancellationToken cancellationToken
+    ) => await unit.Idempotency.CompleteAsync(admission, ReadOnlyMemory<byte>.Empty, "v1", cancellationToken: cancellationToken);
+}
+```
+
+**Suppress:** fair when the record must persist even if the unit rolls back. Also suppress it on a host whose idempotency provider refuses enlistment, such as the cache provider.
+
+## HF2006
+
+**Info.** `RunAsync(db, …)`, `RunOrConflictAsync`, or `RunOrResolveAsync` is called on a `DbContext` that the same method may already have left tracking entities. The call then throws `InvalidOperationException`, often only on the data that takes that path, such as an empty database.
+
+These leave entities tracked: a write (`Add`, `Update`, `Remove`, `Attach`, and their range forms), `Find`, a save, a query that returns tracked entities, and an earlier block that does one of these, including the previous round of a loop. No code fix is offered, because only you know whether the tracked entities are still needed.
+
+**Wrong**
+
+```csharp
+public sealed class Country
+{
+    public required string Id { get; init; }
+}
+
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<Country> Countries => Set<Country>();
+}
+
+public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
+{
+    public async Task SeedAsync(IReadOnlyList<Country> countries, CancellationToken cancellationToken)
+    {
+        foreach (var country in countries)
+        {
+            await factory.RunAsync(
+                db,
+                async (unit, ct) =>
+                {
+                    db.Countries.Add(country);
+                    await db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            );
+        }
+    }
+}
+```
+
+**Right**
+
+Load and change the entities inside the block, or read them with `AsNoTracking()`. Between two blocks on one context, clear the change tracker.
+
+```csharp
+public sealed class Country
+{
+    public required string Id { get; init; }
+}
+
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+{
+    public DbSet<Country> Countries => Set<Country>();
+}
+
+public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
+{
+    public async Task SeedAsync(IReadOnlyList<Country> countries, CancellationToken cancellationToken)
+    {
+        foreach (var country in countries)
+        {
+            await factory.RunAsync(
+                db,
+                async (unit, ct) =>
+                {
+                    db.Countries.Add(country);
+                    await db.SaveChangesAsync(ct);
+                },
+                cancellationToken
+            );
+            db.ChangeTracker.Clear();
+        }
+    }
+}
+```
+
+**Suppress:** fair where the rule cannot see that the call is safe: the context is set to `NoTracking` by default, or the caller already holds a unit that the block joins. Write that reason: `#pragma warning disable HF2006 // <why>`.
+
+## HF3001
+
+**Error.** Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. A refused operation then looks like a success. Each arm of a conditional, a `??`, or a switch expression counts on its own. The rule also reports a `Task<Result>` that is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`.
+
+**Wrong**
+
+```csharp
+public interface IOrders
+{
+    Task<Result> CancelAsync(Guid id);
+}
+
+public sealed class CancelOrder(IOrders orders)
+{
+    public async Task HandleAsync(Guid id)
+    {
+        await orders.CancelAsync(id);
+    }
+}
+```
+
+**Right**
+
+Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). In a job or a consumer, throwing lets the retry policy see the error.
+
+```csharp
+public interface IOrders
+{
+    Task<Result> CancelAsync(Guid id);
+}
+
+public sealed class CancelOrder(IOrders orders)
+{
+    public async Task HandleAsync(Guid id)
+    {
+        (await orders.CancelAsync(id)).ThrowIfFailed();
+    }
+}
+```
+
+To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
+
+`HF3001` and [`HF3002`](#hf3002) do not see the following, so check these yourself:
+
+- a result stored in a variable, a list, or a tuple, or one inside `Task.WhenAll(...)`;
+- a `Task<Result>` stored as a `Task` or waited on with `.Wait()`;
+- a `Func<Task<Result>>` variable passed as a `Func<Task>`;
+- a task that a guard clause hands back, as in `await Argument.IsNotNull(pending)`;
+- code in a `.razor` or `.cshtml` file.
+
+Waiting for a task that other code can still read is not reported either: one held in a field, a property, or an array, or in a local variable that the code below uses again.
+
+In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
+
+**Suppress:** never at the call, because `_ =` says the same thing and is visible to a reader. To lower the rule for a whole folder, set `dotnet_diagnostic.HF3001.severity` in `.editorconfig`.
+
+## HF3002
+
+**Error.** Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw, so a lost message looks sent.
+
+**Wrong**
+
+```csharp
+public sealed class Notifier(IEmailSender sender)
+{
+    public async Task NotifyAsync(SendSingleEmailRequest request)
+    {
+        await sender.SendAsync(request);
+    }
+}
+```
+
+**Right**
+
+Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch.
+
+```csharp
+public sealed class Notifier(IEmailSender sender)
+{
+    public async Task NotifyAsync(SendSingleEmailRequest request)
+    {
+        var response = await sender.SendAsync(request);
+
+        if (!response.Success)
+        {
+            throw new InvalidOperationException("The provider rejected the email.");
+        }
+    }
+}
+```
+
+The rule sees what [HF3001](#hf3001) sees, and has the same limits.
+
+**Suppress:** never at the call. To send without caring about the outcome, assign it: `_ = await sender.SendAsync(request);`.
+
+## HF3003
+
+**Error.** A unit-of-work block, which is any delegate that receives an `IUnitOfWork`, returns ASP.NET Core's `Results<...>` or an MVC action result (`IActionResult`, `ActionResult<T>`, `ApiActionResult`). The unit cannot see an error inside these types, so a block that answers with one commits.
+
+**Wrong**
+
+```csharp
+public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
+{
+    public Task<Results<Ok, NotFound>> HandleAsync(CancellationToken ct) =>
+        factory.RunAsync<Results<Ok, NotFound>>(
+            db,
+            async (unit, token) =>
+            {
+                await db.SaveChangesAsync(token);
+
+                return TypedResults.NotFound();
+            },
+            ct
+        );
+}
+```
+
+**Right**
+
+Return the `Result` from the block, and call `ToHttpResult()` or `ToActionResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
+
+```csharp
+public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
+{
+    public async Task<ApiHttpResult> HandleAsync(Guid id, CancellationToken ct)
+    {
+        var result = await factory.RunAsync<Result>(
+            db,
+            async (unit, token) =>
+            {
+                if (await db.SaveChangesAsync(token) == 0)
+                {
+                    return Error.NotFound("Order", id.ToString());
+                }
+
+                return Result.Success;
+            },
+            ct
+        );
+
+        return result.ToHttpResult();
+    }
+}
+```
+
+**Suppress:** never. The writes of a failed block commit.
+
+## HF3004
+
+**Error.** A literal, a constant, or an interpolation of constants is given to a cache as a key, to a lock as a resource, or to a `DistributedReadWriteLockRequest` or `DistributedSemaphoreRequest`. The keys of a collection written at the call and the branches of a conditional count. A computed string is not reported, nor is `PostgreSqlAdvisoryLockKey.FromString`, which also reads keys that other programs chose.
+
+**Wrong**
+
+```csharp
+public sealed class OrderStats(ICache cache)
+{
+    public async Task<CacheValue<int>> ReadAsync(CancellationToken ct)
+    {
+        return await cache.GetAsync<int>("orders.count", ct);
+    }
+}
+```
+
+**Right**
+
+Declare the key once in a `static readonly` [`CacheEntry`](caching.md#typed-keys) or [`LockKey`](distributed-locks.md#lock-keys) field and pass the field.
+
+```csharp
+public static class OrderCache
+{
+    public static readonly CacheEntry<int> Count = new("orders.count");
+}
+
+public sealed class OrderStats(ICache cache)
+{
+    public async Task<CacheValue<int>> ReadAsync(CancellationToken ct)
+    {
+        return await cache.GetAsync(OrderCache.Count, ct);
+    }
+}
+```
+
+The name that the message suggests replaces `:`. To keep the string that is already stored, use a `string` key type, as those two sections show.
+
+**Suppress:** fair in a project that implements a cache or lock provider and calls the string members itself: set `dotnet_diagnostic.HF3004.severity = none` in its `.editorconfig`.
+
+## HF3005
+
+**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use:
+
+- the name is a constant that is `null`, empty, or white space;
+- a setting's scope is not a member of `SettingScope`;
+- a cache entry or lock that takes no key has `:` in its name;
+- a key type has no text form and no function formats it;
+- the function that formats the key is `null` or `default`.
+
+[HF3006](#hf3006) is reported for the same declaration only after this is fixed.
+
+**Wrong**
+
+```csharp
+public static class SeedKeys
+{
+    public static readonly Permission Run = new("");
+    public static readonly LockKey Legacy = new("legacy:seed");
+}
+```
+
+**Right**
+
+Give the key a name with text, or the setting a defined scope. For a cache entry or lock, use another separator, pass a function that formats the key, or remove a `null` one when the key type has a text form.
+
+```csharp
+public static class SeedKeys
+{
+    public static readonly Permission Run = new("Seed.Run");
+    public static readonly LockKey Legacy = new("legacy.seed");
+}
+```
+
+**Suppress:** never. The declaration throws when its class loads.
+
+## HF3006
+
+**Error.** A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too.
+
+**Wrong**
+
+```csharp
+public static class OrderPermissions
+{
+    public static Permission Edit => new("Orders.Edit");
+}
+```
+
+**Right**
+
+```csharp
+public static class OrderPermissions
+{
+    public static readonly Permission Edit = new("Orders.Edit");
+}
+```
+
+For a permission, setting, or feature name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`.
+
+**Suppress:** never. Use `FromRuntimeName` or a keyed type.
+
+## HM001
+
+**Error.** A consumer identity is not a constant `owner.name` string: at least two dot-separated segments, no empty segment, no surrounding whitespace or control character, and at most 200 characters.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing")]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing.order-placed")]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM002
+
+**Error.** One identity names two consumers on the same lane (both `[BusConsumer]`, or both `[QueueConsumer]`). Nothing is generated for any consumer in the project until the clash is gone.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed record OrderPaid(Guid OrderId);
+
+[BusConsumer("billing.orders")]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+[BusConsumer("billing.orders")]
+public sealed class OrderPaidConsumer : IConsume<OrderPaid>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+One class can consume both messages under one identity, or each class takes its own.
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed record OrderPaid(Guid OrderId);
+
+[BusConsumer("billing.orders")]
+public sealed class OrderConsumer : IConsume<OrderPlaced>, IConsume<OrderPaid>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPaid> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. No consumer in the project is registered.
+
+## HM003
+
+**Error.** A `[BusConsumer]` or `[QueueConsumer]` class implements no `IConsume<T>`, `IConsumeBatch<T>`, or `IRespond<TRequest, TResponse>`, so it receives nothing.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing.order-placed")]
+public sealed class OrderPlacedConsumer
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing.order-placed")]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM004
+
+**Error.** Two Queue consumers, responders, or batch consumers in one project handle the same message type. A queue message goes to one handler. Nothing is generated for any consumer in the project until the clash is gone.
+
+**Wrong**
+
+```csharp
+public sealed record ShipOrder(Guid OrderId);
+
+[QueueConsumer("warehouse.ship")]
+public sealed class ShipOrderConsumer : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+[QueueConsumer("warehouse.ship-audit")]
+public sealed class ShipOrderAuditor : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+When two handlers must each receive the message, publish it on the Bus and make both `[BusConsumer]`.
+
+```csharp
+public sealed record ShipOrder(Guid OrderId);
+
+[BusConsumer("warehouse.ship")]
+public sealed class ShipOrderConsumer : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+[BusConsumer("warehouse.ship-audit")]
+public sealed class ShipOrderAuditor : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. No consumer in the project is registered.
+
+## HM005
+
+**Error.** A consumer's `FailurePolicy` type cannot be used. It must be a concrete, closed class that derives from `FailurePolicy`, is `public` or `internal` along with every type that contains it, and has a public parameterless constructor.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed class BillingFailures(int retries) : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(retries);
+}
+
+[BusConsumer("billing.order-placed", FailurePolicy = typeof(BillingFailures))]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+public sealed class BillingFailures : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(retries: 3);
+}
+
+[BusConsumer("billing.order-placed", FailurePolicy = typeof(BillingFailures))]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM006
+
+**Warning.** A consumer implements `IOnSubscriptionEstablished` but is not `[BusConsumer(..., EveryInstance = true)]`, so the method is never called.
+
+**Wrong**
+
+```csharp
+public sealed record PriceChanged(Guid ProductId);
+
+[BusConsumer("catalog.price-cache")]
+public sealed class PriceCacheInvalidator : IConsume<PriceChanged>, IOnSubscriptionEstablished
+{
+    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnSubscriptionEstablishedAsync(
+        SubscriptionEstablishedContext context,
+        CancellationToken cancellationToken
+    ) => ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record PriceChanged(Guid ProductId);
+
+[BusConsumer("catalog.price-cache", EveryInstance = true)]
+public sealed class PriceCacheInvalidator : IConsume<PriceChanged>, IOnSubscriptionEstablished
+{
+    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask OnSubscriptionEstablishedAsync(
+        SubscriptionEstablishedContext context,
+        CancellationToken cancellationToken
+    ) => ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. Remove the interface, or the method stays dead code.
+
+## HM007
+
+**Error.** A consumer, a type that contains it, or a message, request, or response type it handles is `private`, `protected`, `file`-local, or `protected internal` in another assembly without `InternalsVisibleTo`. The generated module cannot name it.
+
+**Wrong**
+
+```csharp
+file sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing.order-placed")]
+file sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("billing.order-placed")]
+internal sealed class OrderPlacedConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM008
+
+**Error.** A consumer is abstract, generic, or nested in a generic type. The generated module cannot construct it.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("audit.events")]
+public abstract class AuditConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("audit.events")]
+public sealed class AuditConsumer : IConsume<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM009
+
+**Error.** One class declares both `[BusConsumer]` and `[QueueConsumer]`. A class consumes from one lane.
+
+**Wrong**
+
+```csharp
+public sealed record ShipOrder(Guid OrderId);
+
+[BusConsumer("warehouse.ship")]
+[QueueConsumer("warehouse.ship")]
+public sealed class ShipOrderConsumer : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record ShipOrder(Guid OrderId);
+
+[QueueConsumer("warehouse.ship")]
+public sealed class ShipOrderConsumer : IConsume<ShipOrder>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<ShipOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. No consumer in the project is registered.
+
+## HM010
+
+**Error.** A consumer with `EveryInstance = true` sets a `FailurePolicy`. Each instance's subscription is temporary and keeps no retry state.
+
+**Wrong**
+
+```csharp
+public sealed record PriceChanged(Guid ProductId);
+
+public sealed class CacheFailures : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(retries: 3);
+}
+
+[BusConsumer("catalog.price-cache", EveryInstance = true, FailurePolicy = typeof(CacheFailures))]
+public sealed class PriceCacheInvalidator : IConsume<PriceChanged>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record PriceChanged(Guid ProductId);
+
+[BusConsumer("catalog.price-cache", EveryInstance = true)]
+public sealed class PriceCacheInvalidator : IConsume<PriceChanged>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<PriceChanged> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The consumer is not registered.
+
+## HM011
+
+**Error.** An `IRespond<TRequest, TResponse>` class declares `[BusConsumer]`. A request goes to one responder, over a queue.
+
+**Wrong**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[BusConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+```
+
+**Right**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+```
+
+**Suppress:** never. The responder is not registered.
+
+## HM012
+
+**Error.** One class implements both `IConsume<T>` (or `IConsumeBatch<T>`) and `IRespond<T, TResponse>` for the same `T`, so the message has two handlers in one class.
+
+**Wrong**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderHandler : IConsume<GetOrder>, IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<GetOrder> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+```
+
+**Right**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+```
+
+**Suppress:** never. The class is not registered.
+
+## HM013
+
+**Error.** One class declares two response types for one request type. The caller could not tell which reply it gets.
+
+**Wrong**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+public sealed record OrderDetails(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>, IRespond<GetOrder, OrderDetails>
+{
+    ValueTask<OrderSummary> IRespond<GetOrder, OrderSummary>.RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+
+    ValueTask<OrderDetails> IRespond<GetOrder, OrderDetails>.RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderDetails(context.Message.OrderId));
+}
+```
+
+**Right**
+
+Give each response its own request type.
+
+```csharp
+public sealed record GetOrderSummary(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[QueueConsumer("orders.get-summary")]
+public sealed class GetOrderSummaryResponder : IRespond<GetOrderSummary, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrderSummary> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+```
+
+**Suppress:** never. The class is not registered.
+
+## HM014
+
+**Warning.** `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` names a response type that none of the responders the build can see returns for that request. The call would fail or time out.
+
+**Wrong**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+public sealed record OrderDetails(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+
+public sealed class OrderReader(IRequestClient client)
+{
+    public Task<OrderDetails> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
+        client.RequestAsync<GetOrder, OrderDetails>(new GetOrder(orderId), cancellationToken: cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed record GetOrder(Guid OrderId);
+
+public sealed record OrderSummary(Guid OrderId);
+
+[QueueConsumer("orders.get")]
+public sealed class GetOrderResponder : IRespond<GetOrder, OrderSummary>
+{
+    public ValueTask<OrderSummary> RespondAsync(
+        ConsumeContext<GetOrder> context,
+        CancellationToken cancellationToken
+    ) => ValueTask.FromResult(new OrderSummary(context.Message.OrderId));
+}
+
+public sealed class OrderReader(IRequestClient client)
+{
+    public Task<OrderSummary> ReadAsync(Guid orderId, CancellationToken cancellationToken) =>
+        client.RequestAsync<GetOrder, OrderSummary>(new GetOrder(orderId), cancellationToken: cancellationToken);
+}
+```
+
+**Suppress:** fair when the call reaches a responder this project does not reference, in another service, that returns your response type. Give that reason in the pragma.
+
+## HM015
+
+**Error.** One class mixes single-message handling (`IConsume<T>` or `IRespond<TRequest, TResponse>`) with `IConsumeBatch<T>`, for the same message type or different ones. Concurrency, the circuit breaker, and the rate limiter apply to a consumer identity as a whole, so one identity cannot handle both. Startup refuses the same mix across classes or modules that share one identity. Move the batch handling to its own class with its own identity.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("analytics.order-placed")]
+public sealed class OrderPlacedConsumer : IConsume<OrderPlaced>, IConsumeBatch<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+```csharp
+public sealed record OrderPlaced(Guid OrderId);
+
+[BusConsumer("analytics.order-placed")]
+public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
+{
+    public ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The class is not registered.
+
+## HRESX001
+
+**Error.** A resource catalog file is not valid JSON, or a value has the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, and `separator`.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "conflict": { "paid": "Order is paid." "closed": "Order is closed." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "conflict": { "paid": "Order is paid.", "closed": "Order is closed." } } } }
+```
+
+**Suppress:** never. The file is not read.
+
+## HRESX002
+
+**Error.** A catalog has localized files but no neutral file. The neutral file is `<Name>.res.json`, or the file for the neutral culture (`en` by default).
+
+**Wrong**
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Suppress:** never. Nothing is generated for the catalog.
+
+## HRESX003
+
+**Error.** A locale file is missing a key that the neutral file has. A regional file such as `ar-EG` may omit keys that its parent `ar` file has.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." }, "conflict": { "closed": "Order is closed." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." }, "conflict": { "closed": "Order is closed." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود.", "closed": "الطلب مغلق." } } }
+```
+
+**Suppress:** never. Users of that language get the neutral text with no warning at run time.
+
+## HRESX004
+
+**Warning.** A locale file has a key, section, or root property that the neutral file does not. Nothing reads it, and it is usually a renamed or misspelled key.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود.", "mising": "الطلب غير موجود." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Suppress:** never. Delete or rename the key.
+
+## HRESX005
+
+**Error.** A translation does not use the same placeholders as the neutral text, including the `@` capture prefix.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "validation": { "limit": "At most {maxItems} items." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "limit": "الحد الأقصى {max} عناصر." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "validation": { "limit": "At most {maxItems} items." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "limit": "الحد الأقصى {maxItems} عناصر." } } }
+```
+
+**Suppress:** never. The entry's translation is dropped.
+
+## HRESX006
+
+**Error.** A placeholder is malformed: positional (`{0}`), empty, unclosed, or with a bad alignment or format. Use named placeholders and write a literal brace as `{{` or `}}`.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "validation": { "limit": "At most {0} items." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "validation": { "limit": "At most {maxItems} items." } } } }
+```
+
+**Suppress:** never. No method is generated for the entry.
+
+## HRESX007
+
+**Warning.** An entry's text is empty or only whitespace, so the generated method returns an empty string.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "" } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+**Suppress:** never. Write the text, or remove the key.
+
+## HRESX008
+
+**Error.** `{@name}` is used outside the `errors` section. It captures a value into `ErrorDescriptor.Params`, which only errors have.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "messages": { "shipped": "Order {@orderNumber} shipped." } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "messages": { "shipped": "Order {orderNumber} shipped." } }
+```
+
+**Suppress:** never. No method is generated for the entry.
+
+## HRESX009
+
+**Error.** A plural entry is invalid: `$plural` must name a parameter, the categories are `zero`, `one`, `two`, `few`, `many`, and `other`, each must be a string, and `other` is required.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "text": { "items": { "$plural": "count", "one": "1 item." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "text": { "items": { "$plural": "count", "one": "1 item.", "other": "{count} items." } } }
+```
+
+**Suppress:** never. No method is generated for the entry.
+
+## HRESX010
+
+**Error.** Two entries produce the same wire code, from two catalogs or from a catalog and a hand-written `*ErrorCodes` class. Clients could not tell the two errors apart.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Billing.en.res.json
+{ "name": "Billing", "prefix": "order", "errors": { "checkout": { "not_found": { "missing": "No order to bill." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Billing.en.res.json
+{ "name": "Billing", "prefix": "billing", "errors": { "checkout": { "not_found": { "missing": "No order to bill." } } } }
+```
+
+**Suppress:** never. Rename one code or its prefix.
+
+## HRESX011
+
+**Error.** A key produces a C# name that clashes with another key, with its enclosing class, or with the reserved `Codes` class, or that is not a valid identifier. Two entries clash also when they are under different [error kinds](#hresx016).
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "conflict": { "already_paid": "Order is paid.", "alreadyPaid": "Order is paid." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "conflict": { "already_paid": "Order is paid." } } } }
+```
+
+**Suppress:** never. No member is generated for the second key.
+
+## HRESX012
+
+**Warning.** A locale file's `AdditionalFiles` item sets `Namespace`, `ClassName`, `Prefix`, `Visibility`, or `CodeSeparator` differently from the neutral file's. Only the neutral file's value is used.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+```xml
+<ItemGroup>
+  <AdditionalFiles Update="Orders.ar.res.json" Prefix="sales" />
+</ItemGroup>
+```
+
+**Right**
+
+Set the value on the neutral file, or in that file's JSON.
+
+```json
+// Orders.en.res.json
+{ "prefix": "sales", "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Suppress:** never. The value on the locale file does nothing.
+
+## HRESX013
+
+**Error.** A catalog has an `errors` or `messages` section, but the project does not reference `Headless.Primitives`, which defines the types those methods return.
+
+**Wrong**
+
+A project without `Headless.Primitives`:
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+**Right**
+
+Add the package, or keep only a `text` section.
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Headless.Primitives" />
+</ItemGroup>
+```
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+**Suppress:** never. Nothing is generated for the section.
+
+## HRESX014
+
+**Error.** `[GenerateErrorLocalizer]` is on a class that is not a top-level, non-static, non-generic `partial` class.
+
+**Wrong**
+
+```csharp
+[GenerateErrorLocalizer]
+public static partial class AppErrorLocalizer;
+```
+
+**Right**
+
+```csharp
+[GenerateErrorLocalizer]
+public sealed partial class AppErrorLocalizer;
+```
+
+**Suppress:** never. No localizer is generated.
+
+## HRESX015
+
+**Error.** `[GenerateErrorLocalizer]` needs `IErrorDescriptionLocalizer`, but the project does not reference `Headless.Api.Abstractions`.
+
+**Wrong**
+
+A project without `Headless.Api.Abstractions`:
+
+```csharp
+[GenerateErrorLocalizer]
+public sealed partial class AppErrorLocalizer;
+```
+
+**Right**
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Headless.Api.Abstractions" />
+</ItemGroup>
+```
+
+```csharp
+[GenerateErrorLocalizer]
+public sealed partial class AppErrorLocalizer;
+```
+
+**Suppress:** never. No localizer is generated.
+
+## HRESX016
+
+**Error.** An `errors` entry in the neutral file is not directly under a kind, or the kind is unknown or misspelled. The kinds are `invalid_request`, `validation`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, and `unavailable`. A neutral entry is `errors.<group>.<kind>.<name>`, and the group is optional.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "missing": "Order was not found." } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+The kind is not part of the wire code or the generated member, so adding it changes neither. See [the error catalog rules](utilities.md#headlessgeneratorresources).
+
+**Suppress:** never. No member is generated for the entry.
+
+## HRESX017
+
+**Error.** An error kind contains a group, another kind, or a plural entry without `"$plural"`. A kind holds entries only, so it goes inside the group.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "not_found": { "checkout": { "missing": "Order was not found." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+**Suppress:** never. No member is generated for what the inner object holds.
+
+## HRESX018
+
+**Error.** A translation file repeats the kind level. Only the neutral file states kinds.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "الطلب غير موجود." } } } }
+```
+
+**Right**
+
+```json
+// Orders.en.res.json
+{ "errors": { "checkout": { "not_found": { "missing": "Order was not found." } } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "checkout": { "missing": "الطلب غير موجود." } } }
+```
+
+**Suppress:** never. Move the entries of the kind up one level.
+
+## HRESX100
+
+**Warning.** An `ErrorDescriptor`, `ConflictError`, or `Error` factory gets its code from a string literal. A code typed by hand has no translation and can drift from the codes clients know.
+
+**Wrong**
+
+```csharp
+public static class OrderFailures
+{
+    public static ConflictError Closed() => Error.Conflict("order:closed", "Order is closed.");
+}
+```
+
+**Right**
+
+Add the entry to a catalog and use the generated member.
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "checkout": { "conflict": { "closed": "Order is closed." } } } }
+```
+
+```csharp
+public static class OrderFailures
+{
+    public static ConflictError Closed() => Error.Conflict(OrderErrors.Checkout.Closed());
+}
+```
+
+**Suppress:** fair when the code belongs to another system and you pass it through unchanged. Give that reason in the pragma.

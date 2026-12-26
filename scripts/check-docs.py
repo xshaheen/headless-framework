@@ -11,6 +11,7 @@ Rules:
            AGENTS.md on the path to a nested one stays within CHAIN_LIMIT.
   link     A relative link, or a GitHub link to this repository's main branch, names a file or folder Git knows (so an
            ignored file or a wrong letter case fails here as it would on GitHub), and its #anchor names a heading.
+  packed   A relative link from docs/llms/ stays inside it, because that folder ships alone in Headless.Docs.
   section  A quoted section name in a table of the root AGENTS.md is a heading of docs/contributing/build-and-test.md.
 
 It reads every Markdown file that is tracked, or untracked and not ignored. Code blocks and inline code are skipped.
@@ -32,6 +33,7 @@ from urllib.parse import unquote
 ROOT_LIMIT = 25_600
 CHAIN_LIMIT = 32_768
 SECTIONS_FILE = "docs/contributing/build-and-test.md"
+PACKED_DOCS = "docs/llms/"
 
 FENCE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(`{3,}|~{3,})(.*)$")
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -140,7 +142,12 @@ def check_links(root: Path, files: set[str]) -> list[str]:
                     resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
                 else:
                     resolved = path
-                if resolved not in known:
+                if not own and path.startswith(PACKED_DOCS) and not resolved.startswith(PACKED_DOCS):
+                    findings.append(
+                        f"{path}:{number}: link to {link} leaves {PACKED_DOCS}, which ships alone in Headless.Docs; "
+                        "link the public GitHub URL instead"
+                    )
+                elif resolved not in known:
                     findings.append(f"{path}:{number}: link to {link}, but {resolved} is not in the repository")
                 elif anchor and resolved.endswith(".md") and unquote(anchor) not in anchors(resolved):
                     findings.append(f"{path}:{number}: link to {link}, but {resolved} has no heading #{anchor}")

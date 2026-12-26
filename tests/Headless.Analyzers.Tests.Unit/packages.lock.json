@@ -641,7 +641,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context": {
         "type": "Project",
@@ -696,6 +699,9 @@
           "Headless.Sql.SqlServer": "[1.0.0, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.emails.abstractions": {
         "type": "Project",

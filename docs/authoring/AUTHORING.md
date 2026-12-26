@@ -10,10 +10,13 @@ Each fact lives on one surface; the others link to it.
 | --- | --- | --- |
 | `docs/llms/index.md` | A coding agent in a consumer app | Routing for the whole Headless family, and framework-wide invariants |
 | `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
+| `docs/llms/diagnostics.md` | The same agent, holding a build error | Every Headless build diagnostic: meaning, wrong code, right code, suppression |
 | `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
 | `README.md`, `README.ar.md` | Evaluators | Why Headless, first setup, the package catalog |
 
 ## Write `docs/llms` for an agent in a consumer app
+
+`docs/llms` ships whole in the `Headless.Docs` package, so it is read offline beside an application. Link another file in it by relative path, and anything outside it by absolute URL.
 
 The reader has the guide, the installed packages, and its own application's code. It has none of this repository's source, tests, scripts, or history, and it never changes the framework. So every sentence answers one of its questions:
 
@@ -41,6 +44,37 @@ A sentence that answers none of them goes, or moves to [AGENTS.md](../../AGENTS.
 - **Split a guide past about 140 KB** into an entry file and topic files under `docs/llms/<domain>/`, each named by the task it serves. The entry keeps Orientation, Agent Rules, decision tables, the default setup with its Verify step, and a `## Topics` table whose **Read when** column names the task that triggers each file. A rule every task in the domain needs stays in the entry. Link into a topic from outside the domain by path and anchor; the index links to the entry only.
 - **Keep the index a router.** One row per domain guide, routed by task, framework-wide invariants only. Domain rules stay in their guide, however important.
 - **Keep one agent guide for the family.** The index also routes to the build SDK, web, and template docs, each owned by its own repository: link to them and never copy their rules here. The block that applications paste has three byte-identical copies, in `README.md`, `README.ar.md`, and `site/index.html`; change them together. An application keeps the block it pasted, so a moved `docs/llms/index.md` breaks it silently.
+
+## Diagnostic sections
+
+A new analyzer or generator rule gets one section in [`docs/llms/diagnostics.md`](../llms/diagnostics.md), and its `helpLinkUri` is that section on GitHub: `https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#<id in lower case>`. Sections are ordered by ID and take this shape:
+
+````markdown
+## HF001
+
+**Error.** <What the build found, and what it means for the application, in plain words.>
+
+**Wrong**
+
+```csharp
+// The smallest code that reports this rule and no other.
+```
+
+**Right**
+
+```csharp
+// The same code, fixed, so that nothing is reported.
+```
+
+**Suppress:** never. <What a suppressed build loses.>
+````
+
+- The first bold word is the rule's default severity: `Error`, `Warning`, or `Info`.
+- The last line starts `**Suppress:** never.` or `**Suppress:** fair when`, followed by the one case that justifies it.
+- The snippets compile as written, after the usings in the guide's opening table. A `json` block is a resource catalog and starts with a `// <file name>` line. An `xml` block sets `AdditionalFiles` metadata. With two `csharp` blocks on one side, the first is a referenced project.
+- Add a new ID range to the opening table, with its package and the usings its snippets assume.
+
+`tests/Headless.Docs.Tests.Unit` fails on a rule with no section or another help link, and builds every snippet. A new analyzer project joins its project references and `DiagnosticRules`, and a new ID range joins `SnippetCompiler`.
 
 ## Before you commit a docs change
 

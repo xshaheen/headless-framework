@@ -488,7 +488,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context.abstractions": {
         "type": "Project",
@@ -552,6 +555,9 @@
           "Humanizer.Core": "[3.0.10, )",
           "NSubstitute": "[6.2.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

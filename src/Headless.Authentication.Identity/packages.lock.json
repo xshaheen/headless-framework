@@ -187,6 +187,12 @@
         }
       },
       "headless.checks": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
+      },
+      "headless.docs": {
         "type": "Project"
       },
       "headless.encryption.abstractions": {

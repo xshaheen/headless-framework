@@ -2,7 +2,8 @@
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises `scripts/check-docs.py` in a scratch repository: valid links hold, an oversized root AGENTS.md or nested
 # chain fails, and so does a link to a missing file, an ignored file, a wrong letter case, or a missing heading, a
-# GitHub link to this repository that no longer resolves, and a task-table section that does not exist; code is skipped.
+# GitHub link to this repository that no longer resolves, a relative link that leaves the packed docs/llms folder, and a
+# task-table section that does not exist; code is skipped.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -86,5 +87,11 @@ pad 25601 >"$repo/AGENTS.md"
 expect "an oversized root" 3 "AGENTS.md: 25,601 bytes, over the 25,600 limit"
 
 cp "$scratch/agents" "$repo/AGENTS.md"
+mkdir -p "$repo/docs/llms"
+printf '[x](../guide.md)\n' >"$repo/docs/llms/page.md"
+expect "a link out of the packed docs" 3 'docs/llms/page.md:1: link to ../guide.md leaves docs/llms/'
+printf '[x](https://github.com/xshaheen/headless-framework/blob/main/docs/guide.md) [y](page.md)\n' >"$repo/docs/llms/page.md"
+expect "a public URL out of the packed docs holds" 0 "hold"
+rm -r "$repo/docs/llms"
 expect "the restored repository holds" 0 "hold"
 printf 'PASS: check-docs\n'

@@ -8,7 +8,7 @@ Start with the row that matches what the task touches. A task can match more tha
 
 | The task touches | Read | Versioned by |
 | --- | --- | --- |
-| A `Headless.*` NuGet package, except `Headless.NET.Sdk*` | The [task router](#task-router) below. The package catalog is in [README.md](../../README.md). | The framework's Git tag |
+| A `Headless.*` NuGet package, except `Headless.NET.Sdk*` | The [task router](#task-router) below. The package catalog is in [README.md](https://github.com/xshaheen/headless-framework/blob/main/README.md). | The framework's Git tag |
 | A `Headless.NET.Sdk*` build SDK: project files, analyzer or banned-API errors (RS0030), HSDK warnings, CI-only build failures, test project setup, packing | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) | The SDK's own Git tag |
 | An `@xshaheen/headless-*` npm package: the API client, sessions, generated clients and hooks, forms, front-end tests | `node_modules/@xshaheen/headless-client/docs/llms/index.md`, or the same path in another installed package of the family | The installed package, which carries its own copy from version 0.6.0 |
 | A new application from the `headless-shop` template | [Template README](https://github.com/xshaheen/headless-framework-templates#readme). In a generated application, read its own `AGENTS.md` and `docs/`. | The template package |
@@ -23,7 +23,7 @@ The rest of this file covers the framework.
 2. Find the task in the [task router](#task-router) and read the linked guide's Orientation and Agent Rules before you pick a provider or write setup code.
 3. If the guide has a **Topics** table, read only the topic files whose "Read when" row matches the task.
 4. Finish each setup recipe with its **Verify** step. The wiring is done when that check passes, not when the code compiles.
-5. Check public names against the installed package. These docs describe `main`, which can be ahead of the version the application references.
+5. Check public names against the installed package. A guide read from GitHub describes `main`, which can be ahead of the version the application references. [`Headless.Docs`](utilities.md#headlessdocs) puts the guides of the installed version on disk.
 
 Package READMEs only route to these guides; they are not API reference.
 
@@ -127,6 +127,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Keep credential paths out of HTTP logging and spans, classify HTTP logging fields | [Logging](logging.md#headlessloggingredactionaspnetcore) |
 | Use hosting helpers, validators, health checks, the on-demand health check monitor and its probe history, the host manifest (`describe` command), the pre-start health check (`check` command), background warm-up behind readiness, source-generated primitives, Redis scripts, geospatial helpers, sitemaps, or slugs | [Utilities](utilities.md) |
 | Write unit/integration tests or use Testcontainers and the messaging harness | [Testing](testing.md) |
+| Fix a build error or warning whose ID starts with `HE`, `HF`, `HM`, or `HRESX` | [Diagnostics](diagnostics.md): search for the ID; read that section only |
 | Create a project, set its MSBuild SDK, or resolve a build, analyzer, or packing error that the SDK reports | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) |
 
 ### Front end
@@ -163,4 +164,4 @@ Load every row touched by the behavior, not just the package being edited:
 
 ## When the docs and code disagree
 
-Treat the installed package or source at the consumer's resolved version as the executable contract. Report the mismatch and update the canonical domain guide; do not copy the correction into package READMEs. Contributors changing these guides follow [the repository's documentation rules](../../AGENTS.md#documentation).
+Treat the installed package or source at the consumer's resolved version as the executable contract. Report the mismatch and update the canonical domain guide; do not copy the correction into package READMEs. Contributors changing these guides follow [the repository's documentation rules](https://github.com/xshaheen/headless-framework/blob/main/AGENTS.md#documentation).

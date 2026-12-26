@@ -351,7 +351,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context": {
         "type": "Project",
@@ -415,6 +418,9 @@
           "Headless.Redis": "[1.0.0, )",
           "StackExchange.Redis": "[3.6.0, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.domain": {
         "type": "Project",

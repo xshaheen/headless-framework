@@ -380,7 +380,10 @@
         }
       },
       "headless.checks": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Headless.Docs": "[1.0.0, )"
+        }
       },
       "headless.context.abstractions": {
         "type": "Project",
@@ -415,6 +418,9 @@
           "Headless.DistributedLocks.Abstractions": "[1.0.0, )",
           "Nito.AsyncEx": "[5.1.2, )"
         }
+      },
+      "headless.docs": {
+        "type": "Project"
       },
       "headless.extensions": {
         "type": "Project",

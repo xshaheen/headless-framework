@@ -45,8 +45,7 @@
       Link="Repository\Headless.Generator.Primitives.Abstractions.csproj"
     />
   </ItemGroup>
-  <ItemGroup Label="Guides whose anchors the diagnostics' help links name">
-    <None Include="..\..\docs\llms\api\minimal-api.md" Link="Docs\minimal-api.md" />
-    <None Include="..\..\docs\llms\core.md" Link="Docs\core.md" />
+  <ItemGroup Label="A dependency of Headless.Checks that AnalyzerDeliveryTests packs">
+    <None Include="..\..\src\Headless.Docs\Headless.Docs.csproj" Link="Repository\Headless.Docs.csproj" />
   </ItemGroup>
 </Project>

@@ -30,4 +30,4 @@ The compiler does not resolve an analyzer's NuGet dependencies. A shared assembl
 - Transforms return records of strings, primitives, `EquatableArray<T>`, `LocationInfo`, and `DiagnosticInfo` only. No `ISymbol`, `SyntaxNode`, `SemanticModel`, `Compilation`, or `Location` may cross a step boundary.
 - Keep locations and diagnostics out of the model that feeds source output, so an edit that only moves code does not re-emit source.
 - Name every step with `WithTrackingName` and cover it with a test that asserts the step is cached or unchanged after an unrelated edit.
-- Give each generator its own diagnostic ID range, resx-backed messages, and a per-rule help link. Declare descriptors with a literal ID so the release-tracking analyzer can check `AnalyzerReleases.*.md`.
+- Give each generator its own diagnostic ID range, resx-backed messages, and a per-rule help link to that rule's section in [the diagnostics guide](../../docs/llms/diagnostics.md). Declare descriptors with a literal ID so the release-tracking analyzer can check `AnalyzerReleases.*.md`.
