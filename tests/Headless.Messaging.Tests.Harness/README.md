@@ -358,7 +358,7 @@ public sealed class PostgreSqlStorageTests(PostgreSqlFixture fixture) : DataStor
 Some storage scenarios carry `[Fact]` on the base method, so every leaf runs them and skips the ones its store cannot show:
 
 - Override `DatabaseHostPort` and `CreateStorageThrough(host, port)` to let a test put a Toxiproxy route (`ToxiproxyDatabaseRoute`) between the storage and a running database and cut it. `TransactionalInboxRetryConformanceTests` has the same pair, with `ConfigureContextThrough`, for its lost-commit-reply scenario.
-- Override `CoordinationProvider` on a `DeadOwnerReclaimConformanceTests` leaf to run the killed-node scenario on the provider's real membership store instead of `ControlledNodeMembership`.
+- Override `CoordinationProvider` on a `DeadOwnerReclaimConformanceTests` leaf to run the killed-node scenario on the provider's real membership store instead of `ControlledNodeMembership`. Override `CreateStorageConnection()` there to run the scenarios in which another transaction holds a row.
 - An EF Core storage variant derives the ADO.NET leaf, reads its connection settings from a context registration, and returns `true` from `RegisteredFromEntityFrameworkContext`, so it runs the same suite.
 
 ## Full Integration Tests
@@ -371,7 +371,7 @@ projects. Scenarios that carry `[Fact]` or `[Theory]` on the base, such as the u
 duplicate-delivery, broker-outage, host-restart, and reply-ordering ones, run on every leaf without an override; the
 older scenarios are opted into one by one. The reply-ordering scenario skips on a transport without request/reply, and
 holds the request's received row from another transaction with the row-lock SQL of the leaf's database, so a new
-database pair adds its dialect to `MessagingIntegrationTestsBase.ReplyOrdering.cs`. Each pair project's `ProviderConformanceEvidenceTests` checks that every guarantee it inherits runs there.
+database pair adds its dialect to `Helpers/HeldMessageRow.cs`. Each pair project's `ProviderConformanceEvidenceTests` checks that every guarantee it inherits runs there.
 
 ```csharp
 [Collection("RabbitMqPostgreSql")]

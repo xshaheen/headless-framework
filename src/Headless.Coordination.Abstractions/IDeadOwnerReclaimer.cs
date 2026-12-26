@@ -37,6 +37,11 @@ public interface IDeadOwnerReclaimer
     /// <summary>
     /// Reclaims resources owned by the dead identities in <paramref name="owners"/>.
     /// </summary>
+    /// <remarks>
+    /// A normal return is final: the bridge does not pass these owners again while their nodes stay listed as dead.
+    /// Throw when any of their resources is left, such as a row another transaction has locked, so that the next
+    /// reconcile passes the owners again.
+    /// </remarks>
     /// <param name="owners">
     /// One or more dead owners, each a <see cref="NodeOwnerTag"/> (<c>cluster/node@incarnation</c>) of the bridge's
     /// own cluster, whose resources must be reassigned or cleaned up. Handle the batch atomically when possible, for example with a single

@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data.Common;
-using System.Globalization;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
@@ -10,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tests.Guarantees;
+using Tests.Helpers;
 
 namespace Tests;
 
@@ -43,14 +42,14 @@ public abstract partial class MessagingIntegrationTestsBase
 
         // when: another transaction holds the request's received row, so the success write cannot take effect, and
         // the responder returns its answer
-        await using var connection = CreateStorageConnection();
-        await connection.OpenAsync(AbortToken);
-        var dialect = ReplyOrderingDialect.Of(connection);
-        await using var holder = await connection.BeginTransactionAsync(AbortToken);
-        var receivedTable = host.GetRequiredService<IStorageTableNames>().GetReceivedTableName();
-        await _ExecuteScalarAsync(connection, holder, dialect.LockRowSql(receivedTable), storageId);
+        await using var receivedRow = await HeldMessageRow.HoldAsync(
+            CreateStorageConnection(),
+            host.GetRequiredService<IStorageTableNames>().GetReceivedTableName(),
+            storageId,
+            AbortToken
+        );
         gate.Release.TrySetResult();
-        await _WaitUntilAWriteWaitsOnAsync(connection, holder, dialect);
+        await receivedRow.WaitUntilWaitedForAsync(AbortToken);
 
         // then: no reply leaves while the success write waits
         var early = async () => await reply.WaitAsync(_NoDuplicateWindow, AbortToken);
@@ -59,7 +58,7 @@ public abstract partial class MessagingIntegrationTestsBase
             .ThrowAsync<TimeoutException>("the reply waits until the success write of its request takes effect");
 
         // and: once the row is free the write lands, then the reply arrives
-        await holder.CommitAsync(AbortToken);
+        await receivedRow.ReleaseAsync(AbortToken);
         (await reply.WaitAsync(_DeliveryTimeout, AbortToken)).Sku.Should().Be("sku-1");
         var row = await host.GetRequiredService<IDataStorage>()
             .GetMonitoringApi()
@@ -132,72 +131,6 @@ public abstract partial class MessagingIntegrationTestsBase
             );
 
         return page.Items.Should().ContainSingle("the request is admitted before its responder runs").Subject.StorageId;
-    }
-
-    private async Task _WaitUntilAWriteWaitsOnAsync(
-        DbConnection connection,
-        DbTransaction holder,
-        ReplyOrderingDialect dialect
-    )
-    {
-        var timeProvider = ServiceProvider.GetRequiredService<TimeProvider>();
-        var deadline = timeProvider.GetUtcNow() + _DeliveryTimeout;
-
-        while (await _ExecuteScalarAsync(connection, holder, dialect.CountBlockedSql, storageId: null) is 0)
-        {
-            timeProvider.GetUtcNow().Should().BeBefore(deadline, "the success write reaches the held row");
-            await timeProvider.Delay(TimeSpan.FromMilliseconds(50), AbortToken);
-        }
-    }
-
-    private static async Task<long> _ExecuteScalarAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        string sql,
-        Guid? storageId
-    )
-    {
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = sql;
-        if (storageId is { } id)
-        {
-            var parameter = command.CreateParameter();
-            parameter.ParameterName = "id";
-            parameter.Value = id;
-            command.Parameters.Add(parameter);
-        }
-
-        return Convert.ToInt64(await command.ExecuteScalarAsync(AbortToken), CultureInfo.InvariantCulture);
-    }
-
-    /// <summary>
-    /// The SQL that holds a received row and asks whether another session waits on it, in the dialect of the leaf's
-    /// messaging database. The pair projects run PostgreSQL or SQL Server.
-    /// </summary>
-    /// <remarks>
-    /// The PostgreSQL probe reads <c>pg_locks</c>, not <c>pg_stat_activity</c>: the probe runs inside the holding
-    /// transaction, and PostgreSQL freezes <c>pg_stat_activity</c> at its first read in a transaction, so a write
-    /// from a pooled connection opened after that read would never show as waiting. <c>pg_locks</c> is read live on
-    /// every call.
-    /// </remarks>
-    private sealed record ReplyOrderingDialect(Func<string, string> LockRowSql, string CountBlockedSql)
-    {
-        public static ReplyOrderingDialect Of(DbConnection connection) =>
-            connection.GetType().Name switch
-            {
-                "NpgsqlConnection" => new(
-                    table => $"SELECT 1 FROM {table} WHERE \"id\" = @id FOR UPDATE",
-                    "SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-                ),
-                "SqlConnection" => new(
-                    table => $"SELECT 1 FROM {table} WITH (UPDLOCK, ROWLOCK, HOLDLOCK) WHERE [Id] = @id",
-                    "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @@SPID"
-                ),
-                var other => throw new NotSupportedException(
-                    $"The reply-ordering scenario has no row-lock SQL for {other}; add its dialect here."
-                ),
-            };
     }
 }
 

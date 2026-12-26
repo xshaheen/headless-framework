@@ -26,6 +26,13 @@ internal sealed class RelationalMessagingStorage(
     public int LeaseHolderMaxLength { get; } = Argument.IsPositive(leaseHolderMaxLength);
 
     /// <summary>
+    /// The hint after a table's name that makes a read reach its rows through an index, or empty where a plain read never
+    /// waits. SQL Server prefers to scan a small table, and a scan waits on every row an open transaction has written, not
+    /// only on the rows the read is about.
+    /// </summary>
+    public string SeekHint { get; init; } = "";
+
+    /// <summary>
     /// Runs one read-only statement on its own connection, and runs it again when a transient fault ends it: SQL Server
     /// without read committed snapshot can choose any read that takes row locks as a deadlock victim. A statement that
     /// runs past <paramref name="timeoutSeconds" /> is not run again: it would hold the caller, and load the database, for

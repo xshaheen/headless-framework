@@ -1197,7 +1197,9 @@ public static class FencedRows
     /// Use it when the holders are known to be gone, such as workers whose heartbeat stopped, so their rows can be
     /// granted again without waiting for each lease to expire. Each revoked generation is fenced: the holder's late
     /// write, renewal, or end is refused. Run it in a loop until it returns fewer than <paramref name="batchSize" />,
-    /// each call a short transaction. A row whose last attempt ended keeps its holder as a record and is not touched.
+    /// each call a short transaction. A skipped row stays leased, so run the loop again on a later pass until those
+    /// holders have no active attempt left. A row whose last attempt ended keeps its holder as a record and is not
+    /// touched.
     /// </remarks>
     /// <param name="table">The rows' table.</param>
     /// <param name="connection">The caller's connection.</param>

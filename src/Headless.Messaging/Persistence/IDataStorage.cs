@@ -901,6 +901,11 @@ public interface IDataStorage
     /// <summary>
     /// Accelerates retry visibility for published rows leased by dead node-incarnation owners.
     /// </summary>
+    /// <remarks>
+    /// The caller does not pass an owner again once this returns, so a normal return means that none of
+    /// <paramref name="deadOwners"/> holds a live lease in the table any more. Wait for a row another transaction
+    /// holds, or throw, which makes the caller repeat the call.
+    /// </remarks>
     /// <param name="deadOwners">
     /// Serialized dead node-incarnation owners whose still-leased rows should be reclaimed. An empty
     /// collection is a no-op and returns <c>0</c>.
@@ -970,6 +975,11 @@ public interface IDataStorage
     /// <summary>
     /// Accelerates retry visibility for received rows leased by dead node-incarnation owners.
     /// </summary>
+    /// <remarks>
+    /// The caller does not pass an owner again once this returns, so a normal return means that none of
+    /// <paramref name="deadOwners"/> holds a live lease in the table any more. Wait for a row another transaction
+    /// holds, or throw, which makes the caller repeat the call.
+    /// </remarks>
     /// <param name="deadOwners">
     /// Serialized dead node-incarnation owners whose still-leased rows should be reclaimed. An empty
     /// collection is a no-op and returns <c>0</c>.

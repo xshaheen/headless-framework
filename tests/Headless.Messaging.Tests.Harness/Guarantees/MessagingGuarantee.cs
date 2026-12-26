@@ -689,6 +689,12 @@ public static class MessagingGuarantees
             realSystem: true,
             "Delayed rows are sent exactly once while hosts restart one after another."
         ),
+        _Bound(
+            "MSG-COORD-07",
+            GuaranteeArea.Coordination,
+            realSystem: true,
+            "Reclaim covers a dead owner's row that another transaction holds, once that transaction ends, and a held row delays no other row."
+        ),
         // Dashboard operator actions
         _Bound(
             "MSG-DASH-01",
