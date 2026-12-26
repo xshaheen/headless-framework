@@ -333,6 +333,80 @@ public sealed class CommandEndpointTests : TestBase
         entry.Timestamp.Should().Be(_time.GetUtcNow());
     }
 
+    [Theory]
+    [InlineData(
+        _RunRoute,
+        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}""",
+        "scheduledAt",
+        "ids, filter, arguments, reason, confirmed, typedCount"
+    )]
+    [InlineData(
+        _RunRoute,
+        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":null}""",
+        "scheduledAt",
+        "ids, filter, arguments, reason, confirmed, typedCount"
+    )]
+    [InlineData(
+        _ConfirmRoute,
+        """{"filter":{"queue":"default"},"reason":"stuck","ids":["run-000001"]}""",
+        "ids",
+        "filter, arguments, reason"
+    )]
+    [InlineData(
+        _ConfirmRoute,
+        """{"filter":{"queue":"default"},"reason":"stuck","ids":"run-000001"}""",
+        "ids",
+        "filter, arguments, reason"
+    )]
+    [InlineData(
+        _ChunksRoute,
+        """{"token":"not-a-token","confirmed":true,"arguments":{"scheduledAt":"2026-12-15T10:00:00Z"}}""",
+        "arguments",
+        "token, cursor, confirmed, typedCount"
+    )]
+    [InlineData(
+        _ChunksRoute,
+        """{"token":"not-a-token","confirmed":true,"reason":1}""",
+        "reason",
+        "token, cursor, confirmed, typedCount"
+    )]
+    public async Task should_answer_400_naming_the_field_and_run_nothing_when_a_body_has_a_field_its_call_does_not_take(
+        string route,
+        string body,
+        string field,
+        string callFields
+    )
+    {
+        // The call would otherwise run without the field, such as an argument beside the ids or ids beside a filter.
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+        using var document = JsonDocument.Parse(body);
+
+        using var response = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.Requeue}{route}",
+            document.RootElement,
+            cookie,
+            AbortToken
+        );
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await ReadAsync(response, AbortToken);
+        problem.GetProperty("rules").GetRawText().Should().Be($$"""{"{{field}}":"invalid"}""");
+        // The only message, also when the value has the wrong type: a type error would tell the caller to send the field.
+        problem
+            .GetProperty("errors")
+            .GetProperty(field)
+            .EnumerateArray()
+            .Select(static message => message.GetString())
+            .Should()
+            .Equal($"'{field}' is not a field of this call. Its fields are {callFields}.");
+        _log.Entries.Should().BeEmpty();
+        Module(app).Executed.Should().BeEmpty();
+        Module(app).Chunks.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_answer_400_when_a_command_is_called_directly_with_a_filter()
     {

@@ -1208,18 +1208,17 @@ internal sealed class MessagingCommands(
         );
 
     /// <summary>
-    /// Refuses an Operation filter that searches message content for a user without the payload permission, before
-    /// anything is counted, sampled, sent to another node, or changed: the scope's count and sample would tell the user
-    /// whether a value appears in any stored message. A filter that does not parse is left to the parse's own refusal.
+    /// Refuses an Operation filter before anything is counted, sampled, sent to another node, or changed, when it has a
+    /// field the command's rows do not take, or when it searches message content for a user without the payload
+    /// permission: the scope's count and sample would tell the user whether a value appears in any stored message. A
+    /// filter that does not parse is left to the parse's own refusal.
     /// </summary>
-    /// <exception cref="ArgumentException">The filter searches content and the user may not read payloads.</exception>
-    internal static void ThrowWhenSearchingContent(JsonElement filter, bool canReadPayload)
+    /// <exception cref="ArgumentException">
+    /// The command takes no filter, the filter has a field the command's rows do not take, or it searches content and
+    /// the user may not read payloads.
+    /// </exception>
+    internal static void ThrowWhenFilterRefused(string commandId, JsonElement filter, bool canReadPayload)
     {
-        if (canReadPayload)
-        {
-            return;
-        }
-
         MessagingListScope? scope;
 
         try
@@ -1233,7 +1232,23 @@ internal sealed class MessagingCommands(
 
         if (scope is not null)
         {
+            _ThrowOnRefusedFields(_OperationKind(commandId).Type, scope);
             _ThrowWhenSearchingContent(scope, canReadPayload);
+        }
+    }
+
+    // Ignoring a field would put every row the filter's other fields match in scope.
+    private static void _ThrowOnRefusedFields(MessageType type, MessagingListScope filter)
+    {
+        CommandRules.ThrowOnUnknownFilterFields(filter.UnknownFields);
+
+        // The filter of a published failure group carries an empty consumer, which is no selection.
+        if (type == MessageType.Publish && !string.IsNullOrEmpty(filter.Consumer))
+        {
+            throw new ArgumentException(
+                "Published messages have no consumer, so their filter does not take 'consumer'.",
+                nameof(filter)
+            );
         }
     }
 
@@ -1258,6 +1273,8 @@ internal sealed class MessagingCommands(
         {
             throw new ArgumentException("The filter is not a Messaging list filter.", nameof(filter), exception);
         }
+
+        _ThrowOnRefusedFields(type, scope);
 
         // A filter for another node's rows is sent to that node; one that reaches this node unrouted must not run
         // over this node's rows instead.

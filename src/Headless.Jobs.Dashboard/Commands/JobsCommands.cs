@@ -1370,14 +1370,20 @@ internal sealed class JobsCommands(
 
     private static JobsRunScope _ParseFilter(JsonElement filter)
     {
+        JobsRunScope scope;
+
         try
         {
-            return filter.Deserialize(JobsDashboardJsonContext.Default.JobsRunScope) ?? new JobsRunScope();
+            scope = filter.Deserialize(JobsDashboardJsonContext.Default.JobsRunScope) ?? new JobsRunScope();
         }
         catch (JsonException exception)
         {
             throw new ArgumentException("The filter is not a Jobs run filter.", nameof(filter), exception);
         }
+
+        CommandRules.ThrowOnUnknownFilterFields(scope.UnknownFields);
+
+        return scope;
     }
 
     // The mark carries both freezes: Requeue and Delete stop at the marker, Cancel at the confirm time.

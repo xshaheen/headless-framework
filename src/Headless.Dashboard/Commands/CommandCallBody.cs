@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// The JSON body of a command, confirm, or chunk call. Each endpoint reads the fields it needs and refuses the rest of
-/// the call's rules itself.
+/// The JSON body of a command, confirm, or chunk call. Each endpoint names the fields its call takes and checks the
+/// call's other rules itself.
 /// </summary>
 internal sealed record CommandCallBody
 {
@@ -28,10 +28,14 @@ internal sealed record CommandCallBody
 
     public string? Cursor { get; init; }
 
-    /// <summary>Reads the request body.</summary>
-    /// <returns>The body, or the errors of every field of the wrong JSON type, or of a body that is not a JSON object.</returns>
+    /// <summary>Reads the request body of a call that takes <paramref name="fields"/>.</summary>
+    /// <returns>
+    /// The body, or one error for each field the call does not take or that has the wrong JSON type, or the error of a
+    /// body that is not a JSON object.
+    /// </returns>
     public static async Task<(CommandCallBody? Body, IReadOnlyList<CommandFieldError> Errors)> ReadAsync(
         HttpRequest request,
+        IReadOnlyCollection<string> fields,
         CancellationToken cancellationToken
     )
     {
@@ -75,7 +79,18 @@ internal sealed record CommandCallBody
                 );
             }
 
-            var errors = new List<CommandFieldError>();
+            // Dropping a field sent in the wrong place would run the call without it. A Duplicate whose scheduledAt is
+            // beside the ids, not in the arguments, would start at once, and a confirm with ids beside its filter would
+            // cover every row the filter matches.
+            var errors = root.EnumerateObject()
+                .Select(static field => field.Name)
+                .Except(fields, StringComparer.Ordinal)
+                .Select(name => new CommandFieldError(
+                    name,
+                    DashboardValidation.InvalidRule,
+                    $"'{name}' is not a field of this call. Its fields are {string.Join(", ", fields)}."
+                ))
+                .ToList();
             var body = new CommandCallBody
             {
                 Ids = _Ids(root, errors),
@@ -88,7 +103,11 @@ internal sealed record CommandCallBody
                 Cursor = _String(root, "cursor", errors),
             };
 
-            return errors.Count == 0 ? (body, []) : (null, errors);
+            // The first error of a field is its only one: telling a caller the right type of a field the call does not
+            // take would ask for the field again.
+            return errors.Count == 0
+                ? (body, [])
+                : (null, [.. errors.DistinctBy(static error => error.Field, StringComparer.Ordinal)]);
         }
     }
 

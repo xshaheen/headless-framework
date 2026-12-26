@@ -68,32 +68,17 @@ internal sealed class JobsCreateEndpoints(
             return DashboardValidation.Problem(new ValidationResult(unregistered));
         }
 
-        TimeZoneInfo? zone = null;
+        var refused = new List<ValidationFailure>();
+        var draft = _Draft(body, path: "", _reader.SchedulerTimeZone, refused);
 
-        if (
-            !string.IsNullOrWhiteSpace(body.TimeZoneId)
-            && !TimeZoneInfo.TryFindSystemTimeZoneById(body.TimeZoneId, out zone)
-        )
+        if (refused.Count != 0)
         {
-            return DashboardValidation.Problem(
-                "timeZoneId",
-                DashboardValidation.EnumRule,
-                $"Unknown time zone '{body.TimeZoneId}'."
-            );
-        }
-
-        zone ??= _reader.SchedulerTimeZone;
-        var skipped = new List<ValidationFailure>();
-        _CollectSkippedTimes(body, path: "", zone, skipped);
-
-        if (skipped.Count != 0)
-        {
-            return DashboardValidation.Problem(new ValidationResult(skipped));
+            return DashboardValidation.Problem(new ValidationResult(refused));
         }
 
         try
         {
-            var id = await _writer.AddTimeJobAsync(_Draft(body, zone), cancellationToken).ConfigureAwait(false);
+            var id = await _writer.AddTimeJobAsync(draft, cancellationToken).ConfigureAwait(false);
 
             return _Created(id);
         }
@@ -202,44 +187,6 @@ internal sealed class JobsCreateEndpoints(
         }
     }
 
-    // Converting a wall-clock time a daylight-saving gap skips throws, which would refuse the step's request instead of
-    // the time the operator picked; so each step's time is checked first and the refusal names that step's field.
-    private static void _CollectSkippedTimes(
-        JobsTimeJobBody body,
-        string path,
-        TimeZoneInfo zone,
-        List<ValidationFailure> failures
-    )
-    {
-        if (body.ScheduledAt is { Kind: DateTimeKind.Unspecified } at && zone.IsInvalidTime(at))
-        {
-            failures.Add(
-                new ValidationFailure(
-                    path + "scheduledAt",
-                    string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"{at:yyyy-MM-dd HH:mm} does not exist in {zone.Id}: the clocks skip it for daylight saving. Choose a time outside the gap."
-                    )
-                )
-                {
-                    ErrorCode = DashboardValidation.InvalidRule,
-                }
-            );
-        }
-
-        var children = body.Children ?? [];
-
-        for (var index = 0; index < children.Count; index++)
-        {
-            _CollectSkippedTimes(
-                children[index],
-                string.Create(CultureInfo.InvariantCulture, $"{path}children[{index}]."),
-                zone,
-                failures
-            );
-        }
-    }
-
     private bool _IsRegistered(string function) =>
         _reader.Functions.Any(registered => string.Equals(registered.Name, function, StringComparison.Ordinal));
 
@@ -264,27 +211,107 @@ internal sealed class JobsCreateEndpoints(
             _Reason(exception)
         );
 
-    /// <summary>Turns a validated create body into a draft, converting wall-clock times in <paramref name="zone"/> to UTC.</summary>
-    private static JobsDashboardTimeJobDraft _Draft(JobsTimeJobBody body, TimeZoneInfo zone)
+    /// <summary>
+    /// Turns a validated create body into a draft, reading each step's wall-clock time in the step's own zone, else in its
+    /// parent's. A zone this host does not know and a time its zone skips are added to <paramref name="failures"/> under
+    /// the step's path, and the draft is then not for storing.
+    /// </summary>
+    /// <param name="body">The step.</param>
+    /// <param name="path">The step's path in the body, empty for the root and else ending in a dot.</param>
+    /// <param name="parentZone">The zone the step inherits, or <see langword="null"/> when its parent's was refused.</param>
+    /// <param name="failures">The refusals of every step.</param>
+    private static JobsDashboardTimeJobDraft _Draft(
+        JobsTimeJobBody body,
+        string path,
+        TimeZoneInfo? parentZone,
+        List<ValidationFailure> failures
+    )
     {
+        var zone = parentZone;
+
+        if (
+            !string.IsNullOrWhiteSpace(body.TimeZoneId)
+            && !TimeZoneInfo.TryFindSystemTimeZoneById(body.TimeZoneId, out zone)
+        )
+        {
+            failures.Add(
+                new ValidationFailure(path + "timeZoneId", $"Unknown time zone '{body.TimeZoneId}'.")
+                {
+                    ErrorCode = DashboardValidation.EnumRule,
+                }
+            );
+        }
+
         return new JobsDashboardTimeJobDraft
         {
             Function = body.Function!,
-            ScheduledAt = body.ScheduledAt is { } at ? _ToUtc(at, zone) : null,
+            ScheduledAt = _ScheduledAt(body, path, zone, failures),
             RequestJson = _Json(body.Request),
             Description = body.Description,
             Retries = body.Retries,
             RetryDelays = JobsRequestRules.ToRetryDelays(body.RetryDelaySeconds),
             RunCondition = body.RunCondition,
-            Children = [.. (body.Children ?? []).Select(child => _Draft(child, zone))],
+            Children =
+            [
+                .. (body.Children ?? []).Select(
+                    (child, index) =>
+                        _Draft(
+                            child,
+                            string.Create(CultureInfo.InvariantCulture, $"{path}children[{index}]."),
+                            zone,
+                            failures
+                        )
+                ),
+            ],
         };
     }
 
-    // A time without an offset is a wall-clock time in the zone the form names; one with Z or an offset is an instant.
-    private static DateTimeOffset _ToUtc(DateTime value, TimeZoneInfo zone) =>
-        value.Kind == DateTimeKind.Unspecified
-            ? new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(value, zone), TimeSpan.Zero)
-            : new DateTimeOffset(value.ToUniversalTime(), TimeSpan.Zero);
+    // A time with Z or an offset is an instant; one without is a wall-clock time in the step's zone.
+    private static DateTimeOffset? _ScheduledAt(
+        JobsTimeJobBody body,
+        string path,
+        TimeZoneInfo? zone,
+        List<ValidationFailure> failures
+    )
+    {
+        if (body.ScheduledAt is not { } at)
+        {
+            return null;
+        }
+
+        if (at.Kind != DateTimeKind.Unspecified)
+        {
+            return new DateTimeOffset(at.ToUniversalTime(), TimeSpan.Zero);
+        }
+
+        // The zone was refused, which already names what to fix; its times cannot be judged without it.
+        if (zone is null)
+        {
+            return null;
+        }
+
+        // Converting a time a daylight-saving gap skips throws, which would refuse the step's request instead of the
+        // time the operator picked, so the gap is checked first and the refusal names that step's field.
+        if (zone.IsInvalidTime(at))
+        {
+            failures.Add(
+                new ValidationFailure(
+                    path + "scheduledAt",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{at:yyyy-MM-dd HH:mm} does not exist in {zone.Id}: the clocks skip it for daylight saving. Choose a time outside the gap."
+                    )
+                )
+                {
+                    ErrorCode = DashboardValidation.InvalidRule,
+                }
+            );
+
+            return null;
+        }
+
+        return new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(at, zone), TimeSpan.Zero);
+    }
 
     private static string? _Json(JsonElement? request) =>
         request is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } value ? value.GetRawText() : null;

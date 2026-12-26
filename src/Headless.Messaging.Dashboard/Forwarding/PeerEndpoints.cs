@@ -35,6 +35,10 @@ namespace Headless.Messaging.Dashboard;
 /// </remarks>
 internal static class PeerEndpoints
 {
+    // The fields of PeerScopeBody and PeerChunkBody, which the calling node sends.
+    private static readonly string[] _ScopeFields = ["filter"];
+    private static readonly string[] _ChunkFields = ["token", "cursor", "arguments", "reason"];
+
     public static void Map(RouteGroupBuilder peer, MessagingModule module)
     {
         peer.MapGet("/attention", Task<IResult> (HttpContext context) =>
@@ -312,7 +316,7 @@ internal static class PeerEndpoints
         }
 
         var (body, bodyErrors) = await CommandCallBody
-            .ReadAsync(context.Request, context.RequestAborted)
+            .ReadAsync(context.Request, _ScopeFields, context.RequestAborted)
             .ConfigureAwait(false);
 
         if (body is null)
@@ -391,7 +395,7 @@ internal static class PeerEndpoints
         }
 
         var (body, bodyErrors) = await CommandCallBody
-            .ReadAsync(context.Request, context.RequestAborted)
+            .ReadAsync(context.Request, _ChunkFields, context.RequestAborted)
             .ConfigureAwait(false);
 
         if (body is null)

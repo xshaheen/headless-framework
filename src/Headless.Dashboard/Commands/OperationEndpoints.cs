@@ -36,6 +36,9 @@ namespace Headless.Dashboard;
 /// </remarks>
 internal static class OperationEndpoints
 {
+    private static readonly string[] _ConfirmFields = ["filter", "arguments", "reason"];
+    private static readonly string[] _ChunkFields = ["token", "cursor", "confirmed", "typedCount"];
+
     /// <summary>Maps the Operation endpoints of <paramref name="module"/> on its command group.</summary>
     internal static void Map(RouteGroupBuilder commands, MergedModule module)
     {
@@ -68,7 +71,7 @@ internal static class OperationEndpoints
         }
 
         var (body, bodyErrors) = await CommandCallBody
-            .ReadAsync(context.Request, cancellationToken)
+            .ReadAsync(context.Request, _ConfirmFields, cancellationToken)
             .ConfigureAwait(false);
 
         if (body is null)
@@ -175,7 +178,7 @@ internal static class OperationEndpoints
         }
 
         var (body, bodyErrors) = await CommandCallBody
-            .ReadAsync(context.Request, cancellationToken)
+            .ReadAsync(context.Request, _ChunkFields, cancellationToken)
             .ConfigureAwait(false);
 
         if (body is null)

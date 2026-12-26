@@ -229,6 +229,26 @@ public sealed class JobsModuleOperationTests : TestBase
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
+    [Fact]
+    public async Task should_refuse_a_chunk_whose_filter_has_a_field_it_does_not_know_and_change_nothing()
+    {
+        // given: a scope confirmed on a node whose build still ignored the field
+        await using var node = JobsModuleNode.Create(_time);
+        var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        await node.Store.AddTimeJobsAsync([job], AbortToken);
+        var scope = await node.Module.PrepareAsync(_Scope("jobs.requeue", _Filter(JobsModuleNode.Charge)), AbortToken);
+        var filter = JsonSerializer.SerializeToElement(new { function = JobsModuleNode.Report });
+
+        // when
+        var act = () => node.Module.RunChunkAsync(_Chunk("jobs.requeue", filter, scope, cursor: null), AbortToken);
+
+        // then
+        await act.Should()
+            .ThrowAsync<ArgumentException>()
+            .WithMessage("The filter does not take these fields: 'function'.*");
+        (await node.Store.GetJobRunAsync(job.Id, AbortToken))!.Status.Should().Be(JobStatus.Failed);
+    }
+
     private static JsonElement _Filter(string function) =>
         JsonSerializer.SerializeToElement(new { functions = new[] { function } });
 
