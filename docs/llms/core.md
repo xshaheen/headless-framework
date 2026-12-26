@@ -158,7 +158,7 @@ The build of the host reads what every referenced project declares, and fails on
 | [HA034](diagnostics.md#ha034), warning | A topic whose message nothing in the host consumes. |
 | [HA035](diagnostics.md#ha035), error | A consumer of a message that has no topic. |
 
-- **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a tool that adds no module.
+- **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. An application that calls `UseHeadless()` and adds no module gets HA021 alone, so a host that lost its only `AddModule` line fails the build. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a worker, a migration tool, or a console tool that adds no module and does not call `UseHeadless()`.
 - **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as a type argument of a wrapper of your own, such as `AddFeature<Orders.Application.AppModule>()`. So every module that a generic call names counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
 - **To leave something out on purpose, exempt it by name, with the reason.** The message ends with the line to paste, in any file of the host. The rule stays on for everything else:
 

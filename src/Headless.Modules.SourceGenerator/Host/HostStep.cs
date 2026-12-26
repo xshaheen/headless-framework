@@ -9,7 +9,8 @@ namespace Headless.Modules.SourceGenerator.Host;
 
 /// <summary>
 /// Checks what a host and all its references declare together, in the build of the host. It runs in an executable that is
-/// no test project and that puts modules together; a library is one part of a host that this build cannot see.
+/// no test project and that puts modules together or calls <c>UseHeadless()</c>; a library is one part of a host that this
+/// build cannot see.
 /// </summary>
 /// <remarks>
 /// The references are read again on every edit, because any edit gives a new compilation. The read is equal between edits,
@@ -17,6 +18,9 @@ namespace Headless.Modules.SourceGenerator.Host;
 /// </remarks>
 internal static class HostStep
 {
+    /// <summary>The assembly that declares <c>UseHeadless()</c>.</summary>
+    private const string _PipelineAssembly = "Headless.Api.ServiceDefaults";
+
     /// <summary>The checks, in the order they report. A new check is one entry here.</summary>
     internal static ImmutableArray<HostCheck> Checks { get; } =
     [
@@ -41,6 +45,7 @@ internal static class HostStep
     {
         public const string HostReferences = nameof(HostReferences);
         public const string HostAssemblies = nameof(HostAssemblies);
+        public const string HostPipeline = nameof(HostPipeline);
         public const string HostExemptions = nameof(HostExemptions);
         public const string HostReport = nameof(HostReport);
         public const string HostDiagnostics = nameof(HostDiagnostics);
@@ -81,6 +86,20 @@ internal static class HostStep
             )
             .WithTrackingName(TrackingNames.HostAssemblies);
 
+        // By name, so no edit binds a call for it. The reference that declares the method tells it from an application's
+        // own method of that name. Null in a project without the call.
+        var pipeline = context
+            .SyntaxProvider.CreateSyntaxProvider(
+                static (node, _) =>
+                    node is InvocationExpressionSyntax call
+                    && SyntaxNames.MethodOf(call)?.Identifier.ValueText is "UseHeadless",
+                static (_, _) => "UseHeadless"
+            )
+            .CollectEquatable()
+            .Join(request)
+            .Select(static (source, _) => source.Right.IsActive && source.Left.Count > 0 ? source.Left[0] : null)
+            .WithTrackingName(TrackingNames.HostPipeline);
+
         var located = context
             .SyntaxProvider.ForAttributeWithMetadataName(
                 HostExemption.AttributeMetadataName,
@@ -100,10 +119,17 @@ internal static class HostStep
 
         var report = own.Join(references)
             .Join(assemblies)
+            .Join(pipeline)
             .Join(exemptions)
             .Select(
                 static (source, _) =>
-                    _Check(source.Left.Left.Left, source.Left.Left.Right, source.Left.Right, source.Right)
+                    _Check(
+                        source.Left.Left.Left.Left,
+                        source.Left.Left.Left.Right,
+                        source.Left.Left.Right,
+                        source.Left.Right,
+                        source.Right
+                    )
             )
             .WithTrackingName(TrackingNames.HostReport);
 
@@ -122,12 +148,20 @@ internal static class HostStep
         HostProject own,
         EquatableArray<HostProject>? references,
         EquatableArray<string> assemblies,
+        string? pipeline,
         EquatableArray<HostExemption> exemptions
     )
     {
-        var host = references is null ? null : new HostModel(own, references, assemblies);
+        var host = references is null
+            ? null
+            : new HostModel(
+                own,
+                references,
+                assemblies,
+                servesRequests: pipeline is not null && assemblies.Contains(_PipelineAssembly, StringComparer.Ordinal)
+            );
 
-        if (host is not { IsHost: true })
+        if (host is null or { AddsModules: false, ServesRequests: false })
         {
             return exemptions.Count == 0
                 ? HostReport.Empty
@@ -136,7 +170,7 @@ internal static class HostStep
                     Mistakes = exemptions
                         .Select(exemption => new ExemptionMistake(
                             exemption,
-                            "the host checks do not run in this project, which adds no module, is a library, or is a test project; delete the line"
+                            "the host checks do not run in this project, which neither adds a module nor calls UseHeadless(), is a library, or is a test project; delete the line"
                         ))
                         .ToEquatableArray(),
                 };
@@ -145,7 +179,9 @@ internal static class HostStep
         var findings = new List<DiagnosticInfo>();
         var used = new HashSet<HostExemption>();
 
-        foreach (var check in Checks)
+        // An application that adds no module may do its own wiring, such as a stub in place of ISender, so only the missing
+        // modules are certain.
+        foreach (var check in host.AddsModules ? Checks : Checks.Where(check => check is ForgottenModuleCheck))
         {
             foreach (var finding in check.Run(host))
             {

@@ -105,7 +105,7 @@ public sealed partial class HostCheckExemptionTests : TestBase
             )
             .Should()
             .Equal(
-                "HA024: The exemption of 'Shop.Reports.AppModule' from HA021 says nothing: the host checks do not run in this project, which adds no module, is a library, or is a test project; delete the line"
+                "HA024: The exemption of 'Shop.Reports.AppModule' from HA021 says nothing: the host checks do not run in this project, which neither adds a module nor calls UseHeadless(), is a library, or is a test project; delete the line"
             );
     }
 

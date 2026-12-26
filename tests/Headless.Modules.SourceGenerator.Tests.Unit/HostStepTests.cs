@@ -13,6 +13,18 @@ public sealed class HostStepTests : TestBase
 {
     private const string _Empty = "return;";
 
+    private const string _PipelineSetup = """
+        public static class SetupPipeline
+        {
+            public static void UseHeadless(this object app, Action<object>? configure = null) { }
+        }
+        """;
+
+    private static readonly MetadataReference _ServiceDefaults = HostTestProjects.Library(
+        "Headless.Api.ServiceDefaults",
+        _PipelineSetup
+    );
+
     private static readonly MetadataReference _Reports = HostTestProjects.Library(
         "Shop.Reports",
         "namespace Shop.Reports; public sealed record MakeReport : IRequest;" + HostTestProjects.Handler("MakeReport")
@@ -207,6 +219,77 @@ public sealed class HostStepTests : TestBase
 
         HostTestProjects.Host(_Empty, [_Orders, _Reports, wrapper, caller]).Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData("app.UseHeadless();")]
+    [InlineData("app.UseHeadless(static options => options.ToString());")]
+    [InlineData("SetupPipeline.UseHeadless(app);")]
+    public void should_report_every_module_when_an_application_that_serves_requests_adds_none(string statement)
+    {
+        HostTestProjects
+            .Host(_Pipeline(statement), [_Orders, _Reports, _ServiceDefaults])
+            .Should()
+            .SatisfyRespectively(
+                first => first.Should().StartWith("HA021: Nobody adds the module 'Shop.Orders.AppModule'"),
+                second =>
+                    second
+                        .Should()
+                        .StartWith("HA021: Nobody adds the module 'Shop.Reports.AppModule'")
+                        .And.Contain("with services.AddModule<Shop.Reports.AppModule>()")
+            );
+    }
+
+    [Fact]
+    public void should_accept_an_application_that_serves_requests_and_has_no_module_to_add()
+    {
+        HostTestProjects.Host(_Pipeline("app.UseHeadless();"), [_ServiceDefaults]).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_ask_only_for_modules_in_an_application_that_adds_none()
+    {
+        // given an application that sends its requests to its own implementation of ISender
+        var source =
+            "_ = ((ISender)null!).Send(new Ping());"
+            + _Pipeline("app.UseHeadless();")
+            + "public sealed record Ping : IRequest;";
+
+        HostTestProjects.Host(source, [_ServiceDefaults]).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_check_an_application_with_a_pipeline_method_of_its_own_and_the_same_name()
+    {
+        HostTestProjects.Host(_Pipeline("app.UseHeadless();") + _PipelineSetup, [_Orders, _Reports]).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_check_a_tool_that_serves_no_request_and_adds_nothing()
+    {
+        // given a migration tool, which references the projects of its contexts and runs none of their features
+        HostTestProjects
+            .Host(
+                "await RunHeadlessAsync(args); static Task RunHeadlessAsync(string[] args) => Task.CompletedTask;",
+                [_Orders, _Reports]
+            )
+            .Should()
+            .BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_check_a_test_host_that_serves_requests_and_adds_nothing()
+    {
+        HostTestProjects
+            .Host(_Pipeline("app.UseHeadless();"), [_Orders, _Reports, _ServiceDefaults], isTrue: "IsTestProject")
+            .Should()
+            .BeEmpty();
+    }
+
+    private static string _Pipeline(string statement) => $$"""
+        var app = new object();
+        {{statement}}
+
+        """;
 
     [Fact]
     public void should_not_check_a_library_that_adds_one_module_and_references_another()

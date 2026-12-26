@@ -32,6 +32,7 @@ public sealed class HostCachingTests : TestBase
         AppModuleGenerator.TrackingNames.ProjectUses,
         HostStep.TrackingNames.HostReferences,
         HostStep.TrackingNames.HostAssemblies,
+        HostStep.TrackingNames.HostPipeline,
         HostStep.TrackingNames.HostReport,
     ];
 

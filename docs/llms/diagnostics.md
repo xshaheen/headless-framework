@@ -647,7 +647,7 @@ builder.Services.AddModule<Billing.Application.AppModule>();
 
 ## HA021
 
-**Error.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module.
+**Error.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module, and an application that calls `UseHeadless()` and adds no module at all. A worker or a console application that adds no module at all is not checked, because a migration tool looks the same.
 
 A module that holds only [permission, setting, or feature keys](core.md#keys-that-nothing-defines) does nothing in a host that cannot use them. The rule reports such a module only when the host references `Headless.Permissions`, `Headless.Settings`, or `Headless.Features`, whichever checks one of its keys. The message then says what is lost: the start does not check those keys. In the same way, a module that holds only [message topics](messaging/publishing.md#which-topics-a-host-knows) is reported only when the host references `Headless.Messaging`.
 

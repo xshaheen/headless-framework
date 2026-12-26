@@ -14,7 +14,13 @@ internal sealed class HostModel
     /// <param name="own">The project that is being built.</param>
     /// <param name="references">Every reference that states facts.</param>
     /// <param name="assemblies">The name of every referenced assembly, with facts or not.</param>
-    public HostModel(HostProject own, EquatableArray<HostProject> references, EquatableArray<string> assemblies)
+    /// <param name="servesRequests">Whether the project calls <c>UseHeadless()</c>.</param>
+    public HostModel(
+        HostProject own,
+        EquatableArray<HostProject> references,
+        EquatableArray<string> assemblies,
+        bool servesRequests
+    )
     {
         _assemblies = new HashSet<string>(assemblies, StringComparer.Ordinal);
         Projects = [own, .. references.Where(project => project.UnreadableFormat is null)];
@@ -23,15 +29,22 @@ internal sealed class HostModel
         _added = [.. AddedModules];
 
         // A framework package adds its own module inside its setup, which makes no executable a host.
-        IsHost =
+        AddsModules =
             own.Facts.Any(fact => fact.Kind is HostFactKinds.ModuleAdded)
             || references.Any(project =>
                 project.Facts.Any(fact => fact.Kind is HostFactKinds.ModuleAdded && fact.Subject != project.Module)
             );
+        ServesRequests = servesRequests;
     }
 
     /// <summary>Whether the project puts modules together, itself or through a project that does it for the host.</summary>
-    public bool IsHost { get; }
+    public bool AddsModules { get; }
+
+    /// <summary>
+    /// Whether the project calls <c>UseHeadless()</c>. It runs an application even when it adds no module, so it may have
+    /// lost its only line. A migration tool or a console tool makes no such call.
+    /// </summary>
+    public bool ServesRequests { get; }
 
     /// <summary>The project that is being built, and after it every reference whose facts this build can read.</summary>
     public ImmutableArray<HostProject> Projects { get; }
