@@ -563,11 +563,20 @@ def select_affected(
         # A gate must see every project that can stop compiling or behave differently, and that includes a
         # dependent's dependents: a changed signature in an Abstractions package breaks the providers' tests too.
         pending = list(changed)
+        expanded: set[str] = set()
         while pending:
-            for dependent in projects[pending.pop()].dependents:
-                if dependent not in affected:
-                    affected.add(dependent)
-                    pending.append(dependent)
+            key = pending.pop()
+            if key in expanded:
+                continue
+            expanded.add(key)
+            affected.update(projects[key].dependents)
+            # Headless.Checks only packs the module generator, and every project that runs it already depends on it, so
+            # a changed generator stops there instead of reaching each project that references Headless.Checks.
+            pending.extend(
+                dependent
+                for dependent in projects[key].dependents
+                if not (key == MODULE_GENERATOR and dependent == ANALYZER_CARRIER)
+            )
     else:
         for key in changed:
             affected.update(projects[key].dependents)

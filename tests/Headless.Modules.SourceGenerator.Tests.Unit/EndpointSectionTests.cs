@@ -111,6 +111,10 @@ public sealed partial class EndpointSectionTests : TestBase
         "public abstract class Base<T> : IEndpointGroup { @Map } public abstract class Mid : Base<int>; public sealed class Orders : Mid;"
     )]
     [InlineData("public class Base<T> : IEndpointGroup { @Map } public sealed class Orders : Base<Orders>;")]
+    // A generic method cannot implement the interface, so it hides nothing.
+    [InlineData(
+        "public abstract class Base : IEndpointGroup { @Map } public sealed class Orders : Base { public static void Map<T>(IEndpointRouteBuilder endpoints) { } }"
+    )]
     // The class that owns the method is no group, so nothing else maps it.
     [InlineData("public class Helpers { @Map } public sealed class Orders : Helpers, IEndpointGroup;")]
     [InlineData(

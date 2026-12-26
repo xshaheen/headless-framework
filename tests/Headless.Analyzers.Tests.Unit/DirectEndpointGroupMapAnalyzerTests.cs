@@ -57,20 +57,47 @@ public sealed class DirectEndpointGroupMapAnalyzerTests : TestBase
     }
 
     [Theory]
-    [InlineData("CrudBase", "CrudBase.Map(endpoints);")]
-    [InlineData("Crud<int>", "Crud<int>.Map(endpoints);")]
-    [InlineData("CrudBase", "endpoints.MapGet(\"/x\", () => { CrudBase.Map(endpoints); });")]
-    public async Task should_accept_a_group_that_calls_the_map_method_of_its_own_base(string baseType, string call)
+    [InlineData("Returns", "CrudBase", "CrudBase.Map(endpoints);")]
+    [InlineData("Returns", "Crud<int>", "Crud<int>.Map(endpoints);")]
+    [InlineData("Returns<T>", "Crud<T>", "Crud<T>.Map(endpoints);")]
+    [InlineData("Returns", "CrudBase", "endpoints.MapGet(\"/x\", () => { CrudBase.Map(endpoints); });")]
+    public async Task should_accept_a_group_that_calls_the_map_method_of_its_own_base(
+        string name,
+        string baseType,
+        string call
+    )
     {
         // given
         var group =
-            $"public sealed class Returns : {baseType}, IEndpointGroup {{ public static new void Map(IEndpointRouteBuilder endpoints) {{ {call} }} }}";
+            $"public sealed class {name} : {baseType}, IEndpointGroup {{ public static new void Map(IEndpointRouteBuilder endpoints) {{ {call} }} }}";
 
         // when
         var diagnostics = await _AnalyzeAsync("", "", group);
 
         // then
         diagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_report_a_group_that_calls_its_base_with_the_type_arguments_of_another_group()
+    {
+        // given
+        const string groups = """
+            public sealed class Invoices : Crud<string>;
+
+            public sealed class Returns : Crud<int>, IEndpointGroup
+            {
+                public static new void Map(IEndpointRouteBuilder endpoints) { Crud<string>.Map(endpoints); }
+            }
+            """;
+
+        // when
+        var diagnostics = await _AnalyzeAsync("", "", groups);
+
+        // then
+        var diagnostic = diagnostics.Should().ContainSingle().Subject;
+        diagnostic.Id.Should().Be("HE006");
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'Crud<string>'");
     }
 
     private Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(string statement, string helper, string types = "") =>

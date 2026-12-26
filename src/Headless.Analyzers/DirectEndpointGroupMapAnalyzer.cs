@@ -86,10 +86,10 @@ public sealed class DirectEndpointGroupMapAnalyzer : DiagnosticAnalyzer
         }
 
         // An abstract or generic base is no group itself, so a derived group that calls its Map maps those endpoints once.
+        // The same base with other type arguments belongs to another group.
         var isOwnBase =
             (type.IsAbstract || type.IsGenericType)
-            && _BasesOf(context.ContainingSymbol.ContainingType)
-                .Contains(type.OriginalDefinition, SymbolEqualityComparer.Default);
+            && _BasesOf(context.ContainingSymbol.ContainingType).Contains(type, SymbolEqualityComparer.Default);
 
         return isOwnBase ? null : type;
     }
@@ -110,7 +110,7 @@ public sealed class DirectEndpointGroupMapAnalyzer : DiagnosticAnalyzer
     {
         for (var current = type?.BaseType; current is not null; current = current.BaseType)
         {
-            yield return current.OriginalDefinition;
+            yield return current;
         }
     }
 }
