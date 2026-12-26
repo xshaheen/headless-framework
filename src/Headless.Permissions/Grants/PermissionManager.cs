@@ -119,7 +119,7 @@ internal sealed class PermissionManager(
         return result;
     }
 
-    public async Task SetAsync(
+    public async Task SetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -136,7 +136,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([permission.Name], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task SetAsync(
+    public async Task SetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -170,7 +170,7 @@ internal sealed class PermissionManager(
     }
 
     /// <inheritdoc/>
-    public async Task<string> SetVersionedAsync(
+    public async Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,
@@ -210,7 +210,7 @@ internal sealed class PermissionManager(
         return committedVersion;
     }
 
-    public async Task UnsetAsync(
+    public async Task UnsetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -229,7 +229,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task UnsetAsync(
+    public async Task UnsetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -248,7 +248,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
@@ -270,7 +270,7 @@ internal sealed class PermissionManager(
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
     }
 
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken = default
@@ -300,7 +300,7 @@ internal sealed class PermissionManager(
         await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
     }
 
-    public async Task DeleteByProviderKeyPrefixAsync(
+    public async Task DeleteByProviderKeyPrefixAndCommitAsync(
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken = default

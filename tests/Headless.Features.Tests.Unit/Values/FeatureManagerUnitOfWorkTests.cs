@@ -332,7 +332,13 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetAsync(null!, _Values("Reports", "true"), _Writer, "tenant-a", cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                null!,
+                _Values("Reports", "true"),
+                _Writer,
+                "tenant-a",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();

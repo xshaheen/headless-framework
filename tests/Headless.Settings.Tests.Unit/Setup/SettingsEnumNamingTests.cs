@@ -46,13 +46,13 @@ public sealed class SettingsEnumNamingTests : TestBase
         manager.GetValueAsync(_Mode, null, null, true, AbortToken).Returns(new SettingValue("mode", "\"dark_mode\""));
 
         // when
-        await manager.SetAsync(_Mode, DisplayMode.DarkMode, "Global", null, cancellationToken: AbortToken);
+        await manager.SetAndCommitAsync(_Mode, DisplayMode.DarkMode, "Global", null, cancellationToken: AbortToken);
         var read = await manager.GetAsync(_Mode, AbortToken);
 
         // then
         await manager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(values => values["mode"] == "\"dark_mode\""),
                 "Global",
                 null,

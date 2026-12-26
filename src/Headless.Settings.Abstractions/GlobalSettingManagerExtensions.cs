@@ -71,9 +71,13 @@ public static class GlobalSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// The setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetGlobalAsync<T>(Setting<T> setting, T value, CancellationToken cancellationToken = default)
+        public Task SetGlobalAndCommitAsync<T>(
+            Setting<T> setting,
+            T value,
+            CancellationToken cancellationToken = default
+        )
         {
-            return settingManager.SetAsync(
+            return settingManager.SetAndCommitAsync(
                 setting,
                 value,
                 SettingValueProviderNames.Global,
@@ -99,12 +103,12 @@ public static class GlobalSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// A setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetAllGlobalAsync(
+        public Task SetAllGlobalAndCommitAsync(
             IReadOnlyDictionary<string, string?> values,
             CancellationToken cancellationToken = default
         )
         {
-            return settingManager.SetAsync(
+            return settingManager.SetAndCommitAsync(
                 values,
                 SettingValueProviderNames.Global,
                 providerKey: null,
@@ -120,9 +124,9 @@ public static class GlobalSettingManagerExtensions
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="setting"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
-        public Task UnsetGlobalAsync(Setting setting, CancellationToken cancellationToken = default)
+        public Task UnsetGlobalAndCommitAsync(Setting setting, CancellationToken cancellationToken = default)
         {
-            return settingManager.UnsetAsync(
+            return settingManager.UnsetAndCommitAsync(
                 setting,
                 SettingValueProviderNames.Global,
                 providerKey: null,

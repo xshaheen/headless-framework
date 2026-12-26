@@ -194,9 +194,9 @@ internal static class RequestHost
 
             using (currentTenant.Change(tenant))
             {
-                await permissions.GrantToRoleAsync([OrderKeys.Read, OrderKeys.Edit], Names.Role);
-                await features.GrantToTenantAsync(OrderKeys.Discounts, tenant);
-                await settings.SetForTenantAsync(OrderKeys.Currency, "EUR", tenant);
+                await permissions.GrantToRoleAndCommitAsync([OrderKeys.Read, OrderKeys.Edit], Names.Role);
+                await features.GrantToTenantAndCommitAsync(OrderKeys.Discounts, tenant);
+                await settings.SetForTenantAndCommitAsync(OrderKeys.Currency, "EUR", tenant);
             }
         }
     }

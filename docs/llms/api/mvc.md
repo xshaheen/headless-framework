@@ -95,7 +95,7 @@ When `IsCreateOnly` is `true` and the resource already exists, `throw Error.Prec
 | `DbUpdateConcurrencyException` on a request that sent an accepted `If-Match` tag (the tag is stale) | 412 `g:precondition_failed` |
 | `DbUpdateConcurrencyException` on a request without an accepted `If-Match` tag | 409 `g:concurrency_failure` |
 | A deadlock or serialization failure, with or without an accepted `If-Match` tag (the tag may still be current) | 409 `g:concurrency_failure` |
-| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAsync` save) | 412 `g:precondition_failed` |
+| `VersionMismatchException` on a request that sent an accepted `If-Match` tag (for example a stale `SetVersionedAndCommitAsync` save) | 412 `g:precondition_failed` |
 | `VersionMismatchException` on a request without an accepted `If-Match` tag | 409 with the exception's `error` (such as `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
 
 A 412 for `DbUpdateConcurrencyException` or `VersionMismatchException` means only that the request carried an accepted `If-Match` tag and the save lost a concurrency check. When one save writes several rows, a conflict on a row the tag does not guard also answers 412.

@@ -24,7 +24,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         await using var scope = host.Services.CreateAsyncScope();
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToUserAsync(_PermissionNameKey, "1001", AbortToken);
+        await permissionManager.GrantToUserAndCommitAsync(_PermissionNameKey, "1001", AbortToken);
 
         // when
         var granted = await authorization.AuthorizeAsync(_User("1001"), _PermissionName);
@@ -44,7 +44,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         await using var scope = host.Services.CreateAsyncScope();
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToRoleAsync(_PermissionNameKey, "editor", AbortToken);
+        await permissionManager.GrantToRoleAndCommitAsync(_PermissionNameKey, "editor", AbortToken);
 
         // when
         var result = await authorization.AuthorizeAsync(_User("1003", role: "editor"), _PermissionName);
@@ -63,7 +63,7 @@ public sealed class PermissionPolicyProviderTests(PermissionsTestFixture fixture
         var permissionManager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
         var definitionManager = scope.ServiceProvider.GetRequiredService<IPermissionDefinitionManager>();
         var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        await permissionManager.GrantToUserAsync(_PermissionNameKey, "1004", AbortToken);
+        await permissionManager.GrantToUserAndCommitAsync(_PermissionNameKey, "1004", AbortToken);
         var definition = await definitionManager.FindAsync(_PermissionName, AbortToken);
         definition!.IsEnabled = false;
 

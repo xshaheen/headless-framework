@@ -100,7 +100,7 @@ public sealed class FeaturesCustomSchemaTests(FeaturesTestFixture fixture) : Fea
         const string value = "true";
 
         // when
-        await featureManager.SetForEditionAsync(
+        await featureManager.SetForEditionAndCommitAsync(
             Feature.FromRuntimeName<string?>(_FeatureName),
             value,
             editionId,

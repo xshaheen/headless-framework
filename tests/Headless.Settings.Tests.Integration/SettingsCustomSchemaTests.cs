@@ -80,7 +80,7 @@ public sealed class SettingsCustomSchemaTests(SettingsTestFixture fixture) : Set
         const string value = "Enabled";
 
         // when
-        await settingManager.SetForUserAsync(
+        await settingManager.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(_SettingName),
             value,
             providerKey,

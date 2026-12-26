@@ -84,7 +84,7 @@ public static class TenantSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// The setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetForTenantAsync<T>(
+        public Task SetForTenantAndCommitAsync<T>(
             Setting<T> setting,
             T value,
             string tenantId,
@@ -93,7 +93,7 @@ public static class TenantSettingManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return settingManager.SetAsync(
+            return settingManager.SetAndCommitAsync(
                 setting,
                 value,
                 SettingValueProviderNames.Tenant,
@@ -120,7 +120,7 @@ public static class TenantSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// A setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetAllForTenantAsync(
+        public Task SetAllForTenantAndCommitAsync(
             IReadOnlyDictionary<string, string?> values,
             string tenantId,
             CancellationToken cancellationToken = default
@@ -128,7 +128,12 @@ public static class TenantSettingManagerExtensions
         {
             Argument.IsNotNull(tenantId);
 
-            return settingManager.SetAsync(values, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
+            return settingManager.SetAndCommitAsync(
+                values,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                cancellationToken
+            );
         }
 
         /// <summary>
@@ -140,11 +145,20 @@ public static class TenantSettingManagerExtensions
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="tenantId"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
-        public Task UnsetForTenantAsync(Setting setting, string tenantId, CancellationToken cancellationToken = default)
+        public Task UnsetForTenantAndCommitAsync(
+            Setting setting,
+            string tenantId,
+            CancellationToken cancellationToken = default
+        )
         {
             Argument.IsNotNull(tenantId);
 
-            return settingManager.UnsetAsync(setting, SettingValueProviderNames.Tenant, tenantId, cancellationToken);
+            return settingManager.UnsetAndCommitAsync(
+                setting,
+                SettingValueProviderNames.Tenant,
+                tenantId,
+                cancellationToken
+            );
         }
     }
 }

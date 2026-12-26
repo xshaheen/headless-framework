@@ -19,12 +19,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string roleName = "Admin";
 
         // when
-        await _permissionManager.GrantToRoleAsync(_View, roleName, AbortToken);
+        await _permissionManager.GrantToRoleAndCommitAsync(_View, roleName, AbortToken);
 
         // then
         await _permissionManager
             .Received(1)
-            .SetAsync(_View, PermissionGrantProviderNames.Role, roleName, isGranted: true, AbortToken);
+            .SetAndCommitAsync(_View, PermissionGrantProviderNames.Role, roleName, isGranted: true, AbortToken);
     }
 
     [Fact]
@@ -34,12 +34,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string roleName = "Admin";
 
         // when
-        await _permissionManager.RevokeFromRoleAsync(_View, roleName, AbortToken);
+        await _permissionManager.RevokeFromRoleAndCommitAsync(_View, roleName, AbortToken);
 
         // then
         await _permissionManager
             .Received(1)
-            .SetAsync(_View, PermissionGrantProviderNames.Role, roleName, isGranted: false, AbortToken);
+            .SetAndCommitAsync(_View, PermissionGrantProviderNames.Role, roleName, isGranted: false, AbortToken);
     }
 
     [Fact]
@@ -49,12 +49,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string userId = "user-123";
 
         // when
-        await _permissionManager.GrantToUserAsync(_View, userId, AbortToken);
+        await _permissionManager.GrantToUserAndCommitAsync(_View, userId, AbortToken);
 
         // then
         await _permissionManager
             .Received(1)
-            .SetAsync(_View, PermissionGrantProviderNames.User, userId, isGranted: true, AbortToken);
+            .SetAndCommitAsync(_View, PermissionGrantProviderNames.User, userId, isGranted: true, AbortToken);
     }
 
     [Fact]
@@ -64,12 +64,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string userId = "user-123";
 
         // when
-        await _permissionManager.RevokeFromUserAsync(_View, userId, AbortToken);
+        await _permissionManager.RevokeFromUserAndCommitAsync(_View, userId, AbortToken);
 
         // then
         await _permissionManager
             .Received(1)
-            .SetAsync(_View, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
+            .SetAndCommitAsync(_View, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
     }
 
     [Fact]
@@ -79,10 +79,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string userId = "user-123";
 
         // when
-        await _permissionManager.UnsetForUserAsync(_View, userId, AbortToken);
+        await _permissionManager.UnsetForUserAndCommitAsync(_View, userId, AbortToken);
 
         // then
-        await _permissionManager.Received(1).UnsetAsync(_View, PermissionGrantProviderNames.User, userId, AbortToken);
+        await _permissionManager
+            .Received(1)
+            .UnsetAndCommitAsync(_View, PermissionGrantProviderNames.User, userId, AbortToken);
     }
 
     [Fact]
@@ -92,10 +94,12 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string roleName = "Admin";
 
         // when
-        await _permissionManager.UnsetForRoleAsync(_View, roleName, AbortToken);
+        await _permissionManager.UnsetForRoleAndCommitAsync(_View, roleName, AbortToken);
 
         // then
-        await _permissionManager.Received(1).UnsetAsync(_View, PermissionGrantProviderNames.Role, roleName, AbortToken);
+        await _permissionManager
+            .Received(1)
+            .UnsetAndCommitAsync(_View, PermissionGrantProviderNames.Role, roleName, AbortToken);
     }
 
     [Fact]
@@ -106,22 +110,22 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string userId = "user-123";
 
         // when
-        await _permissionManager.SetToUserAsync(permissions, userId, isGranted: true, AbortToken);
-        await _permissionManager.SetToUserAsync(permissions, userId, isGranted: false, AbortToken);
-        await _permissionManager.GrantToUserAsync(permissions, userId, AbortToken);
-        await _permissionManager.RevokeFromUserAsync(permissions, userId, AbortToken);
-        await _permissionManager.UnsetForUserAsync(permissions, userId, AbortToken);
+        await _permissionManager.SetToUserAndCommitAsync(permissions, userId, isGranted: true, AbortToken);
+        await _permissionManager.SetToUserAndCommitAsync(permissions, userId, isGranted: false, AbortToken);
+        await _permissionManager.GrantToUserAndCommitAsync(permissions, userId, AbortToken);
+        await _permissionManager.RevokeFromUserAndCommitAsync(permissions, userId, AbortToken);
+        await _permissionManager.UnsetForUserAndCommitAsync(permissions, userId, AbortToken);
 
         // then
         await _permissionManager
             .Received(2)
-            .SetAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: true, AbortToken);
+            .SetAndCommitAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: true, AbortToken);
         await _permissionManager
             .Received(2)
-            .SetAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
+            .SetAndCommitAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: false, AbortToken);
         await _permissionManager
             .Received(1)
-            .UnsetAsync(permissions, PermissionGrantProviderNames.User, userId, AbortToken);
+            .UnsetAndCommitAsync(permissions, PermissionGrantProviderNames.User, userId, AbortToken);
     }
 
     [Fact]
@@ -132,21 +136,21 @@ public sealed class PermissionManagerExtensionsTests : TestBase
         const string roleName = "Admin";
 
         // when
-        await _permissionManager.SetToRoleAsync(permissions, roleName, isGranted: true, AbortToken);
-        await _permissionManager.SetToRoleAsync(permissions, roleName, isGranted: false, AbortToken);
-        await _permissionManager.GrantToRoleAsync(permissions, roleName, AbortToken);
-        await _permissionManager.RevokeFromRoleAsync(permissions, roleName, AbortToken);
-        await _permissionManager.UnsetForRoleAsync(permissions, roleName, AbortToken);
+        await _permissionManager.SetToRoleAndCommitAsync(permissions, roleName, isGranted: true, AbortToken);
+        await _permissionManager.SetToRoleAndCommitAsync(permissions, roleName, isGranted: false, AbortToken);
+        await _permissionManager.GrantToRoleAndCommitAsync(permissions, roleName, AbortToken);
+        await _permissionManager.RevokeFromRoleAndCommitAsync(permissions, roleName, AbortToken);
+        await _permissionManager.UnsetForRoleAndCommitAsync(permissions, roleName, AbortToken);
 
         // then
         await _permissionManager
             .Received(2)
-            .SetAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: true, AbortToken);
+            .SetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: true, AbortToken);
         await _permissionManager
             .Received(2)
-            .SetAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: false, AbortToken);
+            .SetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: false, AbortToken);
         await _permissionManager
             .Received(1)
-            .UnsetAsync(permissions, PermissionGrantProviderNames.Role, roleName, AbortToken);
+            .UnsetAndCommitAsync(permissions, PermissionGrantProviderNames.Role, roleName, AbortToken);
     }
 }

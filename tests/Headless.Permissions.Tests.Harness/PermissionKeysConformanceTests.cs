@@ -44,8 +44,8 @@ public abstract class PermissionKeysConformanceTests : TestBase
         var manager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
 
         // when
-        await manager.GrantToRoleAsync(_Edit, "editors", AbortToken);
-        await manager.RevokeFromRoleAsync(_View, "editors", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(_Edit, "editors", AbortToken);
+        await manager.RevokeFromRoleAndCommitAsync(_View, "editors", AbortToken);
 
         // then
         (await _RowsAsync(scope, "editors"))
@@ -63,12 +63,12 @@ public abstract class PermissionKeysConformanceTests : TestBase
         var runtimeKey = Permission.FromRuntimeName("Orders.Edit-Ü_v2:Main");
 
         // when each way of naming the permission writes over the one before it
-        await manager.GrantToRoleAsync(_Edit, "editors", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(_Edit, "editors", AbortToken);
         var throughRuntimeName = await manager.IsGrantedAsync(_UserOfBothRoles, runtimeKey, AbortToken);
-        await manager.RevokeFromRoleAsync(runtimeKey, "editors", AbortToken);
+        await manager.RevokeFromRoleAndCommitAsync(runtimeKey, "editors", AbortToken);
         var throughKey = await manager.IsGrantedAsync(_UserOfBothRoles, _Edit, AbortToken);
         var read = await manager.GetVersionedAsync([_Edit], _Role, "editors", AbortToken);
-        await manager.SetVersionedAsync(
+        await manager.SetVersionedAndCommitAsync(
             new Dictionary<string, bool?>(StringComparer.Ordinal) { ["Orders.Edit-Ü_v2:Main"] = true },
             _Role,
             "editors",
@@ -91,11 +91,11 @@ public abstract class PermissionKeysConformanceTests : TestBase
         using var host = await _CreateHostAsync();
         await using var scope = host.Services.CreateAsyncScope();
         var manager = scope.ServiceProvider.GetRequiredService<IPermissionManager>();
-        await manager.GrantToRoleAsync(_Edit, "editors", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(_Edit, "editors", AbortToken);
         var before = await manager.IsGrantedAsync(_UserOfBothRoles, _Edit, AbortToken);
 
         // when
-        await manager.RevokeFromRoleAsync(_Edit, "blocked", AbortToken);
+        await manager.RevokeFromRoleAndCommitAsync(_Edit, "blocked", AbortToken);
 
         // then
         before.Should().BeTrue();
@@ -118,7 +118,7 @@ public abstract class PermissionKeysConformanceTests : TestBase
 
         // when
         var granted = await manager.IsGrantedAsync(_UserOfBothRoles, _Undefined, AbortToken);
-        var write = () => manager.GrantToRoleAsync(_Undefined, "editors", AbortToken);
+        var write = () => manager.GrantToRoleAndCommitAsync(_Undefined, "editors", AbortToken);
 
         // then
         granted.Should().BeFalse();

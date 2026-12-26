@@ -144,7 +144,7 @@ public sealed class PermissionMessageContractTests : TestBase
 
         await provider
             .GetRequiredService<IPermissionManager>()
-            .SetAsync(
+            .SetAndCommitAsync(
                 Permission.FromRuntimeName("Orders.Create"),
                 PermissionGrantProviderNames.Role,
                 "admin",
@@ -270,7 +270,7 @@ public sealed class PermissionMessageContractTests : TestBase
         // when
         await provider
             .GetRequiredService<IPermissionManager>()
-            .SetAsync(
+            .SetAndCommitAsync(
                 Permission.FromRuntimeName("Orders.Create"),
                 PermissionGrantProviderNames.Role,
                 "admin",

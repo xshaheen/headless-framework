@@ -330,7 +330,13 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetAsync(null!, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                null!,
+                _Values("App.Theme", "dark"),
+                _Writer,
+                "tenant-a",
+                cancellationToken: AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ArgumentNullException>();

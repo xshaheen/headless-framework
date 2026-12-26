@@ -326,7 +326,7 @@ internal sealed class FeatureManager(
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A feature in <paramref name="values"/> is not defined (<c>g:feature_not_defined</c>), the provider named <paramref name="providerName"/> is not registered (<c>g:feature_provider_not_found</c>), the provider is read-only (<c>g:feature_provider_readonly</c>), or the feature's <c>Providers</c> list excludes the provider (<c>g:feature_provider_not_allowed</c>).</exception>
-    public Task SetAsync(
+    public Task SetAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -428,7 +428,7 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    public Task<string> SetVersionedAsync(
+    public Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -680,7 +680,7 @@ internal sealed class FeatureManager(
     }
 
     /// <inheritdoc/>
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default

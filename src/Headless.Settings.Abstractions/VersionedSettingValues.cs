@@ -4,7 +4,7 @@ namespace Headless.Settings;
 
 /// <summary>
 /// The values of a group of settings in one provider scope, with the version a later
-/// <see cref="ISettingManager.SetVersionedAsync"/> of the same group must present.
+/// <see cref="ISettingManager.SetVersionedAndCommitAsync"/> of the same group must present.
 /// </summary>
 /// <param name="Values">
 /// One entry per requested setting. <see cref="SettingValue.Provider"/> names the provider that supplied the value; a

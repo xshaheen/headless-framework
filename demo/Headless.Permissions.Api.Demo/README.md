@@ -407,7 +407,7 @@ app.MapPost("/api/permissions/grants", async (
     }
 
     // Business logic...
-    await permissionManager.SetAsync(
+    await permissionManager.SetAndCommitAsync(
         Permission.FromRuntimeName(request.Name),
         request.ProviderName,
         request.ProviderKey,

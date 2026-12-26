@@ -95,7 +95,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_keep_a_host_write_for_a_user_whose_tenant_it_cannot_see()
     {
         // when a host administrator sets the user's theme to "dark", which equals the global value
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             _SettingKey,
             "dark",
             SettingValueProviderNames.User,
@@ -114,7 +114,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
         using var tenant = _currentTenant.Change(_Tenant);
 
         // when the value equals acme's override
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             _SettingKey,
             "light",
             SettingValueProviderNames.User,
@@ -130,7 +130,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_store_a_current_user_write_equal_to_the_global_value()
     {
         // when the current user (no explicit key) writes the global value from host scope
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             _SettingKey,
             "dark",
             SettingValueProviderNames.User,
@@ -269,7 +269,7 @@ public sealed class SettingManagerUserScopeTests : TestBase
     public async Task should_store_a_host_write_for_a_named_user_without_asking_for_the_tenant(string value)
     {
         // when a host administrator sets the user's theme
-        await _sutWithResolver.SetForUserAsync(_SettingKey, value, _UserId, cancellationToken: AbortToken);
+        await _sutWithResolver.SetForUserAndCommitAsync(_SettingKey, value, _UserId, cancellationToken: AbortToken);
 
         // then the value is stored as given, and no lookup of the user's tenant was needed
         (await _user.GetOrDefaultAsync(_definition, _UserId, AbortToken)).Should().Be(value);

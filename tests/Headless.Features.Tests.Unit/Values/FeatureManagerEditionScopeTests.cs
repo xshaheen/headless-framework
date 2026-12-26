@@ -48,7 +48,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(editionResolver: null);
 
         // when the administrator sets acme back to 10, which equals the default
-        await sut.SetAsync(
+        await sut.SetAndCommitAsync(
             _FeatureKey,
             "10",
             TenantFeatureValueProvider.ProviderName,
@@ -69,7 +69,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(editionResolver: null);
 
         // when that user sets acme's value to 10
-        await sut.SetAsync(
+        await sut.SetAndCommitAsync(
             _FeatureKey,
             "10",
             TenantFeatureValueProvider.ProviderName,
@@ -87,7 +87,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         // given a host administrator who sets acme to 50, which "pro" already gives it
         _principalAccessor.Principal.Returns(_Principal());
         var sut = _CreateManager(_resolver);
-        await sut.SetAsync(
+        await sut.SetAndCommitAsync(
             _FeatureKey,
             "50",
             TenantFeatureValueProvider.ProviderName,
@@ -97,13 +97,13 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         await _resolver.DidNotReceiveWithAnyArgs().GetEditionIdAsync(default!, AbortToken);
 
         // when "pro" changes
-        await sut.SetForEditionAsync(_FeatureKey, "100", "pro", cancellationToken: AbortToken);
+        await sut.SetForEditionAndCommitAsync(_FeatureKey, "100", "pro", cancellationToken: AbortToken);
 
         // then acme keeps what was set for it
         (await sut.GetForTenantAsync(_FeatureKey, _Tenant, cancellationToken: AbortToken)).Should().Be("50");
 
         // and null returns acme to its edition
-        await sut.SetForTenantAsync(_FeatureKey, null, _Tenant, cancellationToken: AbortToken);
+        await sut.SetForTenantAndCommitAsync(_FeatureKey, null, _Tenant, cancellationToken: AbortToken);
         _store.Find(_Feature, TenantFeatureValueProvider.ProviderName, _Tenant).Should().BeNull();
         (await sut.GetForTenantAsync(_FeatureKey, _Tenant, cancellationToken: AbortToken)).Should().Be("100");
     }
@@ -113,7 +113,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
     {
         // given a "trial" edition set to 10, which the default already gives it
         var sut = _CreateManager(editionResolver: null);
-        await sut.SetForEditionAsync(_FeatureKey, "10", "trial", cancellationToken: AbortToken);
+        await sut.SetForEditionAndCommitAsync(_FeatureKey, "10", "trial", cancellationToken: AbortToken);
 
         // when the default changes
         _definition.DefaultValue = "99";
@@ -122,7 +122,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         (await sut.GetForEditionAsync(_FeatureKey, "trial", cancellationToken: AbortToken)).Should().Be("10");
 
         // and null returns the edition to the default
-        await sut.SetForEditionAsync(_FeatureKey, null, "trial", cancellationToken: AbortToken);
+        await sut.SetForEditionAndCommitAsync(_FeatureKey, null, "trial", cancellationToken: AbortToken);
         _store.Find(_Feature, EditionFeatureValueProvider.ProviderName, "trial").Should().BeNull();
         (await sut.GetForEditionAsync(_FeatureKey, "trial", cancellationToken: AbortToken)).Should().Be("99");
     }
@@ -136,7 +136,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var sut = _CreateManager(editionResolver: null);
 
         // when the user writes the value its edition already supplies
-        await sut.SetAsync(
+        await sut.SetAndCommitAsync(
             _FeatureKey,
             "50",
             TenantFeatureValueProvider.ProviderName,

@@ -135,7 +135,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
 
         await provider
             .GetRequiredService<IFeatureManager>()
-            .SetAsync(
+            .SetAndCommitAsync(
                 Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,
@@ -241,7 +241,7 @@ public sealed class FeatureChangedMessageContractTests : TestBase
         // when
         await provider
             .GetRequiredService<IFeatureManager>()
-            .SetAsync(
+            .SetAndCommitAsync(
                 Feature.FromRuntimeName<string>("App.Reports"),
                 "true",
                 FeatureValueProviderNames.Tenant,

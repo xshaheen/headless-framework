@@ -286,20 +286,20 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         [
             async () => await _featureManager.GetAllForTenantAsync(null!, cancellationToken: AbortToken),
             async () => await _featureManager.GetAllForTenantAsync([_A], null!, cancellationToken: AbortToken),
-            async () => await _featureManager.SetAllForTenantAsync(values, null!, AbortToken),
-            async () => await _featureManager.DeleteForTenantAsync(null!, AbortToken),
-            async () => await _featureManager.GrantToTenantAsync(_A, null!, AbortToken),
-            async () => await _featureManager.GrantToTenantAsync([_A], null!, AbortToken),
-            async () => await _featureManager.RevokeFromTenantAsync(_A, null!, AbortToken),
-            async () => await _featureManager.RevokeFromTenantAsync([_A], null!, AbortToken),
+            async () => await _featureManager.SetAllForTenantAndCommitAsync(values, null!, AbortToken),
+            async () => await _featureManager.DeleteForTenantAndCommitAsync(null!, AbortToken),
+            async () => await _featureManager.GrantToTenantAndCommitAsync(_A, null!, AbortToken),
+            async () => await _featureManager.GrantToTenantAndCommitAsync([_A], null!, AbortToken),
+            async () => await _featureManager.RevokeFromTenantAndCommitAsync(_A, null!, AbortToken),
+            async () => await _featureManager.RevokeFromTenantAndCommitAsync([_A], null!, AbortToken),
             async () => await _featureManager.GetAllForEditionAsync(null!, cancellationToken: AbortToken),
             async () => await _featureManager.GetAllForEditionAsync([_A], null!, cancellationToken: AbortToken),
-            async () => await _featureManager.SetAllForEditionAsync(values, null!, AbortToken),
-            async () => await _featureManager.DeleteForEditionAsync(null!, AbortToken),
-            async () => await _featureManager.GrantToEditionAsync(_A, null!, AbortToken),
-            async () => await _featureManager.GrantToEditionAsync([_A], null!, AbortToken),
-            async () => await _featureManager.RevokeFromEditionAsync(_A, null!, AbortToken),
-            async () => await _featureManager.RevokeFromEditionAsync([_A], null!, AbortToken),
+            async () => await _featureManager.SetAllForEditionAndCommitAsync(values, null!, AbortToken),
+            async () => await _featureManager.DeleteForEditionAndCommitAsync(null!, AbortToken),
+            async () => await _featureManager.GrantToEditionAndCommitAsync(_A, null!, AbortToken),
+            async () => await _featureManager.GrantToEditionAndCommitAsync([_A], null!, AbortToken),
+            async () => await _featureManager.RevokeFromEditionAndCommitAsync(_A, null!, AbortToken),
+            async () => await _featureManager.RevokeFromEditionAndCommitAsync([_A], null!, AbortToken),
         ];
 
         // then
@@ -336,9 +336,9 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_write_a_string_raw_and_every_other_type_as_json_and_remove_with_null()
     {
         // when
-        await _featureManager.SetForTenantAsync(_Plan, "gold", "t1", AbortToken);
-        await _featureManager.SetForEditionAsync(_Seats, 25, "e1", AbortToken);
-        await _featureManager.UnsetForTenantAsync(_Seats, "t1", AbortToken);
+        await _featureManager.SetForTenantAndCommitAsync(_Plan, "gold", "t1", AbortToken);
+        await _featureManager.SetForEditionAndCommitAsync(_Seats, 25, "e1", AbortToken);
+        await _featureManager.UnsetForTenantAndCommitAsync(_Seats, "t1", AbortToken);
 
         // then
         await receivedAsync("Plan", "gold", FeatureValueProviderNames.Tenant, "t1");
@@ -348,7 +348,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
         Task receivedAsync(string name, string? text, string providerName, string providerKey) =>
             _featureManager
                 .Received(1)
-                .SetAsync(
+                .SetAndCommitAsync(
                     Arg.Is<IReadOnlyDictionary<string, string?>>(d => d.Count == 1 && d[name] == text),
                     providerName,
                     providerKey,
@@ -364,13 +364,13 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_grant_and_revoke_single_feature_with_cancellation_token()
     {
         // when
-        await _featureManager.GrantAsync(_A, FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAsync(_B, FeatureValueProviderNames.Edition, "e1", AbortToken);
+        await _featureManager.GrantAndCommitAsync(_A, FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAndCommitAsync(_B, FeatureValueProviderNames.Edition, "e1", AbortToken);
 
         // then
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d => d.Count == 1 && d["A"] == "true"),
                 FeatureValueProviderNames.Tenant,
                 "t1",
@@ -378,7 +378,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             );
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d => d.Count == 1 && d["B"] == "false"),
                 FeatureValueProviderNames.Edition,
                 "e1",
@@ -390,13 +390,18 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_grant_and_revoke_batch_of_features_folding_duplicates()
     {
         // when
-        await _featureManager.GrantAsync([_A, _B, _A], FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAsync([_F1, _F2, _F1], FeatureValueProviderNames.Edition, "e1", AbortToken);
+        await _featureManager.GrantAndCommitAsync([_A, _B, _A], FeatureValueProviderNames.Tenant, "t1", AbortToken);
+        await _featureManager.RevokeAndCommitAsync(
+            [_F1, _F2, _F1],
+            FeatureValueProviderNames.Edition,
+            "e1",
+            AbortToken
+        );
 
         // then
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["A"] == "true" && d["B"] == "true"
                 ),
@@ -406,7 +411,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             );
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
                 ),
@@ -421,11 +426,11 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     {
         // when / then
         var nullGrant = () =>
-            _featureManager.GrantAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
-        var nullGrantElement = () => _featureManager.GrantAsync([_A, null!], "Tenant", "t1", AbortToken);
+            _featureManager.GrantAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
+        var nullGrantElement = () => _featureManager.GrantAndCommitAsync([_A, null!], "Tenant", "t1", AbortToken);
         var nullRevoke = () =>
-            _featureManager.RevokeAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
-        var nullRevokeElement = () => _featureManager.RevokeAsync([_A, null!], "Tenant", "t1", AbortToken);
+            _featureManager.RevokeAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
+        var nullRevokeElement = () => _featureManager.RevokeAndCommitAsync([_A, null!], "Tenant", "t1", AbortToken);
 
         await nullGrant.Should().ThrowAsync<ArgumentNullException>();
         await nullGrantElement.Should().ThrowAsync<ArgumentNullException>();
@@ -450,18 +455,18 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForTenantAsync(features, "t1", fallback: false, AbortToken);
-        await _featureManager.SetAllForTenantAsync(values, "t1", cancellationToken: AbortToken);
-        await _featureManager.GrantToTenantAsync(features, "t1", AbortToken);
-        await _featureManager.RevokeFromTenantAsync(features, "t1", AbortToken);
+        await _featureManager.SetAllForTenantAndCommitAsync(values, "t1", cancellationToken: AbortToken);
+        await _featureManager.GrantToTenantAndCommitAsync(features, "t1", AbortToken);
+        await _featureManager.RevokeFromTenantAndCommitAsync(features, "t1", AbortToken);
 
         // then
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
+            .SetAndCommitAsync(values, FeatureValueProviderNames.Tenant, "t1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["F1"] == "true" && d["F2"] == "true"
                 ),
@@ -471,7 +476,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             );
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
                 ),
@@ -494,18 +499,18 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
         // when
         var read = await _featureManager.GetAllForEditionAsync(features, "ed-1", fallback: false, AbortToken);
-        await _featureManager.SetAllForEditionAsync(values, "ed-1", cancellationToken: AbortToken);
-        await _featureManager.GrantToEditionAsync(features, "ed-1", AbortToken);
-        await _featureManager.RevokeFromEditionAsync(features, "ed-1", AbortToken);
+        await _featureManager.SetAllForEditionAndCommitAsync(values, "ed-1", cancellationToken: AbortToken);
+        await _featureManager.GrantToEditionAndCommitAsync(features, "ed-1", AbortToken);
+        await _featureManager.RevokeFromEditionAndCommitAsync(features, "ed-1", AbortToken);
 
         // then
         read.Should().BeSameAs(expected);
         await _featureManager
             .Received(1)
-            .SetAsync(values, FeatureValueProviderNames.Edition, "ed-1", cancellationToken: AbortToken);
+            .SetAndCommitAsync(values, FeatureValueProviderNames.Edition, "ed-1", cancellationToken: AbortToken);
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["F1"] == "true" && d["F2"] == "true"
                 ),
@@ -515,7 +520,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
             );
         await _featureManager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(static d =>
                     d.Count == 2 && d["F1"] == "false" && d["F2"] == "false"
                 ),

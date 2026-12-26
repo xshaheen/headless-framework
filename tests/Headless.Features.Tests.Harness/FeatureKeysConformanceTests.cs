@@ -35,9 +35,9 @@ public abstract class FeatureKeysConformanceTests : TestBase
         var manager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
 
         // when
-        await manager.SetForTenantAsync(_Text, "plain \"text\"", "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(_MaxUsers, 30, "t1", cancellationToken: AbortToken);
-        await manager.GrantToTenantAsync(_Reports, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Text, "plain \"text\"", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_MaxUsers, 30, "t1", cancellationToken: AbortToken);
+        await manager.GrantToTenantAndCommitAsync(_Reports, "t1", cancellationToken: AbortToken);
 
         // then a string is stored as it is, and every other type as JSON
         (await _RowsAsync(scope, "t1"))
@@ -59,11 +59,11 @@ public abstract class FeatureKeysConformanceTests : TestBase
         var runtimeKey = Feature.FromRuntimeName<int>("Catalog.MaxUsers");
 
         // when each way of naming the feature writes over the one before it
-        await manager.SetForTenantAsync(_MaxUsers, 1, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_MaxUsers, 1, "t1", cancellationToken: AbortToken);
         var throughRuntimeName = await manager.GetForTenantAsync(runtimeKey, "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(runtimeKey, 2, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(runtimeKey, 2, "t1", cancellationToken: AbortToken);
         var throughKey = await manager.GetForTenantAsync(_MaxUsers, "t1", cancellationToken: AbortToken);
-        await manager.SetAllForTenantAsync(
+        await manager.SetAllForTenantAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["Catalog.MaxUsers"] = "3" },
             "t1",
             AbortToken
@@ -163,9 +163,9 @@ public abstract class FeatureKeysConformanceTests : TestBase
         var manager = scope.ServiceProvider.GetRequiredService<IFeatureManager>();
 
         // when
-        await manager.SetForTenantAsync(_MaxUsers, 1, "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(_MaxUsers, 2, "t2", cancellationToken: AbortToken);
-        await manager.UnsetForTenantAsync(_MaxUsers, "t2", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_MaxUsers, 1, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_MaxUsers, 2, "t2", cancellationToken: AbortToken);
+        await manager.UnsetForTenantAndCommitAsync(_MaxUsers, "t2", AbortToken);
 
         // then
         (await manager.GetForTenantAsync(_MaxUsers, "t1", cancellationToken: AbortToken)).Should().Be(1);

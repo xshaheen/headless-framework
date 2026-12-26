@@ -53,8 +53,8 @@ public sealed class PermissionManagerTests : TestBase
         [
             async () => await _sut.GetAllAsync([null!], Substitute.For<ICurrentUser>(), cancellationToken: AbortToken),
             async () => await _sut.GetVersionedAsync([null!], "Role", "admin", AbortToken),
-            async () => await _sut.SetAsync([null!], "Role", "admin", isGranted: true, AbortToken),
-            async () => await _sut.UnsetAsync([null!], "Role", "admin", AbortToken),
+            async () => await _sut.SetAndCommitAsync([null!], "Role", "admin", isGranted: true, AbortToken),
+            async () => await _sut.UnsetAndCommitAsync([null!], "Role", "admin", AbortToken),
         ];
 
         // then
@@ -109,7 +109,7 @@ public sealed class PermissionManagerTests : TestBase
         read.Version.Should().Be("current");
         read.Grants["Orders.View"].Should().BeTrue();
         var save = () =>
-            _sut.SetVersionedAsync(
+            _sut.SetVersionedAndCommitAsync(
                 new Dictionary<string, bool?>(StringComparer.Ordinal) { ["Orders.View"] = false },
                 "Role",
                 "admin",
@@ -580,7 +580,7 @@ public sealed class PermissionManagerTests : TestBase
         var childGranted = await _sut.IsGrantedAsync(currentUser, Permission.FromRuntimeName(child.Name), AbortToken);
         var parentGranted = await _sut.IsGrantedAsync(currentUser, Permission.FromRuntimeName(parent.Name), AbortToken);
         var prereqGranted = await _sut.IsGrantedAsync(currentUser, Permission.FromRuntimeName(prereq.Name), AbortToken);
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             Permission.FromRuntimeName(child.Name),
             "Role",
             "refund-agent",
@@ -808,7 +808,8 @@ public sealed class PermissionManagerTests : TestBase
         _errorsDescriptor.PermissionIsNotDefined(permissionName).Returns(errorDescriptor);
 
         // when
-        var act = () => _sut.SetAsync(Permission.FromRuntimeName(permissionName), "Role", "admin", true, AbortToken);
+        var act = () =>
+            _sut.SetAndCommitAsync(Permission.FromRuntimeName(permissionName), "Role", "admin", true, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -826,7 +827,8 @@ public sealed class PermissionManagerTests : TestBase
         _errorsDescriptor.PermissionDisabled(permissionName).Returns(errorDescriptor);
 
         // when
-        var act = () => _sut.SetAsync(Permission.FromRuntimeName(permissionName), "Role", "admin", true, AbortToken);
+        var act = () =>
+            _sut.SetAndCommitAsync(Permission.FromRuntimeName(permissionName), "Role", "admin", true, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -849,7 +851,7 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(Permission.FromRuntimeName(permissionName), providerName, "key", true, AbortToken);
+            _sut.SetAndCommitAsync(Permission.FromRuntimeName(permissionName), providerName, "key", true, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -870,7 +872,7 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(Permission.FromRuntimeName(permissionName), providerName, "key", true, AbortToken);
+            _sut.SetAndCommitAsync(Permission.FromRuntimeName(permissionName), providerName, "key", true, AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -897,7 +899,7 @@ public sealed class PermissionManagerTests : TestBase
         _grantProviderManager.ValueProviders.Returns([provider]);
 
         // when
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             [.. permissionNames.Select(Permission.FromRuntimeName)],
             providerName,
             providerKey,
@@ -930,7 +932,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync([.. permissionNames.Select(Permission.FromRuntimeName)], "Role", "admin", true, AbortToken);
+            _sut.SetAndCommitAsync(
+                [.. permissionNames.Select(Permission.FromRuntimeName)],
+                "Role",
+                "admin",
+                true,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -951,7 +959,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync([.. permissionNames.Select(Permission.FromRuntimeName)], "Role", "admin", true, AbortToken);
+            _sut.SetAndCommitAsync(
+                [.. permissionNames.Select(Permission.FromRuntimeName)],
+                "Role",
+                "admin",
+                true,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -970,7 +984,7 @@ public sealed class PermissionManagerTests : TestBase
         _grantStore.DeleteAsync(providerName, providerKey, AbortToken).Returns(["Users.Create", "Users.Delete"]);
 
         // when
-        await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+        await _sut.DeleteAndCommitAsync(providerName, providerKey, AbortToken);
 
         // then
         await _grantStore.Received(1).DeleteAsync(providerName, providerKey, AbortToken);
@@ -983,7 +997,7 @@ public sealed class PermissionManagerTests : TestBase
     public async Task should_refuse_delete_when_key_has_surrounding_white_space(string providerName, string providerKey)
     {
         // when
-        var action = () => _sut.DeleteAsync(providerName, providerKey, AbortToken);
+        var action = () => _sut.DeleteAndCommitAsync(providerName, providerKey, AbortToken);
 
         // then
         await action.Should().ThrowExactlyAsync<ArgumentException>();
@@ -1010,7 +1024,13 @@ public sealed class PermissionManagerTests : TestBase
         _grantProviderManager.ValueProviders.Returns([provider]);
 
         // when
-        await _sut.SetAsync(Permission.FromRuntimeName(permissionName), providerName, providerKey, true, AbortToken);
+        await _sut.SetAndCommitAsync(
+            Permission.FromRuntimeName(permissionName),
+            providerName,
+            providerKey,
+            true,
+            AbortToken
+        );
 
         // then
         await _bus.Received(1)
@@ -1042,7 +1062,7 @@ public sealed class PermissionManagerTests : TestBase
         _grantProviderManager.ValueProviders.Returns([provider]);
 
         // when
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             [.. permissionNames.Select(Permission.FromRuntimeName)],
             providerName,
             providerKey,
@@ -1078,7 +1098,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync([.. permissionNames.Select(Permission.FromRuntimeName)], "Role", "admin", true, AbortToken);
+            _sut.SetAndCommitAsync(
+                [.. permissionNames.Select(Permission.FromRuntimeName)],
+                "Role",
+                "admin",
+                true,
+                AbortToken
+            );
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -1099,7 +1125,7 @@ public sealed class PermissionManagerTests : TestBase
         _grantStore.DeleteAsync(providerName, providerKey, AbortToken).Returns(["Users.Create", "Users.Delete"]);
 
         // when
-        await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+        await _sut.DeleteAndCommitAsync(providerName, providerKey, AbortToken);
 
         // then
         await _bus.Received(1)
@@ -1123,7 +1149,7 @@ public sealed class PermissionManagerTests : TestBase
         _grantStore.DeleteAsync("Role", "admin", AbortToken).Returns([]);
 
         // when
-        await _sut.DeleteAsync("Role", "admin", AbortToken);
+        await _sut.DeleteAndCommitAsync("Role", "admin", AbortToken);
 
         // then
         await _bus.DidNotReceive()
@@ -1159,7 +1185,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = async () =>
-            await busless.SetAsync(Permission.FromRuntimeName(permissionName), providerName, "admin", true, AbortToken);
+            await busless.SetAndCommitAsync(
+                Permission.FromRuntimeName(permissionName),
+                providerName,
+                "admin",
+                true,
+                AbortToken
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -1187,7 +1219,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(Permission.FromRuntimeName(permissionName), providerName, "admin", true, AbortToken);
+            await _sut.SetAndCommitAsync(
+                Permission.FromRuntimeName(permissionName),
+                providerName,
+                "admin",
+                true,
+                AbortToken
+            );
 
         // then
         await act.Should().NotThrowAsync();
@@ -1220,7 +1258,13 @@ public sealed class PermissionManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(Permission.FromRuntimeName(permissionName), providerName, "admin", true, cts.Token);
+            await _sut.SetAndCommitAsync(
+                Permission.FromRuntimeName(permissionName),
+                providerName,
+                "admin",
+                true,
+                cts.Token
+            );
 
         // then the write is durable, so the announcement runs on its own token and its failure is only logged
         await act.Should().NotThrowAsync();

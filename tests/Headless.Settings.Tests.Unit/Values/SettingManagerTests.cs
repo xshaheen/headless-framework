@@ -104,7 +104,8 @@ public sealed class SettingManagerTests : TestBase
         theme.Providers.Add("Global");
         _SetupSingle(theme, _Provider("Tenant"));
 
-        var act = () => _sut.SetAsync(_Key("App.Theme"), "dark", "Tenant", "tenant-1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetAndCommitAsync(_Key("App.Theme"), "dark", "Tenant", "tenant-1", cancellationToken: AbortToken);
 
         var error = (await act.Should().ThrowExactlyAsync<ConflictException>()).Which.Error;
         error.Code.Should().Be(SettingErrors.Codes.SettingProviderNotAllowed);
@@ -734,7 +735,7 @@ public sealed class SettingManagerTests : TestBase
     {
         _SetupSingle(new SettingDefinition("TestSetting"), _Provider("Provider1"));
 
-        await _sut.SetAsync(_Key("TestSetting"), "value", "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(_Key("TestSetting"), "value", "Provider1", "key1", cancellationToken: AbortToken);
 
         await _AssertPublishedAsync(static m =>
             m.SettingNames.Count == 1
@@ -754,7 +755,7 @@ public sealed class SettingManagerTests : TestBase
             .EncryptAsync(definition, "plaintext", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns("ciphertext");
 
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             _Key("SecretSetting"),
             "plaintext",
             "Provider1",
@@ -773,7 +774,7 @@ public sealed class SettingManagerTests : TestBase
     {
         _valueStore.DeleteAsync("Provider1", "key1", AbortToken).Returns(["Setting1", "Setting2"]);
 
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         await _AssertPublishedAsync(static m =>
             m.SettingNames.Count == 2
@@ -788,7 +789,7 @@ public sealed class SettingManagerTests : TestBase
     {
         _valueStore.DeleteAsync("Provider1", "key1", AbortToken).Returns([]);
 
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         await _AssertNotPublishedAsync();
     }
@@ -802,7 +803,7 @@ public sealed class SettingManagerTests : TestBase
         var busless = _CreateSut(bus: null);
 
         var act = () =>
-            busless.SetAsync(
+            busless.SetAndCommitAsync(
                 Setting.FromRuntimeName<string>("TestSetting"),
                 "value",
                 "Provider1",
@@ -824,7 +825,13 @@ public sealed class SettingManagerTests : TestBase
             .ReturnsForAnyArgs(Task.FromException<PublishReceipt>(new InvalidOperationException("broker down")));
 
         var act = () =>
-            _sut.SetAsync(_Key("TestSetting"), "value", "Provider1", providerKey: null, cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                _Key("TestSetting"),
+                "value",
+                "Provider1",
+                providerKey: null,
+                cancellationToken: AbortToken
+            );
 
         await act.Should().NotThrowAsync();
         (await provider.GetOrDefaultAsync(definition, providerKey: null, AbortToken)).Should().Be("value");
@@ -846,7 +853,13 @@ public sealed class SettingManagerTests : TestBase
             });
 
         var act = () =>
-            _sut.SetAsync(_Key("TestSetting"), "value", "Provider1", providerKey: null, cancellationToken: cts.Token);
+            _sut.SetAndCommitAsync(
+                _Key("TestSetting"),
+                "value",
+                "Provider1",
+                providerKey: null,
+                cancellationToken: cts.Token
+            );
 
         // The write is durable, so the announcement runs on its own token and its failure is only logged.
         await act.Should().NotThrowAsync();
@@ -865,7 +878,13 @@ public sealed class SettingManagerTests : TestBase
         var provider = _Provider("Provider1");
         _SetupSingle(definition, provider);
 
-        await _sut.SetAsync(_Key("TestSetting"), "new-value", "Provider1", null, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(
+            _Key("TestSetting"),
+            "new-value",
+            "Provider1",
+            null,
+            cancellationToken: AbortToken
+        );
 
         (await provider.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("new-value");
     }
@@ -886,7 +905,13 @@ public sealed class SettingManagerTests : TestBase
             )
             .Returns("encrypted-value");
 
-        await _sut.SetAsync(_Key("EncryptedSetting"), "plain-value", "Provider1", null, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(
+            _Key("EncryptedSetting"),
+            "plain-value",
+            "Provider1",
+            null,
+            cancellationToken: AbortToken
+        );
 
         _ = _encryptionService
             .Received(1)
@@ -903,7 +928,7 @@ public sealed class SettingManagerTests : TestBase
         // given a scope whose language equals the default
         var definition = new SettingDefinition("Language", defaultValue: "en");
         _SetupSingle(definition, _Provider(scope), new DefaultValueSettingValueProvider());
-        await _sut.SetAsync(_Key("Language"), "en", scope, key, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(_Key("Language"), "en", scope, key, cancellationToken: AbortToken);
 
         // when the default changes
         definition.DefaultValue = "ar";
@@ -931,7 +956,7 @@ public sealed class SettingManagerTests : TestBase
         _SetupSingle(definition, provider, new DefaultValueSettingValueProvider());
 
         // when
-        await _sut.SetAsync(_Key("Language"), null, scope, key, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(_Key("Language"), null, scope, key, cancellationToken: AbortToken);
         definition.DefaultValue = "ar";
 
         // then the stored value is gone, and the scope follows the default
@@ -959,7 +984,13 @@ public sealed class SettingManagerTests : TestBase
             .EncryptAsync(definition, "fallback-value", "Provider1", null, Arg.Any<CancellationToken>())
             .Returns("new-cipher");
 
-        await _sut.SetAsync(_Key("SecretSetting"), "fallback-value", "Provider1", null, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(
+            _Key("SecretSetting"),
+            "fallback-value",
+            "Provider1",
+            null,
+            cancellationToken: AbortToken
+        );
 
         (await provider1.GetOrDefaultAsync(definition, cancellationToken: AbortToken)).Should().Be("new-cipher");
         _ = _encryptionService
@@ -975,7 +1006,13 @@ public sealed class SettingManagerTests : TestBase
         _SetupSingle(new SettingDefinition("TestSetting"), readOnlyProvider);
 
         var action = () =>
-            _sut.SetAsync(_Key("TestSetting"), "value", "ReadOnlyProvider", null, cancellationToken: AbortToken);
+            _sut.SetAndCommitAsync(
+                _Key("TestSetting"),
+                "value",
+                "ReadOnlyProvider",
+                null,
+                cancellationToken: AbortToken
+            );
 
         await action.Should().ThrowExactlyAsync<ConflictException>();
     }
@@ -996,7 +1033,7 @@ public sealed class SettingManagerTests : TestBase
             ["Setting2"] = null,
         };
 
-        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         await provider
             .Received(1)
@@ -1035,7 +1072,7 @@ public sealed class SettingManagerTests : TestBase
             ["Setting2"] = null,
         };
 
-        await _sut.SetAsync(values, "Provider1", null, cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", null, cancellationToken: AbortToken);
 
         (await provider.GetOrDefaultAsync(setting1, cancellationToken: AbortToken)).Should().Be("a");
         (await provider.GetOrDefaultAsync(setting2, cancellationToken: AbortToken)).Should().BeNull();
@@ -1050,7 +1087,7 @@ public sealed class SettingManagerTests : TestBase
         _definitionManager.FindAsync("Missing", AbortToken).Returns((SettingDefinition?)null);
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Setting1"] = "a", ["Missing"] = "b" };
 
-        var action = () => _sut.SetAsync(values, "Provider1", null, cancellationToken: AbortToken);
+        var action = () => _sut.SetAndCommitAsync(values, "Provider1", null, cancellationToken: AbortToken);
 
         await action.Should().ThrowExactlyAsync<ConflictException>();
         (await provider.GetOrDefaultAsync(setting1, cancellationToken: AbortToken)).Should().BeNull();
@@ -1068,7 +1105,7 @@ public sealed class SettingManagerTests : TestBase
         _SetupSingle(setting1, writable, readOnly);
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Setting1"] = "a" };
 
-        var action = () => _sut.SetAsync(values, "Provider1", null, cancellationToken: AbortToken);
+        var action = () => _sut.SetAndCommitAsync(values, "Provider1", null, cancellationToken: AbortToken);
 
         await action.Should().ThrowExactlyAsync<ConflictException>();
         (await writable.GetOrDefaultAsync(setting1, cancellationToken: AbortToken)).Should().BeNull();
@@ -1082,7 +1119,7 @@ public sealed class SettingManagerTests : TestBase
         provider.Name.Returns("Provider1");
         _valueProviderManager.Providers.Returns([provider]);
 
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal),
             "Provider1",
             null,
@@ -1116,7 +1153,7 @@ public sealed class SettingManagerTests : TestBase
             ["Setting3"] = null,
         };
 
-        await _sut.SetAsync(values, "Tenant", "t1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Tenant", "t1", cancellationToken: AbortToken);
 
         // The value equal to the global one is stored like the other, and null still clears.
         await writer
@@ -1143,7 +1180,7 @@ public sealed class SettingManagerTests : TestBase
         const string providerKey = "tenant-123";
         _valueStore.DeleteAsync(providerName, providerKey, AbortToken).Returns(["Setting1", "Setting2"]);
 
-        await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+        await _sut.DeleteAndCommitAsync(providerName, providerKey, AbortToken);
 
         await _valueStore.Received(1).DeleteAsync(providerName, providerKey, AbortToken);
         await _valueStore.DidNotReceiveWithAnyArgs().GetAllProviderValuesAsync(default!, default, AbortToken);
@@ -1161,7 +1198,7 @@ public sealed class SettingManagerTests : TestBase
         _valueProviderManager.Providers.Returns([custom]);
 
         // when
-        await _sut.DeleteAsync("Vault", "tenant-1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Vault", "tenant-1", AbortToken);
 
         // then only that scope is gone, and the change names what the provider removed
         var setting = new SettingDefinition("Setting1");
@@ -1183,7 +1220,7 @@ public sealed class SettingManagerTests : TestBase
         ]);
 
         // when
-        var autonomous = () => _sut.DeleteAsync(SettingValueProviderNames.Tenant, providerKey!, AbortToken);
+        var autonomous = () => _sut.DeleteAndCommitAsync(SettingValueProviderNames.Tenant, providerKey!, AbortToken);
         var enlisted = () =>
             _sut.DeleteAsync(Substitute.For<IUnitOfWork>(), SettingValueProviderNames.Tenant, providerKey!, AbortToken);
 
@@ -1201,7 +1238,7 @@ public sealed class SettingManagerTests : TestBase
         _valueStore.DeleteAsync(SettingValueProviderNames.Global, null, AbortToken).Returns(["Setting1"]);
 
         // when
-        await _sut.DeleteAsync(SettingValueProviderNames.Global, "ignored", AbortToken);
+        await _sut.DeleteAndCommitAsync(SettingValueProviderNames.Global, "ignored", AbortToken);
 
         // then
         await _valueStore.Received(1).DeleteAsync(SettingValueProviderNames.Global, null, AbortToken);
@@ -1239,7 +1276,7 @@ public sealed class SettingManagerTests : TestBase
         ]);
 
         // when
-        var act = () => _sut.DeleteAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken);
+        var act = () => _sut.DeleteAndCommitAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken);
 
         // then the caller sees the fault, and peers still learn that both values are gone
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
@@ -1257,7 +1294,7 @@ public sealed class SettingManagerTests : TestBase
         _valueProviderManager.Providers.Returns([readOnly]);
 
         // when
-        await _sut.DeleteAsync("Configuration", "key", AbortToken);
+        await _sut.DeleteAndCommitAsync("Configuration", "key", AbortToken);
 
         // then
         _valueStore.ReceivedCalls().Should().BeEmpty();

@@ -138,7 +138,7 @@ app.MapPost(
             }
 
             // An administrator picks the permission, so its name exists only at run time.
-            await permissionManager.SetAsync(
+            await permissionManager.SetAndCommitAsync(
                 Permission.FromRuntimeName(request.Name),
                 request.ProviderName,
                 request.ProviderKey,
@@ -187,7 +187,7 @@ app.MapDelete(
                 );
             }
 
-            await permissionManager.SetAsync(
+            await permissionManager.SetAndCommitAsync(
                 Permission.FromRuntimeName(name),
                 providerName,
                 providerKey,
@@ -209,7 +209,7 @@ app.MapDelete(
         "/api/permissions/grants/{providerName}/{providerKey}",
         async (string providerName, string providerKey, IPermissionManager permissionManager, CancellationToken ct) =>
         {
-            await permissionManager.DeleteAsync(providerName, providerKey, ct);
+            await permissionManager.DeleteAndCommitAsync(providerName, providerKey, ct);
             return Results.NoContent();
         }
     )

@@ -129,7 +129,7 @@ public interface ISettingManager
     /// <see cref="Setting.Scope"/>, or the provider named <paramref name="providerName"/> is not registered or is read-only.
     /// A <see langword="null"/> is accepted at every level, so a value stored before the scope was narrowed can be removed.
     /// </exception>
-    Task SetAsync(
+    Task SetAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -138,7 +138,7 @@ public interface ISettingManager
 
     /// <summary>
     /// Reads a group of settings in one provider scope together with the group's version, for an edit form that saves
-    /// them back with <see cref="SetVersionedAsync"/>.
+    /// them back with <see cref="SetVersionedAndCommitAsync"/>.
     /// </summary>
     /// <param name="settings">The settings of the group. Save back exactly this set.</param>
     /// <param name="providerName">The provider whose scope the form edits, for example <c>"Tenant"</c>.</param>
@@ -208,7 +208,7 @@ public interface ISettingManager
     /// <exception cref="NotSupportedException">
     /// The provider's storage cannot version its values, or more than one provider is registered under the name.
     /// </exception>
-    Task<string> SetVersionedAsync(
+    Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -232,5 +232,5 @@ public interface ISettingManager
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> starts or ends with white space, or contains a
     /// NUL character or an unpaired UTF-16 surrogate.
     /// </exception>
-    Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
+    Task DeleteAndCommitAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }
