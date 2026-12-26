@@ -3,6 +3,7 @@
 using Headless.Caching;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.Extensions;
 
 namespace Tests;
 
@@ -159,5 +160,46 @@ public sealed class CacheEntryExtensionsTests : TestBase
             .Awaiting(() => cache.GetAsync((CacheEntry<int, string>)null!, 1, AbortToken).AsTask())
             .Should()
             .ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
+    public Task should_check_the_cache_before_anything_else_in_every_member()
+    {
+        return ExtensionMembers.ShouldCheckTheReceiverFirstAsync(typeof(CacheEntryExtensions));
+    }
+
+    [Fact]
+    public Task should_pass_the_formed_key_and_every_argument_to_the_string_member()
+    {
+        return ExtensionMembers.ShouldForwardToTheStringMemberAsync(
+            ExtensionMembers.Of(typeof(CacheEntryExtensions)),
+            type =>
+            {
+                var cache = Substitute.For([type], []);
+                cache.ReturnsForAll(
+                    ValueTask.FromResult<IDictionary<string, CacheValue<string>>>(
+                        new Dictionary<string, CacheValue<string>>(StringComparer.Ordinal)
+                    )
+                );
+                cache.ReturnsForAll(
+                    ValueTask.FromResult<IDictionary<string, CacheValueWithExpiration<string>>>(
+                        new Dictionary<string, CacheValueWithExpiration<string>>(StringComparer.Ordinal)
+                    )
+                );
+
+                // The members that take no options read these.
+                if (cache is ICache untyped)
+                {
+                    untyped.DefaultEntryOptions.Returns(_Options);
+                }
+                else if (cache is ICache<string> typed)
+                {
+                    typed.DefaultEntryOptions.Returns(_Options);
+                }
+
+                return cache;
+            },
+            AbortToken
+        );
     }
 }

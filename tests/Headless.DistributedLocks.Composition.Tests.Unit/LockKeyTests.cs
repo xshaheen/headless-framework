@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using Headless.DistributedLocks;
 using Headless.Primitives;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
+using NSubstitute.Extensions;
 
 #pragma warning disable HF3006 // The constructor and the key it forms are what these tests prove, so each test shows its own declaration.
 namespace Tests;
@@ -71,5 +74,69 @@ public sealed class LockKeyTests : TestBase
 
             return Task.CompletedTask;
         }
+    }
+
+    [Theory]
+    [InlineData(typeof(LockKeyExtensions))]
+    [InlineData(typeof(DistributedLockExtensions))]
+    public Task should_check_the_lock_before_anything_else_in_every_member(Type extensions)
+    {
+        return ExtensionMembers.ShouldCheckTheReceiverFirstAsync(extensions);
+    }
+
+    [Fact]
+    public Task should_pass_the_formed_resource_and_every_argument_to_the_string_member()
+    {
+        return ExtensionMembers.ShouldForwardToTheStringMemberAsync(
+            ExtensionMembers.Of(typeof(LockKeyExtensions)).Where(method => !_TakesTransactionLocks(method)),
+            type => Substitute.For([type], []),
+            AbortToken
+        );
+    }
+
+    [Fact]
+    public async Task should_take_the_formed_resource_in_the_mode_the_transaction_lock_member_names()
+    {
+        foreach (var method in ExtensionMembers.Of(typeof(LockKeyExtensions)).Where(_TakesTransactionLocks))
+        {
+            // given
+            var locks = Substitute.For<IUnitOfWorkTransactionLocks>();
+            locks.ReturnsForAll(true);
+            locks.ReturnsForAll(new ValueTask<bool>(true));
+            var unitOfWork = Substitute.For<IUnitOfWork>();
+            unitOfWork.GetFeature<IUnitOfWorkTransactionLocks>().Returns(locks);
+            unitOfWork
+                .GetOrAdd(locks, Arg.Any<Func<IUnitOfWork, IUnitOfWorkTransactionLocks, UnitOfWorkTransactionLocks>>())
+                .Returns(call =>
+                    call.Arg<Func<IUnitOfWork, IUnitOfWorkTransactionLocks, UnitOfWorkTransactionLocks>>()(
+                        unitOfWork,
+                        locks
+                    )
+                );
+            var arguments = ExtensionMembers.CreateArguments(method, unitOfWork.TransactionLocks, AbortToken);
+
+            // when
+            await ExtensionMembers.InvokeAsync(method, arguments);
+
+            // then
+            var forwarded = ExtensionMembers.GetForwarded(method, arguments).ToList();
+            var received = locks.ReceivedCalls().Should().ContainSingle($"{method} locks once").Which.GetArguments();
+            var mode = method.Name.Contains("Shared", StringComparison.Ordinal)
+                ? DistributedLockMode.Read
+                : DistributedLockMode.Write;
+
+            received[0].Should().BeSameAs(unitOfWork);
+            received[1]
+                .Should()
+                .BeAssignableTo<IReadOnlyList<DistributedReadWriteLockRequest>>()
+                .Which.Should()
+                .Equal(new DistributedReadWriteLockRequest((string)forwarded[0]!, mode));
+            received.Skip(2).Should().Equal(forwarded.Skip(1), $"{method} passes what it was given");
+        }
+    }
+
+    private static bool _TakesTransactionLocks(MethodInfo method)
+    {
+        return method.GetParameters()[0].ParameterType == typeof(UnitOfWorkTransactionLocks);
     }
 }
