@@ -44,27 +44,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_idempotencyReservations.TryGetValue(identity, out var reservation) && reservation.ExpiresAt > utcNow)
             {
                 // Dedup hit: the payload is not identity; return the first caller's job without inserting.
+                job.Id = reservation.JobId;
                 return Task.FromResult(new JobIdempotencyEnqueueResult(reservation.JobId, Created: false));
             }
 
-            // Winner (no reservation, or expired): atomically replace/insert the reservation keyed by the
-            // entity's pre-stamped id, then insert the job. A rejected insert cannot happen inside this lock —
-            // the id was validated against stored rows before any mutation (same protocol as AddTimeJobsAsync).
+            // Winner (no reservation, or expired): the entity's id becomes the reserved job id.
+            if (job.Id == Guid.Empty)
+            {
+                job.Id = _guidGenerator.Create();
+            }
+
             if (seeder is not null)
             {
                 TimeJobDueTimeSeeding.Apply([job], seeder, utcNow);
             }
 
-            _idempotencyReservations[identity] = (job.Id, utcNow + idempotencyTtl);
-            var inserted = _AddTickerWithChildren(job);
-            if (inserted == 0)
+            // Insert first: the insert refuses an invalid job by throwing, and a key reserved before that would answer
+            // every retry with the id of a job that was never stored.
+            if (_AddTickerWithChildren(job) == 0)
             {
-                // A duplicate id collided with stored state: undo the reservation so the call leaves nothing behind.
-                _idempotencyReservations.Remove(identity);
                 throw new InvalidOperationException(
                     $"An idempotent enqueue could not insert job '{job.Function}' because its identifier already exists."
                 );
             }
+
+            _idempotencyReservations[identity] = (job.Id, utcNow + idempotencyTtl);
 
             return Task.FromResult(
                 new JobIdempotencyEnqueueResult(job.Id, Created: true) { StoreNow = seeder is null ? null : utcNow }

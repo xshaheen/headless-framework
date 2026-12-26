@@ -1043,6 +1043,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         DateTimeOffset now
     )
     {
+        // Every write to a running completion row holds _keyedOperations, so this compare-and-swap cannot lose.
         _ = _TryWriteSettledCompletionRowLocked(completionJob, settledLease, now);
     }
 
