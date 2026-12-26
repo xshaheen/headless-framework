@@ -18,6 +18,7 @@ public sealed class JobFailurePolicyRequiredTests : TestBase
     private const string _Alpha = "required.alpha";
     private const string _Beta = "required.beta";
     private const string _Stated = "required.stated";
+    private const string _Broken = "required.broken";
 
     [Fact]
     public async Task should_name_every_job_without_a_policy_and_the_three_ways_to_state_one_when_the_host_starts()
@@ -119,6 +120,50 @@ public sealed class JobFailurePolicyRequiredTests : TestBase
             .WithMessage($"*'{_Alpha}'*'{_Beta}'*Headless:Jobs:Jobs configuration only adjusts a policy.*");
     }
 
+    [Fact]
+    public async Task should_report_only_the_missing_policy_when_configuration_adjusts_an_undecided_job()
+    {
+        // given
+        using var host = _Host(
+            options => options.AddModule<UndecidedJobsModule>().DisableBackgroundServices(),
+            ($"Headless:Jobs:Jobs:{_Alpha}:FailurePolicy:DelayedRetries", "6"),
+            ($"Headless:Jobs:Jobs:{_Alpha}:FailurePolicy:DelayedMaxDelay", "00:30:00"),
+            ($"Headless:Jobs:Jobs:{_Beta}:FailurePolicy:DelayedInitialDelay", "00:01:00")
+        );
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        var message = (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Message;
+        message
+            .Should()
+            .Contain($"These jobs have no failure policy: '{_Alpha}'")
+            .And.NotContain("does not describe a valid failure policy");
+    }
+
+    [Fact]
+    public async Task should_report_only_the_broken_declaration_when_configuration_adjusts_its_job()
+    {
+        // given
+        using var host = _Host(
+            options => options.AddModule<BrokenJobsModule>().DisableBackgroundServices(),
+            ($"Headless:Jobs:Jobs:{_Broken}:FailurePolicy:DelayedRetries", "6"),
+            ($"Headless:Jobs:Jobs:{_Broken}:FailurePolicy:DelayedMaxDelay", "00:30:00")
+        );
+
+        // when
+        var start = () => host.StartAsync(AbortToken);
+
+        // then
+        var message = (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Message;
+        message
+            .Should()
+            .Contain($"of job '{_Broken}' in '{typeof(BrokenJobsModule)}' is invalid")
+            .And.NotContain("Configuration '")
+            .And.NotContain("These jobs have no failure policy");
+    }
+
     private static IHost _Host(
         Action<JobsOptionsBuilder<TimeJobEntity, CronJobEntity>> configure,
         params (string Key, string Value)[] settings
@@ -191,5 +236,19 @@ public sealed class JobFailurePolicyRequiredTests : TestBase
 
         static void IJobsModule.Register(JobsCatalogBuilder catalog) =>
             _Add(catalog, _Stated, static () => new NoRetryFailurePolicy());
+    }
+
+    public sealed class BrokenJobsModule : IJobsModule
+    {
+        private BrokenJobsModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog) =>
+            _Add(catalog, _Broken, static () => new BrokenFailurePolicy());
+    }
+
+    private sealed class BrokenFailurePolicy : FailurePolicy
+    {
+        protected override void Configure(FailurePolicyBuilder policy) =>
+            policy.Delayed(retries: 3, initialDelay: TimeSpan.FromMinutes(10), maxDelay: TimeSpan.FromMinutes(1));
     }
 }

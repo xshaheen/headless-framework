@@ -344,14 +344,15 @@ public sealed class JobsCatalogBuilder
             var declared = _BuildDeclaredFailurePolicy(identity, registration, errors);
             var policy = tunedPolicies.GetValueOrDefault(identity) ?? declared ?? defaultFailurePolicy;
 
-            // A declared policy that did not build has its own error already.
-            if (policy is null && registration.FailurePolicy is null)
+            if (policy is not null)
             {
+                resolved[identity] = policy;
+            }
+            else if (registration.FailurePolicy is null)
+            {
+                // A declared policy that did not build has its own error already.
                 (undecided ??= []).Add(identity);
             }
-
-            // The placeholder never reaches a registry; it lets the configured numbers below be checked in the same pass.
-            resolved[identity] = policy ?? FailurePolicyDefinition.None;
         }
 
         if (undecided is not null)
@@ -369,9 +370,15 @@ public sealed class JobsCatalogBuilder
 
         foreach (var (identity, path, overrides) in policyOverrides)
         {
+            // Whether the numbers are valid depends on the policy they adjust, and a job without one has its error above.
+            if (!resolved.TryGetValue(identity, out var policy))
+            {
+                continue;
+            }
+
             try
             {
-                resolved[identity] = resolved[identity].With(overrides);
+                resolved[identity] = policy.With(overrides);
             }
             catch (ArgumentException exception)
             {
