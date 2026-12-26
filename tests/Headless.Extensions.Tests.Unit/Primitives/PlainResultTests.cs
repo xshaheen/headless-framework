@@ -76,19 +76,37 @@ public sealed class PlainResultTests
     [Fact]
     public void should_expose_the_outcome_of_either_result_type_to_code_that_does_not_know_which()
     {
-        static Error? failureOf<T>(T value) =>
-            value is IResultOutcome outcome && outcome.TryGetError(out var error) ? error : null;
+        static Error? failureOf<T>(T value) => ResultOutcome.TryGetError(value, out var error) ? error : null;
 
         failureOf(Result.Failure(_Missing)).Should().BeSameAs(_Missing);
         failureOf(Result<int>.Failure(_Missing)).Should().BeSameAs(_Missing);
         failureOf(Result.Success).Should().BeNull();
         failureOf((Result<int>)5).Should().BeNull();
         failureOf(5).Should().BeNull();
+        failureOf<object?>(null).Should().BeNull();
+        failureOf<object>(Result.Failure(_Missing)).Should().BeSameAs(_Missing);
 
         var plain = () => failureOf(default(Result));
         var valued = () => failureOf(default(Result<int>));
         plain.Should().Throw<InvalidOperationException>().WithMessage("*never assigned*");
         valued.Should().Throw<InvalidOperationException>().WithMessage("*never assigned*");
+    }
+
+    [Fact]
+    public void should_read_the_outcome_of_a_success_without_allocating()
+    {
+        Result<int> five = 5;
+        _ = ResultOutcome.TryGetError(Result.Success, out _);
+        _ = ResultOutcome.TryGetError(five, out _);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var plain = ResultOutcome.TryGetError(Result.Success, out _);
+        var valued = ResultOutcome.TryGetError(five, out _);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        plain.Should().BeFalse();
+        valued.Should().BeFalse();
+        allocated.Should().Be(0);
     }
 
     [Fact]
