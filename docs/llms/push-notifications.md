@@ -85,11 +85,16 @@ Setting only one of `Title` and `Body` makes the request a notification, so the 
 
 ```csharp
 // Silent sync signal: no title, no body, data only.
-await pushService.SendToDeviceAsync(
+var response = await pushService.SendToDeviceAsync(
     deviceToken,
     new PushNotificationRequest { Data = new Dictionary<string, string> { ["sync"] = "orders" } },
     ct
 );
+
+if (response.IsUnregistered())
+{
+    await tokens.DeleteAsync(deviceToken, ct);
+}
 ```
 
 ### Shared delivery fields
@@ -847,11 +852,16 @@ var result = await apns.SendAsync(
 ```csharp
 using var payload = JsonDocument.Parse("""{"aps":{"alert":{"title":"Hi"},"new-apple-key":1},"orderId":1234}""");
 
-await apns.SendAsync(
+var result = await apns.SendAsync(
     deviceToken,
     new ApnsRawNotification { Type = ApnsNotificationType.Alert, Payload = payload.RootElement.Clone() },
     ct
 );
+
+if (result.IsRetryable)
+{
+    await retries.EnqueueAsync(deviceToken, result.RetryAfter, ct);
+}
 ```
 
 #### Background notifications

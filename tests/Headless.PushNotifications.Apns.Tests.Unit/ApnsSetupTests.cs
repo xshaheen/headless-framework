@@ -130,7 +130,7 @@ public sealed class ApnsSetupTests : TestBase
         namedTyped.Should().NotBeSameAs(defaultTyped);
         provider.GetRequiredService<IPushNotificationServiceProvider>().GetService("a").Should().BeSameAs(namedTyped);
 
-        await namedTyped.SendAsync(
+        _ = await namedTyped.SendAsync(
             "device-a",
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
