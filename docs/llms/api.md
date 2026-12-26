@@ -19,7 +19,7 @@ Reference `Headless.Api` alone only when you compose your own pipeline from prim
 
 Choose an endpoint style:
 
-- **Minimal API** (the default for new projects): add `Headless.Api.MinimalApi` and call `ConfigureHeadlessMinimalApi()`. It adds mediator dispatch (`MapPostRequest<TRequest, TResponse>`, `sender.DispatchAsync(request, ct)`), `Result<T>` responses with complete OpenAPI metadata, and group-level validation. A class that implements `IEndpointGroup` holds a set of endpoints, and one `MapEndpoints` call maps every group in an assembly. See [Endpoint groups](api/minimal-api.md#endpoint-groups).
+- **Minimal API** (the default for new projects): add `Headless.Api.MinimalApi` and call `ConfigureHeadlessMinimalApi()`. It adds mediator dispatch (`MapPostRequest<TRequest, TResponse>`, `sender.DispatchAsync(request, ct)`), `Result<T>` responses with complete OpenAPI metadata, and group-level validation. A class that implements `IEndpointGroup` holds a set of endpoints, and one `app.MapEndpoints()` call maps every group of the modules you added. See [Endpoint groups](api/minimal-api.md#endpoint-groups).
 - **MVC controllers**: add `Headless.Api.Mvc` and call `ConfigureHeadlessMvc()` for base controllers, exception filters, and URL canonicalization.
 
 Other packages:
