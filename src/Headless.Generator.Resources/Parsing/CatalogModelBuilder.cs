@@ -35,6 +35,20 @@ internal static class CatalogModelBuilder
 
     private static readonly HashSet<string> _SectionKeys = [with(StringComparer.Ordinal), "errors", "messages", "text"];
 
+    // Reserved as the last level above an errors entry. An entry may still carry one of these names.
+    private static readonly Dictionary<string, CatalogErrorKind> _ErrorKinds = new(StringComparer.Ordinal)
+    {
+        ["invalid_request"] = CatalogErrorKind.InvalidRequest,
+        ["validation"] = CatalogErrorKind.Validation,
+        ["unauthenticated"] = CatalogErrorKind.Unauthenticated,
+        ["forbidden"] = CatalogErrorKind.Forbidden,
+        ["not_found"] = CatalogErrorKind.NotFound,
+        ["conflict"] = CatalogErrorKind.Conflict,
+        ["precondition_failed"] = CatalogErrorKind.PreconditionFailed,
+        ["rate_limited"] = CatalogErrorKind.RateLimited,
+        ["unavailable"] = CatalogErrorKind.Unavailable,
+    };
+
     public static CatalogBuildResult Build(
         EquatableArray<CatalogFileInput> files,
         ResourceCatalogGlobalOptions globalOptions,
@@ -470,12 +484,23 @@ internal static class CatalogModelBuilder
         var entries = new List<CatalogEntryModel>();
         var children = new List<CatalogNodeModel>();
         var usedMembers = new Dictionary<string, string>(StringComparer.Ordinal);
-        var neutralProps = neutralObject.Properties ?? [];
         var neutralKeys = new HashSet<string>(StringComparer.Ordinal);
+        var neutralMembers = _ReadNeutralMembers(kind, keyPathPrefix, neutralObject, neutralKeys, diagnostics);
 
-        foreach (var prop in neutralProps)
+        if (kind == CatalogSectionKind.Errors)
         {
-            neutralKeys.Add(prop.Name);
+            siblingObjects = _RemoveSiblingKinds(
+                keyPathPrefix,
+                siblingObjects,
+                neutralMembers,
+                neutralKeys,
+                diagnostics
+            );
+        }
+
+        foreach (var (prop, neutralPath, errorKind) in neutralMembers)
+        {
+            // The path every language file shares: a translation has no kind level.
             var keyPath = $"{keyPathPrefix}.{prop.Name}";
             var memberName = TemplateParser.ToPascalCase(prop.Name);
 
@@ -546,7 +571,7 @@ internal static class CatalogModelBuilder
                 continue;
             }
 
-            usedMembers.Add(memberName, prop.Name);
+            usedMembers.Add(memberName, neutralPath);
 
             var nextWireCode = string.IsNullOrEmpty(wireCodePrefix)
                 ? prop.Name
@@ -571,7 +596,7 @@ internal static class CatalogModelBuilder
 
                 if (entry is not null)
                 {
-                    entries.Add(entry);
+                    entries.Add(entry with { ErrorKind = errorKind });
                 }
             }
             else if (prop.Value.Kind == JsonNodeKind.Object && _IsPluralObject(prop.Value))
@@ -593,7 +618,7 @@ internal static class CatalogModelBuilder
 
                 if (entry is not null)
                 {
-                    entries.Add(entry);
+                    entries.Add(entry with { ErrorKind = errorKind });
                 }
             }
             else if (prop.Value.Kind == JsonNodeKind.Object)
@@ -654,7 +679,13 @@ internal static class CatalogModelBuilder
                         new[]
                         {
                             catalogDisplayName,
-                            $"Key '{keyPath}' must be a string, plural object, or nested object.",
+                            (kind, errorKind) switch
+                            {
+                                (_, not null) => $"Key '{neutralPath}' must be a string or plural object.",
+                                (CatalogSectionKind.Errors, _) =>
+                                    $"Key '{neutralPath}' must be a JSON object: an error kind or a group.",
+                                _ => $"Key '{neutralPath}' must be a string, plural object, or nested object.",
+                            },
                         }.ToEquatableArray()
                     )
                 );
@@ -690,6 +721,154 @@ internal static class CatalogModelBuilder
         }
 
         return new CatalogNodeModel(enclosingClassName, entries.ToEquatableArray(), children.ToEquatableArray());
+    }
+
+    /// <summary>
+    /// Lists the entries and groups one neutral object declares. In <c>errors</c> an entry sits one level deeper, under
+    /// its kind, so the kind reaches neither the generated member nor the wire code.
+    /// </summary>
+    /// <param name="neutralKeys">Receives every declared name, rejected ones included, so a translation of a rejected
+    /// entry is not also reported as an orphan.</param>
+    private static List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)> _ReadNeutralMembers(
+        CatalogSectionKind kind,
+        string keyPathPrefix,
+        JsonNode neutralObject,
+        HashSet<string> neutralKeys,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        var members = new List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)>();
+
+        foreach (var prop in neutralObject.Properties ?? [])
+        {
+            var path = $"{keyPathPrefix}.{prop.Name}";
+
+            if (kind == CatalogSectionKind.Errors && _IsEntry(prop.Value))
+            {
+                neutralKeys.Add(prop.Name);
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.MissingErrorKind,
+                        prop.NameLocation,
+                        new[] { path, string.Join(", ", _ErrorKinds.Keys) }.ToEquatableArray()
+                    )
+                );
+                continue;
+            }
+
+            if (
+                kind != CatalogSectionKind.Errors
+                || prop.Value.Kind != JsonNodeKind.Object
+                || !_ErrorKinds.TryGetValue(prop.Name, out var errorKind)
+            )
+            {
+                neutralKeys.Add(prop.Name);
+                members.Add((prop, path, ErrorKind: null));
+
+                if (kind == CatalogSectionKind.Errors)
+                {
+                    // An entry directly in a group usually means the group is a misspelled kind, and a correct
+                    // translation then holds that entry at this level.
+                    neutralKeys.UnionWith(
+                        (prop.Value.Properties ?? []).Where(p => _IsEntry(p.Value)).Select(p => p.Name)
+                    );
+                }
+
+                continue;
+            }
+
+            foreach (var entry in prop.Value.Properties ?? [])
+            {
+                neutralKeys.Add(entry.Name);
+                var entryPath = $"{path}.{entry.Name}";
+
+                if (entry.Value.Kind == JsonNodeKind.Object && !_IsPluralObject(entry.Value))
+                {
+                    diagnostics.Add(
+                        new DiagnosticInfo(
+                            DiagnosticDescriptors.ErrorKindUsedAsGroup,
+                            entry.NameLocation,
+                            new[] { prop.Name, entryPath }.ToEquatableArray()
+                        )
+                    );
+
+                    // A correct translation of a kind inside a kind holds the entries at this level.
+                    neutralKeys.UnionWith((entry.Value.Properties ?? []).Select(p => p.Name));
+                    continue;
+                }
+
+                members.Add((entry, entryPath, errorKind));
+            }
+        }
+
+        return members;
+    }
+
+    /// <summary>
+    /// Reports each kind level in a translation and lifts what it holds, so the author gets one error that names the
+    /// fix instead of a missing key and an orphan key per entry.
+    /// </summary>
+    private static List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> _RemoveSiblingKinds(
+        string keyPathPrefix,
+        List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
+        List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)> neutralMembers,
+        HashSet<string> neutralKeys,
+        List<DiagnosticInfo> diagnostics
+    )
+    {
+        // A translated plural entry may omit "$plural", so a plural entry named like a kind is told from a kind level by
+        // the neutral catalog and by what it holds: a kind level holds a declared entry or an object. Anything else is
+        // left to the plural check, which names a misspelled or missing category.
+        bool isKindLevel(JsonProperty prop) =>
+            _ErrorKinds.ContainsKey(prop.Name)
+            && prop.Value.Kind == JsonNodeKind.Object
+            && !_IsPluralObject(prop.Value)
+            && !neutralMembers.Exists(m =>
+                string.Equals(m.Property.Name, prop.Name, StringComparison.Ordinal)
+                && _IsPluralObject(m.Property.Value)
+                && prop.Value.Properties?.Exists(child =>
+                    child.Value.Kind == JsonNodeKind.Object
+                    || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
+                )
+                    is not true
+            );
+
+        var result = new List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)>(siblingObjects.Count);
+
+        foreach (var sibling in siblingObjects)
+        {
+            var (file, node, isRegionalOverride) = sibling;
+            if (node?.Properties is null || !node.Properties.Exists(isKindLevel))
+            {
+                result.Add(sibling);
+                continue;
+            }
+
+            var lifted = new List<JsonProperty>();
+            foreach (var prop in node.Properties)
+            {
+                if (!isKindLevel(prop))
+                {
+                    lifted.Add(prop);
+                    continue;
+                }
+
+                diagnostics.Add(
+                    new DiagnosticInfo(
+                        DiagnosticDescriptors.ErrorKindInTranslation,
+                        prop.NameLocation,
+                        new[] { file.Culture, $"{keyPathPrefix}.{prop.Name}", keyPathPrefix }.ToEquatableArray()
+                    )
+                );
+                lifted.AddRange(prop.Value.Properties ?? []);
+            }
+
+            result.Add(
+                (file, new JsonNode(JsonNodeKind.Object, node.Location, properties: lifted), isRegionalOverride)
+            );
+        }
+
+        return result;
     }
 
     private static CatalogEntryModel? _BuildStringEntry(
@@ -1561,6 +1740,11 @@ internal static class CatalogModelBuilder
         }
 
         return prop.Value.StringValue;
+    }
+
+    private static bool _IsEntry(JsonNode node)
+    {
+        return node.Kind == JsonNodeKind.String || (node.Kind == JsonNodeKind.Object && _IsPluralObject(node));
     }
 
     private static bool _IsPluralObject(JsonNode node)

@@ -66,7 +66,9 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
               "prefix": "order",
               "namespace": "Demo",
               "errors": {
-                "already_cancelled": "Order is already cancelled."
+                "conflict": {
+                  "already_cancelled": "Order is already cancelled."
+                }
               }
             }
             """;

@@ -3,13 +3,21 @@
   "namespace": "Headless.MultiTenancy",
   "prefix": "g",
   "errors": {
-    "tenant_resolution_failed": "The requested tenant could not be resolved.",
-    "tenant_unknown": "No tenant matches the requested identifier.",
-    "tenant_disabled": "This tenant is disabled.",
-    "tenant_identifier_mismatch": "The resolved tenant identifier does not match the authenticated tenant.",
-    "tenant_identifier_invalid": "The tenant identifier is invalid.",
-    "tenant_required": "This operation requires a tenant, but none was set.",
-    "cross_tenant_write": "This write does not match the current tenant.",
-    "tenant_mismatch": "This operation is for a different tenant than the current one."
+    "invalid_request": {
+      "tenant_identifier_invalid": "The tenant identifier is invalid."
+    },
+    "forbidden": {
+      "tenant_disabled": "This tenant is disabled.",
+      "tenant_identifier_mismatch": "The resolved tenant identifier does not match the authenticated tenant.",
+      "tenant_required": "This operation requires a tenant, but none was set.",
+      "tenant_mismatch": "This operation is for a different tenant than the current one."
+    },
+    "not_found": {
+      "tenant_resolution_failed": "The requested tenant could not be resolved.",
+      "tenant_unknown": "No tenant matches the requested identifier."
+    },
+    "conflict": {
+      "cross_tenant_write": "This write does not match the current tenant."
+    }
   }
 }

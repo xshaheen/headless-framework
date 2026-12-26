@@ -102,6 +102,24 @@
   <data name="MissingApiAbstractionsReferenceMessage" xml:space="preserve">
     <value>[GenerateErrorLocalizer] on '{0}' requires a reference to Headless.Api.Abstractions (Headless.Api.IErrorDescriptionLocalizer)</value>
   </data>
+  <data name="MissingErrorKindTitle" xml:space="preserve">
+    <value>Error entry states no known kind</value>
+  </data>
+  <data name="MissingErrorKindMessage" xml:space="preserve">
+    <value>Error '{0}' is not directly under a kind. Move it into one of: {1}, as in errors.&lt;group&gt;.&lt;kind&gt;.&lt;name&gt; (the group is optional).</value>
+  </data>
+  <data name="ErrorKindUsedAsGroupTitle" xml:space="preserve">
+    <value>Error kind used as a group</value>
+  </data>
+  <data name="ErrorKindUsedAsGroupMessage" xml:space="preserve">
+    <value>Kind '{0}' holds entries only, but '{1}' is an object inside it. Put the kind inside the group, as in errors.&lt;group&gt;.&lt;kind&gt;.&lt;name&gt;, or add "$plural" if this is a plural entry.</value>
+  </data>
+  <data name="ErrorKindInTranslationTitle" xml:space="preserve">
+    <value>Error kind in a translation file</value>
+  </data>
+  <data name="ErrorKindInTranslationMessage" xml:space="preserve">
+    <value>Locale '{0}' repeats the kind level '{1}', which only the neutral catalog states. Move its entries directly under '{2}'.</value>
+  </data>
   <data name="RawErrorCodeLiteralTitle" xml:space="preserve">
     <value>Avoid raw string literals for error codes</value>
   </data>

@@ -205,6 +205,42 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor MissingErrorKind = new(
+        "HRESX016",
+        _Resource("MissingErrorKindTitle"),
+        _Resource("MissingErrorKindMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("MissingErrorKindMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx016",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor ErrorKindUsedAsGroup = new(
+        "HRESX017",
+        _Resource("ErrorKindUsedAsGroupTitle"),
+        _Resource("ErrorKindUsedAsGroupMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ErrorKindUsedAsGroupMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx017",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor ErrorKindInTranslation = new(
+        "HRESX018",
+        _Resource("ErrorKindInTranslationTitle"),
+        _Resource("ErrorKindInTranslationMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ErrorKindInTranslationMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx018",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawErrorCodeLiteral = new(
         "HRESX100",
         _Resource("RawErrorCodeLiteralTitle"),

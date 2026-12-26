@@ -3,13 +3,15 @@
   "namespace": "Headless.Settings",
   "prefix": "g",
   "errors": {
-    "setting_version_mismatch": "The settings changed after they were read. Read them again and retry.",
-    "setting_not_defined": "Setting definition not found for setting name: {@settingName}.",
-    "setting_provider_not_found": "Setting provider not found for provider name: {@providerName}.",
-    "setting_provider_readonly": "Setting provider is readonly for provider key: {@providerKey} and can't be modified.",
-    "setting_provider_not_allowed": "Setting {@settingName} does not allow the {@providerName} provider.",
-    "setting_user_not_available": "User is not available to use with setting provider.",
-    "setting_tenant_not_available": "Tenant is not available to use with setting provider.",
-    "setting_decryption_failed": "Failed to decrypt setting value for setting name: {@settingName}."
+    "conflict": {
+      "setting_version_mismatch": "The settings changed after they were read. Read them again and retry.",
+      "setting_not_defined": "Setting definition not found for setting name: {@settingName}.",
+      "setting_provider_not_found": "Setting provider not found for provider name: {@providerName}.",
+      "setting_provider_readonly": "Setting provider is readonly for provider key: {@providerKey} and can't be modified.",
+      "setting_provider_not_allowed": "Setting {@settingName} does not allow the {@providerName} provider.",
+      "setting_user_not_available": "User is not available to use with setting provider.",
+      "setting_tenant_not_available": "Tenant is not available to use with setting provider.",
+      "setting_decryption_failed": "Failed to decrypt setting value for setting name: {@settingName}."
+    }
   }
 }
