@@ -2,6 +2,8 @@
   <PropertyGroup>
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
+    <!-- The options types of these tests stand for those of a Headless package. -->
+    <Product>Headless Framework</Product>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />

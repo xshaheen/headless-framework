@@ -18,7 +18,8 @@ public static class SetupK8sDiscovery
         /// <summary>
         /// Enables Kubernetes-based node discovery for the Headless dashboard, binding <see cref="K8sDiscoveryOptions"/>
         /// from the <see cref="K8sDiscoveryOptions.SectionPath"/> (<c>Headless:Dashboard:K8s</c>) configuration section
-        /// when <see cref="IConfiguration"/> is registered, or using defaults.
+        /// when <see cref="IConfiguration"/> is registered, or using defaults. It does not read
+        /// <see cref="K8sDiscoveryOptions.K8sClientConfig"/> from that section.
         /// </summary>
         /// <returns>The same builder for chaining.</returns>
         public HeadlessDashboardSetupBuilder UseK8sDiscovery()
@@ -101,7 +102,7 @@ public static class SetupK8sDiscovery
         {
             Argument.IsNotNull(configuration);
 
-            dashboard.Services.Configure<K8sDiscoveryOptions>(configuration);
+            dashboard.Services.BindOptions<K8sDiscoveryOptions>(configuration);
 
             return _AddK8sDiscovery(dashboard);
         }

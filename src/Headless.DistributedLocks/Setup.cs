@@ -70,6 +70,7 @@ public static class SetupDistributedLocks
         if (!_HasProvider(services))
         {
             services.Add(_StandaloneBinding);
+            services.TrackOptionsConfigurationSection<DistributedLockOptions>(DistributedLockOptions.SectionPath);
         }
     }
 

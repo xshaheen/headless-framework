@@ -5,12 +5,22 @@ using Microsoft.Extensions.Configuration;
 
 namespace Microsoft.Extensions.Options;
 
+/// <summary>A configuration section that the host binds to <see cref="OptionsType"/>.</summary>
+internal abstract record OptionsConfigurationSection(string Path, IConfigurationSection? Section)
+{
+    public abstract Type OptionsType { get; }
+}
+
 /// <summary>
 /// Records the configuration section bound to a specific named (or default) options instance so
 /// FluentValidation errors can report the configuration key and source instead of only the CLR type name.
 /// </summary>
 internal sealed record OptionsConfigurationSection<TOptions>(string Name, string Path, IConfigurationSection? Section)
-    where TOptions : class;
+    : OptionsConfigurationSection(Path, Section)
+    where TOptions : class
+{
+    public override Type OptionsType => typeof(TOptions);
+}
 
 /// <summary>
 /// Formats FluentValidation options failures using the bound configuration section key and source provenance
@@ -45,7 +55,7 @@ internal static class OptionsConfigurationKeyFormatter
 
         if (_TryMapPropertyPath(sectionPath, propertyName, boundSection, out var fullKey, out var relativeKey))
         {
-            var provenance = _DescribeProvenance(fullKey, relativeKey, boundSection, configurationRoot);
+            var provenance = DescribeProvenance(fullKey, relativeKey, boundSection, configurationRoot);
             var details = _FormatDetails(hasOptionName ? $"instance '{optionName}'" : null, provenance);
             return $"Configuration key '{fullKey}'{details}: {errorMessage}";
         }
@@ -87,7 +97,7 @@ internal static class OptionsConfigurationKeyFormatter
         };
     }
 
-    private static string? _DescribeProvenance(
+    internal static string? DescribeProvenance(
         string fullKey,
         string relativeKey,
         IConfigurationSection? boundSection,

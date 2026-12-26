@@ -6,6 +6,7 @@ using Headless.Testing.Tests;
 using k8s;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -76,6 +77,27 @@ public sealed class K8sDiscoveryOptionsExtensionsTests : TestBase
         var options = provider.GetRequiredService<K8sDiscoveryOptions>();
         options.Scheme.Should().Be("https");
         options.ShowOnlyExplicitVisibleNodes.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_stop_the_start_when_a_discovery_key_is_misspelled()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([KeyValuePair.Create("Discovery:Schem", (string?)"https")])
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessDashboard(dashboard =>
+            dashboard.WithHostAuthentication().UseK8sDiscovery(configuration.GetSection("Discovery"))
+        );
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("Discovery has no option \"Schem\"*");
     }
 
     [Fact]

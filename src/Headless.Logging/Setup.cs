@@ -57,7 +57,10 @@ public static class SetupLogging
             if (options is null)
             {
                 options = new HeadlessLoggingOptions();
-                builder.Configuration.GetSection(HeadlessLoggingOptions.SectionPath).Bind(options);
+                builder.Services.BindOptions(
+                    options,
+                    builder.Configuration.GetSection(HeadlessLoggingOptions.SectionPath)
+                );
             }
 
             builder.Services.TryAddSingleton(options);
