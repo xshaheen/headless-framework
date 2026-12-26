@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
+using Headless.Context;
 using Headless.Fencing;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
@@ -66,13 +67,7 @@ internal sealed class SubscribeExecutor(
     private readonly MessagingTelemetry _telemetry = telemetry ?? MessagingTelemetry.Default;
     private readonly string? _hostName = HostIdentity.GetInstanceHostname();
 
-    private readonly Lazy<string?> _busMessagingSystem = new(() =>
-        provider.GetService<IBusTransport>()?.BrokerAddress.Name
-    );
-
-    private readonly Lazy<string?> _queueMessagingSystem = new(() =>
-        provider.GetService<IQueueTransport>()?.BrokerAddress.Name
-    );
+    private readonly Lazy<MessagingTransports?> _transports = new(provider.GetService<MessagingTransports>);
 
     private readonly MessagingOptions _options = options.Value;
 
@@ -1336,8 +1331,12 @@ internal sealed class SubscribeExecutor(
     )
     {
         var consumerContext = new ConsumerContext(descriptor, message, unitOfWork, resolvedCulture, runtimeHandler);
-        // Resolved only when observed, so an unobserved host never touches the transport registrations here.
-        var messagingSystem = _telemetry.IsEnabled ? _MessagingSystem(message.Lane) : null;
+        // The process phase runs from the inbox, away from the transport that delivered the message, so its
+        // messaging.system comes from the transport the consumer is bound to. It is resolved only when observed, so an
+        // unobserved host never touches the transport registrations here.
+        var messagingSystem = _telemetry.IsEnabled
+            ? _transports.Value?.FindSystemName(descriptor.TransportName, message.Lane)
+            : null;
         var traceHandle = _TracingBefore(
             message.Origin,
             message.Lane,
@@ -1363,9 +1362,13 @@ internal sealed class SubscribeExecutor(
                     ret.CallbackHeader[Headers.TraceParent] = traceParent;
                 }
 
+                // Match ambient publish lineage: an incoming correlation id past CausalScope.IdMaxLength is a foreign
+                // id this host cannot index, so treat it as missing and correlate the callback response to the
+                // consumed message's own id instead of failing after the handler ran.
                 var callbackCorrelationId =
                     message.Origin.Headers.TryGetValue(Headers.CorrelationId, out var correlationId)
                     && !string.IsNullOrWhiteSpace(correlationId)
+                    && correlationId.Length <= CausalScope.IdMaxLength
                         ? correlationId
                         : message.Origin.Id;
                 var callbackCausationId = message.Origin.Id;
@@ -1470,30 +1473,18 @@ internal sealed class SubscribeExecutor(
             return default;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var startedAt = timeProvider.GetTimestamp();
         var activity = _telemetry.SubscriberInvokeStart(
             message,
             message.Name,
             lane,
             method,
             retryCount,
-            now,
+            timeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
             messagingSystem
         );
 
-        return new MessagingTraceHandle(activity, now);
-    }
-
-    // The process phase runs from the inbox, away from the transport that delivered the message, so its
-    // messaging.system comes from the transport registered for the message's lane.
-    private string? _MessagingSystem(MessageLane lane)
-    {
-        return lane switch
-        {
-            MessageLane.Bus => _busMessagingSystem.Value,
-            MessageLane.Queue => _queueMessagingSystem.Value,
-            _ => null,
-        };
+        return new MessagingTraceHandle(activity, startedAt);
     }
 
     private void _TracingAfter(
@@ -1510,14 +1501,13 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         _telemetry.SubscriberInvokeStop(
             traceHandle.Activity,
             message,
             method,
             messagingSystem,
-            traceHandle.StartTimestampMs!.Value,
-            now
+            timeProvider.GetUtcNow(),
+            traceHandle.ElapsedMs(timeProvider)!.Value
         );
     }
 
@@ -1534,7 +1524,6 @@ internal sealed class SubscribeExecutor(
             return;
         }
 
-        var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         _telemetry.SubscriberInvokeError(
             traceHandle.Activity,
             message,
@@ -1542,7 +1531,7 @@ internal sealed class SubscribeExecutor(
             messagingSystem,
             ex,
             _telemetry.Masker,
-            now - traceHandle.StartTimestampMs!.Value
+            traceHandle.ElapsedMs(timeProvider)!.Value
         );
     }
 

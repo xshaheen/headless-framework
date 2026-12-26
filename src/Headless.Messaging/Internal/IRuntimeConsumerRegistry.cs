@@ -190,13 +190,6 @@ internal sealed class RuntimeConsumerRegistry(
                             Lane: lane
                         );
                     case RuntimeSubscriptionDuplicateBehavior.Replace:
-                        _PublishSnapshot(_registrations.Remove(existing));
-                        logger.DuplicateRuntimeSubscriptionReplaced(
-                            messageName,
-                            identity,
-                            existing.HandlerId,
-                            handlerId
-                        );
                         break;
                     default:
                         throw new InvalidOperationException(
@@ -218,7 +211,17 @@ internal sealed class RuntimeConsumerRegistry(
                 descriptor,
                 invoker
             );
-            _PublishSnapshot(_registrations.Add(registration));
+
+            if (existing != null)
+            {
+                // Swap in one published snapshot so lock-free readers never observe a gap without either handler.
+                _PublishSnapshot(_registrations.Replace(existing, registration));
+                logger.DuplicateRuntimeSubscriptionReplaced(messageName, identity, existing.HandlerId, handlerId);
+            }
+            else
+            {
+                _PublishSnapshot(_registrations.Add(registration));
+            }
 
             return new RuntimeConsumerRegistrationResult(
                 RuntimeConsumerRegistrationStatus.Attached,

@@ -178,7 +178,7 @@ public sealed class OrderEvents(IBus bus)
 
 ## When a publish throws
 
-A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`. A `Direct` publish the transport refuses throws `MessageSendFailedException`.
+A `Durable` `IBus.PublishAsync` or `IQueue.EnqueueAsync` writes its outbox row on the storage's own connection. When the database fails during that write, the call throws the driver's exception unchanged: an `NpgsqlException` on PostgreSQL or a `SqlException` on SQL Server, both `DbException`. A cancelled token throws `OperationCanceledException`. A `Direct` publish the transport refuses or cancels on its own throws `MessageSendFailedException`.
 
 The exceptions Messaging defines derive from `MessagingException`: catch it to handle a messaging failure without naming each type. The database, cancellation, and argument errors above and your handler's own exceptions do not derive from it.
 
@@ -249,7 +249,7 @@ By default (`MessagingOptions.PropagateCulture = true`), every publish stamps th
 
 ### Callbacks
 
-Set `CallbackName` on `PublishOptions` or `QueueOptions` to have the consumer publish a response with `SetResponse<TResponse>`. The response always goes out as a durable Bus publish, including for a Queue-originated message. A callback is fire-and-forget and at-least-once, so response consumers must be idempotent, and a Bus request that fans out gets one response per subscriber. When the caller must wait for the answer, use [request/reply](request-reply.md#requestreply).
+Set `CallbackName` on `PublishOptions` or `QueueOptions` to have the consumer publish a response with `SetResponse<TResponse>`. The response always goes out as a durable Bus publish, including for a Queue-originated message. It keeps the consumed message's correlation id when it is at most 200 characters, and falls back to the consumed message's own id when the header is absent or longer. A callback is fire-and-forget and at-least-once, so response consumers must be idempotent, and a Bus request that fans out gets one response per subscriber. When the caller must wait for the answer, use [request/reply](request-reply.md#requestreply).
 
 ## Strict Publish Tenancy
 

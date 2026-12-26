@@ -144,6 +144,116 @@ public sealed class RuntimeSubscriberTests : TestBase
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_descriptor_and_invoker_visible_throughout_replace(bool sameHandlerId)
+    {
+        // given — observe the lock-free registry snapshot during the replace log event, which sits right between
+        // remove and add whenever replacement publishes two snapshots instead of one.
+        const string messageName = "runtime.atomic-replace";
+        const string identity = "runtime.atomic-group";
+        const string sharedHandlerId = "runtime.shared-handler";
+
+        IRuntimeConsumerRegistry? registry = null;
+        string? firstHandlerId = null;
+        string? secondHandlerId = null;
+        var replaceLogsObserved = 0;
+        var descriptorVisibleDuringReplace = false;
+        var invokerVisibleDuringReplace = false;
+
+        var services = new ServiceCollection();
+        services.AddLogging(builder =>
+        {
+            builder.AddProvider(LoggerProvider);
+            builder.AddProvider(
+                new CallbackLoggerProvider(eventId =>
+                {
+                    if (eventId.Id != 3103 || registry is null)
+                    {
+                        return;
+                    }
+
+                    replaceLogsObserved++;
+                    descriptorVisibleDuringReplace = registry
+                        .GetDescriptors()
+                        .Any(d =>
+                            string.Equals(d.MessageName, messageName, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(d.SubscriptionName, identity, StringComparison.Ordinal)
+                        );
+                    invokerVisibleDuringReplace =
+                        (
+                            firstHandlerId is not null
+                            && registry.TryGetInvoker(messageName, identity, firstHandlerId, MessageLane.Bus, out _)
+                        )
+                        || (
+                            secondHandlerId is not null
+                            && registry.TryGetInvoker(messageName, identity, secondHandlerId, MessageLane.Bus, out _)
+                        );
+                })
+            );
+            builder.SetMinimumLevel(LogLevel.Debug);
+        });
+        services.AddSingleton<NamedRuntimeHandler>();
+        services.AddSingleton<AlternateNamedRuntimeHandler>();
+        services.AddHeadlessMessaging(options =>
+        {
+            options.UseInMemory();
+            options.UseProcessLocalInMemoryStorage();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        registry = provider.GetRequiredService<IRuntimeConsumerRegistry>();
+        var runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+        var firstHandler = provider.GetRequiredService<NamedRuntimeHandler>();
+        var secondHandler = provider.GetRequiredService<AlternateNamedRuntimeHandler>();
+
+        var first = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            firstHandler.HandleAsync,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = messageName,
+                Identity = identity,
+                HandlerId = sameHandlerId ? sharedHandlerId : null,
+            },
+            AbortToken
+        );
+        firstHandlerId = first.HandlerId;
+        secondHandlerId = sameHandlerId
+            ? sharedHandlerId
+            : MessagingConventions.GetDefaultRuntimeHandlerId(
+                typeof(AlternateNamedRuntimeHandler),
+                nameof(AlternateNamedRuntimeHandler.HandleAsync),
+                typeof(RuntimeMessage)
+            );
+
+        // when
+        var replaced = await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+            secondHandler.HandleAsync,
+            new RuntimeSubscriptionOptions
+            {
+                MessageName = messageName,
+                Identity = identity,
+                HandlerId = sameHandlerId ? sharedHandlerId : null,
+                DuplicateBehavior = RuntimeSubscriptionDuplicateBehavior.Replace,
+            },
+            AbortToken
+        );
+
+        // then — the replace log fired and readers never observed a snapshot missing the descriptor or invoker
+        replaceLogsObserved.Should().Be(1);
+        descriptorVisibleDuringReplace.Should().BeTrue();
+        invokerVisibleDuringReplace.Should().BeTrue();
+        replaced.IsAttached.Should().BeTrue();
+        replaced.SubscriptionId.Should().NotBe(first.SubscriptionId);
+        replaced.HandlerId.Should().Be(secondHandlerId);
+        registry.GetDescriptors().Should().ContainSingle().Which.HandlerId.Should().Be(secondHandlerId);
+        registry.TryGetInvoker(messageName, identity, secondHandlerId, MessageLane.Bus, out _).Should().BeTrue();
+
+        await first.DisposeAsync();
+        await replaced.DisposeAsync();
+    }
+
+    [Theory]
     [InlineData("runtime.*")]
     [InlineData("runtime.#")]
     [InlineData("runtime created")]
@@ -320,6 +430,29 @@ public sealed class RuntimeSubscriberTests : TestBase
         )
         {
             return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class CallbackLoggerProvider(Action<EventId> onLog) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new CallbackLogger(onLog);
+
+        public void Dispose() { }
+
+        private sealed class CallbackLogger(Action<EventId> onLog) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter
+            ) => onLog(eventId);
         }
     }
 }
