@@ -515,10 +515,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                     // stale unit is abandoned inline, so its transaction is gone before the begin below.
                     await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
 
-                    if (db.Database.CurrentTransaction is not null)
-                    {
-                        throw new InvalidOperationException(_ExistingTransactionMessage);
-                    }
+                    _ThrowIfInTransaction(db);
 
                     if (rejectRetryingStrategy)
                     {
@@ -545,6 +542,14 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         DbContextUnitOfWorkBinding.Bind(db, unit);
 
         return unit;
+    }
+
+    private static void _ThrowIfInTransaction(DbContext db)
+    {
+        if (db.Database.CurrentTransaction is not null)
+        {
+            throw new InvalidOperationException(_ExistingTransactionMessage);
+        }
     }
 
     private static Task<TResult> _RunCoreAsync<TResult>(
@@ -574,9 +579,12 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                 var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope).ConfigureAwait(false);
 
                 // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
-                // owner tracks.
+                // owner tracks. An open transaction is named first: enlisting it lets the block join with its
+                // tracked entities, while an empty tracker alone would still meet this refusal at the begin. The
+                // lookup already abandoned a stale unit, so its transaction is not reported here.
                 if (joined is null)
                 {
+                    _ThrowIfInTransaction(db);
                     replayGuard.ThrowIfTracksEntities();
                 }
 

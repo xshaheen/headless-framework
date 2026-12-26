@@ -423,6 +423,37 @@ public sealed class RunOrConflictTests : TestBase
         db.ChangeTracker.Entries().Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_name_the_open_transaction_before_the_tracked_entities(bool resolves)
+    {
+        await using var db = _CreateContext();
+        await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
+        db.Slots.Add(new Slot { Name = "pending" });
+
+        var run = async () =>
+        {
+            if (!resolves)
+            {
+                await _RunFailingAsync(db, _Violation());
+                return;
+            }
+
+            await Factory.RunOrResolveAsync<SlotDbContext, string>(
+                db,
+                (_, _) => Task.FromResult("unused"),
+                (_, _, _) => Task.FromResult<ConstraintResolution<string>?>(null),
+                AbortToken
+            );
+        };
+
+        await run.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("The DbContext already has an active transaction.*");
+        db.ChangeTracker.Entries().Should().ContainSingle();
+    }
+
     private Task _RunFailingAsync(SlotDbContext db, Exception fault, ErrorDescriptor? resolution)
     {
         return Factory.RunOrConflictAsync(

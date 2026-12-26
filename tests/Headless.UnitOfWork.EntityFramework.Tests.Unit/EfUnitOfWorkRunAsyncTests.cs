@@ -383,6 +383,97 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
         (await host.CountProbeRowsAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_name_the_open_transaction_before_the_tracked_entities(bool added, bool strategyRetries)
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            _ConfigureRetries(options, strategyRetries)
+        );
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        // Tracked first, because EF refuses a query inside a hand-opened transaction under a retrying strategy.
+        await _TrackBeforeTheBlockAsync(session.Db, added, id);
+        await using var transaction = await session.Db.Database.BeginTransactionAsync(AbortToken);
+        var ran = false;
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                (_, _) =>
+                {
+                    ran = true;
+
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
+
+        (await act.Should().ThrowExactlyAsync<InvalidOperationException>())
+            .Which.Message.Should()
+            .Contain("The DbContext already has an active transaction.")
+            .And.Contain("call IUnitOfWorkFactory.Enlist(db, transaction)")
+            .And.NotContain("Clear()");
+        ran.Should().BeFalse();
+        session.Db.Database.CurrentTransaction.Should().BeSameAs(transaction, "the refusal leaves it to its owner");
+        session.Db.ChangeTracker.Entries().Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_join_and_keep_the_tracked_entity_once_the_open_transaction_is_enlisted(bool added)
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        await using var transaction = await session.Db.Database.BeginTransactionAsync(AbortToken);
+        var row = await _TrackBeforeTheBlockAsync(session.Db, added, id);
+        await using var enlisted = session.Factory.Enlist(session.Db, transaction);
+
+        await session.Factory.RunAsync(
+            session.Db,
+            async (unit, ct) =>
+            {
+                unit.Should().BeSameAs(enlisted);
+                session.Db.Entry(row).State.Should().Be(added ? EntityState.Added : EntityState.Unchanged);
+                row.Counter = 7;
+                await session.Db.SaveChangesAsync(ct);
+            },
+            AbortToken
+        );
+        await transaction.CommitAsync(AbortToken);
+        await enlisted.CompleteAsync(AbortToken);
+
+        (await _ReadCounterAsync(host, row.Id)).Should().Be(7);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_report_the_transaction_of_a_stale_unit_the_lookup_abandoned(bool throughSibling)
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var owner = host.CreateSession();
+        await using var sibling = host.CreateSession();
+        var session = throughSibling ? sibling : owner;
+        var stale = await owner.Factory.BeginAsync(owner.Db, AbortToken);
+        sibling.Db.UnitOfWork().Should().BeSameAs(stale);
+        session.Db.Probes.Add(new ProbeRow { Name = "tracked-under-the-stale-unit" });
+
+        // The sibling still holds the ended transaction it adopted until the lookup abandons the unit.
+        await owner.Db.Database.CurrentTransaction!.DisposeAsync();
+        sibling.Db.Database.CurrentTransaction.Should().NotBeNull();
+
+        var message = await _RefusalAsync(session);
+
+        message.Should().Contain("unsaved changes to 1 entity (ProbeRow)");
+        stale.State.Should().Be(UnitOfWorkState.Failed);
+    }
+
     [Fact]
     public async Task should_run_the_block_after_a_no_tracking_read()
     {
@@ -530,6 +621,13 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
         session.Db.Database.CurrentTransaction.Should().BeNull();
 
         return refusal.Which.Message;
+    }
+
+    private static async Task<ProbeRow> _TrackBeforeTheBlockAsync(ProbeDbContext db, bool added, int id)
+    {
+        return added
+            ? await _TrackAsync(db, EntityState.Added, id)
+            : await db.Probes.SingleAsync(x => x.Id == id, AbortToken);
     }
 
     private static async Task<ProbeRow> _TrackAsync(ProbeDbContext db, EntityState state, int id)
