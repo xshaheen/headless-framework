@@ -164,6 +164,21 @@ public sealed class CatalogErrorKindTests : TestBase
     }
 
     [Theory]
+    [InlineData("""{ "conflict": 5 }""", "errors.conflict")]
+    [InlineData("""{ "payment": null }""", "errors.payment")]
+    [InlineData("""{ "payment": { "conflict": [] } }""", "errors.payment.conflict")]
+    public void should_ask_for_a_kind_or_a_group_when_an_invalid_value_is_outside_a_kind(string errors, string path)
+    {
+        var diagnostic = _RunSingle((_EnPath, $$"""{ "name": "Order", "errors": {{errors}} }"""));
+
+        diagnostic.Id.Should().Be("HRESX001");
+        diagnostic
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain($"'{path}' must be a JSON object: an error kind or a group.");
+    }
+
+    [Theory]
     [InlineData("""{ "conflict": { "payment": { "declined": "Declined." } } }""", "errors.conflict.payment")]
     [InlineData("""{ "conflict": { "validation": { "declined": "Declined." } } }""", "errors.conflict.validation")]
     [InlineData("""{ "conflict": { "items": { "other": "Items." } } }""", "errors.conflict.items")]
@@ -215,6 +230,68 @@ public sealed class CatalogErrorKindTests : TestBase
         );
 
         diagnostic.Id.Should().Be("HRESX018");
+    }
+
+    [Fact]
+    public void should_report_only_HRESX018_when_the_repeated_kind_also_holds_an_entry_named_like_a_plural_category()
+    {
+        const string en = """
+            {
+              "name": "Order",
+              "errors": {
+                "conflict": { "conflict": { "$plural": "count", "other": "{count}." }, "other": "Other." }
+              }
+            }
+            """;
+        const string ar = """
+            { "errors": { "conflict": { "conflict": { "other": "{count}." }, "other": "أخرى." } } }
+            """;
+
+        var diagnostic = _RunSingle((_EnPath, en), (_ArPath, ar));
+
+        diagnostic.Id.Should().Be("HRESX018");
+    }
+
+    [Fact]
+    public void should_report_HRESX018_when_the_repeated_kind_leaves_out_the_plural_entry_named_like_it()
+    {
+        const string en = """
+            {
+              "name": "Order",
+              "errors": { "conflict": { "conflict": { "$plural": "count", "other": "{count}." }, "late": "Late." } }
+            }
+            """;
+
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles: [(_EnPath, en), (_ArPath, """{ "errors": { "conflict": { "late": "متأخر." } } }""")]
+        );
+
+        diagnostics.Select(d => d.Id).Should().BeEquivalentTo("HRESX018", "HRESX003");
+    }
+
+    [Theory]
+    [InlineData("""{ "othr": "{count}." }""")]
+    [InlineData("{}")]
+    public void should_report_the_plural_mistake_when_a_translated_plural_entry_is_named_like_its_kind(string ar)
+    {
+        var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
+            additionalFiles:
+            [
+                (
+                    _EnPath,
+                    """
+                    {
+                      "name": "Order",
+                      "errors": { "conflict": { "conflict": { "$plural": "count", "other": "{count}." } } }
+                    }
+                    """
+                ),
+                (_ArPath, $$"""{ "errors": { "conflict": {{ar}} } }"""),
+            ]
+        );
+
+        // A misspelled category is reported twice: as unknown, and as the missing "other".
+        diagnostics.Select(d => d.Id).Distinct(StringComparer.Ordinal).Should().Equal("HRESX009");
     }
 
     [Fact]

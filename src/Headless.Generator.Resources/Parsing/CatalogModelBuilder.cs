@@ -489,7 +489,13 @@ internal static class CatalogModelBuilder
 
         if (kind == CatalogSectionKind.Errors)
         {
-            siblingObjects = _RemoveSiblingKinds(keyPathPrefix, siblingObjects, neutralMembers, diagnostics);
+            siblingObjects = _RemoveSiblingKinds(
+                keyPathPrefix,
+                siblingObjects,
+                neutralMembers,
+                neutralKeys,
+                diagnostics
+            );
         }
 
         foreach (var (prop, neutralPath, errorKind) in neutralMembers)
@@ -673,9 +679,13 @@ internal static class CatalogModelBuilder
                         new[]
                         {
                             catalogDisplayName,
-                            errorKind is null
-                                ? $"Key '{neutralPath}' must be a string, plural object, or nested object."
-                                : $"Key '{neutralPath}' must be a string or plural object.",
+                            (kind, errorKind) switch
+                            {
+                                (_, not null) => $"Key '{neutralPath}' must be a string or plural object.",
+                                (CatalogSectionKind.Errors, _) =>
+                                    $"Key '{neutralPath}' must be a JSON object: an error kind or a group.",
+                                _ => $"Key '{neutralPath}' must be a string, plural object, or nested object.",
+                            },
                         }.ToEquatableArray()
                     )
                 );
@@ -802,11 +812,13 @@ internal static class CatalogModelBuilder
         string keyPathPrefix,
         List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)> siblingObjects,
         List<(JsonProperty Property, string Path, CatalogErrorKind? ErrorKind)> neutralMembers,
+        HashSet<string> neutralKeys,
         List<DiagnosticInfo> diagnostics
     )
     {
         // A translated plural entry may omit "$plural", so a plural entry named like a kind is told from a kind level by
-        // the neutral catalog and by the plural forms it holds.
+        // the neutral catalog and by what it holds: a kind level holds a declared entry or an object. Anything else is
+        // left to the plural check, which names a misspelled or missing category.
         bool isKindLevel(JsonProperty prop) =>
             _ErrorKinds.ContainsKey(prop.Name)
             && prop.Value.Kind == JsonNodeKind.Object
@@ -814,10 +826,11 @@ internal static class CatalogModelBuilder
             && !neutralMembers.Exists(m =>
                 string.Equals(m.Property.Name, prop.Name, StringComparison.Ordinal)
                 && _IsPluralObject(m.Property.Value)
-                && prop.Value.Properties?.Exists(form =>
-                    form.Value.Kind == JsonNodeKind.String && _ValidPluralCategories.Contains(form.Name)
+                && prop.Value.Properties?.Exists(child =>
+                    child.Value.Kind == JsonNodeKind.Object
+                    || (neutralKeys.Contains(child.Name) && !_ValidPluralCategories.Contains(child.Name))
                 )
-                    is true
+                    is not true
             );
 
         var result = new List<(ParsedFileEntry File, JsonNode? Node, bool IsRegionalOverride)>(siblingObjects.Count);
