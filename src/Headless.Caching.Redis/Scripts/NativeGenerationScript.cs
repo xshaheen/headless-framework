@@ -101,6 +101,40 @@ internal static class NativeGenerationScript
         return removed
         """;
 
+    // Deletes a set that every set read already reports as absent: one written before the newest clear or flush, or one
+    // whose members have all expired. Answers 1 when a string can take the key, and 0 while it holds a live set or a
+    // type the cache never writes. The type is read here, because another writer can have replaced the set the caller
+    // saw.
+    public const string DeleteDeadSet = """
+        local kind = redis.call('type', KEYS[1]).ok
+        if kind ~= 'zset' then
+          return (kind == 'string' or kind == 'none') and 1 or 0
+        end
+
+        local generation = tonumber(ARGV[1])
+        local storedGeneration = tonumber(redis.call('get', KEYS[2]))
+        if not generation or (storedGeneration and storedGeneration >= generation) then
+          -- Same clock and the same millisecond derivation as the set-add script, which prunes scores <= now.
+          local serverTime = redis.call('TIME')
+          local nowMs = (tonumber(serverTime[1]) * 1000) + math.floor(tonumber(serverTime[2]) / 1000)
+          if redis.call('zcount', KEYS[1], string.format('(%d', nowMs), '+inf') > 0 then
+            return 0
+          end
+        end
+
+        redis.call('del', KEYS[1], KEYS[2])
+        return 1
+        """;
+
+    // Deletes an ordinary value only while the key still holds the exact bytes the caller judged dead, so a live value
+    // stored in between stays. Never for a counter: its bytes carry no birth time, so a new one can hold the same.
+    // pcall: a set stored in between answers with an error, which never equals those bytes.
+    public const string DeleteIfUnchanged = """
+        if redis.pcall('get', KEYS[1]) == ARGV[1] then
+          redis.call('del', KEYS[1], KEYS[2])
+        end
+        """;
+
     // Use MSET or MSETEX where available. Keep the write and metadata cleanup in one same-slot command
     // so a concurrent native write cannot lose its generation. Chunk Lua arrays below unpack's limit.
     public const string SetFrames = """

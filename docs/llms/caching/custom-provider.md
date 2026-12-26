@@ -53,7 +53,7 @@ All timestamps the store receives and returns are UTC.
 
 `SetEntryAsync<T>(key, in CacheStoreEntryWrite<T> entry, cancellationToken)` stores a value with its expirations and metadata.
 
-- **Conditional write.** When `ExpectedConcurrencyStamp` is set, commit only while the live entry still has that stamp, and return `false` otherwise. A `null` stamp is an unconditional write. This compare stops a late factory from bringing back a key that was removed meanwhile or overwriting a newer write.
+- **Conditional write.** When `ExpectedConcurrencyStamp` is set, commit only while the live entry still has that stamp, and return `false` otherwise, also when the key holds a counter or a set by then. A `null` stamp is an unconditional write. This compare stops a late factory from bringing back a key that was removed meanwhile or overwriting a newer write.
 - **Persist every stamp** the write carries and return it on the next read: `CreatedAt`, `ThrottledUntil`, `EagerRefreshAt`, `ETag`, `LastModifiedAt`, `Tags`, and `SlidingExpiration`. Apply no throttle logic of your own: the coordinator reads `ThrottledUntil` and decides.
 - **Restamps.** `IsRestamp = true` marks a write that only restamps the current value (a conditional `NotModified`, a fail-safe throttle, an eager-refresh gate). `CreatedAt` then carries the original birth time. A multi-tier store skips cross-instance invalidation for it.
 - **Per-tier skips.** A single-tier store ignores `SkipMemoryCacheWrite` and `SkipDistributedCacheWrite`.
@@ -110,7 +110,8 @@ A logically dead entry (expired inside its reserve, or invalidated by a tag, cle
 - `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for a logically dead entry and leave it in place.
 - `TryReplaceIfEqualAsync` and `RemoveIfEqualAsync` compare atomically: the whole compare and write is one step, with no write landing between them.
 - `RemoveAllAsync` tries every key, then throws the first failure when it could not remove some. A lower count instead of an exception hides a stale value from the caller, and a retried Settings or Features delete then succeeds while the cache still serves it.
-- Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a counter or set as absent and start over when a clear or flush dropped it, or when it is physically expired and not reaped yet.
+- Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a logically dead or physically expired entry as absent and start over, whatever kind of value it held.
+- A dead entry must not fail a call for another kind of value. When your store rejects a command because of what the key holds, check whether that entry is dead. If it is, delete it only while it is unchanged, and run the command again. Compare its birth time or generation for that: a new counter can have the same digits as the dead one.
 
 `SyncWithSourceAsync` relies on these rules. It reads the entries, reads the source, then swaps present entries with `TryReplaceIfEqualAsync` and inserts absent entries with `TryInsertAllAsync`, retrying when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` or `TryInsertAllAsync` overwrites a live entry, lets an older value win.
 
@@ -124,7 +125,7 @@ Run the same assertions against your provider that hold for the built-in ones:
 
 - `RemoveByTagAsync(tag)` makes `GetAsync` miss an entry written before it, while `GetOrAddAsync` with fail-safe on and a throwing factory still returns that value with `IsStale = true`.
 - An entry written after `RemoveByTagAsync` or `ClearAsync` is not invalidated.
-- After `ClearAsync`, and after `FlushAsync`, `GetAsync` misses a counter and `GetSetAsync` misses a set written before it, and the next `IncrementAsync` by 1 returns 1.
+- After `ClearAsync`, and after `FlushAsync`, a key that held an ordinary value, a counter, or a set works as a new key: `GetAsync` and `GetSetAsync` miss, `TryInsertAsync` returns `true`, `IncrementAsync` by 1 returns 1, and `SetAddAsync` of one member returns 1.
 - A write with a stale `ExpectedConcurrencyStamp` returns `false` and leaves the entry unchanged.
 - A marker write with an older timestamp than the stored marker leaves the stored marker unchanged.
 - `TryInsertAsync` and `TryInsertAllAsync` succeed on a key that `ExpireAsync` logically expired, and `TryReplaceIfEqualAsync` returns `false` on it.

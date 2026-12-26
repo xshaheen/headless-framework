@@ -1605,6 +1605,199 @@ public abstract class CacheConformanceTestsBase : TestBase
     }
 
     [Fact]
+    public virtual async Task should_treat_a_dropped_key_as_a_new_one_after_flush_async()
+    {
+        await _ShouldTreatDroppedKeysAsNewAsync(async cache => await cache.FlushAsync(AbortToken));
+    }
+
+    [Fact]
+    public virtual async Task should_treat_a_dropped_key_as_a_new_one_after_clear_async()
+    {
+        await _ShouldTreatDroppedKeysAsNewAsync(async cache => await cache.ClearAsync(AbortToken));
+    }
+
+    // Every call must answer as it does for a key nobody ever wrote, whatever kind of entry the key held before.
+    private async Task _ShouldTreatDroppedKeysAsNewAsync(Func<ICache, Task> invalidateAll)
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var expiration = TimeSpan.FromMinutes(5);
+
+        var oldEntries = new Dictionary<string, Func<string, Task>>(StringComparer.Ordinal)
+        {
+            ["value"] = async key => await cache.UpsertAsync(key, "old", expiration, AbortToken),
+            ["counter"] = async key => await cache.IncrementAsync(key, 5L, expiration, AbortToken),
+            ["set"] = async key => await cache.SetAddAsync(key, new[] { "old" }, expiration, AbortToken),
+        };
+
+        var calls = new Dictionary<string, (Func<string, Task<object?>> Run, object? Expected)>(StringComparer.Ordinal)
+        {
+            [nameof(cache.GetAsync)] = (async key => (await cache.GetAsync<string>(key, AbortToken)).HasValue, false),
+            [nameof(cache.GetAllAsync)] = (
+                async key => (await cache.GetAllAsync<string>([key], AbortToken))[key].HasValue,
+                false
+            ),
+            [nameof(cache.GetSetAsync)] = (
+                async key => (await cache.GetSetAsync<string>(key, cancellationToken: AbortToken)).HasValue,
+                false
+            ),
+            [nameof(cache.ExistsAsync)] = (async key => await cache.ExistsAsync(key, AbortToken), false),
+            [nameof(cache.GetExpirationAsync)] = (async key => await cache.GetExpirationAsync(key, AbortToken), null),
+            [nameof(cache.TryReplaceAsync)] = (
+                async key => await cache.TryReplaceAsync(key, "new", expiration, AbortToken),
+                false
+            ),
+            [nameof(cache.TryReplaceIfEqualAsync)] = (
+                async key => await cache.TryReplaceIfEqualAsync(key, "old", "new", expiration, AbortToken),
+                false
+            ),
+            [nameof(cache.RemoveIfEqualAsync)] = (
+                async key => await cache.RemoveIfEqualAsync(key, "old", AbortToken),
+                false
+            ),
+            [nameof(cache.UpsertAsync)] = (
+                async key => (await cache.UpsertAsync(key, "new", expiration, AbortToken), await readValueAsync(key)),
+                (true, "new")
+            ),
+            [nameof(cache.TryInsertAsync)] = (
+                async key =>
+                    (await cache.TryInsertAsync(key, "new", expiration, AbortToken), await readValueAsync(key)),
+                (true, "new")
+            ),
+            [nameof(cache.TryInsertAllAsync)] = (
+                async key =>
+                {
+                    var entries = new Dictionary<string, string>(StringComparer.Ordinal) { [key] = "new" };
+                    return (await cache.TryInsertAllAsync(entries, expiration, AbortToken), await readValueAsync(key));
+                },
+                (1, "new")
+            ),
+            [nameof(cache.GetOrAddAsync)] = (
+                async key =>
+                {
+                    var added = await cache.GetOrAddAsync(
+                        key,
+                        _ => ValueTask.FromResult<string?>("new"),
+                        expiration,
+                        AbortToken
+                    );
+                    return (added.Value, await readValueAsync(key));
+                },
+                ("new", "new")
+            ),
+            [nameof(cache.IncrementAsync)] = (
+                async key => (await cache.IncrementAsync(key, 1L, expiration, AbortToken), await readCounterAsync(key)),
+                (1L, 1L)
+            ),
+            [nameof(cache.SetIfHigherAsync)] = (
+                async key =>
+                    (await cache.SetIfHigherAsync(key, 3L, expiration, AbortToken), await readCounterAsync(key)),
+                (3L, 3L)
+            ),
+            [nameof(cache.SetIfLowerAsync)] = (
+                async key =>
+                    (await cache.SetIfLowerAsync(key, 9L, expiration, AbortToken), await readCounterAsync(key)),
+                (9L, 9L)
+            ),
+            [nameof(cache.SetAddAsync)] = (
+                async key =>
+                {
+                    var added = await cache.SetAddAsync(key, new[] { "new" }, expiration, AbortToken);
+                    var members = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+                    return (added, string.Join(',', members.Value ?? []));
+                },
+                (1L, "new")
+            ),
+            [nameof(cache.SetRemoveAsync)] = (
+                async key => await cache.SetRemoveAsync(key, new[] { "old" }, expiration, AbortToken),
+                0L
+            ),
+        };
+
+        foreach (var (oldKind, writeAsync) in oldEntries)
+        {
+            foreach (var call in calls.Keys)
+            {
+                // Each call gets its own key, because the first call on a dropped key can free it for the next one.
+                await writeAsync($"{oldKind}:{call}");
+            }
+        }
+
+        await AdvanceAsync(TimeSpan.FromMilliseconds(10));
+        await invalidateAll(cache);
+
+        foreach (var oldKind in oldEntries.Keys)
+        {
+            foreach (var (call, (runAsync, expected)) in calls)
+            {
+                var act = () => runAsync($"{oldKind}:{call}");
+
+                (await act.Should().NotThrowAsync("{0} must not notice the dropped {1}", call, oldKind))
+                    .Which.Should()
+                    .Be(expected, "{0} must not notice the dropped {1}", call, oldKind);
+            }
+        }
+
+        async Task<string?> readValueAsync(string key)
+        {
+            return (await cache.GetAsync<string>(key, AbortToken)).Value;
+        }
+
+        async Task<long> readCounterAsync(string key)
+        {
+            return (await cache.GetAsync<long>(key, AbortToken)).Value;
+        }
+    }
+
+    // A factory refreshes the entry the caller found. What another writer stored meanwhile is newer and stays, of
+    // whatever kind it is, and the caller still gets the factory's value.
+    [Fact]
+    public virtual async Task should_keep_a_counter_or_set_stored_while_a_factory_runs()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        var expiration = TimeSpan.FromMinutes(5);
+        var options = new CacheEntryOptions
+        {
+            Duration = expiration,
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromMinutes(30),
+        };
+
+        var besideCounter = await refreshAsync(counterKey, async () =>
+            await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken)
+        );
+        var besideSet = await refreshAsync(setKey, async () =>
+            await cache.SetAddAsync(setKey, new[] { "member" }, expiration, AbortToken)
+        );
+
+        besideCounter.Should().Be("new");
+        besideSet.Should().Be("new");
+        (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1);
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("member");
+
+        async Task<string?> refreshAsync(string key, Func<Task> writeMeanwhileAsync)
+        {
+            await cache.UpsertEntryAsync(key, "old", options, AbortToken);
+            await cache.ExpireAsync(key, AbortToken);
+
+            var refreshed = await cache.GetOrAddAsync<string>(
+                key,
+                async _ =>
+                {
+                    await writeMeanwhileAsync();
+                    return "new";
+                },
+                options,
+                AbortToken
+            );
+            return refreshed.Value;
+        }
+    }
+
+    [Fact]
     public virtual async Task should_add_only_new_set_members_and_compare_strings_case_sensitively()
     {
         await ResetAsync();

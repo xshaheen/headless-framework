@@ -2,8 +2,6 @@
 
 using System.Reflection;
 using Headless.Caching;
-using Headless.Serializer;
-using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -37,7 +35,7 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         var interleaving = InterleavingDatabase.Create(Fixture.ConnectionMultiplexer.GetDatabase(), key, async () =>
             _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
         );
-        using var expiring = _CreateCache(interleaving, clock);
+        using var expiring = CreateCache(interleaving, clock);
         var expired = original with
         {
             LogicalExpiresAt = now.AddMinutes(-1),
@@ -51,23 +49,6 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         // then - the delete compared against the value it would remove, so the newer value survives
         deleted.Should().BeFalse();
         (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("concurrent");
-    }
-
-    private RedisCache _CreateCache(IDatabase database, TimeProvider timeProvider)
-    {
-        var options = new RedisCacheOptions
-        {
-            ConnectionMultiplexer = InterleavingMultiplexer.Create(Fixture.ConnectionMultiplexer, database),
-            KeyPrefix = "",
-        };
-
-        return new RedisCache(
-            new SystemJsonSerializer(),
-            timeProvider,
-            options,
-            Fixture.ScriptsLoader,
-            LoggerFactory.CreateLogger<RedisCache>()
-        );
     }
 }
 
@@ -104,24 +85,36 @@ public class InterleavingMultiplexer : DispatchProxy
     }
 }
 
-/// <summary>
-/// Forwards every call to a real database and runs a concurrent write once, at the first command that reads or
-/// compare-deletes the watched key: right after a GET of it returns, or right before a script runs.
-/// </summary>
+/// <summary>Forwards every call to a real database and lands another writer between two of its commands.</summary>
 public class InterleavingDatabase : DispatchProxy
 {
     private IDatabase _inner = null!;
     private RedisKey _key;
-    private Func<Task> _concurrentWrite = null!;
-    private int _fired;
+    private Func<Task>[] _concurrentWrites = null!;
+    private int _started;
 
+    /// <summary>
+    /// Runs the write once, at the first command that reads or compare-deletes the key: right after a GET of it
+    /// returns, or right before a script runs.
+    /// </summary>
     internal static IDatabase Create(IDatabase inner, RedisKey key, Func<Task> concurrentWrite)
+    {
+        return _Create(inner, key, [concurrentWrite]);
+    }
+
+    /// <summary>Runs one write right before each script, in the given order.</summary>
+    internal static IDatabase CreateBeforeScripts(IDatabase inner, params Func<Task>[] concurrentWrites)
+    {
+        return _Create(inner, key: default, concurrentWrites);
+    }
+
+    private static IDatabase _Create(IDatabase inner, RedisKey key, Func<Task>[] concurrentWrites)
     {
         var proxy = Create<IDatabase, InterleavingDatabase>();
         var self = (InterleavingDatabase)(object)proxy;
         self._inner = inner;
         self._key = key;
-        self._concurrentWrite = concurrentWrite;
+        self._concurrentWrites = concurrentWrites;
         return proxy;
     }
 
@@ -149,19 +142,20 @@ public class InterleavingDatabase : DispatchProxy
     private async Task<RedisValue> _AfterAsync(Task<RedisValue> read)
     {
         var value = await read.ConfigureAwait(false);
-        await _FireOnceAsync().ConfigureAwait(false);
+        await _RunNextWriteAsync().ConfigureAwait(false);
         return value;
     }
 
     private async Task<RedisResult> _BeforeAsync(Func<Task<RedisResult>> evaluate)
     {
-        await _FireOnceAsync().ConfigureAwait(false);
+        await _RunNextWriteAsync().ConfigureAwait(false);
         return await evaluate().ConfigureAwait(false);
     }
 
-    private Task _FireOnceAsync()
+    private Task _RunNextWriteAsync()
     {
-        return Interlocked.Exchange(ref _fired, 1) == 0 ? _concurrentWrite() : Task.CompletedTask;
+        var index = Interlocked.Increment(ref _started) - 1;
+        return index < _concurrentWrites.Length ? _concurrentWrites[index]() : Task.CompletedTask;
     }
 
     private object? _Forward(MethodInfo method, object?[]? args)

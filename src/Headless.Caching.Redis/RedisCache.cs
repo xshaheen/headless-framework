@@ -523,11 +523,25 @@ public sealed class RedisCache(
             // expiry inside the fail-safe reserve, leave keys every read already reports as absent. Insert-if-absent
             // must agree with those reads, so such an entry is overwritten, and only while it still holds the exact
             // bytes judged dead: a live entry another writer stores in between wins.
-            var current = await _database.StringGetAsync(redisKey).ConfigureAwait(false);
+            RedisValue current;
+
+            try
+            {
+                current = await _database.StringGetAsync(redisKey).ConfigureAwait(false);
+            }
+            catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+            {
+                if (!await _TryDropDeadSetAsync(redisKey, cancellationToken).ConfigureAwait(false))
+                {
+                    throw;
+                }
+
+                current = RedisValue.Null;
+            }
 
             if (current.IsNull)
             {
-                // Removed between the two calls: the next SET NX decides.
+                // Removed between the two calls, or a dead set dropped just now: the next SET NX decides.
                 if (attempt < _MaxInsertOverDeadEntryAttempts)
                 {
                     continue;
@@ -1078,7 +1092,8 @@ public sealed class RedisCache(
 
         // #580: pooled-lease read — the value buffer is rented from the ArrayPool instead of allocated per GET.
         var redisKey = _GetKey(key);
-        var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        var lease = await _ReadStringLeaseAsync(redisKey, cacheOptions.ReadMode, cancellationToken)
+            .ConfigureAwait(false);
         var result = await _LeaseToCacheValueAsync<T>(redisKey, lease, rearm: true, cancellationToken)
             .ConfigureAwait(false);
 
@@ -1735,7 +1750,8 @@ public sealed class RedisCache(
 
         // Lease read (#580): the value buffer is pool-rented; returned in the finally after deserialization.
         var redisKey = _GetKey(key);
-        var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        var lease = await _ReadStringLeaseAsync(redisKey, cacheOptions.ReadMode, cancellationToken)
+            .ConfigureAwait(false);
 
         if (lease is null)
         {
@@ -2667,24 +2683,58 @@ public sealed class RedisCache(
         var expiresArg = expiresMs ?? RedisValue.EmptyString;
 
         var redisKey = (RedisKey)_GetKey(key);
-        var generation = await _ReadNativeFlushGenerationAsync(cancellationToken, mayWriteNativeMetadata: true)
-            .ConfigureAwait(false);
 
-        return await scriptsLoader
-            .EvaluateAsync(
-                _database,
-                script,
-                new
-                {
-                    key = redisKey,
-                    generationKey = _NativeGenerationKey(redisKey),
-                    flushGeneration = generation,
-                    value,
-                    expires = expiresArg,
-                },
+        return await _RunNativeMutationAsync(
+                redisKey,
+                generation =>
+                    scriptsLoader.EvaluateAsync(
+                        _database,
+                        script,
+                        new
+                        {
+                            key = redisKey,
+                            generationKey = _NativeGenerationKey(redisKey),
+                            flushGeneration = generation,
+                            value,
+                            expires = expiresArg,
+                        },
+                        cancellationToken
+                    ),
                 cancellationToken
             )
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a counter or set script with the current flush generation. An entry every read already reports as absent
+    /// can keep the key until its server TTL ends, and the script fails on it when it is of another kind, so such an
+    /// entry is deleted and the script runs once more.
+    /// </summary>
+    private async Task<RedisResult> _RunNativeMutationAsync(
+        RedisKey redisKey,
+        Func<RedisValue, Task<RedisResult>> runScript,
+        CancellationToken cancellationToken
+    )
+    {
+        for (var isRetry = false; ; isRetry = true)
+        {
+            var generation = await _ReadNativeFlushGenerationAsync(cancellationToken, mayWriteNativeMetadata: true)
+                .ConfigureAwait(false);
+
+            try
+            {
+                return await runScript(generation).ConfigureAwait(false);
+            }
+            catch (RedisServerException) when (!isRetry)
+            {
+                // The scripts write nothing before they fail on another kind of entry, so a second run counts once.
+                // What the key holds decides, not the error: Redis before 7 wraps the one a command in a script raises.
+                if (!await _TryDropDeadEntryAsync(redisKey, cancellationToken).ConfigureAwait(false))
+                {
+                    throw;
+                }
+            }
+        }
     }
 
     private async ValueTask<RedisValue> _ReadNativeFlushGenerationAsync(
@@ -3321,7 +3371,8 @@ public sealed class RedisCache(
         // Lease read (#580): the value buffer is pool-rented; the single copy below goes straight from the
         // leased frame slice into the caller's buffer, then the lease returns to the pool in the finally.
         var redisKey = _GetKey(key);
-        var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        var lease = await _ReadStringLeaseAsync(redisKey, cacheOptions.ReadMode, cancellationToken)
+            .ConfigureAwait(false);
 
         if (lease is null)
         {
@@ -3933,7 +3984,8 @@ public sealed class RedisCache(
     {
         // Lease read (#580): the value buffer is pool-rented; returned in the finally after the entry is built.
         var redisKey = _GetKey(key);
-        var lease = await _database.StringGetLeaseAsync(redisKey, cacheOptions.ReadMode).ConfigureAwait(false);
+        var lease = await _ReadStringLeaseAsync(redisKey, cacheOptions.ReadMode, cancellationToken)
+            .ConfigureAwait(false);
 
         if (lease is null)
         {
@@ -4353,9 +4405,108 @@ public sealed class RedisCache(
     /// </summary>
     private async ValueTask<bool> _KeyIsLogicallyPresentAsync(RedisKey redisKey, CancellationToken cancellationToken)
     {
-        var lease = await _database.StringGetLeaseAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+        var lease = await _ReadStringLeaseAsync(redisKey, CommandFlags.DemandMaster, cancellationToken)
+            .ConfigureAwait(false);
         return await _LeaseIsLogicallyPresentAsync(redisKey, lease, CommandFlags.DemandMaster, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads the string under a key. A set that every set read already reports as absent keeps its key until its server
+    /// TTL ends, and a string read of it answers WRONGTYPE, so such a set is deleted and the read is a miss.
+    /// </summary>
+    private async ValueTask<Lease<byte>?> _ReadStringLeaseAsync(
+        RedisKey redisKey,
+        CommandFlags readMode,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _database.StringGetLeaseAsync(redisKey, readMode).ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+        {
+            if (!await _TryDropDeadSetAsync(redisKey, cancellationToken).ConfigureAwait(false))
+            {
+                throw;
+            }
+        }
+
+        // Read the primary now: a replica can still hold the deleted set, and another writer can have stored a value.
+        return await _database.StringGetLeaseAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes the set under a key when every set read already reports it as absent.</summary>
+    /// <returns>
+    /// <see langword="true"/> when a string can take the key; <see langword="false"/> while the key holds a live set or
+    /// a type the cache never writes.
+    /// </returns>
+    private async ValueTask<bool> _TryDropDeadSetAsync(RedisKey redisKey, CancellationToken cancellationToken)
+    {
+        var generation = await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
+        var isFree = await _database
+            .ScriptEvaluateAsync(
+                NativeGenerationScript.DeleteDeadSet,
+                [redisKey, _NativeGenerationKey(redisKey)],
+                [generation]
+            )
+            .ConfigureAwait(false);
+
+        return (bool)isFree;
+    }
+
+    /// <summary>
+    /// Deletes the set or ordinary value under a key when every read already reports it as absent. A counter in that
+    /// state stays for the counter or set script, which drops it when it runs again.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when a counter or set can take the key; <see langword="false"/> while the key holds a
+    /// live entry or a type the cache never writes.
+    /// </returns>
+    private async ValueTask<bool> _TryDropDeadEntryAsync(RedisKey redisKey, CancellationToken cancellationToken)
+    {
+        RedisValue current;
+
+        try
+        {
+            current = await _database.StringGetAsync(redisKey, CommandFlags.DemandMaster).ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (_KeyHoldsSet(exception))
+        {
+            return await _TryDropDeadSetAsync(redisKey, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (current.IsNull)
+        {
+            return true;
+        }
+
+        var raw = (ReadOnlyMemory<byte>)current;
+
+        if (
+            await _IsLogicallyPresentAsync(redisKey, raw, CommandFlags.DemandMaster, cancellationToken)
+                .ConfigureAwait(false)
+        )
+        {
+            return false;
+        }
+
+        // An ordinary value carries its birth time, so equal bytes are the same dead value. A counter is only its
+        // digits, and a live one written since can read the same. Only its generation tells them apart, which the
+        // counter and set scripts compare themselves.
+        if (RedisCacheEntryFrame.DecodeMemory(raw).IsFramed)
+        {
+            await _database
+                .ScriptEvaluateAsync(
+                    NativeGenerationScript.DeleteIfUnchanged,
+                    [redisKey, _NativeGenerationKey(redisKey)],
+                    [current]
+                )
+                .ConfigureAwait(false);
+        }
+
+        return true;
     }
 
     private ValueTask<long?> _TryRearmSlidingEntryAsync(
@@ -4617,15 +4768,16 @@ public sealed class RedisCache(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var generation = await _ReadNativeFlushGenerationAsync(cancellationToken, mayWriteNativeMetadata: true)
-            .ConfigureAwait(false);
-
-        var result = await SetAddWithExpireScriptDefinition
-            .EvaluateAsync(
-                _database,
+        var result = await _RunNativeMutationAsync(
                 key,
-                _NativeGenerationKey(key),
-                _GetSetMutationScriptValues(operation, ttlMilliseconds, generation, values)
+                generation =>
+                    SetAddWithExpireScriptDefinition.EvaluateAsync(
+                        _database,
+                        key,
+                        _NativeGenerationKey(key),
+                        _GetSetMutationScriptValues(operation, ttlMilliseconds, generation, values)
+                    ),
+                cancellationToken
             )
             .ConfigureAwait(false);
 

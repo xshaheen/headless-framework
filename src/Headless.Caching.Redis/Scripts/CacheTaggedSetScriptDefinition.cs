@@ -34,8 +34,9 @@ internal sealed class CacheTaggedSetScriptDefinition : RedisScriptDefinition
         : base(
             """
             if @expectedValue ~= nil and string.len(@expectedValue) > 0 then
-              local current = redis.call('get', @key)
-              if current == false then
+              -- pcall also treats a replacement of a different Redis type as a mismatch.
+              local current = redis.pcall('get', @key)
+              if type(current) ~= 'string' then
                 return 0
               end
               local headerLen = tonumber(@headerLen)

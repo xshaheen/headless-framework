@@ -5,6 +5,7 @@ using Headless.Serializer;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using StackExchange.Redis;
 
 namespace Tests;
 
@@ -37,6 +38,27 @@ public abstract class RedisCacheTestBase(RedisCacheFixture fixture) : TestBase
             options,
             Fixture.ScriptsLoader,
             logger
+        );
+    }
+
+    /// <summary>
+    /// A cache whose commands all go through <paramref name="database"/>, for a test that lands another writer between
+    /// two of them with <see cref="InterleavingDatabase"/>.
+    /// </summary>
+    protected RedisCache CreateCache(IDatabase database, TimeProvider? timeProvider = null)
+    {
+        var options = new RedisCacheOptions
+        {
+            ConnectionMultiplexer = InterleavingMultiplexer.Create(Fixture.ConnectionMultiplexer, database),
+            KeyPrefix = "",
+        };
+
+        return new RedisCache(
+            new SystemJsonSerializer(),
+            timeProvider ?? TimeProvider.System,
+            options,
+            Fixture.ScriptsLoader,
+            LoggerFactory.CreateLogger<RedisCache>()
         );
     }
 
