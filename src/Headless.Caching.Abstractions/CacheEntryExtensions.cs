@@ -23,7 +23,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey, TValue>(
@@ -34,7 +36,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CancellationToken, ValueTask{T}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey, TValue>(
@@ -44,7 +48,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
+            Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey, TValue>(
@@ -54,7 +58,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
+            Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetAsync<TKey, TValue>(
@@ -62,7 +66,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.GetAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).GetAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.ExistsAsync(string, CancellationToken)" />
         public ValueTask<bool> ExistsAsync<TKey, TValue>(
@@ -70,7 +75,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.ExistsAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).ExistsAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.GetExpirationAsync(string, CancellationToken)" />
         public ValueTask<TimeSpan?> GetExpirationAsync<TKey, TValue>(
@@ -78,7 +84,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.GetExpirationAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).GetExpirationAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> UpsertAsync<TKey, TValue>(
@@ -89,7 +96,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .UpsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertEntryAsync{T}(string, T, CacheEntryOptions, CancellationToken)" />
         public ValueTask<bool> UpsertEntryAsync<TKey, TValue>(
@@ -100,7 +109,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertEntryAsync(Argument.IsNotNull(entry).GetKey(key), value, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .UpsertEntryAsync(Argument.IsNotNull(entry).GetKey(key), value, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryInsertAsync<TKey, TValue>(
@@ -111,7 +122,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryInsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .TryInsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceAsync<TKey, TValue>(
@@ -122,7 +135,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryReplaceAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceIfEqualAsync{T}(string, T, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceIfEqualAsync<TKey, TValue>(
@@ -134,13 +149,15 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryReplaceIfEqualAsync(
-                Argument.IsNotNull(entry).GetKey(key),
-                expected,
-                value,
-                expiration,
-                cancellationToken
-            );
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceIfEqualAsync(
+                    Argument.IsNotNull(entry).GetKey(key),
+                    expected,
+                    value,
+                    expiration,
+                    cancellationToken
+                );
 
         /// <inheritdoc cref="ICache.RefreshAsync(string, CancellationToken)" />
         public ValueTask RefreshAsync<TKey, TValue>(
@@ -148,7 +165,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RefreshAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RefreshAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.ExpireAsync(string, CancellationToken)" />
         public ValueTask<bool> ExpireAsync<TKey, TValue>(
@@ -156,7 +174,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.ExpireAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).ExpireAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAsync(string, CancellationToken)" />
         public ValueTask<bool> RemoveAsync<TKey, TValue>(
@@ -164,7 +183,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RemoveAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RemoveAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveIfEqualAsync{T}(string, T, CancellationToken)" />
         public ValueTask<bool> RemoveIfEqualAsync<TKey, TValue>(
@@ -174,7 +194,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.RemoveIfEqualAsync(Argument.IsNotNull(entry).GetKey(key), expected, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .RemoveIfEqualAsync(Argument.IsNotNull(entry).GetKey(key), expected, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetAddAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetAddAsync<TKey, TValue>(
@@ -185,7 +207,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetAddAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetAddAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetRemoveAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetRemoveAsync<TKey, TValue>(
@@ -196,7 +220,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetRemoveAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetRemoveAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetSetAsync{T}(string, int, int, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetSetAsync<TKey, TValue>(
@@ -207,7 +233,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetSetAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), pageIndex, pageSize, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetSetAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), pageIndex, pageSize, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAllSetMembersAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetAllSetMembersAsync<TKey, TValue>(
@@ -216,7 +244,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetAllSetMembersAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetAllSetMembersAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CancellationToken, ValueTask{T}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TValue>(
@@ -224,7 +254,10 @@ public static class CacheEntryExtensions
             Func<CancellationToken, ValueTask<TValue?>> factory,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TValue>(
@@ -232,39 +265,42 @@ public static class CacheEntryExtensions
             Func<CacheFactoryContext<TValue>, CancellationToken, ValueTask<CacheFactoryResult<TValue>>> factory,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CancellationToken, ValueTask{T}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TValue>(
             CacheEntry<TValue> entry,
             Func<CancellationToken, ValueTask<TValue?>> factory,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TValue>(
             CacheEntry<TValue> entry,
             Func<CacheFactoryContext<TValue>, CancellationToken, ValueTask<CacheFactoryResult<TValue>>> factory,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.ExistsAsync(string, CancellationToken)" />
         public ValueTask<bool> ExistsAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.ExistsAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).ExistsAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetExpirationAsync(string, CancellationToken)" />
         public ValueTask<TimeSpan?> GetExpirationAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetExpirationAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetExpirationAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> UpsertAsync<TValue>(
@@ -272,7 +308,8 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.UpsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument.IsNotNull(cache).UpsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertEntryAsync{T}(string, T, CacheEntryOptions, CancellationToken)" />
         public ValueTask<bool> UpsertEntryAsync<TValue>(
@@ -280,7 +317,10 @@ public static class CacheEntryExtensions
             TValue? value,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.UpsertEntryAsync(Argument.IsNotNull(entry).Name, value, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .UpsertEntryAsync(Argument.IsNotNull(entry).Name, value, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryInsertAsync<TValue>(
@@ -288,7 +328,10 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.TryInsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .TryInsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceAsync<TValue>(
@@ -296,7 +339,10 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.TryReplaceAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceIfEqualAsync{T}(string, T, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceIfEqualAsync<TValue>(
@@ -306,38 +352,34 @@ public static class CacheEntryExtensions
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
         ) =>
-            cache.TryReplaceIfEqualAsync(
-                Argument.IsNotNull(entry).Name,
-                expected,
-                value,
-                expiration,
-                cancellationToken
-            );
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceIfEqualAsync(Argument.IsNotNull(entry).Name, expected, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.RefreshAsync(string, CancellationToken)" />
         public ValueTask RefreshAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.RefreshAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).RefreshAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.ExpireAsync(string, CancellationToken)" />
         public ValueTask<bool> ExpireAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.ExpireAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).ExpireAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAsync(string, CancellationToken)" />
         public ValueTask<bool> RemoveAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.RemoveAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).RemoveAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveIfEqualAsync{T}(string, T, CancellationToken)" />
         public ValueTask<bool> RemoveIfEqualAsync<TValue>(
             CacheEntry<TValue> entry,
             TValue? expected,
             CancellationToken cancellationToken = default
-        ) => cache.RemoveIfEqualAsync(Argument.IsNotNull(entry).Name, expected, cancellationToken);
+        ) => Argument.IsNotNull(cache).RemoveIfEqualAsync(Argument.IsNotNull(entry).Name, expected, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetAddAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetAddAsync<TValue>(
@@ -345,7 +387,8 @@ public static class CacheEntryExtensions
             IEnumerable<TValue> value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetAddAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument.IsNotNull(cache).SetAddAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetRemoveAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetRemoveAsync<TValue>(
@@ -353,7 +396,10 @@ public static class CacheEntryExtensions
             IEnumerable<TValue> value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetRemoveAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetRemoveAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetSetAsync{T}(string, int, int, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetSetAsync<TValue>(
@@ -361,13 +407,16 @@ public static class CacheEntryExtensions
             int pageIndex = 1,
             int pageSize = 100,
             CancellationToken cancellationToken = default
-        ) => cache.GetSetAsync<TValue>(Argument.IsNotNull(entry).Name, pageIndex, pageSize, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetSetAsync<TValue>(Argument.IsNotNull(entry).Name, pageIndex, pageSize, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAllSetMembersAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetAllSetMembersAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetAllSetMembersAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetAllSetMembersAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> IncrementAsync<TKey>(
@@ -378,7 +427,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> IncrementAsync<TKey>(
@@ -389,7 +440,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfHigherAsync<TKey>(
@@ -400,7 +453,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfHigherAsync<TKey>(
@@ -411,7 +466,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfLowerAsync<TKey>(
@@ -422,7 +479,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfLowerAsync<TKey>(
@@ -433,7 +492,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> IncrementAsync(
@@ -441,7 +502,10 @@ public static class CacheEntryExtensions
             long amount,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> IncrementAsync(
@@ -449,7 +513,10 @@ public static class CacheEntryExtensions
             double amount,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfHigherAsync(
@@ -457,7 +524,10 @@ public static class CacheEntryExtensions
             long value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfHigherAsync(
@@ -465,7 +535,10 @@ public static class CacheEntryExtensions
             double value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfLowerAsync(
@@ -473,7 +546,10 @@ public static class CacheEntryExtensions
             long value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfLowerAsync(
@@ -481,7 +557,10 @@ public static class CacheEntryExtensions
             double value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <summary>Reads several values of one entry in one call.</summary>
         /// <returns>The value found or missed for each key, under the key the caller passed.</returns>
@@ -492,6 +571,8 @@ public static class CacheEntryExtensions
         )
             where TKey : notnull
         {
+            Argument.IsNotNull(cache);
+
             var stored = _GetStoredKeys(entry, keys);
             var values = await cache.GetAllAsync<TValue>(stored.Keys, cancellationToken).ConfigureAwait(false);
             var result = new Dictionary<TKey, CacheValue<TValue>>(values.Count);
@@ -512,7 +593,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
+            Argument.IsNotNull(cache).UpsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAllAsync{T}(IDictionary{string, T}, TimeSpan?, CancellationToken)" />
         public ValueTask<int> TryInsertAllAsync<TKey, TValue>(
@@ -522,7 +603,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryInsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
+            Argument.IsNotNull(cache).TryInsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAllAsync(IEnumerable{string}, CancellationToken)" />
         public ValueTask<int> RemoveAllAsync<TKey, TValue>(
@@ -530,7 +611,8 @@ public static class CacheEntryExtensions
             IEnumerable<TKey> keys,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RemoveAllAsync(_GetStoredKeys(entry, keys).Keys, cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RemoveAllAsync(_GetStoredKeys(entry, keys).Keys, cancellationToken);
     }
 
     extension(IRemoteCache cache)
@@ -542,7 +624,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetWithExpirationAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetWithExpirationAsync<TValue>(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="IRemoteCache.GetAllWithExpirationAsync{T}(IEnumerable{string}, CancellationToken)" />
         /// <returns>The entries that were found, by the keys that were passed.</returns>
@@ -552,6 +636,8 @@ public static class CacheEntryExtensions
         >(CacheEntry<TKey, TValue> entry, IEnumerable<TKey> keys, CancellationToken cancellationToken = default)
             where TKey : notnull
         {
+            Argument.IsNotNull(cache);
+
             var stored = _GetStoredKeys(entry, keys);
             var values = await cache
                 .GetAllWithExpirationAsync<TValue>(stored.Keys, cancellationToken)
@@ -570,7 +656,8 @@ public static class CacheEntryExtensions
         public ValueTask<CacheValueWithExpiration<TValue>> GetWithExpirationAsync<TValue>(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetWithExpirationAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) =>
+            Argument.IsNotNull(cache).GetWithExpirationAsync<TValue>(Argument.IsNotNull(entry).Name, cancellationToken);
     }
 
     extension<TValue>(ICache<TValue> cache)
@@ -584,7 +671,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey>(
@@ -595,7 +684,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, options, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CancellationToken, ValueTask{T}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey>(
@@ -605,7 +696,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
+            Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync<TKey>(
@@ -615,7 +706,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
+            Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).GetKey(key), factory, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetAsync<TKey>(
@@ -623,7 +714,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.GetAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).GetAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.ExistsAsync(string, CancellationToken)" />
         public ValueTask<bool> ExistsAsync<TKey>(
@@ -631,7 +723,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.ExistsAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).ExistsAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.GetExpirationAsync(string, CancellationToken)" />
         public ValueTask<TimeSpan?> GetExpirationAsync<TKey>(
@@ -639,7 +732,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.GetExpirationAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).GetExpirationAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> UpsertAsync<TKey>(
@@ -650,7 +744,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .UpsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertEntryAsync{T}(string, T, CacheEntryOptions, CancellationToken)" />
         public ValueTask<bool> UpsertEntryAsync<TKey>(
@@ -661,7 +757,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertEntryAsync(Argument.IsNotNull(entry).GetKey(key), value, options, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .UpsertEntryAsync(Argument.IsNotNull(entry).GetKey(key), value, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryInsertAsync<TKey>(
@@ -672,7 +770,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryInsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .TryInsertAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceAsync<TKey>(
@@ -683,7 +783,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryReplaceAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceIfEqualAsync{T}(string, T, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceIfEqualAsync<TKey>(
@@ -695,13 +797,15 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryReplaceIfEqualAsync(
-                Argument.IsNotNull(entry).GetKey(key),
-                expected,
-                value,
-                expiration,
-                cancellationToken
-            );
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceIfEqualAsync(
+                    Argument.IsNotNull(entry).GetKey(key),
+                    expected,
+                    value,
+                    expiration,
+                    cancellationToken
+                );
 
         /// <inheritdoc cref="ICache.RefreshAsync(string, CancellationToken)" />
         public ValueTask RefreshAsync<TKey>(
@@ -709,7 +813,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RefreshAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RefreshAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.ExpireAsync(string, CancellationToken)" />
         public ValueTask<bool> ExpireAsync<TKey>(
@@ -717,7 +822,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.ExpireAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).ExpireAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAsync(string, CancellationToken)" />
         public ValueTask<bool> RemoveAsync<TKey>(
@@ -725,7 +831,8 @@ public static class CacheEntryExtensions
             TKey key,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RemoveAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RemoveAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveIfEqualAsync{T}(string, T, CancellationToken)" />
         public ValueTask<bool> RemoveIfEqualAsync<TKey>(
@@ -735,7 +842,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.RemoveIfEqualAsync(Argument.IsNotNull(entry).GetKey(key), expected, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .RemoveIfEqualAsync(Argument.IsNotNull(entry).GetKey(key), expected, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetAddAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetAddAsync<TKey>(
@@ -746,7 +855,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetAddAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetAddAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetRemoveAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetRemoveAsync<TKey>(
@@ -757,7 +868,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetRemoveAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetRemoveAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetSetAsync{T}(string, int, int, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetSetAsync<TKey>(
@@ -768,7 +881,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetSetAsync(Argument.IsNotNull(entry).GetKey(key), pageIndex, pageSize, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .GetSetAsync(Argument.IsNotNull(entry).GetKey(key), pageIndex, pageSize, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAllSetMembersAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetAllSetMembersAsync<TKey>(
@@ -777,7 +892,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.GetAllSetMembersAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
+            Argument.IsNotNull(cache).GetAllSetMembersAsync(Argument.IsNotNull(entry).GetKey(key), cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CancellationToken, ValueTask{T}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync(
@@ -785,7 +900,10 @@ public static class CacheEntryExtensions
             Func<CancellationToken, ValueTask<TValue?>> factory,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetOrAddAsync{T}(string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CacheEntryOptions, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync(
@@ -793,37 +911,40 @@ public static class CacheEntryExtensions
             Func<CacheFactoryContext<TValue>, CancellationToken, ValueTask<CacheFactoryResult<TValue>>> factory,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, options, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CancellationToken, ValueTask{T}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync(
             CacheEntry<TValue> entry,
             Func<CancellationToken, ValueTask<TValue?>> factory,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
 
         /// <inheritdoc cref="CacheDefaultEntryExtensions.GetOrAddAsync{T}(ICache, string, Func{CacheFactoryContext{T}, CancellationToken, ValueTask{CacheFactoryResult{T}}}, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetOrAddAsync(
             CacheEntry<TValue> entry,
             Func<CacheFactoryContext<TValue>, CancellationToken, ValueTask<CacheFactoryResult<TValue>>> factory,
             CancellationToken cancellationToken = default
-        ) => cache.GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetOrAddAsync(Argument.IsNotNull(entry).Name, factory, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<TValue>> GetAsync(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.ExistsAsync(string, CancellationToken)" />
         public ValueTask<bool> ExistsAsync(CacheEntry<TValue> entry, CancellationToken cancellationToken = default) =>
-            cache.ExistsAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+            Argument.IsNotNull(cache).ExistsAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetExpirationAsync(string, CancellationToken)" />
         public ValueTask<TimeSpan?> GetExpirationAsync(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetExpirationAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetExpirationAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> UpsertAsync(
@@ -831,7 +952,8 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.UpsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument.IsNotNull(cache).UpsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.UpsertEntryAsync{T}(string, T, CacheEntryOptions, CancellationToken)" />
         public ValueTask<bool> UpsertEntryAsync(
@@ -839,7 +961,10 @@ public static class CacheEntryExtensions
             TValue? value,
             CacheEntryOptions options,
             CancellationToken cancellationToken = default
-        ) => cache.UpsertEntryAsync(Argument.IsNotNull(entry).Name, value, options, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .UpsertEntryAsync(Argument.IsNotNull(entry).Name, value, options, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryInsertAsync(
@@ -847,7 +972,10 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.TryInsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .TryInsertAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceAsync{T}(string, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceAsync(
@@ -855,7 +983,10 @@ public static class CacheEntryExtensions
             TValue? value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.TryReplaceAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryReplaceIfEqualAsync{T}(string, T, T, TimeSpan?, CancellationToken)" />
         public ValueTask<bool> TryReplaceIfEqualAsync(
@@ -865,32 +996,28 @@ public static class CacheEntryExtensions
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
         ) =>
-            cache.TryReplaceIfEqualAsync(
-                Argument.IsNotNull(entry).Name,
-                expected,
-                value,
-                expiration,
-                cancellationToken
-            );
+            Argument
+                .IsNotNull(cache)
+                .TryReplaceIfEqualAsync(Argument.IsNotNull(entry).Name, expected, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.RefreshAsync(string, CancellationToken)" />
         public ValueTask RefreshAsync(CacheEntry<TValue> entry, CancellationToken cancellationToken = default) =>
-            cache.RefreshAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+            Argument.IsNotNull(cache).RefreshAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.ExpireAsync(string, CancellationToken)" />
         public ValueTask<bool> ExpireAsync(CacheEntry<TValue> entry, CancellationToken cancellationToken = default) =>
-            cache.ExpireAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+            Argument.IsNotNull(cache).ExpireAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAsync(string, CancellationToken)" />
         public ValueTask<bool> RemoveAsync(CacheEntry<TValue> entry, CancellationToken cancellationToken = default) =>
-            cache.RemoveAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+            Argument.IsNotNull(cache).RemoveAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveIfEqualAsync{T}(string, T, CancellationToken)" />
         public ValueTask<bool> RemoveIfEqualAsync(
             CacheEntry<TValue> entry,
             TValue? expected,
             CancellationToken cancellationToken = default
-        ) => cache.RemoveIfEqualAsync(Argument.IsNotNull(entry).Name, expected, cancellationToken);
+        ) => Argument.IsNotNull(cache).RemoveIfEqualAsync(Argument.IsNotNull(entry).Name, expected, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetAddAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetAddAsync(
@@ -898,7 +1025,8 @@ public static class CacheEntryExtensions
             IEnumerable<TValue> value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetAddAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument.IsNotNull(cache).SetAddAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetRemoveAsync{T}(string, IEnumerable{T}, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetRemoveAsync(
@@ -906,7 +1034,10 @@ public static class CacheEntryExtensions
             IEnumerable<TValue> value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetRemoveAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetRemoveAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetSetAsync{T}(string, int, int, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetSetAsync(
@@ -914,13 +1045,16 @@ public static class CacheEntryExtensions
             int pageIndex = 1,
             int pageSize = 100,
             CancellationToken cancellationToken = default
-        ) => cache.GetSetAsync(Argument.IsNotNull(entry).Name, pageIndex, pageSize, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .GetSetAsync(Argument.IsNotNull(entry).Name, pageIndex, pageSize, cancellationToken);
 
         /// <inheritdoc cref="ICache.GetAllSetMembersAsync{T}(string, CancellationToken)" />
         public ValueTask<CacheValue<ICollection<TValue>>> GetAllSetMembersAsync(
             CacheEntry<TValue> entry,
             CancellationToken cancellationToken = default
-        ) => cache.GetAllSetMembersAsync(Argument.IsNotNull(entry).Name, cancellationToken);
+        ) => Argument.IsNotNull(cache).GetAllSetMembersAsync(Argument.IsNotNull(entry).Name, cancellationToken);
 
         /// <summary>Reads several values of one entry in one call.</summary>
         /// <returns>The value found or missed for each key, under the key the caller passed.</returns>
@@ -931,6 +1065,8 @@ public static class CacheEntryExtensions
         )
             where TKey : notnull
         {
+            Argument.IsNotNull(cache);
+
             var stored = _GetStoredKeys(entry, keys);
             var values = await cache.GetAllAsync(stored.Keys, cancellationToken).ConfigureAwait(false);
             var result = new Dictionary<TKey, CacheValue<TValue>>(values.Count);
@@ -951,7 +1087,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.UpsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
+            Argument.IsNotNull(cache).UpsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.TryInsertAllAsync{T}(IDictionary{string, T}, TimeSpan?, CancellationToken)" />
         public ValueTask<int> TryInsertAllAsync<TKey>(
@@ -961,7 +1097,7 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.TryInsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
+            Argument.IsNotNull(cache).TryInsertAllAsync(_GetStoredValues(entry, values), expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.RemoveAllAsync(IEnumerable{string}, CancellationToken)" />
         public ValueTask<int> RemoveAllAsync<TKey>(
@@ -969,7 +1105,8 @@ public static class CacheEntryExtensions
             IEnumerable<TKey> keys,
             CancellationToken cancellationToken = default
         )
-            where TKey : notnull => cache.RemoveAllAsync(_GetStoredKeys(entry, keys).Keys, cancellationToken);
+            where TKey : notnull =>
+            Argument.IsNotNull(cache).RemoveAllAsync(_GetStoredKeys(entry, keys).Keys, cancellationToken);
     }
 
     extension(ICache<long> cache)
@@ -983,7 +1120,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfHigherAsync<TKey>(
@@ -994,7 +1133,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfLowerAsync<TKey>(
@@ -1005,7 +1146,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> IncrementAsync(
@@ -1013,7 +1156,10 @@ public static class CacheEntryExtensions
             long amount,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfHigherAsync(
@@ -1021,7 +1167,10 @@ public static class CacheEntryExtensions
             long value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, long, TimeSpan?, CancellationToken)" />
         public ValueTask<long> SetIfLowerAsync(
@@ -1029,7 +1178,10 @@ public static class CacheEntryExtensions
             long value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
     }
 
     extension(ICache<double> cache)
@@ -1043,7 +1195,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).GetKey(key), amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfHigherAsync<TKey>(
@@ -1054,7 +1208,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfLowerAsync<TKey>(
@@ -1065,7 +1221,9 @@ public static class CacheEntryExtensions
             CancellationToken cancellationToken = default
         )
             where TKey : notnull =>
-            cache.SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).GetKey(key), value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.IncrementAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> IncrementAsync(
@@ -1073,7 +1231,10 @@ public static class CacheEntryExtensions
             double amount,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .IncrementAsync(Argument.IsNotNull(entry).Name, amount, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfHigherAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfHigherAsync(
@@ -1081,7 +1242,10 @@ public static class CacheEntryExtensions
             double value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfHigherAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
 
         /// <inheritdoc cref="ICache.SetIfLowerAsync(string, double, TimeSpan?, CancellationToken)" />
         public ValueTask<double> SetIfLowerAsync(
@@ -1089,7 +1253,10 @@ public static class CacheEntryExtensions
             double value,
             TimeSpan? expiration,
             CancellationToken cancellationToken = default
-        ) => cache.SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
+        ) =>
+            Argument
+                .IsNotNull(cache)
+                .SetIfLowerAsync(Argument.IsNotNull(entry).Name, value, expiration, cancellationToken);
     }
 
     /// <summary>Maps each stored key back to the key it was formed from, which also drops repeated keys.</summary>
