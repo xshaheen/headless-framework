@@ -35,7 +35,6 @@ builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<NoteStore>();
 builder.Services.AddSingleton<CustomerStore>();
-builder.Services.AddSingleton<FluentValidation.IValidator<ValidatedRequest>, ValidatedRequestValidator>();
 
 builder
     .Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 
@@ -9,13 +10,17 @@ namespace Headless.Modules.SourceGenerator;
 internal sealed class ModuleSectionContext(
     IncrementalGeneratorInitializationContext generator,
     IncrementalValueProvider<string> assemblyName,
-    IncrementalValuesProvider<RoleClass> roleClasses
+    IncrementalValuesProvider<RoleClass> roleClasses,
+    IncrementalValueProvider<EquatableArray<HandRegistration>> handRegistrations
 )
 {
     /// <summary>The generator's own context, for a section that finds declarations by an attribute.</summary>
     public IncrementalGeneratorInitializationContext Generator { get; } = generator;
 
     public IncrementalValueProvider<string> AssemblyName { get; } = assemblyName;
+
+    /// <summary>The classes of the project that are registered by hand, in no fixed order.</summary>
+    public IncrementalValueProvider<EquatableArray<HandRegistration>> HandRegistrations { get; } = handRegistrations;
 
     /// <summary>
     /// The models this section's <see cref="ModuleSection.Roles"/> read, in no fixed order. The value changes only when one

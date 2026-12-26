@@ -26,6 +26,9 @@ namespace Orders.Api
             RegisterMessaging(services);
             RegisterRequestHandlers(services);
             RegisterDomainEventHandlers(services);
+            RegisterValidators(services);
+            RegisterDefinitionProviders(services);
+            RegisterNeededClasses(services);
         }
     }
 }

@@ -85,9 +85,9 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 
         // Materialize once: the DI-resolved enumerable is consumed by the emptiness check and the validation
         // loop, so enumerating it twice (Any() + ToList()) would re-run a lazy source.
-        var validatorList = validators.AsIList();
+        var validatorList = validators.AsArray();
 
-        if (validatorList.Count == 0)
+        if (validatorList.Length == 0)
         {
             return await next(context).ConfigureAwait(false);
         }
@@ -108,7 +108,13 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         }
 
         var failures = await ArgumentValidation
-            .CollectFailuresAsync(validatorList, request, failures: null, context.HttpContext.RequestAborted)
+            .CollectFailuresAsync(
+                validatorList,
+                request,
+                context.HttpContext.RequestServices,
+                failures: null,
+                context.HttpContext.RequestAborted
+            )
             .ConfigureAwait(false);
 
         return failures is null

@@ -14,6 +14,8 @@ HA014   | Headless.Modules.SourceGenerator | Error | Generic domain event handle
 HA015   | Headless.Modules.SourceGenerator | Error | Domain event handler or its event is inaccessible to generated code
 HA016   | Headless.Modules.SourceGenerator | Error | Struct as a domain event or a domain event handler
 HA017   | Headless.Modules.SourceGenerator | Error | Domain event handler of an abstract class, an interface, or object, which never runs
+HA018   | Headless.Modules.SourceGenerator | Warning | Class that a role class needs is not registered, and is not safe to register as scoped
+HA019   | Headless.Modules.SourceGenerator | Warning | Request validator or definition provider that the module cannot register
 HE001   | Headless.Modules.SourceGenerator | Error | Abstract type or interface as an endpoint group, with nothing derived from it
 HE002   | Headless.Modules.SourceGenerator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.SourceGenerator | Error | Endpoint group is inaccessible to generated code

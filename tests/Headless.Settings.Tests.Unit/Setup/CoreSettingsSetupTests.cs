@@ -90,10 +90,7 @@ public sealed class CoreSettingsSetupTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddSingleton(definitionProvider);
-        services.Configure<SettingManagementProvidersOptions>(options =>
-            options.DefinitionProviders.Add(definitionProvider)
-        );
+        services.AddSingleton(typeof(ISettingDefinitionProvider), definitionProvider);
         services.AddHeadlessSettings(setup => setup.UseEntityFramework<OptionsTestDbContext>());
         await using var provider = services.BuildServiceProvider();
         var validators = provider
@@ -120,6 +117,7 @@ public sealed class CoreSettingsSetupTests : TestBase
         }
     }
 
+#pragma warning disable HA019 // Each test creates or registers the provider it needs, so the module must leave them out.
     private sealed class ValidProvider : ISettingDefinitionProvider
     {
         public void Define(ISettingDefinitionContext context) =>
@@ -130,6 +128,7 @@ public sealed class CoreSettingsSetupTests : TestBase
     {
         public void Define(ISettingDefinitionContext context) => throw new InvalidOperationException("Broken catalog");
     }
+#pragma warning restore HA019
 
     private sealed class OptionsTestDbContext(DbContextOptions<OptionsTestDbContext> options) : DbContext(options);
 }

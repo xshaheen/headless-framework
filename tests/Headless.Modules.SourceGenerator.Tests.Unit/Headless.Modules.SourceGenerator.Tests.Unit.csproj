@@ -16,11 +16,14 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
     <ProjectReference Include="..\..\src\Headless.Domain\Headless.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
     <ProjectReference Include="..\..\src\Headless.Mediator\Headless.Mediator.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging\Headless.Messaging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\Headless.SourceGenerators.Tests.Harness\Headless.SourceGenerators.Tests.Harness.csproj" />
   </ItemGroup>

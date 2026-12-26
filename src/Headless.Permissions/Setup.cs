@@ -52,21 +52,6 @@ public static class SetupPermissions
         }
 
         /// <summary>
-        /// Registers <typeparamref name="T"/> as a permission definition provider. The provider is resolved as a
-        /// singleton and its <c>Define</c> method is called during the permissions initialization phase to populate
-        /// the static permission store.
-        /// </summary>
-        public IServiceCollection AddPermissionDefinitionProvider<T>()
-            where T : class, IPermissionDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<PermissionManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
-        /// <summary>
         /// Registers <typeparamref name="T"/> as an additional grant provider. The provider participates in
         /// AWS IAM-style resolution: every provider is asked, an explicit <c>Prohibited</c> from any of them denies,
         /// and otherwise a <c>Granted</c> from any of them grants. Registration order never decides the outcome; it only

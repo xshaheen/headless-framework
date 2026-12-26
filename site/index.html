@@ -881,7 +881,7 @@ public sealed class OrderPermissionDefinitions : IPermissionDefinitionProvider
     }
 }
 
-builder.Services.AddPermissionDefinitionProvider&lt;OrderPermissionDefinitions&gt;();
+builder.Services.AddModule&lt;MyApp.AppModule&gt;(); // generated: registers the class above
 builder.Services.AddHeadlessPermissions(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 
 app.MapPut("/orders/{id}", UpdateOrder).RequirePermission(OrderPermissions.Edit);
@@ -906,7 +906,7 @@ public sealed class PlanFeatureDefinitions : IFeatureDefinitionProvider
     }
 }
 
-builder.Services.AddFeatureDefinitionProvider&lt;PlanFeatureDefinitions&gt;();
+builder.Services.AddModule&lt;MyApp.AppModule&gt;(); // generated: registers the class above
 builder.Services.AddHeadlessFeatures(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 
 await features.EnsureEnabledAsync(PlanFeatures.Reports, ct); // ConflictException when off
@@ -927,7 +927,7 @@ public sealed class MailSettingDefinitions : ISettingDefinitionProvider
     }
 }
 
-builder.Services.AddSettingDefinitionProvider&lt;MailSettingDefinitions&gt;();
+builder.Services.AddModule&lt;MyApp.AppModule&gt;(); // generated: registers the class above
 builder.Services.AddHeadlessSettings(setup =&gt; setup.UseEntityFramework&lt;AppDbContext&gt;());
 builder.Services.AddSettingsSnapshot&lt;MailPolicy&gt;(snapshot =&gt;
     snapshot

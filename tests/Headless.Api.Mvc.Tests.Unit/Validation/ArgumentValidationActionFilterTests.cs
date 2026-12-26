@@ -139,6 +139,28 @@ public sealed class ArgumentValidationActionFilterTests : TestBase
             .WithMessage($"*'{typeof(RenameOrder)}'*AddModule<AppModule>()*");
     }
 
+    [Fact]
+    public async Task should_run_a_validator_once_when_the_module_and_the_host_register_it()
+    {
+        // given - the module registers a validator for its contract and as itself
+        var validator = new RenameOrderValidator();
+        await using var app = await _StartAsync(configure: services =>
+        {
+            services.AddRequestHandler<RenameOrder, string, RenameOrderHandler>();
+            services.AddSingleton(validator);
+            services.AddSingleton<IValidator<RenameOrder>>(validator);
+            services.AddSingleton<IValidator<RenameOrder>>(validator);
+        });
+
+        // when
+        using var response = await app.GetTestClient()
+            .PostAsJsonAsync("/orders/rename", new RenameOrder(""), AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.UnprocessableEntity);
+        validator.Calls.Should().Be(1);
+    }
+
     [Theory]
     [InlineData("", HttpStatusCode.UnprocessableEntity)]
     [InlineData("Lamp", HttpStatusCode.OK)]

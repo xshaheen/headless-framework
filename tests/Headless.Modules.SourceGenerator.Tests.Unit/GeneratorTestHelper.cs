@@ -1,14 +1,19 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using FluentValidation;
 using Headless.Api;
 using Headless.Domain;
+using Headless.Features;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Mediator;
 using Headless.Messaging;
 using Headless.Modules.SourceGenerator;
+using Headless.Permissions;
+using Headless.Settings;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -31,7 +36,13 @@ internal static class GeneratorTestHelper
             typeof(EndpointRouteBuilderExtensions).Assembly,
             typeof(RouteData).Assembly,
             typeof(JobAttribute).Assembly,
-            typeof(BusConsumerAttribute).Assembly
+            typeof(BusConsumerAttribute).Assembly,
+            typeof(IValidator<>).Assembly,
+            typeof(IPermissionDefinitionProvider).Assembly,
+            typeof(ISettingDefinitionProvider).Assembly,
+            typeof(IFeatureDefinitionProvider).Assembly,
+            typeof(FromServicesAttribute).Assembly,
+            typeof(HttpClient).Assembly
         )
     );
 
@@ -84,6 +95,21 @@ internal static class GeneratorTestHelper
 
     public static IEnumerable<string> HintNames(GeneratorDriver driver) =>
         driver.GetRunResult().Results.Single().GeneratedSources.Select(source => source.HintName);
+
+    /// <summary>Every rule reported: its ID, the source text it points at, and its message.</summary>
+    public static IEnumerable<string> Reported(GeneratorDriver driver) =>
+        driver
+            .GetRunResult()
+            .Diagnostics.Select(diagnostic =>
+                $"{diagnostic.Id} {diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan)}: {diagnostic.GetMessage(CultureInfo.InvariantCulture)}"
+            );
+
+    /// <summary>The facts of one kind, as the assembly states them.</summary>
+    public static IEnumerable<string> Facts(GeneratorDriver driver, string kind) =>
+        Source(driver, "AppModule.Facts.g.cs")
+            .Split('\n')
+            .Where(line => line.Contains($"ModuleFact(\"{kind}\"", StringComparison.Ordinal))
+            .Select(line => line.Trim());
 
     public static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics) =>
         diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);

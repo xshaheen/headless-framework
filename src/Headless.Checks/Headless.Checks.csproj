@@ -41,6 +41,13 @@
   <ItemGroup>
     <!-- Handlers of one domain event run in the order their modules were added. -->
     <InternalsVisibleTo Include="Headless.Domain" />
+    <!-- Each runs every service of one contract, and runs a class that is registered twice once. -->
+    <InternalsVisibleTo Include="Headless.Api" />
+    <InternalsVisibleTo Include="Headless.Checks.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Features" />
+    <InternalsVisibleTo Include="Headless.Mediator" />
+    <InternalsVisibleTo Include="Headless.Permissions" />
+    <InternalsVisibleTo Include="Headless.Settings" />
   </ItemGroup>
   <ItemGroup>
     <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />

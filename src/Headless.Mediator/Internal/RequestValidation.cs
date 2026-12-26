@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Hosting;
 using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -41,9 +42,14 @@ internal sealed class RequestValidation
 
         // One at a time, one context each: validators commonly share scoped services such as a DbContext that are not
         // safe for concurrent use, and a shared context would hand every validator's failures to every result.
-        foreach (var validator in validators)
+        for (var index = 0; index < validators.Length; index++)
         {
-            var result = await validator
+            if (validators.IsRepeated(index, services))
+            {
+                continue;
+            }
+
+            var result = await validators[index]
                 .ValidateAsync(new ValidationContext<TRequest>(request), cancellationToken)
                 .ConfigureAwait(false);
 

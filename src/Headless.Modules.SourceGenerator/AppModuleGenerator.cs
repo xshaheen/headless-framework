@@ -2,11 +2,15 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using Headless.Modules.SourceGenerator.DefinitionProviders;
 using Headless.Modules.SourceGenerator.DomainEventHandlers;
 using Headless.Modules.SourceGenerator.Endpoints;
 using Headless.Modules.SourceGenerator.Jobs;
 using Headless.Modules.SourceGenerator.Messaging;
+using Headless.Modules.SourceGenerator.NeededClasses;
+using Headless.Modules.SourceGenerator.Registrations;
 using Headless.Modules.SourceGenerator.RequestHandlers;
+using Headless.Modules.SourceGenerator.Validators;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -34,6 +38,10 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         new MessagingSection(),
         new RequestHandlerSection(),
         new DomainEventHandlerSection(),
+        new ValidatorSection(),
+        new DefinitionProviderSection(),
+        // Last, so that it sees what the other sections registered.
+        new NeededClassSection(),
     ];
 
     private readonly ImmutableArray<ModuleSection> _sections;
@@ -51,6 +59,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
     internal static class TrackingNames
     {
         public const string RoleClasses = nameof(RoleClasses);
+        public const string HandRegistrations = nameof(HandRegistrations);
         public const string Module = nameof(Module);
         public const string Facts = nameof(Facts);
         public const string Diagnostics = nameof(Diagnostics);
@@ -79,7 +88,14 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             .WhereNotNull()
             .WithTrackingName(TrackingNames.RoleClasses);
 
-        var sectionContext = new ModuleSectionContext(context, assemblyName, roleClasses);
+        var handRegistrations = context
+            .SyntaxProvider.CreateSyntaxProvider(HandRegistrationScan.IsCandidate, HandRegistrationScan.Parse)
+            .SelectMany(static (registrations, _) => registrations)
+            .Collect()
+            .Select(static (registrations, _) => registrations.Distinct().ToEquatableArray())
+            .WithTrackingName(TrackingNames.HandRegistrations);
+
+        var sectionContext = new ModuleSectionContext(context, assemblyName, roleClasses, handRegistrations);
         var project = roleClasses
             .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
             .WhereNotNull()

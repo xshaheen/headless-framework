@@ -29,6 +29,18 @@ internal static class RoleTypeNames
         }
     }
 
+    /// <summary>The definitions of the base classes of <paramref name="type"/> that its own project declares.</summary>
+    public static IEnumerable<string> OwnBasesOf(INamedTypeSymbol type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current.ContainingAssembly, type.ContainingAssembly))
+            {
+                yield return Of(current.OriginalDefinition);
+            }
+        }
+    }
+
     /// <summary>
     /// The type to change: for <c>List&lt;Hidden&gt;</c> and <c>Outer&lt;Hidden&gt;.Inner</c> that is Hidden, because
     /// changing the rest does not help.

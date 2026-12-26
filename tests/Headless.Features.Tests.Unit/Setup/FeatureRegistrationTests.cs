@@ -84,10 +84,7 @@ public sealed class FeatureRegistrationTests : TestBase
     {
         // given
         var services = new ServiceCollection();
-        services.AddSingleton(definitionProvider);
-        services.Configure<FeatureManagementProvidersOptions>(options =>
-            options.DefinitionProviders.Add(definitionProvider)
-        );
+        services.AddSingleton(typeof(IFeatureDefinitionProvider), definitionProvider);
         services.AddHeadlessFeatures(setup => setup.UseEntityFramework<RegistrationTestDbContext>());
         await using var provider = services.BuildServiceProvider();
         var validators = provider
@@ -114,6 +111,7 @@ public sealed class FeatureRegistrationTests : TestBase
         }
     }
 
+#pragma warning disable HA019 // Each test creates or registers the provider it needs, so the module must leave them out.
     private sealed class ValidProvider : IFeatureDefinitionProvider
     {
         public void Define(IFeatureDefinitionContext context) =>
@@ -137,6 +135,7 @@ public sealed class FeatureRegistrationTests : TestBase
             context.AddGroup("Reports");
         }
     }
+#pragma warning restore HA019
 
     private sealed class RegistrationTestDbContext(DbContextOptions<RegistrationTestDbContext> options)
         : DbContext(options);

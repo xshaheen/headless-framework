@@ -226,6 +226,7 @@ internal static class SnippetCompiler
         {
             ['H', 'A', ..] or ['H', 'E', ..] => new(
                 [
+                    "FluentValidation",
                     "Headless.Api",
                     "Headless.Domain",
                     "Headless.Mediator",

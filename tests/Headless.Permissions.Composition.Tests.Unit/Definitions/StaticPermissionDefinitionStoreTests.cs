@@ -5,15 +5,11 @@ using Headless.Permissions;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Tests.Definitions;
 
 public sealed class StaticPermissionDefinitionStoreTests : TestBase
 {
-    private readonly IServiceScopeFactory _serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
-    private readonly PermissionManagementProvidersOptions _providersOptions = new();
-
     #region GetAllPermissionsAsync
 
     [Fact]
@@ -22,9 +18,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         // given
         var provider1 = new TestPermissionProvider("Group1", ["Permission1", "Permission2"]);
         var provider2 = new TestPermissionProvider("Group2", ["Permission3"]);
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider>();
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider2>();
-        var sut = _CreateStoreWithProviders(provider1, provider2);
+        var sut = _CreateStore(provider1, provider2);
 
         // when
         var permissions = await sut.GetAllPermissionsAsync(AbortToken);
@@ -34,13 +28,113 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         permissions.Select(p => p.Name).Should().Contain(["Permission1", "Permission2", "Permission3"]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_run_a_provider_once_when_it_is_registered_twice(bool handFirst)
+    {
+        // given
+        IServiceCollection services = new ServiceCollection();
+        var hand = ServiceDescriptor.Singleton<IPermissionDefinitionProvider, CountingProvider>();
+
+        if (handFirst)
+        {
+            services.Add(hand);
+        }
+
+        // The generated module makes this call for every provider of its project.
+        services.AddPermissionDefinitionProvider<CountingProvider>();
+        services.AddPermissionDefinitionProvider<CountingProvider>();
+
+        if (!handFirst)
+        {
+            services.Add(hand);
+        }
+
+        var sut = _CreateStore(services);
+        CountingProvider.Runs.Value = [];
+
+        // when
+        await sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        CountingProvider.Runs.Value.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_run_every_object_that_the_host_made_in_place_of_the_one_of_the_module(bool handFirst)
+    {
+        // given
+        CountingProvider[] made = [new(), new()];
+        var services = new ServiceCollection();
+
+        if (!handFirst)
+        {
+            services.AddPermissionDefinitionProvider<CountingProvider>();
+        }
+
+        services.AddSingleton<IPermissionDefinitionProvider>(_ => made[0]);
+        services.AddSingleton<IPermissionDefinitionProvider>(made[1]);
+
+        if (handFirst)
+        {
+            services.AddPermissionDefinitionProvider<CountingProvider>();
+        }
+
+        var sut = _CreateStore(services);
+        CountingProvider.Runs.Value = [];
+
+        // when
+        await sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        CountingProvider.Runs.Value.Should().Equal(made);
+    }
+
+    [Fact]
+    public async Task should_run_a_provider_that_the_host_registered_as_scoped()
+    {
+        // given - the container refuses a scoped object outside a scope
+        var services = new ServiceCollection();
+        services.AddScoped<CountingProvider>();
+        services.AddPermissionDefinitionProvider<CountingProvider>();
+        services.AddScoped<IPermissionDefinitionProvider, CountingProvider>();
+        var sut = _CreateStore(services);
+        CountingProvider.Runs.Value = [];
+
+        // when
+        await sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        CountingProvider.Runs.Value.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_run_the_object_of_the_host_when_it_registered_the_provider_itself()
+    {
+        // given
+        var services = new ServiceCollection();
+        var hand = new CountingProvider();
+        services.AddSingleton(hand);
+        services.AddPermissionDefinitionProvider<CountingProvider>();
+        var sut = _CreateStore(services);
+        CountingProvider.Runs.Value = [];
+
+        // when
+        await sut.GetAllPermissionsAsync(AbortToken);
+
+        // then
+        CountingProvider.Runs.Value.Should().ContainSingle().Which.Should().BeSameAs(hand);
+    }
+
     [Fact]
     public async Task should_cache_static_permissions()
     {
         // given
         var provider = new TestPermissionProvider("Group1", ["Permission1"]);
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider>();
-        var sut = _CreateStoreWithProviders(provider);
+        var sut = _CreateStore(provider);
 
         // when
         var firstCall = await sut.GetAllPermissionsAsync(AbortToken);
@@ -55,8 +149,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     {
         // given
         var provider = new TestPermissionProvider("Group1", ["Permission1", "Permission2"]);
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider>();
-        var sut = _CreateStoreWithProviders(provider);
+        var sut = _CreateStore(provider);
 
         // when
         var permission = await sut.GetOrDefaultPermissionAsync("Permission1", AbortToken);
@@ -71,8 +164,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     {
         // given
         var provider = new TestPermissionProvider("Group1", ["Permission1"]);
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider>();
-        var sut = _CreateStoreWithProviders(provider);
+        var sut = _CreateStore(provider);
 
         // when
         var permission = await sut.GetOrDefaultPermissionAsync("Unknown", AbortToken);
@@ -91,9 +183,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         // given
         var provider1 = new TestPermissionProvider("Group1", ["Permission1"]);
         var provider2 = new TestPermissionProvider("Group2", ["Permission2"]);
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider>();
-        _providersOptions.DefinitionProviders.Add<TestPermissionProvider2>();
-        var sut = _CreateStoreWithProviders(provider1, provider2);
+        var sut = _CreateStore(provider1, provider2);
 
         // when
         var groups = await sut.GetGroupsAsync(AbortToken);
@@ -108,8 +198,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     {
         // given
         var provider = new TestPermissionProviderWithChildren();
-        _providersOptions.DefinitionProviders.Add<TestPermissionProviderWithChildren>();
-        var sut = _CreateStoreWithChildrenProvider(provider);
+        var sut = _CreateStore(provider);
 
         // when
         var permissions = await sut.GetAllPermissionsAsync(AbortToken);
@@ -127,7 +216,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     public async Task should_throw_when_permission_depends_on_unknown_permission()
     {
         // given
-        var sut = _CreateStoreForProvider(new UnknownDependencyPermissionProvider());
+        var sut = _CreateStore(new UnknownDependencyPermissionProvider());
 
         // when
         var getAll = () => sut.GetAllPermissionsAsync(AbortToken);
@@ -153,7 +242,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     public async Task should_throw_when_permission_depends_on_itself()
     {
         // given
-        var sut = _CreateStoreForProvider(new SelfCyclePermissionProvider());
+        var sut = _CreateStore(new SelfCyclePermissionProvider());
 
         // when
         var act = () => sut.GetAllPermissionsAsync(AbortToken);
@@ -166,7 +255,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     public async Task should_throw_when_dependency_graph_contains_indirect_cycle()
     {
         // given — X -> A -> B -> C -> A (cycle omits the non-cycle prefix X)
-        var sut = _CreateStoreForProvider(new IndirectCyclePermissionProvider());
+        var sut = _CreateStore(new IndirectCyclePermissionProvider());
 
         // when
         var act = () => sut.GetAllPermissionsAsync(AbortToken);
@@ -181,7 +270,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     public async Task should_allow_diamond_and_multi_parent_dependency_dag()
     {
         // given — D -> [B, C], B -> [A], C -> [A], plus an independent child with multi-parent deps
-        var sut = _CreateStoreForProvider(new DiamondDagPermissionProvider());
+        var sut = _CreateStore(new DiamondDagPermissionProvider());
 
         // when
         var permissions = await sut.GetAllPermissionsAsync(AbortToken);
@@ -198,7 +287,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
     public async Task should_throw_on_duplicate_permission_name_when_get_groups_is_called_first()
     {
         // given
-        var sut = _CreateStoreForProvider(new DuplicateNamePermissionProvider());
+        var sut = _CreateStore(new DuplicateNamePermissionProvider());
 
         // when
         var act = () => sut.GetGroupsAsync(AbortToken);
@@ -253,65 +342,22 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
 
     #region Helpers
 
-    private static StaticPermissionDefinitionStore _CreateStoreForProvider<TProvider>(TProvider provider)
-        where TProvider : class, IPermissionDefinitionProvider
+    private static StaticPermissionDefinitionStore _CreateStore(params IPermissionDefinitionProvider[] providers)
     {
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        serviceProvider.GetService(typeof(TProvider)).Returns(provider);
+        var services = new ServiceCollection();
 
-        var scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(serviceProvider);
-
-        var scopeFactory = Substitute.For<IServiceScopeFactory>();
-        scopeFactory.CreateScope().Returns(scope);
-
-        var providersOptions = new PermissionManagementProvidersOptions();
-        providersOptions.DefinitionProviders.Add<TProvider>();
-
-        return new StaticPermissionDefinitionStore(scopeFactory, Options.Create(providersOptions));
-    }
-
-    private StaticPermissionDefinitionStore _CreateStoreWithProviders(params IPermissionDefinitionProvider[] providers)
-    {
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        var scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(serviceProvider);
-        _serviceScopeFactory.CreateScope().Returns(scope);
-
-        // Map provider types to instances
-        for (var i = 0; i < providers.Length; i++)
+        foreach (var provider in providers)
         {
-            var providerType =
-                i == 0 ? typeof(TestPermissionProvider)
-                : i == 1 ? typeof(TestPermissionProvider2)
-                : typeof(TestPermissionProviderWithChildren);
-
-            serviceProvider.GetService(providerType).Returns(providers[i]);
+            services.AddSingleton(provider);
         }
 
-        var optionsAccessor = Substitute.For<IOptions<PermissionManagementProvidersOptions>>();
-        optionsAccessor.Value.Returns(_providersOptions);
-
-        return new StaticPermissionDefinitionStore(_serviceScopeFactory, optionsAccessor);
+        return _CreateStore(services);
     }
 
-    private StaticPermissionDefinitionStore _CreateStoreWithChildrenProvider(
-        TestPermissionProviderWithChildren provider
-    )
-    {
-        var serviceProvider = Substitute.For<IServiceProvider>();
-        var scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(serviceProvider);
-        _serviceScopeFactory.CreateScope().Returns(scope);
+    private static StaticPermissionDefinitionStore _CreateStore(IServiceCollection services) =>
+        new(services.BuildServiceProvider(validateScopes: true).GetRequiredService<IServiceScopeFactory>());
 
-        serviceProvider.GetService(typeof(TestPermissionProviderWithChildren)).Returns(provider);
-
-        var optionsAccessor = Substitute.For<IOptions<PermissionManagementProvidersOptions>>();
-        optionsAccessor.Value.Returns(_providersOptions);
-
-        return new StaticPermissionDefinitionStore(_serviceScopeFactory, optionsAccessor);
-    }
-
+#pragma warning disable HA019 // Each test creates or registers the provider it needs, so the module must leave them out.
     private sealed class TestPermissionProvider(string groupName, string[] permissionNames)
         : IPermissionDefinitionProvider
     {
@@ -325,20 +371,11 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
         }
     }
 
-    private sealed class TestPermissionProvider2(string groupName, string[] permissionNames)
-        : IPermissionDefinitionProvider
+    private sealed class CountingProvider : IPermissionDefinitionProvider
     {
-        public TestPermissionProvider2()
-            : this("Group2", ["Permission3"]) { }
+        public static AsyncLocal<List<CountingProvider>?> Runs { get; } = new();
 
-        public void Define(IPermissionDefinitionContext context)
-        {
-            var group = context.AddGroup(groupName);
-            foreach (var name in permissionNames)
-            {
-                group.AddChild(Permission.FromRuntimeName(name));
-            }
-        }
+        public void Define(IPermissionDefinitionContext context) => Runs.Value!.Add(this);
     }
 
     private sealed class TestPermissionProviderWithChildren : IPermissionDefinitionProvider
@@ -408,6 +445,7 @@ public sealed class StaticPermissionDefinitionStoreTests : TestBase
             group.AddChild(Permission.FromRuntimeName("Orders.View"));
         }
     }
+#pragma warning restore HA019
 
     private sealed class StartupValidatorDbContext(DbContextOptions<StartupValidatorDbContext> options)
         : DbContext(options);

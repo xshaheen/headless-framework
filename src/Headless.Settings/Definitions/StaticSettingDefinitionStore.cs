@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Serializer;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Settings;
 
@@ -13,13 +13,11 @@ namespace Headless.Settings;
 /// </summary>
 /// <remarks>
 /// Duplicate setting names registered by different providers are silently overwritten by the last
-/// provider to define them; providers are invoked in the order declared in
-/// <see cref="SettingManagementProvidersOptions.DefinitionProviders"/>.
+/// provider to define them; providers are invoked in the order they were registered.
 /// </remarks>
 internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionStore
 {
     private readonly IServiceProvider _serviceProvider;
-    private readonly SettingManagementProvidersOptions _options;
     private readonly Lazy<Dictionary<string, SettingDefinition>> _settingDefinitions;
 
     // Materialized once alongside the dictionary: GetAllAsync used to copy the (immutable after lazy build)
@@ -28,14 +26,9 @@ internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionSto
 
     /// <summary>Initializes a new instance of <see cref="StaticSettingDefinitionStore"/>.</summary>
     /// <param name="serviceProvider">Used to resolve <see cref="ISettingDefinitionProvider"/> instances.</param>
-    /// <param name="optionsAccessor">Options that list the registered definition providers.</param>
-    public StaticSettingDefinitionStore(
-        IServiceProvider serviceProvider,
-        IOptions<SettingManagementProvidersOptions> optionsAccessor
-    )
+    public StaticSettingDefinitionStore(IServiceProvider serviceProvider)
     {
         _serviceProvider = serviceProvider;
-        _options = optionsAccessor.Value;
         _settingDefinitions = new(_CreateSettingDefinitions, isThreadSafe: true);
         _orderedDefinitions = new(() => _settingDefinitions.Value.Values.ToImmutableList(), isThreadSafe: true);
     }
@@ -68,10 +61,14 @@ internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionSto
 
         using var scope = _serviceProvider.CreateScope();
 
-        foreach (var type in _options.DefinitionProviders)
+        var providers = scope.ServiceProvider.GetServices<ISettingDefinitionProvider>().AsArray();
+
+        for (var index = 0; index < providers.Length; index++)
         {
-            var provider = (ISettingDefinitionProvider)scope.ServiceProvider.GetRequiredService(type);
-            provider.Define(context);
+            if (!providers.IsRepeated(index, scope.ServiceProvider))
+            {
+                providers[index].Define(context);
+            }
         }
 
         return settings;
@@ -80,7 +77,7 @@ internal sealed class StaticSettingDefinitionStore : IStaticSettingDefinitionSto
 
 /// <summary>
 /// Store for setting definitions that are defined statically in the current application memory
-/// via <see cref="SettingManagementProvidersOptions.DefinitionProviders"/>.
+/// via <see cref="ISettingDefinitionProvider"/>.
 /// </summary>
 public interface IStaticSettingDefinitionStore
 {

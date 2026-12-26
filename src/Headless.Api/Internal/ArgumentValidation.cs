@@ -3,6 +3,7 @@
 using System.Reflection;
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
@@ -39,13 +40,14 @@ internal static class ArgumentValidation
     }
 
     /// <summary>
-    /// Runs every validator against <paramref name="instance"/> and appends their failures to
+    /// Runs every validator against <paramref name="instance"/>, one registered twice once, and appends their failures to
     /// <paramref name="failures"/>, creating the list on the first failure.
     /// </summary>
     /// <returns><paramref name="failures"/>, or a new list when it was <see langword="null"/> and a validator failed.</returns>
     public static async ValueTask<List<ValidationFailure>?> CollectFailuresAsync<T>(
-        IEnumerable<IValidator<T>> validators,
+        IValidator<T>[] validators,
         T instance,
+        IServiceProvider services,
         List<ValidationFailure>? failures,
         CancellationToken cancellationToken
     )
@@ -53,9 +55,14 @@ internal static class ArgumentValidation
         // Sequential, one context per validator: a FluentValidation result wraps its context's failure list, so a
         // shared context would hand every validator's failures to every result (and race when run concurrently),
         // and validators commonly share scoped services such as a DbContext that are not safe for concurrent use.
-        foreach (var validator in validators)
+        for (var index = 0; index < validators.Length; index++)
         {
-            var result = await validator
+            if (validators.IsRepeated(index, services))
+            {
+                continue;
+            }
+
+            var result = await validators[index]
                 .ValidateAsync(new ValidationContext<T>(instance), cancellationToken)
                 .ConfigureAwait(false);
 
@@ -75,7 +82,10 @@ internal static class ArgumentValidation
         CancellationToken cancellationToken
     )
     {
-        return CollectFailuresAsync(services.GetServices<IValidator<T>>(), (T)argument, failures, cancellationToken);
+        // The container hands out an array, so this copies nothing.
+        var validators = services.GetServices<IValidator<T>>().AsArray();
+
+        return CollectFailuresAsync(validators, (T)argument, services, failures, cancellationToken);
     }
 }
 

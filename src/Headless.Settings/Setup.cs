@@ -36,19 +36,6 @@ public static class SetupSettings
             return _AddSettingsStorageCore(services, setup);
         }
 
-        /// <summary>Registers <typeparamref name="T"/> as a setting definition provider and appends it to the active definition provider list.</summary>
-        /// <typeparam name="T">The concrete <see cref="ISettingDefinitionProvider"/> implementation to register.</typeparam>
-        /// <returns>The service collection for further registration.</returns>
-        public IServiceCollection AddSettingDefinitionProvider<T>()
-            where T : class, ISettingDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<SettingManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
         /// <summary>Registers <typeparamref name="T"/> as a setting value provider at the top of the fallback chain, so it has the highest priority.</summary>
         /// <remarks>
         /// The built-in chain is always present, whether this runs before or after <c>AddHeadlessSettings</c>.

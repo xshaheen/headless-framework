@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Hosting;
 using Headless.Mediator;
 using Headless.Mediator.Internal;
 using Headless.Primitives;
@@ -127,6 +128,74 @@ public sealed class RequestValidationTests : TestBase
 
         await refused.Should().ThrowExactlyAsync<ValidationFailedException>();
         accepted.Should().Be("sku-1");
+    }
+
+    [Theory]
+    [InlineData(ServiceLifetime.Singleton, false)]
+    [InlineData(ServiceLifetime.Singleton, true)]
+    [InlineData(ServiceLifetime.Scoped, false)]
+    [InlineData(ServiceLifetime.Scoped, true)]
+    public async Task should_run_a_validator_once_when_the_module_and_the_host_register_it(
+        ServiceLifetime lifetime,
+        bool isHostFirst
+    )
+    {
+        // given
+        await using var provider = _BuildProvider(services =>
+        {
+            var hand = ServiceDescriptor.Describe(
+                typeof(IValidator<TestRequest>),
+                typeof(TestRequestValidator),
+                lifetime
+            );
+
+            if (isHostFirst)
+            {
+                services.Add(hand);
+            }
+
+            // The generated module makes this call for every validator of its project.
+            ModuleServices.AddRole<IValidator<TestRequest>, TestRequestValidator>(services, ServiceLifetime.Singleton);
+
+            if (!isHostFirst)
+            {
+                services.Add(hand);
+            }
+        });
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        var action = async () => await _Sender(scope).Send(new TestRequest(ProductId: ""), AbortToken);
+
+        // then
+        var exception = await action.Should().ThrowExactlyAsync<ValidationFailedException>();
+        exception
+            .Which.Error.Should()
+            .BeOfType<ValidationError>()
+            .Which.Errors.Should()
+            .ContainSingle()
+            .Which.Value.Should()
+            .ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_run_two_validators_of_one_class_that_the_host_made_itself()
+    {
+        // given - one class twice, each with its own arguments
+        var probe = new OverlapProbe();
+        probe.Release();
+        await using var provider = _BuildProvider(services =>
+        {
+            services.AddSingleton<IValidator<TestRequest>>(new SlowAsyncValidator(probe, "strict"));
+            services.AddSingleton<IValidator<TestRequest>>(new SlowAsyncValidator(probe, "loose"));
+        });
+        await using var scope = provider.CreateAsyncScope();
+
+        // when
+        await _Sender(scope).Send(new TestRequest(ProductId: "sku-1"), AbortToken);
+
+        // then
+        probe.Order.Should().Equal("strict", "loose");
     }
 
     [Fact]

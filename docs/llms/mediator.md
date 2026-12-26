@@ -14,7 +14,7 @@ packages: Mediator
 - **Declare** a request as `IRequest<TResponse>` or `IRequest`, and its handler as `IRequestHandler<TRequest, TResponse>` or `IRequestHandler<TRequest>`.
 - **Register** nothing per handler. The build adds every handler of a project to that project's `AppModule`, and the host adds the module once. See [Generated module](core.md#generated-module).
 - **Send** through the scoped `ISender`.
-- **Validate** by registering `IValidator<TRequest>`. Every send runs them.
+- **Validate** by writing a FluentValidation `IValidator<TRequest>` beside the request. The module registers it, and every send runs it.
 - **Wrap** every send with an `IRequestBehavior`.
 
 It has no notifications, no streams, and no `Unit` type. For an event with several receivers, or for work in another process, use [Messaging](messaging.md). For work that runs later, use [Jobs](jobs.md).
@@ -29,7 +29,8 @@ This domain has one package and no provider choice.
 - Return nothing with `IRequest` and `IRequestHandler<TRequest>`. Do not invent an empty response type.
 - Declare requests as classes or record classes. A handler of a struct request is the build error [HA006](diagnostics.md#ha006).
 - Give a derived request a handler of its own. A handler serves the exact type of its request, never a type that derives from it.
-- Register your `IValidator<T>` implementations yourself. Do not register anything that runs them, and do not add `ValidateArguments()` or `Validate<T>()` to an endpoint for the sake of a request it sends: endpoint validation skips every mediator request.
+- Do not register a validator by hand, and do not call `AddValidatorsFromAssembly`. The module registers every validator of its project. [Validators and definition providers](core.md#validators-and-definition-providers) covers a decorator, an open generic validator, and one that needs an argument.
+- Do not register anything that runs validators, and do not add `ValidateArguments()` or `Validate<T>()` to an endpoint for the sake of a request it sends: endpoint validation skips every mediator request.
 - Do not take a mediator request as an endpoint argument without sending it. Nothing validates it then.
 - Write a behavior for all requests and test the request inside it, such as `if (request is not IAudited)`. A narrower constraint on `Handle` does not compile (CS0425).
 - Keep authentication and authorization out of behaviors. Use `app.UseAuthentication()`, `app.UseAuthorization()`, and `[Authorize]` or `RequireAuthorization()` on the endpoint. A behavior runs after model binding, so an abusive payload is already deserialized, and it runs on every internal `Send()`, so handler-to-handler calls fail with spurious 401 or 403 errors.
@@ -43,7 +44,7 @@ This domain has one package and no provider choice.
 ### What one send does
 
 1. `ISender` finds the handler registered for the exact type of the request and the response type asked for. With none it throws `InvalidOperationException`, whose message names the request.
-2. Every registered `IValidator<TRequest>` runs, one at a time, in registration order. Any failure throws one `ValidationFailedException` with the failures of all of them. Its `Error` is the `ValidationError` that an endpoint would return: each field in camelCase, with the code, message, and params of every rule it breaks. No behavior and no handler runs then.
+2. Every registered `IValidator<TRequest>` runs once, one at a time, in registration order. Any failure throws one `ValidationFailedException` with the failures of all of them. Its `Error` is the `ValidationError` that an endpoint would return: each field in camelCase, with the code, message, and params of every rule it breaks. No behavior and no handler runs then.
 3. The behaviors run, the first one registered outermost.
 4. The handler runs. It is scoped, and so is everything it injects.
 
@@ -133,14 +134,12 @@ public sealed class CreateOrderValidator : AbstractValidator<CreateOrder>
 }
 ```
 
-Add the module of the project that declares them, once, and the validators:
+Add the module of the project that declares them, once. It registers the handler and the validator:
 
 ```csharp
-using FluentValidation;
 using Headless.Hosting;
 
 builder.Services.AddModule<MyApp.AppModule>();
-builder.Services.AddScoped<IValidator<CreateOrder>, CreateOrderValidator>();
 builder.Services.AddMediatorLoggingBehaviors(); // optional
 ```
 

@@ -39,24 +39,6 @@ public static class SetupFeatures
             return _AddFeaturesStorageCore(services, setup);
         }
 
-        /// <summary>Registers a custom <see cref="IFeatureDefinitionProvider"/> that contributes in-code feature definitions.</summary>
-        /// <typeparam name="T">The provider type to register.</typeparam>
-        /// <returns>The <see cref="IServiceCollection"/> to allow chaining.</returns>
-        /// <remarks>
-        /// Providers are invoked in registration order during the static-store build.
-        /// If two providers declare a feature with the same name, the static store throws
-        /// <see cref="InvalidOperationException"/> at startup.
-        /// </remarks>
-        public IServiceCollection AddFeatureDefinitionProvider<T>()
-            where T : class, IFeatureDefinitionProvider
-        {
-            services.AddSingleton<T>();
-
-            services.Configure<FeatureManagementProvidersOptions>(options => options.DefinitionProviders.Add<T>());
-
-            return services;
-        }
-
         /// <summary>Registers a custom <see cref="IFeatureValueReadProvider"/> at the top of the provider chain, so it has the highest priority.</summary>
         /// <typeparam name="T">The provider type to register.</typeparam>
         /// <returns>The <see cref="IServiceCollection"/> to allow chaining.</returns>

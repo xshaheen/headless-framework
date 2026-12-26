@@ -47,6 +47,44 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
     }
 
     [Theory]
+    [InlineData("group")]
+    [InlineData("typed")]
+    public async Task should_run_a_validator_once_when_the_module_and_the_host_register_it(string filter)
+    {
+        // given - the module registers a validator for its contract and as itself
+        var validator = new CountingValidator();
+        await using var services = MinimalApiTestHost.CreateServices(services =>
+        {
+            services.AddSingleton(validator);
+            services.AddSingleton<IValidator<ValidatorFilterTestRequest>>(validator);
+            services.AddSingleton<IValidator<ValidatorFilterTestRequest>>(validator);
+        });
+        var endpoints = new TestEndpointRouteBuilder(services);
+        var group = endpoints.MapGroup("/api");
+
+        if (string.Equals(filter, "group", StringComparison.Ordinal))
+        {
+            group.ValidateArguments();
+        }
+
+        var endpoint = group.MapPost("/users", (ValidatorFilterTestRequest request) => TypedResults.Ok(request.Name));
+
+        if (string.Equals(filter, "typed", StringComparison.Ordinal))
+        {
+            endpoint.Validate<ValidatorFilterTestRequest>();
+        }
+
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, """{"name":"Lamp","email":"a@example.com"}""");
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        validator.Calls.Should().Be(1);
+    }
+
+    [Theory]
     [InlineData("group", "{", "?page=1")]
     [InlineData("typed", "{", "?page=1")]
     [InlineData("group", """{"name":"","email":"not-an-email"}""", "?page=abc")]
@@ -369,6 +407,16 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         return MinimalApiTestHost.CreateServices(services =>
             services.AddScoped<IValidator<ValidatorFilterTestRequest>, ValidatorFilterTestRequestValidator>()
         );
+    }
+
+    private sealed class CountingValidator : AbstractValidator<ValidatorFilterTestRequest>
+    {
+        public CountingValidator()
+        {
+            RuleFor(x => x.Name).Must(_ => ++Calls > 0);
+        }
+
+        public int Calls { get; private set; }
     }
 
     public sealed record PageQuery(int Size);

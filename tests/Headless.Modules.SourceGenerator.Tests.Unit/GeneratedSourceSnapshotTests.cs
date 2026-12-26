@@ -98,19 +98,65 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
         return Verify(driver).UseDirectory("Snapshots");
     }
 
+    [Fact]
+    public Task should_emit_validators_definition_providers_and_the_classes_they_need()
+    {
+        var driver = GeneratorTestHelper.Run(
+            """
+            using FluentValidation;
+            using Headless.Features;
+            using Headless.Permissions;
+            using Headless.Settings;
+
+            namespace Orders.Features;
+
+            public sealed record OrderLine(int Quantity);
+
+            public sealed class OrderLineRules : AbstractValidator<OrderLine>;
+
+            public sealed class StockRules(Stock stock) : AbstractValidator<OrderLine>;
+
+            public sealed class Stock(Warehouses warehouses) { public Warehouses Warehouses => warehouses; }
+
+            public sealed class Warehouses;
+
+            public sealed class OrderPermissions : IPermissionDefinitionProvider
+            {
+                public void Define(IPermissionDefinitionContext context) { }
+            }
+
+            public sealed class OrderSettings : ISettingDefinitionProvider
+            {
+                public void Define(ISettingDefinitionContext context) { }
+            }
+
+            public sealed class OrderFeatures : IFeatureDefinitionProvider
+            {
+                public void Define(IFeatureDefinitionContext context) { }
+            }
+            """,
+            out var diagnostics
+        );
+
+        diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+        return Verify(driver).UseDirectory("Snapshots");
+    }
+
     /// <summary>The order in which the module registers its sections, in a project that has a class for each one.</summary>
     [Fact]
-    public Task should_register_endpoints_then_jobs_then_consumers_then_request_handlers_then_domain_event_handlers()
+    public Task should_register_every_section_in_its_order()
     {
         var driver = GeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
+            using FluentValidation;
             using Headless.Api;
             using Headless.Domain;
             using Headless.Jobs;
             using Headless.Mediator;
             using Headless.Messaging;
+            using Headless.Permissions;
             using Microsoft.AspNetCore.Routing;
 
             namespace Orders.Features;
@@ -124,7 +170,16 @@ public sealed class GeneratedSourceSnapshotTests : TestBase
 
             public sealed record CancelOrder(int Id) : IRequest;
 
-            public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+            public sealed class Orders;
+
+            public sealed class CancelOrderRules : AbstractValidator<CancelOrder>;
+
+            public sealed class OrderPermissions : IPermissionDefinitionProvider
+            {
+                public void Define(IPermissionDefinitionContext context) { }
+            }
+
+            public sealed class CancelOrderHandler(Orders orders) : IRequestHandler<CancelOrder>
             {
                 public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => default;
             }

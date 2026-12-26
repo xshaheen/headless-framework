@@ -29,7 +29,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
-builder.Services.AddFeatureDefinitionProvider<MyFeatureDefinitionProvider>();
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers MyFeatureDefinitionProvider
 builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());
 ```
 
@@ -39,7 +39,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 
 - Inject `IFeatureManager` to read and write feature values. Do not use `Microsoft.FeatureManagement`. It is a separate system with a different model.
 - Declare a feature as `public static readonly Feature<bool> Reports = new("Reports");`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, call `Feature.FromRuntimeName<T>(name)`. See [Feature keys](#feature-keys).
-- Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Register it with `services.AddFeatureDefinitionProvider<T>()`.
+- Define features in an `IFeatureDefinitionProvider` with `context.AddGroup(...)` and `group.AddChild(key, defaultValue)`. Do not register it by hand: the [generated module](core.md#generated-module) of its project does. Call `services.AddFeatureDefinitionProvider<T>()` only in a project that has no module.
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
@@ -423,8 +423,8 @@ builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
-// Register feature definitions
-builder.Services.AddFeatureDefinitionProvider<MyFeatureDefinitionProvider>();
+// Add the project's module, which registers its feature definitions
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 
 // Register the management core + storage in one call
 builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbContext>());

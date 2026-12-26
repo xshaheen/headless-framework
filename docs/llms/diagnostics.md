@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA017` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Mediator` |
+| `HA001`–`HA019` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Mediator`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
@@ -470,6 +470,96 @@ public sealed class OrderAudit : IDomainEventHandler<OrderPlaced>, IDomainEventH
 ```
 
 **Suppress:** never. The handler is not registered.
+
+## HA018
+
+**Warning.** A handler, a message consumer, a job, or another class that the [generated module](core.md#generated-module) registers takes this class, nothing registers it as itself, and the module does not do it for you. The module registers a class as scoped only when that cannot change what the class does, and the message says why this one [does not qualify](core.md#classes-that-your-features-need). Without a registration the host fails when it creates the handler.
+
+**Wrong**
+
+As scoped, every request would start counting at 1 again.
+
+```csharp
+public sealed record PlaceOrder(string ProductId) : IRequest<int>;
+
+public sealed class PlaceOrderHandler(OrderNumbers numbers) : IRequestHandler<PlaceOrder, int>
+{
+    public ValueTask<int> Handle(PlaceOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(numbers.Next());
+}
+
+public sealed class OrderNumbers
+{
+    private int _last;
+
+    public int Next() => Interlocked.Increment(ref _last);
+}
+```
+
+**Right**
+
+Register the class with the lifetime it needs. The message names the line to add.
+
+```csharp
+public sealed record PlaceOrder(string ProductId) : IRequest<int>;
+
+public sealed class PlaceOrderHandler(OrderNumbers numbers) : IRequestHandler<PlaceOrder, int>
+{
+    public ValueTask<int> Handle(PlaceOrder request, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(numbers.Next());
+}
+
+public sealed class OrderNumbers
+{
+    private int _last;
+
+    public int Next() => Interlocked.Increment(ref _last);
+}
+
+public static class OrderSetup
+{
+    public static IServiceCollection AddOrders(this IServiceCollection services) =>
+        services.AddSingleton<OrderNumbers>();
+}
+```
+
+**Suppress:** fair when the class is registered where this build cannot see it, such as in another project or by an assembly scan. The module never replaces that registration.
+
+## HA019
+
+**Warning.** The [generated module](core.md#generated-module) cannot register a validator of a mediator request, or a permission, setting, or feature definition provider. Generated code cannot name the class, the container cannot create it, or it wraps another validator of the same type and both would run. Without a registration the request is not validated, or the definitions are missing, and nothing fails.
+
+**Wrong**
+
+```csharp
+public sealed record PlaceOrder(string ProductId) : IRequest;
+
+public sealed class PlaceOrderValidator : AbstractValidator<PlaceOrder>
+{
+    public PlaceOrderValidator(int maximumLength) => RuleFor(x => x.ProductId).MaximumLength(maximumLength);
+}
+```
+
+**Right**
+
+Make the class `public` or `internal` and let its constructor take services only. Or create it in a registration of your own, as here. For a validator that wraps another, see [how to put a decorator around a validator](core.md#validators-and-definition-providers).
+
+```csharp
+public sealed record PlaceOrder(string ProductId) : IRequest;
+
+public sealed class PlaceOrderValidator : AbstractValidator<PlaceOrder>
+{
+    public PlaceOrderValidator(int maximumLength) => RuleFor(x => x.ProductId).MaximumLength(maximumLength);
+}
+
+public static class OrderSetup
+{
+    public static IServiceCollection AddOrders(this IServiceCollection services) =>
+        services.AddSingleton<IValidator<PlaceOrder>>(new PlaceOrderValidator(maximumLength: 40));
+}
+```
+
+**Suppress:** fair when another validator or provider creates the class, such as a base set of rules that one validator includes, or when another project registers it. It is also fair in a test project whose tests create their own validators and providers. A test project that needs no module can turn it off with `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`.
 
 ## HE001
 

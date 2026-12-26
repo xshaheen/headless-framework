@@ -108,6 +108,9 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | `IJob` or `IJob<TArgs>`, with `[Job]` | [Jobs](jobs/declaring.md#register-jobs) |
 | `IConsume<T>`, `IConsumeBatch<T>`, or `IRespond<TRequest, TResponse>`, with `[BusConsumer]` or `[QueueConsumer]` | [Message consumers](messaging/consumers.md#modules-and-registration) |
 | `IDomainEventHandler<TPayload>` | [Dispatching domain events](#dispatching-domain-events) |
+| FluentValidation's `IValidator<T>` | [Validators and definition providers](#validators-and-definition-providers) |
+| `IPermissionDefinitionProvider`, `ISettingDefinitionProvider`, `IFeatureDefinitionProvider` | [Validators and definition providers](#validators-and-definition-providers) |
+| None of these, but a class with a role takes it in its constructor | [Classes that your features need](#classes-that-your-features-need) |
 
 Add the module of each such project once, before the application is built:
 
@@ -133,9 +136,48 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
 - The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing.
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you.
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
+
+### Validators and definition providers
+
+The module registers each validator and each definition provider of its project. Write no `AddValidatorsFromAssembly`, no `AddScoped<IValidator<Order>, OrderValidator>()`, and no `AddPermissionDefinitionProvider<T>()` for them.
+
+- **A validator is a singleton when its constructor takes nothing, and scoped otherwise.** So a validator may take a `DbContext`. A validator without a constructor parameter must keep no state of one request.
+- **Every validator of a type runs.** Two classes that validate the same request both run.
+- **A validator or a definition provider that you also register by hand runs once**, before or after the module. An object you create yourself, as in `AddSingleton<IValidator<Order>>(new OrderValidator(strict: true))`, runs in place of the module's, and two such objects both run.
+- **To choose another lifetime, register the class as itself**: `services.AddScoped<OrderValidator>()`. The module hands out that object. Without the module, that line alone does not make a validator run, because a send asks for `IValidator<Order>`.
+- **To put a decorator around a validator**, remove what the module registered and add the decorator after it:
+
+  ```csharp
+  builder.Services.AddModule<Orders.Application.AppModule>();
+  builder.Services.RemoveAll<IValidator<PlaceOrder>>();
+  builder.Services.AddScoped<IValidator<PlaceOrder>>(provider =>
+      new AuditedValidator<PlaceOrder>(provider.GetRequiredService<PlaceOrderValidator>()));
+  ```
+
+- **An open generic validator** has no request type of its own, so register it by hand: `services.AddScoped(typeof(IValidator<>), typeof(CommonRules<>))`. It runs beside the ones of the module.
+- An abstract or generic validator is not registered. Neither is a validator that the container cannot create, such as one with a `string` parameter, nor one whose constructor takes another validator of the same type or all of them, because both would run. When it validates a mediator request, [HA019](diagnostics.md#ha019) reports it.
+
+### Classes that your features need
+
+A handler often takes a class that has no role, such as `OrderPricing`. The module registers that class as scoped, and every class it takes in turn, when one object for each request does the same as any other lifetime:
+
+- It is a class of the same project, not abstract, not generic, not a record, and generated code can name it.
+- It has one public constructor. No parameter is a value, a `string`, an `HttpClient`, a delegate, a `Lazy<T>`, an array, or a keyed class.
+- All it keeps is its constructor parameters, in fields that cannot change. The same holds for its base classes, and a base class of another project never qualifies.
+- Its constructor does nothing but keep the parameters and check them for `null`.
+- It does not lock itself with `lock (this)`.
+- It is not `IDisposable`, `IAsyncDisposable`, `IHostedService`, or `IInitializer`.
+
+A class that breaks a rule, such as one with a counter or a cached token, is reported as [HA018](diagnostics.md#ha018) and not registered, because only you know which lifetime it needs. A `DbContext` parameter breaks no rule, and the module neither registers nor reports a `DbContext`: `AddDbContext` does that, often in another project.
+
+- **Your own registration of the class as itself wins**, before or after the module, with any lifetime. Only a `TryAdd…` call after the module adds nothing, because the module's line is already there.
+- **A registration behind an interface is not enough.** After `AddScoped<IPricing, OrderPricing>()`, a constructor that takes `OrderPricing` still gets nothing. The module adds no second object beside yours, and HA018 reports the class.
+- **A handler with several public constructors decides nothing.** The container picks one when the application runs, so the module neither registers nor reports what they take. Register those classes by hand.
+- **The module starts from** request handlers, request behaviors, domain event handlers, jobs, message consumers and responders, validators, definition providers, and parameters with `[FromServices]`. It does not look at MVC controllers, or at an endpoint parameter without the attribute, because that may be the body. Register what only those need by hand.
+- **A class of another project belongs to the module of that project**, which registers it when a class with a role there needs it. When only your project needs it, register it by hand.
 
 ### Build rules
 

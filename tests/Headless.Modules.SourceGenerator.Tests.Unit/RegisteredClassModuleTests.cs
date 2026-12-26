@@ -1,0 +1,292 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Reflection;
+using System.Runtime.Loader;
+using FluentValidation;
+using Headless.Hosting;
+using Headless.Mediator;
+using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace Tests;
+
+/// <summary>
+/// Runs the generated modules of two projects in a host whose container checks every registration, because what the
+/// generator decides about lifetimes shows only there.
+/// </summary>
+public sealed class RegisteredClassModuleTests : TestBase
+{
+    private const string _Orders = """
+        using System.Threading;
+        using System.Threading.Tasks;
+        using FluentValidation;
+        using Headless.Features;
+        using Headless.Mediator;
+        using Headless.Permissions;
+        using Headless.Settings;
+        using Tests;
+
+        namespace Orders;
+
+        public sealed class Repository(CallLog log) { public CallLog Log => log; }
+        public sealed class Tables(Repository repository) { public Repository Repository => repository; }
+        public sealed class Pricing(Tables tables, Repository repository) { public Tables Tables => tables; public Repository Repository => repository; }
+
+        public sealed class PlaceHandler(Pricing pricing) : IRequestHandler<PlaceCall>
+        {
+            public ValueTask Handle(PlaceCall request, CancellationToken cancellationToken)
+            {
+                pricing.Tables.Repository.Log.Entries.Add("handler");
+                return default;
+            }
+        }
+
+        public sealed class Rules : AbstractValidator<PlaceCall>
+        {
+            public Rules() { RuleFor(x => x.Log).Must(log => { log.Entries.Add("Orders.Rules"); return true; }); }
+        }
+
+        public sealed class StockRules : AbstractValidator<PlaceCall>
+        {
+            public StockRules(Repository repository) { RuleFor(x => x.Log).Must(log => { log.Entries.Add("Orders.StockRules"); return true; }); }
+        }
+
+        internal sealed class OrderPermissions : IPermissionDefinitionProvider { public void Define(IPermissionDefinitionContext context) { } }
+        internal sealed class OrderSettings : ISettingDefinitionProvider { public void Define(ISettingDefinitionContext context) { } }
+        internal sealed class OrderFeatures : IFeatureDefinitionProvider { public void Define(IFeatureDefinitionContext context) { } }
+        """;
+
+    private const string _Billing = """
+        using FluentValidation;
+        using Headless.Permissions;
+        using Tests;
+
+        namespace Billing;
+
+        internal sealed class Rules : AbstractValidator<PlaceCall>
+        {
+            public Rules() { RuleFor(x => x.Log).Must(log => { log.Entries.Add("Billing.Rules"); return true; }); }
+        }
+
+        internal sealed class BillingPermissions : IPermissionDefinitionProvider { public void Define(IPermissionDefinitionContext context) { } }
+        """;
+
+    private static readonly MethodInfo _AddModule = typeof(SetupModules).GetMethod(
+        nameof(SetupModules.AddModule),
+        BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly
+    )!;
+
+    [Fact]
+    public async Task should_resolve_every_class_that_the_modules_register()
+    {
+        // given
+        using var projects = new Projects();
+        var orders = projects.Compile("Orders", _Orders);
+        var billing = projects.Compile("Billing", _Billing);
+        IServiceCollection services = new ServiceCollection();
+        services.AddScoped<CallLog>();
+
+        // when
+        _Add(services, orders, billing);
+
+        // then
+        await using var provider = _Build(services);
+        await using var scope = provider.CreateAsyncScope();
+        var registered = services
+            .Select(descriptor => (Service: descriptor.ServiceType, Class: descriptor.ImplementationType))
+            .Where(entry => entry.Class?.Assembly == orders || entry.Class?.Assembly == billing)
+            .ToList();
+        registered
+            .Select(entry => entry.Class!.FullName)
+            .Distinct(StringComparer.Ordinal)
+            .Should()
+            .BeEquivalentTo(
+                "Orders.PlaceHandler",
+                "Orders.Rules",
+                "Orders.StockRules",
+                "Orders.OrderPermissions",
+                "Orders.OrderSettings",
+                "Orders.OrderFeatures",
+                "Orders.Pricing",
+                "Orders.Repository",
+                "Orders.Tables",
+                "Billing.Rules",
+                "Billing.BillingPermissions"
+            );
+        registered
+            .Should()
+            .AllSatisfy(entry =>
+                scope.ServiceProvider.GetServices(entry.Service).Should().Contain(x => x!.GetType() == entry.Class)
+            );
+        services.Single(x => x.ServiceType.FullName is "Orders.Rules").Lifetime.Should().Be(ServiceLifetime.Singleton);
+        services
+            .Single(x => x.ServiceType.FullName is "Orders.StockRules")
+            .Lifetime.Should()
+            .Be(ServiceLifetime.Scoped);
+        provider
+            .GetServices<Headless.Permissions.IPermissionDefinitionProvider>()
+            .Select(definitions => definitions.GetType().Name)
+            .Should()
+            .Equal("OrderPermissions", "BillingPermissions");
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    public async Task should_run_the_validators_that_the_host_makes_in_place_of_its_own(bool isAfterModule, int count)
+    {
+        // given - the generator sees only its own project, so the module cannot know of these
+        using var projects = new Projects();
+        var orders = projects.Compile("Orders", _Orders);
+        var billing = projects.Compile("Billing", _Billing);
+        var rules = billing.GetType("Billing.Rules", throwOnError: true)!;
+        var made = Enumerable
+            .Range(0, count)
+            .Select(_ => ServiceDescriptor.Singleton(typeof(IValidator<PlaceCall>), Activator.CreateInstance(rules)!));
+        IServiceCollection services = new ServiceCollection();
+        services.AddScoped<CallLog>();
+
+        if (!isAfterModule)
+        {
+            services.Add(made);
+        }
+
+        _Add(services, orders, billing);
+
+        if (isAfterModule)
+        {
+            services.Add(made);
+        }
+
+        await using var provider = _Build(services);
+        await using var scope = provider.CreateAsyncScope();
+        var log = scope.ServiceProvider.GetRequiredService<CallLog>();
+
+        // when
+        await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
+
+        // then
+        log.Entries.Count(entry => entry is "Billing.Rules").Should().Be(count);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task should_run_every_validator_of_a_request_once(bool isByHandBefore, bool isByHandAfter)
+    {
+        // given
+        using var projects = new Projects();
+        var orders = projects.Compile("Orders", _Orders);
+        var billing = projects.Compile("Billing", _Billing);
+        var hand = ServiceDescriptor.Scoped(typeof(IValidator<PlaceCall>), orders.GetType("Orders.Rules", true)!);
+        IServiceCollection services = new ServiceCollection();
+        services.AddScoped<CallLog>();
+
+        if (isByHandBefore)
+        {
+            services.Add(hand);
+        }
+
+        _Add(services, orders, billing);
+
+        if (isByHandAfter)
+        {
+            services.Add(hand);
+        }
+
+        await using var provider = _Build(services);
+        await using var scope = provider.CreateAsyncScope();
+        var log = scope.ServiceProvider.GetRequiredService<CallLog>();
+
+        // when
+        await scope.ServiceProvider.GetRequiredService<ISender>().Send(new PlaceCall(log), AbortToken);
+
+        // then
+        log.Entries[^1].Should().Be("handler");
+        log.Entries[..^1].Should().BeEquivalentTo("Orders.Rules", "Orders.StockRules", "Billing.Rules");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_use_the_plain_class_that_the_host_registers(bool isAfterModule)
+    {
+        // given
+        using var projects = new Projects();
+        var orders = projects.Compile("Orders", _Orders);
+        var repository = orders.GetType("Orders.Repository", throwOnError: true)!;
+        var own = Activator.CreateInstance(repository, new CallLog())!;
+        var hand = ServiceDescriptor.Singleton(repository, own);
+        IServiceCollection services = new ServiceCollection();
+        services.AddScoped<CallLog>();
+
+        // when
+        if (!isAfterModule)
+        {
+            services.Add(hand);
+        }
+
+        _Add(services, orders);
+
+        if (isAfterModule)
+        {
+            services.Add(hand);
+        }
+
+        // then
+        await using var provider = _Build(services);
+        await using var scope = provider.CreateAsyncScope();
+        dynamic pricing = scope.ServiceProvider.GetRequiredService(
+            orders.GetType("Orders.Pricing", throwOnError: true)!
+        );
+        ((object)pricing.Repository).Should().BeSameAs(own);
+        services.Count(x => x.ServiceType == repository).Should().Be(isAfterModule ? 2 : 1);
+    }
+
+    private static void _Add(IServiceCollection services, params Assembly[] projects)
+    {
+        foreach (var project in projects)
+        {
+            var module = project.GetType(project.GetName().Name + ".AppModule", throwOnError: true)!;
+            _AddModule.MakeGenericMethod(module).Invoke(null, [services]);
+        }
+    }
+
+    private static ServiceProvider _Build(IServiceCollection services) =>
+        services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+
+    /// <summary>Compiles projects with the generator and loads them.</summary>
+    private sealed class Projects : IDisposable
+    {
+        private readonly AssemblyLoadContext _context = new(nameof(RegisteredClassModuleTests), isCollectible: true);
+
+        public Assembly Compile(string name, string source)
+        {
+            GeneratorTestHelper.Run(
+                GeneratorTestHelper.CreateCompilation(name, [(name + ".cs", source)]),
+                out var compilation
+            );
+            using var stream = new MemoryStream();
+            var emitted = compilation.Emit(stream);
+            emitted.Success.Should().BeTrue(string.Join('\n', emitted.Diagnostics));
+            stream.Position = 0;
+
+            return _context.LoadFromStream(stream);
+        }
+
+        public void Dispose() => _context.Unload();
+    }
+}
+
+/// <summary>Records what the compiled projects ran.</summary>
+public sealed class CallLog
+{
+    public List<string> Entries { get; } = [];
+}
+
+/// <summary>The request that the compiled projects validate and handle.</summary>
+public sealed record PlaceCall(CallLog Log) : IRequest;

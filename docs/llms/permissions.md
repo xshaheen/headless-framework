@@ -22,8 +22,8 @@ builder.Services.AddHeadlessCaching(setup => setup.UseInMemory()); // production
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect("localhost:6379"));
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
-// Definitions, then the runtime and its storage in one call.
-builder.Services.AddPermissionDefinitionProvider<OrderPermissionProvider>();
+// The generated module registers OrderPermissionProvider. Then the runtime and its storage in one call.
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbContext>());
 ```
 
@@ -39,7 +39,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a M
 - Define permissions in an `IPermissionDefinitionProvider` with `context.AddGroup("Orders").AddChild(OrderPermissions.Edit)`. The method is `AddChild`. There is no `AddPermission`.
 - Treat `Parent` / `AddChild` as display and structural grouping only, and treat `DependsOn` and `IsSecurityCritical` as advisory metadata for role editors, audits, and tests. `IPermissionManager` evaluates each permission flat and independently: neither `Parent` nor `DependsOn` implies a grant, denies a child, or blocks `SetAndCommitAsync`.
 - Declare advisory prerequisites with `AddDependency` or `AddDependencies` and mark high-risk permissions with `WithSecurityCritical()` (or `IsSecurityCritical = true`). Static definitions fail host startup and `dotnet app.dll check` if any `DependsOn` name is undefined or forms a cycle; multi-parent DAGs and diamonds are allowed.
-- Register each definition provider with `services.AddPermissionDefinitionProvider<T>()`.
+- Do not register a definition provider by hand. The [generated module](core.md#generated-module) of its project registers it. Call `services.AddPermissionDefinitionProvider<T>()` only in a project that has no module.
 - Grant with `GrantToUserAndCommitAsync` or `GrantToRoleAndCommitAsync`. Deny explicitly with `RevokeFromUserAndCommitAsync` or `RevokeFromRoleAndCommitAsync`. Remove every record of a user or role with `DeleteAndCommitAsync(providerName, providerKey)`, several subjects in one batch with `DeleteAndCommitAsync(providerName, providerKeys)`, or every composite key sharing a literal prefix (such as `"{workspaceId}:"`) with `DeleteByProviderKeyPrefixAndCommitAsync(providerName, providerKeyPrefix)`.
 - Pass `PermissionGrantProviderNames.User` or `PermissionGrantProviderNames.Role` as `providerName`, not a string literal.
 - To make a grant, revoke, or delete atomic with your other writes, call it on the unit you hold: `unit.Permissions.GrantToRoleAsync(...)`. An injected `IPermissionManager` write never joins a unit. It commits before it returns. See [Writing grants inside a unit of work](#writing-grants-inside-a-unit-of-work).
@@ -422,8 +422,8 @@ Register `TimeProvider`, `IGuidGenerator`, a caching provider (`AddHeadlessCachi
 ```csharp
 var builder = WebApplication.CreateBuilder(args);
 
-// 1. Register definition providers
-builder.Services.AddPermissionDefinitionProvider<OrderPermissionProvider>();
+// 1. Add the project's module, which registers its definition providers
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting;
 
 // 2. Register management core + storage
 builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbContext>());

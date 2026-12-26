@@ -23,7 +23,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
-builder.Services.AddSettingDefinitionProvider<AppSettingDefinitionProvider>();
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 ```
 
 Declare each setting once, as a [`Setting<T>` key](#setting-keys) in a `static readonly` field, and define it in an `ISettingDefinitionProvider`. Read it with `ISettingManager.GetAsync(key)` and write it with a scoped helper such as `SetForTenantAndCommitAsync(key, value, tenantId)`. For an application-wide policy built from Global settings, inject `ISettingsSnapshot<T>`.
@@ -36,6 +36,7 @@ Declare each setting once, as a [`Setting<T>` key](#setting-keys) in a `static r
 - Install all three packages. `Headless.Settings.Abstractions` alone runs nothing, and `Headless.Settings` needs a storage provider.
 - Register a caching provider (`AddHeadlessCaching`), an `IDistributedLock` provider, and a `TimeProvider` before the host starts. A missing cache fails the start with `MissingRequiredServiceException`.
 - Call `AddHeadlessSettings(...)` with exactly one storage provider. A second storage provider throws at startup. Calling `AddHeadlessSettings` again registers the core only once.
+- Do not register an `ISettingDefinitionProvider` by hand. The [generated module](core.md#generated-module) of its project registers it. Call `services.AddSettingDefinitionProvider<T>()` only in a project that has no module.
 - Declare a setting as `public static readonly Setting<int> GracePeriodDays = new("Billing.GracePeriodDays", SettingScope.Tenant);`. A key made anywhere else, or with a name that is not a constant, fails the build with [`HF3006`](diagnostics.md#hf3006). For a name that exists only at run time, call `Setting.FromRuntimeName<T>(name)`. See [Setting keys](#setting-keys).
 - State the narrowest level that may hold a value: `SettingScope.Global`, `Tenant`, or `User`. A tenant or user value of a `Global` setting is never read, and a write of one throws `ConflictException` with `g:setting_scope_not_allowed`. Choose `Global` for a policy a tenant must not change.
 - Read with `GetAsync(key)`, `GetGlobalAsync(key)`, `GetForTenantAsync(key, tenantId)`, or `GetForUserAsync(key, userId)`. Each returns the typed value. An undefined setting throws `ConflictException` (`g:setting_not_defined`, `SettingErrors.Codes.SettingNotDefined`). To see the stored text and the provider that resolved it, call `GetValueAsync(key)`.
@@ -482,7 +483,7 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer
 builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 
 builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<AppDbContext>());
-builder.Services.AddSettingDefinitionProvider<AppSettingDefinitionProvider>();
+builder.Services.AddModule<MyApp.AppModule>(); // using Headless.Hosting; registers AppSettingDefinitionProvider
 
 builder.Services.AddSettingsSnapshot<UploadPolicy>(snapshot => snapshot
     .Settings(AppSettings.MaxFileSize)

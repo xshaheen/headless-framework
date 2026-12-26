@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Headless.Api;
 using Headless.Domain;
+using Headless.Hosting;
 using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.AspNetCore;
@@ -19,6 +20,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tests.Shop;
 
 namespace Tests;
@@ -120,6 +122,25 @@ public sealed class RequireErrorCodesTests : TestBase
                 $"  {endpoint}: {_Closed} through {path}. "
                     + "Add .ProducesErrorCode(StatusCodes.Status409Conflict, ShopErrors.Codes.Closed)."
             );
+    }
+
+    [Theory]
+    [InlineData("GET /get-services", "ShopEndpoints.Map → ClosedCheck.Run → ShopErrors.Closed")]
+    [InlineData("POST /request", "CloseShopHandler.Handle → ShopService.Close → ShopErrors.Closed")]
+    public async Task should_follow_a_class_that_a_generated_module_registers(string endpoint, string path)
+    {
+        // given - the calls that a module writes for a class that has a role and for a class that a handler takes
+        await using var app = await _StartAsync(ShopEndpoints.Map, services =>
+        {
+            ShopEndpoints.AddServices(services);
+            services.RemoveAll<ICheck>();
+            services.RemoveAll<ShopService>();
+            ModuleServices.AddRole<ICheck, ClosedCheck>(services, ServiceLifetime.Scoped);
+            ModuleServices.AddMissing(services, ServiceDescriptor.Scoped<ShopService, ShopService>());
+        });
+
+        // then
+        _LineOf(_Failure(app), endpoint).Should().StartWith($"  {endpoint}: {_Closed} through {path}.");
     }
 
     [Theory]
