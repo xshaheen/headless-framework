@@ -48,7 +48,7 @@ public static class SetupHeadlessTabular
 
         if (configuration is not null)
         {
-            services.BindOptions<TabularOptions>(configuration);
+            services.Configure<TabularOptions>(configuration);
         }
 
         if (configure is not null)
