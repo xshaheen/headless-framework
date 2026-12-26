@@ -446,8 +446,25 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
     private Task<JobsDbContext> _ContextAsync(StartedJobsHost host) =>
         host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(AbortToken);
 
-    // Takes the receiver directly: a coordinated block passes its unit's `unit.Jobs` so the write enlists in that
-    // transaction; a caller outside one passes the host's injected (autonomous) scheduler.
+    // The unit's receiver: the write enlists in its transaction.
+    private static Task<JobScheduleResult> _ScheduleAsync(
+        UnitOfWorkJobs jobs,
+        JobKey key,
+        string payload,
+        CancellationToken ct,
+        long? generation = null,
+        DateTimeOffset? due = null,
+        JobOptions? policy = null
+    )
+    {
+        var request = new CoordinatedFacadeRequest(Guid.Empty, payload);
+        var options = policy ?? new JobOptions();
+        return generation is { } observed
+            ? jobs.ReplaceKeyedAsync(key, observed, request, due ?? _Due, options, ct)
+            : jobs.ScheduleKeyedAsync(key, request, due ?? _Due, options, ct);
+    }
+
+    // The injected scheduler: a write outside the unit.
     private static Task<JobScheduleResult> _ScheduleAsync(
         IJobScheduler scheduler,
         JobKey key,

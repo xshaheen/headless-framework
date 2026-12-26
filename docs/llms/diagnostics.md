@@ -15,7 +15,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
-| `HF2001`–`HF2006` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Microsoft.EntityFrameworkCore` |
+| `HF2001`–`HF2006`, `HF2008`, `HF2010` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
 | `HM001`–`HM015` | `Headless.Messaging.SourceGenerator` | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
@@ -1538,7 +1538,7 @@ public sealed class PlaceOrder
 
 **Info.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
 
-The members that enlist are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete never enlist. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. It offers nothing when `T` has no public parameterless constructor or has `required` members.
+The members that the unit has too are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete have no form on the unit, and [HF2008](#hf2008) reports them. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. It offers nothing when `T` has no public parameterless constructor or has `required` members.
 
 **Wrong**
 
@@ -1564,7 +1564,7 @@ public sealed class PlaceOrder
 }
 ```
 
-**Suppress:** fair when the job must run even if the unit rolls back. The analyzer also reports a unit accessor that reaches the call through a parameter, or through a local assigned more than once; suppress that case and say so in the pragma.
+**Suppress:** fair when the job must run even if the unit rolls back. Write that reason: `#pragma warning disable HF2002 // <why>`.
 
 ## HF2003
 
@@ -1736,6 +1736,84 @@ public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
 ```
 
 **Suppress:** fair where the rule cannot see that the call is safe: the context is set to `NoTracking` by default, or the caller already holds a unit that the block joins. Write that reason: `#pragma warning disable HF2006 // <why>`.
+
+## HF2010
+
+**Info.** A permission, setting, or feature write whose name ends in `AndCommitAsync` is called on `IPermissionManager`, `ISettingManager`, or `IFeatureManager` while a unit of work is in scope. The write commits before it returns, so the change stays when the unit rolls back.
+
+The helpers for a user, role, tenant, edition, or global value are reported too. Reads are not. The code fix swaps the receiver for `unit.Permissions`, `unit.Settings`, or `unit.Features` and drops `AndCommit` from the name.
+
+**Wrong**
+
+```csharp
+public sealed class ChangePlan(IFeatureManager features)
+{
+    private static readonly Feature<int> _Seats = new("Billing.Seats");
+
+    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
+        await features.SetForTenantAndCommitAsync(_Seats, 20, tenantId, cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed class ChangePlan
+{
+    private static readonly Feature<int> _Seats = new("Billing.Seats");
+
+    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
+        await unit.Features.SetForTenantAsync(_Seats, 20, tenantId, cancellationToken);
+}
+```
+
+**Suppress:** fair when the change must stay even if the unit rolls back. Write that reason: `#pragma warning disable HF2010 // <why>`. Also suppress it on a host whose unit uses a different database from the permission, setting, or feature storage, where the write on the unit throws.
+
+## HF2008
+
+**Info.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
+
+Reported on `IJobScheduler`: cancel, pause, resume, requeue, and workflow repair. Reported on `ITimeJobManager<T>` and `ICronJobManager<T>`: update and delete. There is no code fix, because the unit has no such operation.
+
+**Wrong**
+
+```csharp
+public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db, IJobScheduler scheduler)
+{
+    public Task HandleAsync(Guid reminderId, CancellationToken cancellationToken) =>
+        factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                await db.SaveChangesAsync(ct);
+                await scheduler.CancelAsync(reminderId, ct);
+            },
+            cancellationToken: cancellationToken
+        );
+}
+```
+
+**Right**
+
+Move the call after the unit's block, where the unit has committed.
+
+```csharp
+public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db, IJobScheduler scheduler)
+{
+    public async Task HandleAsync(Guid reminderId, CancellationToken cancellationToken)
+    {
+        await factory.RunAsync(
+            db,
+            async (unit, ct) => await db.SaveChangesAsync(ct),
+            cancellationToken: cancellationToken
+        );
+
+        await scheduler.CancelAsync(reminderId, cancellationToken);
+    }
+}
+```
+
+**Suppress:** fair when the operation must happen even if the unit rolls back, such as pausing a schedule that keeps failing. Write that reason: `#pragma warning disable HF2008 // <why>`.
 
 ## HF3001
 

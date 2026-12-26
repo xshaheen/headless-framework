@@ -246,6 +246,8 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
+A manager write inside a unit still commits alone; with `Headless.UnitOfWork.Analyzers` referenced, [HF2010](diagnostics.md#hf2010) reports it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+
 **Verify:** in a test, throw after `unit.Settings.SetForTenantAsync` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 
 - **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw ADO.NET unit (`RunAsync(connection, …)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Settings` also throws `InvalidOperationException` when `AddHeadlessSettings` was not called.

@@ -677,7 +677,7 @@ Operational limits:
 
 ### Use the managers
 
-`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied.
+`ITimeJobManager<TTimeJob>` and `ICronJobManager<TCronJob>` remain supported for CRUD, batching, custom entity types, and advanced persistence work. They do not resolve job metadata: you set `Function`, `Request`, `Retries`, and the other entity fields yourself, and the job's failure policy is not applied. Their add and keyed members are also on `unit.TimeJobs<T>()` and `unit.CronJobs<T>()`; update and delete commit at once and are not.
 
 - **Members.** `AddAsync`, `AddBatchAsync`, `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync`. `ITimeJobManager` adds `AddIdempotentAsync`, the keyed `ScheduleKeyedAsync` and `CancelKeyedAsync`, and the delayed `AddAsync(entity, delay)` and `AddIdempotentAsync(entity, key, ttl, delay)`. A decorator or fake of the interface implements them all.
 - **Errors.** `AddAsync` and `AddBatchAsync` throw on failure. `UpdateAsync`, `UpdateBatchAsync`, `DeleteAsync`, and `DeleteBatchAsync` return a failed `JobResult` instead, also for caller cancellation.

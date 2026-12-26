@@ -18,6 +18,9 @@
       PrivateAssets="all"
     />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.UnitOfWork.Analyzers.Tests.Unit" />
+  </ItemGroup>
   <Target Name="_PackCodeFixesAssembly">
     <MSBuild
       Projects="..\Headless.UnitOfWork.Analyzers.CodeFixes\Headless.UnitOfWork.Analyzers.CodeFixes.csproj"

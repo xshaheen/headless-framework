@@ -4,11 +4,14 @@ using System.Collections.Immutable;
 using System.Data.Common;
 using Headless.DistributedLocks;
 using Headless.EntityFramework;
+using Headless.Features;
 using Headless.Fencing;
 using Headless.Idempotency;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Permissions;
 using Headless.Sequences;
+using Headless.Settings;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Analyzers;
 using Headless.UnitOfWork.Analyzers.CodeFixes;
@@ -52,7 +55,10 @@ internal static class AnalyzerHarness
             typeof(DistributedLockExtensions).Assembly,
             typeof(ISequenceGenerator).Assembly,
             typeof(IFencedLeases).Assembly,
-            typeof(IIdempotentOperations).Assembly
+            typeof(IIdempotentOperations).Assembly,
+            typeof(IPermissionManager).Assembly,
+            typeof(ISettingManager).Assembly,
+            typeof(IFeatureManager).Assembly
         );
 
     /// <summary>Runs the analyzer over <paramref name="source"/>, which must compile without errors.</summary>

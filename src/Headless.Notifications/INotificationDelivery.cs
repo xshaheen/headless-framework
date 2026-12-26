@@ -123,8 +123,13 @@ internal sealed class JobsNotificationDelivery(
             };
         }
 
-        var scheduler = unitOfWork is not null ? unitOfWork.Jobs : _RequireScheduler();
-        await scheduler.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+        if (unitOfWork is not null)
+        {
+            await unitOfWork.Jobs.EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await _RequireScheduler().EnqueueAsync(message, options, cancellationToken).ConfigureAwait(false);
     }
 
     private IJobScheduler _RequireScheduler() =>
