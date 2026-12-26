@@ -30,4 +30,22 @@
   <data name="IgnoredSendOutcomeDescription" xml:space="preserve">
     <value>Email, SMS, and push senders report a rejected message or a transport fault in the response and do not throw. A send whose response nobody reads loses the message silently. Check the response, or assign it to _ only when a lost message does not matter.</value>
   </data>
+  <data name="RawResultEndpointTitle" xml:space="preserve">
+    <value>Endpoint returns a raw Result</value>
+  </data>
+  <data name="RawResultEndpointMessage" xml:space="preserve">
+    <value>The endpoint returns a raw '{0}', which ASP.NET Core cannot turn into a response; return result.ToHttpResult(), or ToCreatedHttpResult or ToAcceptedHttpResult for a 201 or 202</value>
+  </data>
+  <data name="RawResultEndpointDescription" xml:space="preserve">
+    <value>ASP.NET Core serializes a Result as an object, with status 200 even for a failure. Convert it with ToHttpResult, ToCreatedHttpResult, or ToAcceptedHttpResult, which answer a failure as a problem document.</value>
+  </data>
+  <data name="DirectEndpointGroupMapTitle" xml:space="preserve">
+    <value>Endpoint group mapped without MapEndpoints</value>
+  </data>
+  <data name="DirectEndpointGroupMapMessage" xml:space="preserve">
+    <value>A direct use of Map maps the endpoint group '{0}' without a record of it, so MapEndpoints() maps the group again without the route prefix and policies used here; call endpoints.MapEndpoints&lt;TGroup&gt;() with the group instead</value>
+  </data>
+  <data name="DirectEndpointGroupMapDescription" xml:space="preserve">
+    <value>MapEndpoints records which endpoint groups are mapped, so that no group is also reachable without the policy it was mapped under. A direct call to the Map method of a group leaves no record. A group may still call the Map method of its own abstract or generic base type, which is no group of its own.</value>
+  </data>
 </root>

@@ -10,7 +10,7 @@ using Headless.Testing.Tests;
 namespace Tests;
 
 /// <summary>
-/// Proves which projects get the analyzers, with the packages a consumer restores and with the project references this
+/// Proves which projects get the analyzers and the module generator, with the packages a consumer restores and with the project references this
 /// repository builds with. The two paths share no MSBuild code, so neither proves the other.
 /// </summary>
 public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed)
@@ -18,6 +18,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         IClassFixture<AnalyzerDeliveryTests.PackageFeed>
 {
     private const string _AnalyzerFileName = "Headless.Analyzers.dll";
+    private const string _GeneratorFileName = "Headless.Modules.SourceGenerator.dll";
     private const string _CarrierProject = "src/Headless.Checks/Headless.Checks.csproj";
     private const string _EmailProject = "src/Headless.Emails.Abstractions/Headless.Emails.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
@@ -28,16 +29,16 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         .Configuration;
 
     [Fact]
-    public void should_pack_the_analyzer_outside_the_folder_nuget_loads_by_itself()
+    public void should_pack_the_analyzers_outside_the_folder_nuget_loads_by_itself()
     {
         using var package = ZipFile.OpenRead(feed.PackagePath("Headless.Checks"));
         var entries = package.Entries.Select(entry => entry.FullName).ToList();
 
         entries.Should().Contain("buildTransitive/Headless.Checks.targets");
         entries
-            .Where(name => name.EndsWith(_AnalyzerFileName, StringComparison.Ordinal))
+            .Where(name => name.StartsWith("tools/", StringComparison.Ordinal))
             .Should()
-            .Equal($"tools/roslyn/{_AnalyzerFileName}");
+            .BeEquivalentTo($"tools/roslyn/{_AnalyzerFileName}", $"tools/roslyn/{_GeneratorFileName}");
         entries.Should().NotContain(name => name.StartsWith("analyzers/", StringComparison.Ordinal));
     }
 
@@ -45,14 +46,16 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     [InlineData("Relay")] // only through a library that references only the email abstractions
     [InlineData("Relay;Headless.Emails.Abstractions;Headless.Sms.Abstractions;Headless.Checks")] // by several paths
     [InlineData("Headless.Checks")] // directly
-    public async Task should_give_a_package_consumer_the_analyzer_once(string packages)
+    public async Task should_give_a_package_consumer_each_analyzer_once(string packages)
     {
         var project = await feed.WriteProjectAsync("Consumer", packages.Split(';'), "", AbortToken);
 
         var restore = await _RunDotNetAsync(["restore", project], AbortToken);
         restore.ExitCode.Should().Be(0, restore.Output.ToString());
 
-        (await _GetAnalyzersAsync(project, "ResolveLockFileAnalyzers", AbortToken)).Should().Equal(_AnalyzerFileName);
+        (await _GetAnalyzersAsync(project, "ResolveLockFileAnalyzers", AbortToken))
+            .Should()
+            .BeEquivalentTo(_AnalyzerFileName, _GeneratorFileName);
     }
 
     [Fact]
@@ -79,6 +82,62 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     }
 
     [Theory]
+    [InlineData("", null)] // a consumer gets its module with no setup
+    [InlineData("<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>", "error CS0234")]
+    public async Task should_generate_the_module_of_a_consumer_unless_it_opts_out(string properties, string? error)
+    {
+        // given a project that adds its own module, beside stand-ins for the endpoint package and ASP.NET Core
+        const string source = """
+            using Headless.Hosting;
+
+            public sealed class Orders : Headless.Api.IEndpointGroup
+            {
+                public static void Map(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints) { }
+            }
+
+            public static class Host
+            {
+                public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>
+                    services.AddModule<Consumer.AppModule>();
+            }
+
+            namespace Consumer { public sealed class Marker; }
+
+            namespace Microsoft.AspNetCore.Routing { public interface IEndpointRouteBuilder; }
+
+            namespace Headless.Api
+            {
+                using Microsoft.AspNetCore.Routing;
+                using Microsoft.Extensions.DependencyInjection;
+
+                public interface IEndpointGroup { static abstract void Map(IEndpointRouteBuilder endpoints); }
+
+                public static class GeneratedEndpointGroups
+                {
+                    public static void Record<T>(IServiceCollection services, params System.Type[] groups) { }
+
+                    public static void MapUnlessMapped<T>(IEndpointRouteBuilder endpoints) where T : IEndpointGroup { }
+                }
+            }
+            """;
+        var project = await feed.WriteProjectAsync("Consumer", ["Relay"], source, AbortToken, properties);
+
+        // when
+        var build = await _RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        // then
+        if (error is null)
+        {
+            build.ExitCode.Should().Be(0, build.Output.ToString());
+        }
+        else
+        {
+            build.ExitCode.Should().NotBe(0);
+            build.Output.ToString().Should().Contain(error).And.Contain("AppModule");
+        }
+    }
+
+    [Theory]
     [InlineData(_EmailProject)]
     [InlineData("tests/Headless.Analyzers.Tests.Unit/Headless.Analyzers.Tests.Unit.csproj")]
     public async Task should_give_a_project_of_this_repository_the_analyzer_once(string project)
@@ -91,6 +150,20 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         );
 
         analyzers.Should().Equal(_AnalyzerFileName);
+    }
+
+    [Fact]
+    public async Task should_give_a_project_of_this_repository_the_generator_when_it_asks_for_a_module()
+    {
+        var analyzers = await _GetAnalyzersAsync(
+            RepositoryFiles.FullPath(_EmailProject),
+            "_AddHeadlessAnalyzers",
+            AbortToken,
+            "-p:BuildProjectReferences=false",
+            "-p:GenerateHeadlessAppModule=true"
+        );
+
+        analyzers.Should().BeEquivalentTo(_AnalyzerFileName, _GeneratorFileName);
     }
 
     private static async Task<IReadOnlyList<string>> _GetAnalyzersAsync(
@@ -195,7 +268,8 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
             string name,
             IEnumerable<string> packages,
             string source,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            string properties = ""
         )
         {
             var folder = Directory.CreateDirectory(Path.Combine(_root, $"{name}{++_projects}")).FullName;
@@ -209,7 +283,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 project,
                 $"""
                 <Project Sdk="Microsoft.NET.Sdk">
-                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework>{properties}</PropertyGroup>
                   <ItemGroup>{string.Concat(references)}</ItemGroup>
                 </Project>
                 """,

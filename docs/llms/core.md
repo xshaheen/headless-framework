@@ -5,11 +5,12 @@ packages: Checks, Domain
 
 # Core
 
-> Guard clauses, DDD building blocks (entities, aggregates, value objects, auditing), and in-process domain events.
+> Guard clauses, the generated application module, DDD building blocks (entities, aggregates, value objects, auditing), and in-process domain events.
 
 ## Orientation
 
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
+- **Generated module.** The build writes one `AppModule` per project from the classes that declare its features, and `services.AddModule<AppModule>()` registers them all. See [Generated module](#generated-module).
 - **Build rules.** `Headless.Checks` also carries the framework's own analyzers. A project that references any package that depends on it, directly or not, gets them with no setup. See [Build rules](#build-rules).
 - **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To run in-process handlers, register the DI-backed `IDomainEventDispatcher` with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
@@ -17,6 +18,7 @@ packages: Checks, Domain
 
 ## Agent Rules
 
+- Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
 - When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
@@ -30,7 +32,7 @@ packages: Checks, Domain
 
 ## Headless.Checks
 
-Guard clauses for argument validation and state assertions in application code.
+Guard clauses for argument validation and state assertions in application code, and the generated module that registers what a project declares.
 
 ### Setup
 
@@ -93,6 +95,37 @@ Every `Argument` method captures the argument expression as `paramName` through 
 | `Ensure.NotNull(value)` | `InvalidOperationException`. Returns the value. |
 | `Ensure.NotDisposed(disposed, this)` | `ObjectDisposedException` |
 
+### Generated module
+
+The build writes one class per project, `<AssemblyName>.AppModule`. It registers every class of that project that has one of these roles:
+
+| A class that implements | Guide |
+| --- | --- |
+| `IEndpointGroup` | [Endpoint groups](api/minimal-api.md#endpoint-groups) |
+
+Add the module of each such project once, before the application is built:
+
+```csharp
+using Headless.Hosting;
+
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+- **The call never changes.** The next build adds a new class to the module of its project. Nothing scans assemblies at startup.
+- **A project with no such class has no `AppModule`**, so naming it does not compile. Write the class first.
+- **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
+- **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`.
+- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project.
+- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
+
+| Rule | Reported when | Fix |
+| --- | --- | --- |
+| <a id="ha001"></a>HA001 | The project already has a type named `AppModule` in the module's namespace. An error. | Rename the type, or turn the module off for the project. |
+| <a id="ha002"></a>HA002 | A constructor of a class that the module registers and the container creates takes a type that does not exist yet, because its name is wrong or another source generator writes it. A warning. An endpoint group is never created, so it is not reported. | Correct the name. For a type that another generator writes, register it by hand and suppress the warning on the class. |
+
+**Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
+
 ### Build rules
 
 The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project whose references hold none of a rule's types pays nothing for that rule. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
@@ -101,6 +134,8 @@ The package adds analyzers to every C# project that reaches it, through any numb
 | --- | --- | --- |
 | <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
 | <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
+
+These two rules cover every project. A rule about one feature is in the guide of that feature, such as [HE004 and HE006](api/minimal-api.md#build-errors) for endpoints.
 
 Both are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
 

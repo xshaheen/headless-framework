@@ -14,7 +14,6 @@
         <Project Path="src\Headless.DataProtection.Blobs\Headless.DataProtection.Blobs.csproj" />
         <Project Path="src\Headless.Api.FluentValidation\Headless.Api.FluentValidation.csproj" />
         <Project Path="src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
-        <Project Path="src/Headless.Api.MinimalApi.SourceGenerator/Headless.Api.MinimalApi.SourceGenerator.csproj" />
         <Project Path="src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
         <Project Path="src\Headless.Api\Headless.Api.csproj" />
         <Project Path="src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
@@ -28,7 +27,6 @@
         <Project Path="benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks/Headless.Idempotency.ResponseReplay.Benchmarks.csproj" />
         <Project Path="benchmarks/Headless.Request.Benchmarks/Headless.Request.Benchmarks.csproj" />
         <Project Path="tests/Headless.Api.Abstractions.Tests.Unit/Headless.Api.Abstractions.Tests.Unit.csproj" />
-        <Project Path="tests/Headless.Api.MinimalApi.SourceGenerator.Tests.Unit/Headless.Api.MinimalApi.SourceGenerator.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.MinimalApi.Tests.Unit/Headless.Api.MinimalApi.Tests.Unit.csproj" />
         <Project Path="tests/Headless.Api.Mvc.Tests.Unit/Headless.Api.Mvc.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Api.Composition.Tests.Unit\Headless.Api.Composition.Tests.Unit.csproj" />
@@ -433,6 +431,7 @@
         <Project Path="src/Headless.FluentValidation/Headless.FluentValidation.csproj" />
         <Project Path="src\Headless.Analyzers\Headless.Analyzers.csproj" />
         <Project Path="src\Headless.Checks\Headless.Checks.csproj" />
+        <Project Path="src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
         <Project Path="src\Headless.Domain\Headless.Domain.csproj" />
         <Project Path="src\Headless.Hosting\Headless.Hosting.csproj" />
         <Project Path="src\Headless.Hashing.Abstractions\Headless.Hashing.Abstractions.csproj" />
@@ -449,6 +448,7 @@
         <Project Path="tests\Headless.Http.Resilience.Tests.Unit\Headless.Http.Resilience.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Analyzers.Tests.Unit\Headless.Analyzers.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Checks.Tests.Unit\Headless.Checks.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Modules.SourceGenerator.Tests.Unit\Headless.Modules.SourceGenerator.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Context.Tests.Unit\Headless.Context.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Domain.Tests.Unit\Headless.Domain.Tests.Unit.csproj" />
         <Project Path="test-assets/Headless.Extensions.NetStandardFixture/Headless.Extensions.NetStandardFixture.csproj" />

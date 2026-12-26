@@ -1,0 +1,103 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Diagnostics.CodeAnalysis;
+using Headless.Api;
+using Headless.Hosting;
+using Headless.Modules.SourceGenerator;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Tests;
+
+internal static class GeneratorTestHelper
+{
+    private static readonly Lazy<ImmutableArray<MetadataReference>> _References = new(() =>
+        GeneratorCompilation.LoadedAssemblyReferences(
+            typeof(IModule).Assembly,
+            typeof(IServiceCollection).Assembly,
+            typeof(IEndpointGroup).Assembly,
+            typeof(IEndpointRouteBuilder).Assembly,
+            typeof(IEndpointConventionBuilder).Assembly,
+            typeof(EndpointRouteBuilderExtensions).Assembly,
+            typeof(RouteData).Assembly
+        )
+    );
+
+    /// <summary>
+    /// Runs the generator over one source file and returns its own result beside every diagnostic of the compilation that
+    /// includes the generated source.
+    /// </summary>
+    public static GeneratorDriver Run(
+        string source,
+        out ImmutableArray<Diagnostic> compilationDiagnostics,
+        string assemblyName = "Orders.Api"
+    )
+    {
+        var driver = Run(CreateCompilation(assemblyName, [(assemblyName + ".cs", source)]), out var outputCompilation);
+        compilationDiagnostics = outputCompilation.GetDiagnostics();
+
+        return driver;
+    }
+
+    /// <summary>Runs the generator and returns the compilation that includes the generated source.</summary>
+    public static GeneratorDriver Run(
+        CSharpCompilation compilation,
+        out Compilation outputCompilation,
+        AppModuleGenerator? generator = null,
+        string? property = "true"
+    ) =>
+        CSharpGeneratorDriver
+            .Create(
+                [(generator ?? new AppModuleGenerator()).AsSourceGenerator()],
+                parseOptions: GeneratorCompilation.ParseOptions,
+                optionsProvider: Options(property)
+            )
+            .RunGeneratorsAndUpdateCompilation(compilation, out outputCompilation, out _);
+
+    public static CSharpCompilation CreateCompilation(
+        string assemblyName,
+        IReadOnlyCollection<(string Path, string Source)> sources
+    ) => GeneratorCompilation.Create(assemblyName, sources, _References.Value);
+
+    /// <summary>What the compiler hands the generator for <c>GenerateHeadlessAppModule</c>.</summary>
+    public static AnalyzerConfigOptionsProvider Options(string? property) => new PropertyOptionsProvider(property);
+
+    /// <summary>The text of one generated file, by its hint name.</summary>
+    public static string Source(GeneratorDriver driver, string hintName) =>
+        driver
+            .GetRunResult()
+            .Results.Single()
+            .GeneratedSources.Single(source => string.Equals(source.HintName, hintName, StringComparison.Ordinal))
+            .SourceText.ToString();
+
+    public static IEnumerable<string> HintNames(GeneratorDriver driver) =>
+        driver.GetRunResult().Results.Single().GeneratedSources.Select(source => source.HintName);
+
+    public static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics) =>
+        diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+    private sealed class PropertyOptionsProvider(string? property) : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new PropertyOptions(property);
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class PropertyOptions(string? property) : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+        {
+            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
+                ? property
+                : null;
+
+            return value is not null;
+        }
+    }
+}

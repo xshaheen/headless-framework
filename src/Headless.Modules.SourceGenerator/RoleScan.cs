@@ -1,0 +1,77 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Headless.Modules.SourceGenerator;
+
+/// <summary>
+/// Finds the types that implement a role interface, in one pass for every section. A type is found through all the
+/// interfaces it implements, so one that inherits its role from a base type is found too.
+/// </summary>
+/// <remarks>
+/// Only a type with a base list can have a role, so no other type is bound. Matching compares names against a table, so
+/// a section whose package the project does not reference costs a failed lookup per interface.
+/// </remarks>
+internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
+{
+    private readonly ILookup<string, RoleInterface> _interfaces = interfaces.ToLookup(
+        role => role.MetadataName,
+        StringComparer.Ordinal
+    );
+
+    public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
+        node is TypeDeclarationSyntax { BaseList: not null };
+
+    public RoleClass? Parse(GeneratorSyntaxContext context, CancellationToken cancellationToken)
+    {
+        var declaration = (TypeDeclarationSyntax)context.Node;
+        if (context.SemanticModel.GetDeclaredSymbol(declaration, cancellationToken) is not INamedTypeSymbol type)
+        {
+            return null;
+        }
+
+        List<RoleModel>? roles = null;
+        var isConstructed = false;
+
+        foreach (var implemented in type.AllInterfaces)
+        {
+            foreach (var role in _interfaces[implemented.MetadataName])
+            {
+                if (!_IsIn(implemented, role.Namespace) || !_IsReadHere(type, declaration, cancellationToken))
+                {
+                    continue;
+                }
+
+                var candidate = new RoleCandidate(type, implemented, declaration.Identifier.GetLocation());
+                if (role.Parse(candidate, cancellationToken) is { } model)
+                {
+                    (roles ??= []).Add(model);
+                    isConstructed |= role.IsConstructed;
+                }
+            }
+        }
+
+        return roles is null
+            ? null
+            : new RoleClass(
+                roles.ToEquatableArray(),
+                isConstructed ? UnresolvedDependency.Find(type, cancellationToken) : null
+            );
+    }
+
+    // Several parts of a partial type can have a base list, and the type is still one declaration.
+    private static bool _IsReadHere(
+        INamedTypeSymbol type,
+        TypeDeclarationSyntax declaration,
+        CancellationToken cancellationToken
+    ) =>
+        type.DeclaringSyntaxReferences.Length == 1
+        || type.DeclaringSyntaxReferences.Select(reference => reference.GetSyntax(cancellationToken))
+            .First(part => IsCandidate(part, cancellationToken)) == declaration;
+
+    private static bool _IsIn(INamedTypeSymbol type, string @namespace) =>
+        type.ContainingType is null
+        && string.Equals(type.ContainingNamespace.ToDisplayString(), @namespace, StringComparison.Ordinal);
+}

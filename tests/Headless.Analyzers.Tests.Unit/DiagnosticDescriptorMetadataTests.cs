@@ -8,12 +8,12 @@ using Microsoft.CodeAnalysis;
 namespace Tests;
 
 /// <summary>
-/// Keeps every rule consistent: text comes from resources, and the help link points at the rule's own row in the core
-/// guide, which must exist. Release tracking of IDs and severities is enforced separately at build time.
+/// Keeps every rule consistent: text comes from resources, and the help link points at the rule's own row in the guide of
+/// its feature, which must exist. Release tracking of IDs and severities is enforced separately at build time.
 /// </summary>
 public sealed class DiagnosticDescriptorMetadataTests : TestBase
 {
-    private const string _HelpLinkBase = "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/core.md#";
+    private const string _HelpLinkBase = "https://github.com/xshaheen/headless-framework/blob/main/";
 
     public static TheoryData<string> DiagnosticIds => [.. _Descriptors().Select(descriptor => descriptor.Id)];
 
@@ -32,14 +32,17 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     {
         var descriptor = _Descriptors().Single(item => string.Equals(item.Id, id, StringComparison.Ordinal));
         var anchor = id.ToLowerInvariant();
+        var guidePath = id.StartsWith("HE", StringComparison.Ordinal)
+            ? "docs/llms/api/minimal-api.md"
+            : "docs/llms/core.md";
 
         LocalizableString[] texts = [descriptor.Title, descriptor.MessageFormat, descriptor.Description];
         texts.Should().AllBeOfType<LocalizableResourceString>();
         texts.Should().OnlyContain(text => text.ToString(CultureInfo.InvariantCulture).Length > 0);
         descriptor.IsEnabledByDefault.Should().BeTrue();
-        descriptor.HelpLinkUri.Should().Be(_HelpLinkBase + anchor);
+        descriptor.HelpLinkUri.Should().Be($"{_HelpLinkBase}{guidePath}#{anchor}");
 
-        var guide = await File.ReadAllTextAsync(RepositoryFiles.FullPath("docs/llms/core.md"), AbortToken);
+        var guide = await File.ReadAllTextAsync(RepositoryFiles.FullPath(guidePath), AbortToken);
         guide.Should().Contain($"""<a id="{anchor}"></a>{id}""");
     }
 

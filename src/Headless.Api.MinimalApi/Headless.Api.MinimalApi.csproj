@@ -13,11 +13,4 @@
   <ItemGroup>
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <None
-      Include="..\Headless.Api.MinimalApi.SourceGenerator\bin\$(Configuration)\netstandard2.0\Headless.Api.MinimalApi.SourceGenerator.dll"
-      Pack="true"
-      PackagePath="analyzers/dotnet/cs"
-    />
-  </ItemGroup>
 </Project>

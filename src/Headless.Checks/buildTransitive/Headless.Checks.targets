@@ -7,4 +7,11 @@
   <ItemGroup>
     <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\roslyn\*.dll" />
   </ItemGroup>
+  <!-- A project that must not get a generated AppModule, such as one with private role classes, sets this to false. -->
+  <PropertyGroup>
+    <GenerateHeadlessAppModule Condition="'$(GenerateHeadlessAppModule)' == ''">true</GenerateHeadlessAppModule>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="GenerateHeadlessAppModule" />
+  </ItemGroup>
 </Project>

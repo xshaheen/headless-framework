@@ -19,5 +19,15 @@
     >
       <Output TaskParameter="TargetOutputs" ItemName="Analyzer" />
     </MSBuild>
+    <!--
+      A consumer gets a generated AppModule unless its project turns it off. Here a project turns it on, so the packages
+      and test projects that declare no module do not run the generator.
+    -->
+    <ItemGroup Condition="'$(GenerateHeadlessAppModule)' != 'true'">
+      <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', 'Headless.Modules.SourceGenerator'))" />
+    </ItemGroup>
   </Target>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="GenerateHeadlessAppModule" />
+  </ItemGroup>
 </Project>
