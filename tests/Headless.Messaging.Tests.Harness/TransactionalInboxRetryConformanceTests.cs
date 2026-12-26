@@ -6,6 +6,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -249,6 +250,66 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
     }
 
     [Fact]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_fail_the_attempt_when_a_joined_block_returned_an_error_the_consumer_ignored()
+    {
+        // given
+        await using var provider = _CreateProvider(ConfigureContext);
+        var storage = await _InitStorageAsync(provider);
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var id = Guid.NewGuid();
+        var (message, admit) = await _AdmitAndLeaseAsync(
+            storage,
+            "tests.inbox-refused",
+            "tests.inbox-refused.consumer",
+            id
+        );
+        Error refused = new ConflictError("test:refused", "The command refused.");
+        UnitOfWorkFailure? failure = null;
+
+        // when: the consumer writes, calls a command that fails, and returns as if nothing happened. The command leaves a
+        // row the database would reject, so a flush before the check would hide the refusal behind a constraint fault.
+        var error = await _ExecuteAttemptAsync(provider, message, async (db, unitOfWork, ct) =>
+        {
+            unitOfWork.OnFailed(f =>
+            {
+                failure = f;
+                return ValueTask.CompletedTask;
+            });
+            var effect = new InboxRetryEffect { Id = id };
+            await db.Effects.AddAsync(effect, ct);
+            await db.SaveChangesAsync(ct);
+            _ = await factory.RunAsync<Result>(
+                db,
+                async (_, joinedCt) =>
+                {
+                    db.Entry(effect).State = EntityState.Detached;
+                    await db.Effects.AddAsync(new InboxRetryEffect { Id = id }, joinedCt);
+
+                    return refused;
+                },
+                ct
+            );
+        });
+
+        // then: nothing committed, and the row is still this attempt's to settle
+        error.Should().BeOfType<UnitOfWorkRollbackOnlyException>().Which.Error.Should().BeSameAs(refused);
+        failure.Should().NotBeNull();
+        (await _CountEffectsAsync(provider, id)).Should().Be(0);
+        (await admit()).Disposition.Should().Be(InboxAdmissionDisposition.InFlightDuplicate);
+        (
+            await storage.ChangeReceiveStateAsync(
+                message,
+                StatusName.Failed,
+                retryDelay: RetryDelay.Exactly(TimeSpan.Zero),
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
     [Guarantee("MSG-INBOX-06")]
     public async Task should_resolve_a_commit_whose_reply_is_lost_as_committed_without_running_the_handler_again()
     {
@@ -449,6 +510,67 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         var failed = await monitoring.GetReceivedMessageAsync(rows[2].StorageId, AbortToken);
         failed!.StatusName.Should().NotBe(StatusName.Succeeded);
         failed.Retries.Should().Be(1);
+    }
+
+    [Fact]
+    [Guarantee("MSG-CONSUME-08")]
+    public async Task should_commit_none_of_a_batch_when_a_joined_block_returned_an_error_for_one_row()
+    {
+        // given
+        await using var provider = await _BuildBatchProviderAsync(clock: null);
+        var storage = provider.GetRequiredService<IDataStorage>();
+        var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
+        var rows = await _AdmitBatchAsync(storage, "tests.inbox-batch-refused", 3);
+        (await storage.LeaseReceivesAndReserveAttemptsAsync(rows, TimeSpan.FromMinutes(1), AbortToken))
+            .Should()
+            .OnlyContain(static result => result.IsApplied);
+        Error refused = new ConflictError("test:refused", "The command refused.");
+
+        // when: the command for the second row fails, and the handler reports every row as consumed
+        Exception? error;
+        await using (var attemptScope = provider.CreateAsyncScope())
+        {
+            var db = attemptScope.ServiceProvider.GetRequiredService<InboxRetryDbContext>();
+            error = await Record.ExceptionAsync(() =>
+                attemptScope
+                    .ServiceProvider.GetRequiredService<IInboxTransactionRunner>()
+                    .ExecuteBatchAsync(
+                        rows,
+                        async (unit, ct) =>
+                        {
+                            foreach (var row in rows)
+                            {
+                                _ = await factory.RunAsync<Result>(
+                                    db,
+                                    async (_, joinedCt) =>
+                                    {
+                                        await db.Effects.AddAsync(
+                                            new InboxRetryEffect { Id = row.StorageId },
+                                            joinedCt
+                                        );
+
+                                        return row == rows[1] ? refused : Result.Success;
+                                    },
+                                    ct
+                                );
+                            }
+
+                            return new InboxBatchSettlement(rows, []);
+                        },
+                        AbortToken
+                    )
+            );
+        }
+
+        // then: the rows share one transaction, so one refused command takes the whole batch back
+        error.Should().BeOfType<UnitOfWorkRollbackOnlyException>().Which.Error.Should().BeSameAs(refused);
+        await _AssertEffectsAsync(provider, rows, expected: 0);
+        foreach (var row in rows)
+        {
+            (await storage.GetMonitoringApi().GetReceivedMessageAsync(row.StorageId, AbortToken))!
+                .StatusName.Should()
+                .NotBe(StatusName.Succeeded);
+        }
     }
 
     [Fact]

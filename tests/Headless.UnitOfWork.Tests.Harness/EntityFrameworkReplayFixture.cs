@@ -16,12 +16,13 @@ namespace Tests;
 /// <see cref="ReplayableFaultException" /> once with no delay, and an interceptor raises the same fault before the
 /// commit reaches the database when a scenario arms it. The probe table is the provider fixture's
 /// <c>probe_rows</c>, so counting and resetting go through <paramref name="probes" />, and
-/// <paramref name="breakConnection" /> ends the context's database session the provider's own way.
+/// <paramref name="breakConnection" /> ends the context's database session the provider's own way; a suite that never
+/// loses the connection passes <see langword="null" />.
 /// </summary>
 public sealed class EntityFrameworkReplayFixture(
     IUnitOfWorkRunFixture probes,
     Action<DbContextOptionsBuilder> useProvider,
-    Func<DbConnection, CancellationToken, Task> breakConnection
+    Func<DbConnection, CancellationToken, Task>? breakConnection
 ) : IUnitOfWorkReplayFixture
 {
     public bool ReplaysBeforeCommit => true;
@@ -67,7 +68,7 @@ public sealed class EntityFrameworkReplayFixture(
         ReplayProbeDbContext db,
         IUnitOfWork unitOfWork,
         CommitFaultInterceptor commitFault,
-        Func<DbConnection, CancellationToken, Task> breakConnection
+        Func<DbConnection, CancellationToken, Task>? breakConnection
     ) : IUnitOfWorkReplayContext
     {
         public IUnitOfWork UnitOfWork => unitOfWork;
@@ -87,7 +88,9 @@ public sealed class EntityFrameworkReplayFixture(
 
         public Task BreakConnectionAsync(CancellationToken cancellationToken)
         {
-            return breakConnection(db.Database.GetDbConnection(), cancellationToken);
+            return breakConnection is null
+                ? throw new NotSupportedException("The fixture was built without a way to break the connection.")
+                : breakConnection(db.Database.GetDbConnection(), cancellationToken);
         }
 
         public Task RunJoinedAsync(
@@ -97,6 +100,14 @@ public sealed class EntityFrameworkReplayFixture(
         )
         {
             return factory.RunAsync(db, operation, isolation, cancellationToken);
+        }
+
+        public Task<TResult> RunJoinedAsync<TResult>(
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+            CancellationToken cancellationToken
+        )
+        {
+            return factory.RunAsync(db, operation, cancellationToken);
         }
     }
 

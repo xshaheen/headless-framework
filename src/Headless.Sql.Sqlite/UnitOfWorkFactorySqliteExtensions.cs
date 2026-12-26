@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork.Internal;
 using Microsoft.Data.Sqlite;
 using Polly.Retry;
@@ -46,6 +47,13 @@ namespace Headless.UnitOfWork;
 /// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
 /// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
+/// </para>
+/// <para>
+/// A block that returns a failed <see cref="Result" /> or <see cref="Result{T}" /> rolls back as one that throws does,
+/// and its result is returned without a replay. A block that joined a live unit cannot roll back, so its failure marks
+/// the unit rollback-only (<see cref="IUnitOfWork.RollbackOnlyError" />): the owner then rolls back too, and throws
+/// <see cref="UnitOfWorkRollbackOnlyException" /> when it returned a success. A failure inside a tuple, a record, or an
+/// ASP.NET Core result is not seen.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -228,7 +236,7 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// <param name="connection">The connection to operate on; opened when closed.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">A joined block completed, rolled back, or disposed the owner's unit.</exception>
         /// <remarks>Begins every unit at <see cref="IsolationLevel.ReadCommitted" />.</remarks>
         public Task<TResult> RunAsync<TResult>(
@@ -253,7 +261,7 @@ public static class UnitOfWorkFactorySqliteExtensions
         /// runs; a level at or below <see cref="IsolationLevel.ReadCommitted" /> always joins.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, the operation, and commit.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// A joined block completed, rolled back, or disposed the owner's unit, or the call joins a unit whose
         /// transaction runs at a weaker isolation level than <paramref name="isolation" />.

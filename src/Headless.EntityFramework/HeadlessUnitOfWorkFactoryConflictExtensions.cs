@@ -223,10 +223,8 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                 && matches(violation)
             )
         {
-            // RunAsync refused a context that tracked entities, so only the block's own are dropped here.
-            db.ChangeTracker.Clear();
-
-            // The entries expose the losing entities, which the rollback undid.
+            // RunAsync emptied the change tracker after the rollback, so the resolver reads committed rows only. The
+            // entries expose the losing entities, which the rollback undid.
             var answer = await resolve(db, violation with { Entries = [] }, cancellationToken).ConfigureAwait(false);
 
             if (answer is null)

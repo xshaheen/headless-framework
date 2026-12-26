@@ -9,7 +9,8 @@ namespace Headless.UnitOfWork;
 /// <param name="Reason">Why the unit failed.</param>
 /// <param name="Exception">
 /// The originating fault, when one exists: the commit fault (for <see cref="UnitOfWorkFailureReason.InDoubt" />, the
-/// <see cref="UnitOfWorkInDoubtException" /> the commit threw) or the abandoning exception.
+/// <see cref="UnitOfWorkInDoubtException" /> the commit threw), the <see cref="UnitOfWorkRollbackOnlyException" /> of a
+/// unit that was asked to complete after a joined block failed, or the abandoning exception.
 /// </param>
 [PublicAPI]
 public sealed record UnitOfWorkFailure(UnitOfWorkFailureReason Reason, Exception? Exception = null);
@@ -26,7 +27,11 @@ public enum UnitOfWorkFailureReason
     /// </summary>
     Unspecified = 0,
 
-    /// <summary>An explicit <see cref="IUnitOfWork.RollbackAsync" /> (owned mode) or the owner reporting its own rollback (observed mode).</summary>
+    /// <summary>
+    /// An explicit <see cref="IUnitOfWork.RollbackAsync" /> (owned mode), the owner reporting its own rollback (observed
+    /// mode), a <c>RunAsync</c> block that threw or returned a failed result, or a refused completion of a unit marked
+    /// rollback-only.
+    /// </summary>
     RolledBack = 1,
 
     /// <summary>The unit was disposed without <see cref="IUnitOfWork.CompleteAsync" /> or <see cref="IUnitOfWork.RollbackAsync" />.</summary>

@@ -52,8 +52,8 @@ public sealed record SessionRefreshValidationResult
 /// It does not run for a replayed refresh token, which revokes the session whatever the application would decide.
 /// <c>unit.Sessions.RefreshAsync</c> runs it too, from a new service scope and outside the unit's transaction, before the
 /// caller's own guard. Do not read a row there that the unit has already changed: the read can wait for the unit.
-/// The new scope carries no scoped state of the caller, and a revocation the validator asks for is part of the unit, so a
-/// rollback undoes it.
+/// The new scope carries no scoped state of the caller. A revocation the validator asks for is part of the unit, and is
+/// applied again when the unit rolls back.
 /// </remarks>
 [PublicAPI]
 public interface ISessionRefreshValidator

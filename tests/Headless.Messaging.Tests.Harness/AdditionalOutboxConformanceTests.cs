@@ -7,6 +7,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -123,6 +124,44 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
 
         // then
         (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(sentinel);
+        (await ReadPublishedAsync(billing.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        await host.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Guarantee("MSG-PUB-01")]
+    public async Task should_leave_no_row_in_any_database_when_a_block_returns_an_error(bool joined)
+    {
+        // given
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(orders, billing);
+        await _StartAsync(host);
+        var marker = $"refused-{Guid.NewGuid():N}";
+        Error refused = new ConflictError("test:refused", "The block refused.");
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BillingOutboxDbContext>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        // when: the block that published returns the error, or the block it joined does
+        var result = await factory.RunAsync<Result>(
+            db,
+            async (unit, ct) =>
+            {
+                await unit.Outbox.PublishAsync(new OutboxProbe(marker), cancellationToken: ct);
+
+                return joined
+                    ? await factory.RunAsync<Result>(db, (_, _) => Task.FromResult<Result>(refused), ct)
+                    : refused;
+            },
+            AbortToken
+        );
+
+        // then
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeSameAs(refused);
         (await ReadPublishedAsync(billing.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
         await host.StopAsync(AbortToken);

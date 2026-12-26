@@ -101,12 +101,32 @@ internal sealed partial class UnitOfWorkFactory(
         return services.GetService(typeof(TFeature)) as TFeature;
     }
 
-    /// <summary>Completes a unit: claim, commit (owned), drain.</summary>
+    /// <summary>
+    /// Completes a unit: claim, commit (owned), drain. A unit marked rollback-only is rolled back instead (owned),
+    /// drained as failed, and reported with <see cref="UnitOfWorkRollbackOnlyException" />.
+    /// </summary>
     internal async ValueTask CompleteAsync(Internal.UnitOfWork unit, CancellationToken cancellationToken)
     {
         if (!unit.TryClaimCompletion(out var claim))
         {
             _ThrowForCompletingOrTerminalUnit(unit);
+        }
+
+        // The mark takes the lock the claim just took, so none can arrive after this read.
+        if (unit.RollbackOnlyError is { } joinedError)
+        {
+            var rollbackOnly = new UnitOfWorkRollbackOnlyException(joinedError);
+            var failure = new UnitOfWorkFailure(UnitOfWorkFailureReason.RolledBack, rollbackOnly);
+
+            if (unit.Resource is { IsOwned: true } marked)
+            {
+                await _RollbackUncommittedAsync(marked).ConfigureAwait(false);
+            }
+
+            unit.PublishCompletionOutcome(failure);
+            await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
+
+            throw rollbackOnly;
         }
 
         if (unit.Resource is { IsOwned: true } resource)
@@ -143,7 +163,7 @@ internal sealed partial class UnitOfWorkFactory(
                 // or a network fault before the commit) and would otherwise hold its locks until the connection
                 // dies; roll it back best-effort. A resource whose commit did land reports the transaction as
                 // finished and treats this as a dispose.
-                await _RollbackAfterCommitFaultAsync(resource).ConfigureAwait(false);
+                await _RollbackUncommittedAsync(resource).ConfigureAwait(false);
                 unit.PublishCompletionOutcome(failure);
                 await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
 
@@ -172,7 +192,7 @@ internal sealed partial class UnitOfWorkFactory(
         await Internal.UnitOfWork.DrainCompletedAsync(claim).ConfigureAwait(false);
     }
 
-    private async ValueTask _RollbackAfterCommitFaultAsync(IUnitOfWorkResource resource)
+    private async ValueTask _RollbackUncommittedAsync(IUnitOfWorkResource resource)
     {
         try
         {
@@ -180,8 +200,8 @@ internal sealed partial class UnitOfWorkFactory(
         }
         catch (Exception ex)
         {
-            // The commit fault is the caller's outcome; a rollback fault on top of it is logged, never masks it.
-            LogCommitFaultRollbackFaulted(Logger, ex);
+            // Why the unit did not commit is the caller's outcome; a rollback fault on top of it is logged, never masks it.
+            LogUncommittedRollbackFaulted(Logger, ex);
         }
     }
 
@@ -391,10 +411,10 @@ internal sealed partial class UnitOfWorkFactory(
     [LoggerMessage(
         EventId = 5,
         Level = LogLevel.Error,
-        Message = "Rolling back a unit of work whose commit faulted failed as well; its transaction may still be open."
+        Message = "Rolling back a unit of work that could not commit failed as well; its transaction may still be open."
     )]
     // ReSharper disable once InconsistentNaming
-    private static partial void LogCommitFaultRollbackFaulted(ILogger logger, Exception exception);
+    private static partial void LogUncommittedRollbackFaulted(ILogger logger, Exception exception);
 
     [LoggerMessage(
         EventId = 6,
