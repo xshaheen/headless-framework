@@ -4,7 +4,8 @@
 # it selects the importers and their dependents, not every project. Also exercises a file that a Directory.Build file
 # hands to every project below it as an item, such as a banned-API list or the test runner's configuration, and the
 # analyzers the root Directory.Build.targets hands to every project that reaches Headless.Checks, and the module generator,
-# which only a project that sets GenerateHeadlessAppModule runs.
+# which only a project that sets GenerateHeadlessAppModule runs. The app map tool, which Headless.Checks packs too, runs
+# only in a project that has an AppMap.txt.
 # The project files below hold MSBuild properties such as $(MSBuildThisFileDirectory), which the shell must not expand.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -52,9 +53,10 @@ printf '<Project>\n%s\n</Project>\n' \
 write_project tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj ''
 write_project src/Headless.Analyzers/Headless.Analyzers.csproj ''
 write_project src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj ''
+write_project src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj ''
 carried='OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all"'
 write_project src/Headless.Checks/Headless.Checks.csproj \
-  "  <ItemGroup><ProjectReference Include=\"..\\Headless.Analyzers\\Headless.Analyzers.csproj\" $carried /><ProjectReference Include=\"..\\Headless.Modules.SourceGenerator\\Headless.Modules.SourceGenerator.csproj\" $carried /></ItemGroup>"
+  "  <ItemGroup><ProjectReference Include=\"..\\Headless.Analyzers\\Headless.Analyzers.csproj\" $carried /><ProjectReference Include=\"..\\Headless.Modules.SourceGenerator\\Headless.Modules.SourceGenerator.csproj\" $carried /><ProjectReference Include=\"..\\Headless.AppMap.Generator\\Headless.AppMap.Generator.csproj\" ReferenceOutputAssembly=\"false\" PrivateAssets=\"all\" /></ItemGroup>"
 write_project src/Headless.Mail/Headless.Mail.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" /></ItemGroup>'
 write_project demo/Mail.Module/Mail.Module.csproj \
@@ -63,6 +65,7 @@ write_project demo/Mail.Package/Mail.Package.csproj \
   '  <PropertyGroup><GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule></PropertyGroup><ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 write_project demo/Mail.Demo/Mail.Demo.csproj \
   '  <ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
+printf '# Map\n' > demo/Mail.Demo/AppMap.txt
 {
   printf '<Solution>\n'
   find src tests demo -name '*.csproj' -exec printf '  <Project Path="%s" />\n' {} +
@@ -170,6 +173,14 @@ sys.exit(found != {
 })
 PY
 echo 'PASS: module generator runs only in a project that generates a module'
+
+printf 'class Text;\n' > src/Headless.AppMap.Generator/Text.cs
+[ "$(transitively_affected_by src/Headless.AppMap.Generator/Text.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj src/Headless.Checks/Headless.Checks.csproj " ] \
+  || fail "a changed app map tool should select the projects that have a map: $(transitively_affected_by src/Headless.AppMap.Generator/Text.cs)"
+rm src/Headless.AppMap.Generator/Text.cs
+[ "$(changed_by demo/Mail.Demo/AppMap.txt)" = "demo/Mail.Demo/Mail.Demo.csproj " ] \
+  || fail "a changed map should select its host: $(changed_by demo/Mail.Demo/AppMap.txt)"
+echo 'PASS: app map tool runs only in a project that has a map'
 
 python3 scripts/project-graph.py affected --base HEAD~1 --out-dir "$scratch/out" > /dev/null
 [ ! -s "$scratch/out/changed-names.txt" ] \

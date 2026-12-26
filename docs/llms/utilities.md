@@ -819,7 +819,7 @@ messaging-consumers  Skipped       -  Reports the state of a running host; not r
 
 ### Host manifest
 
-The host manifest is a JSON document of what each feature registered in the host, such as Messaging consumers and Jobs functions with their effective settings. It answers "what does this deployed host consume and run?" without starting it.
+The host manifest is a JSON document of what each feature registered in the host, such as Messaging consumers and Jobs functions with their effective settings. It answers "what does this deployed host consume and run?" without starting it. For a committed list of what the code declares, which a review can read, use the [app map](core.md#app-map).
 
 ```bash
 dotnet MyApp.dll describe | jq '.sections.jobs.functions[].name'

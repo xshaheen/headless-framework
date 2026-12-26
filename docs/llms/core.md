@@ -20,6 +20,7 @@ packages: Checks, Domain
 
 - When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error. A `CacheEntry` or `LockKey` has no such call: give the part that varies as its key.
 - Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
+- When the build says that `AppMap.txt` is not what a host declares, read the lines it lists. Run the command it names only if you meant each change. Never edit the file by hand. See [App map](#app-map).
 - When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
@@ -134,7 +135,7 @@ builder.Services.AddModule<Orders.Application.AppModule>();
   | `false` | None, and no rule about what a module registers. The [host checks](#host-checks) still see what the project adds, sends, and handles. |
 
 - **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
-- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools, such as the [host checks](#host-checks). The running application never reads them.
+- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools: the [host checks](#host-checks) and the [app map](#app-map). The running application never reads them.
 
 A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
@@ -167,6 +168,43 @@ The build of the host reads what every referenced project declares, and fails on
 - **They read declarations, not the running application.** A handler that an assembly scan registers, or a module that a plugin loader adds, is out of sight: exempt it.
 
 **Verify:** delete one `AddModule` line and build the host. The build fails with HA021 and names the module.
+
+### App map
+
+`AppMap.txt` is a file you commit beside the project file of a host. It lists what the host and every project it references declare, one line for each declaration, so a new consumer or a renamed job is a changed line in the review:
+
+```text
+Orders.Application
+  bus consumer "orders.on-placed": Orders.Application.OnOrderPlaced for Orders.Contracts.OrderPlaced
+  job "orders.sweep": Orders.Application.SweepOrders
+  request handler: Orders.Application.PlaceOrderHandler for Orders.Application.PlaceOrder, returns System.Guid
+
+Shop.Api
+  adds module: Orders.Application.AppModule
+```
+
+Create the file, and update it after a change you meant:
+
+```bash
+dotnet build src/Shop.Api/Shop.Api.csproj -p:UpdateAppMap=true
+```
+
+- **Every later build compares the file with the code** and fails when they differ. The error lists the lines and the command that updates the file. Commit the file with the change that caused it.
+- **A project without the file is not checked**, and its build does no extra work. A build that changed no declaration does not run the check again.
+- **Never edit the file by hand.** It holds no path, time, or line number, and the order of its lines is fixed, so it changes only when a declaration does. Line endings do not count.
+- **Only a host has a map**: an executable that puts modules together, by the rule of the [host checks](#host-checks). In a library, a test project, or a tool, the file fails the build, because nothing would keep it up to date.
+- **It lists what the code declares, not what runs.** A module that is added inside an `if` is in the map. What the host registers after its configuration is read is in the [host manifest](utilities.md#host-manifest).
+- **A host with several target frameworks has one file**, and each framework must match it. When they declare different things on purpose, give one of them its own file in the project file:
+
+  ```xml
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0-windows'">
+    <HeadlessAppMapPath>AppMap.windows.txt</HeadlessAppMapPath>
+  </PropertyGroup>
+  ```
+
+- **After an update of the Headless packages the file may change**, because a package can state more about a declaration or add its own. Update the file in the same pull request.
+
+**Verify:** delete one line of `AppMap.txt` and build the host. The build fails and shows the line with a `+`.
 
 ### Validators and definition providers
 

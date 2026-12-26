@@ -173,6 +173,7 @@ def load_graph() -> dict[str, Project]:
     _add_implicit_configuration_schema_references(projects)
     _add_nested_probe_references(projects)
     _add_implicit_analyzer_references(projects)
+    _add_implicit_app_map_references(projects)
     _add_imported_items(projects)
     _add_shared_inputs(projects)
     # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
@@ -193,6 +194,9 @@ PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)
 RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
 ANALYZER_CARRIER = "src/Headless.Checks/Headless.Checks.csproj"
 MODULE_GENERATOR = "src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj"
+APP_MAP_TOOL = "src/Headless.AppMap.Generator/Headless.AppMap.Generator.csproj"
+# Headless.Checks only packs these two, so a change to one does not reach what references Headless.Checks.
+PACKED_ONLY = (MODULE_GENERATOR, APP_MAP_TOOL)
 CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
 CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
 CONFIGURATION_SCHEMA_LINKED_FILES = {
@@ -265,6 +269,23 @@ def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
             projects[key].references.add(analyzer)
             projects[key].private_analyzer_references.add(analyzer)
             projects[analyzer].dependents.add(key)
+
+
+def _add_implicit_app_map_references(projects: dict[str, Project]) -> None:
+    """Mirror src/Headless.Checks/buildTransitive/Headless.AppMap.targets, which runs the app map tool in the build of
+    every project that has an AppMap.txt. Headless.Checks names the tool only to build and pack it."""
+    if APP_MAP_TOOL not in projects:
+        return
+    if APP_MAP_TOOL in projects[ANALYZER_CARRIER].references:
+        projects[ANALYZER_CARRIER].private_analyzer_references.add(APP_MAP_TOOL)
+    pattern = ":(glob)**/AppMap.txt"
+    maps = git_lines("ls-files", "--", pattern) + git_lines("ls-files", "--others", "--exclude-standard", "--", pattern)
+    map_dirs = {PurePosixPath(path).parent for path in maps}
+    for key, project in projects.items():
+        if project.directory in map_dirs:
+            project.references.add(APP_MAP_TOOL)
+            project.private_analyzer_references.add(APP_MAP_TOOL)
+            projects[APP_MAP_TOOL].dependents.add(key)
 
 
 def _add_nested_probe_references(projects: dict[str, Project]) -> None:
@@ -570,12 +591,12 @@ def select_affected(
                 continue
             expanded.add(key)
             affected.update(projects[key].dependents)
-            # Headless.Checks only packs the module generator, and every project that runs it already depends on it, so
-            # a changed generator stops there instead of reaching each project that references Headless.Checks.
+            # Every project that runs the module generator or the app map tool already depends on it, so a change to one
+            # stops at Headless.Checks instead of reaching each project that references Headless.Checks.
             pending.extend(
                 dependent
                 for dependent in projects[key].dependents
-                if not (key == MODULE_GENERATOR and dependent == ANALYZER_CARRIER)
+                if not (key in PACKED_ONLY and dependent == ANALYZER_CARRIER)
             )
     else:
         for key in changed:

@@ -435,6 +435,7 @@
         <Project Path="src\Headless.Analyzers\Headless.Analyzers.csproj" />
         <Project Path="src\Headless.Checks\Headless.Checks.csproj" />
         <Project Path="src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
+        <Project Path="src\Headless.AppMap.Generator\Headless.AppMap.Generator.csproj" />
         <Project Path="src\Headless.Domain\Headless.Domain.csproj" />
         <Project Path="src\Headless.Hosting\Headless.Hosting.csproj" />
         <Project Path="src\Headless.Hashing.Abstractions\Headless.Hashing.Abstractions.csproj" />
@@ -452,6 +453,7 @@
         <Project Path="tests\Headless.Analyzers.Tests.Unit\Headless.Analyzers.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Checks.Tests.Unit\Headless.Checks.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Modules.SourceGenerator.Tests.Unit\Headless.Modules.SourceGenerator.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.AppMap.Generator.Tests.Unit\Headless.AppMap.Generator.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Context.Tests.Unit\Headless.Context.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Domain.Tests.Unit\Headless.Domain.Tests.Unit.csproj" />
         <Project Path="test-assets/Headless.Extensions.NetStandardFixture/Headless.Extensions.NetStandardFixture.csproj" />

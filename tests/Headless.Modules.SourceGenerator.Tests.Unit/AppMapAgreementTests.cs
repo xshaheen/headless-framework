@@ -1,0 +1,144 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Reflection.Metadata;
+using Headless.AppMap.Generator;
+using Headless.Modules.SourceGenerator;
+using Headless.Modules.SourceGenerator.Host;
+using Microsoft.CodeAnalysis;
+
+namespace Tests;
+
+/// <summary>
+/// The host checks read facts with the compiler, and the app map reads them from the file. Both must see the same.
+/// </summary>
+public sealed class AppMapAgreementTests
+{
+    private static readonly ImmutableHashSet<string> _Kinds =
+    [
+        "bus-consumer",
+        "domain-event-handler",
+        "job",
+        "module-added",
+        "request-handler",
+        "request-sent",
+        "responder",
+        "service",
+    ];
+
+    [Fact]
+    public void should_read_the_same_facts_as_the_host_checks()
+    {
+        // given a project the generator ran in, a package that adds itself, one of a newer format, and one with no facts
+        var orders = HostTestProjects.Library(
+            "Orders",
+            $$"""
+            namespace Orders;
+
+            public sealed record Page<T>;
+            public sealed record Place : IRequest;
+            public sealed record Find(int? Id) : IRequest<Page<(int, string[])>>;
+
+            public static class Outer { public sealed record Nested : IRequest; }
+
+            {{HostTestProjects.Handler("Place")}}
+            {{HostTestProjects.Handler("Outer.Nested", "NestedHandler", "internal")}}
+
+            public sealed class FindHandler : IRequestHandler<Find, Page<(int, string[])>>
+            {
+                public ValueTask<Page<(int, string[])>> Handle(Find request, CancellationToken cancellationToken) => default;
+            }
+
+            [Job("orders.sweep")]
+            public sealed class Sweep : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            }
+
+            public static class Calls
+            {
+                public static ValueTask Send(ISender sender) => sender.Send(new Place());
+
+                public static void Add(IServiceCollection services) => services.AddModule<Orders.AppModule>();
+            }
+            """
+        );
+        MetadataReference[] references =
+        [
+            orders,
+            _State(
+                "Written",
+                """
+                [assembly: ModuleManifest(1, Module = typeof(Written.AppModule))]
+                [assembly: ModuleFact("module-added", typeof(Orders.AppModule))]
+                [assembly: ModuleFact("module-added", typeof(Written.AppModule))]
+                [assembly: ModuleFact("service", typeof(Written.Open<>.Row<,>), Identity = "a", Related = typeof(nint?[]))]
+                [assembly: ModuleFact("service", typeof(Written.Open<uint>.Row<long, object>[][,]))]
+                [assembly: ModuleFact("service", null!)]
+                [assembly: ModuleFact("job", typeof(string), Identity = null, Related = null)]
+                namespace Written { public class AppModule; public class Open<T> { public class Row<TKey, TValue>; } }
+                """,
+                orders
+            ),
+            _State("Newer", """[assembly: ModuleManifest(2)][assembly: ModuleFact("job", typeof(string))]"""),
+            _State("Older", """[assembly: ModuleManifest(0)][assembly: ModuleFact("job", typeof(string))]"""),
+            _State("NoManifest", """[assembly: ModuleFact("job", typeof(string))]"""),
+        ];
+        var host = HostTestProjects.Compile("Host", "return;", references, OutputKind.ConsoleApplication);
+
+        // when
+        var checks = HostProjectReader.Read(host, _Kinds, TestContext.Current.CancellationToken);
+        var map = references
+            .Select(_ReadFile)
+            .OfType<DeclaringProject>()
+            .OrderBy(project => project.Name, StringComparer.Ordinal)
+            .ToList();
+
+        // then
+        map.Select(_Describe).Should().Equal(checks.Select(_Describe));
+        map.Select(project => project.Name).Should().Equal("Newer", "Older", "Orders", "Written");
+        map.Single(project => project.Name is "Orders").Facts.Should().HaveCountGreaterThan(4);
+        FactReader.FactFormat.Should().Be(ModuleSource.FactFormat);
+        FactReader.ModuleAdded.Should().Be(HostFactKinds.ModuleAdded);
+    }
+
+    private static PortableExecutableReference _State(string name, string source, params MetadataReference[] references)
+    {
+        var image = new MemoryStream();
+        var emitted = HostTestProjects
+            .Compile(name, source, references, OutputKind.DynamicallyLinkedLibrary)
+            .Emit(image);
+        emitted.Success.Should().BeTrue(string.Join(Environment.NewLine, emitted.Diagnostics));
+
+        return MetadataReference.CreateFromImage(image.ToArray(), filePath: name + ".dll");
+    }
+
+    private static DeclaringProject? _ReadFile(MetadataReference reference)
+    {
+        var assembly = (AssemblyMetadata)((PortableExecutableReference)reference).GetMetadata();
+
+        return FactReader.Read(assembly.GetModules()[0].GetMetadataReader());
+    }
+
+    private static string _Describe(DeclaringProject project) =>
+        _Describe(
+            project.Name,
+            project.Module is null ? null : TypeText.Of(project.Module),
+            project.UnreadableFormat,
+            project
+                .Facts.Where(fact => _Kinds.Contains(fact.Kind))
+                .Select(fact =>
+                    $"{fact.Kind} {TypeText.Of(fact.Subject)} {fact.Identity} {(fact.Related is null ? null : TypeText.Of(fact.Related))}"
+                )
+        );
+
+    private static string _Describe(HostProject project) =>
+        _Describe(
+            project.Name,
+            project.Module?.Name,
+            project.UnreadableFormat,
+            project.Facts.Select(fact => $"{fact.Kind} {fact.Subject.Name} {fact.Identity} {fact.Related?.Name}")
+        );
+
+    private static string _Describe(string name, string? module, string? format, IEnumerable<string> facts) =>
+        $"{name} {module} {format}\n{string.Join('\n', facts)}";
+}

@@ -31,4 +31,24 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="GenerateHeadlessAppModule;IsTestProject;IsTestingPlatformApplication" />
   </ItemGroup>
+  <!--
+    A consumer gets these targets with the package. Here the tool comes from its project, which Headless.Checks builds.
+    Only a project that runs the module generator states facts, and an update must not run the tool while it is built.
+  -->
+  <PropertyGroup>
+    <HeadlessAppMapDependsOn>_FindHeadlessAppMapTool</HeadlessAppMapDependsOn>
+  </PropertyGroup>
+  <Target Name="_FindHeadlessAppMapTool">
+    <MSBuild
+      Projects="$(MSBuildThisFileDirectory)src\Headless.Checks\Headless.Checks.csproj"
+      Targets="GetHeadlessAppMapTool"
+      RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained"
+    >
+      <Output TaskParameter="TargetOutputs" PropertyName="HeadlessAppMapTool" />
+    </MSBuild>
+  </Target>
+  <Import
+    Project="src\Headless.Checks\buildTransitive\Headless.AppMap.targets"
+    Condition="'$(GenerateHeadlessAppModule)' != ''"
+  />
 </Project>

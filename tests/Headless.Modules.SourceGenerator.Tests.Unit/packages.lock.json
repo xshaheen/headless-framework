@@ -481,6 +481,9 @@
           "Headless.Permissions.Abstractions": "[1.0.0, )"
         }
       },
+      "headless.appmap.generator": {
+        "type": "Project"
+      },
       "headless.auditlog.abstractions": {
         "type": "Project",
         "dependencies": {

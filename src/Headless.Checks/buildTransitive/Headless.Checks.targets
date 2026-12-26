@@ -20,4 +20,8 @@
     <!-- The host checks leave out a test project, which adds the modules it tests and never all of them. -->
     <CompilerVisibleProperty Include="IsTestProject;IsTestingPlatformApplication" />
   </ItemGroup>
+  <PropertyGroup>
+    <HeadlessAppMapTool>$(MSBuildThisFileDirectory)..\tools\app-map\Headless.AppMap.Generator.dll</HeadlessAppMapTool>
+  </PropertyGroup>
+  <Import Project="Headless.AppMap.targets" />
 </Project>
