@@ -63,8 +63,10 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "mismatch_name": "Need {expected}.",
-                "mismatch_capture": "Max {@limit} reached."
+                "conflict": {
+                  "mismatch_name": "Need {expected}.",
+                  "mismatch_capture": "Max {@limit} reached."
+                }
               }
             }
             """;
@@ -97,7 +99,13 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "limit": { "$plural": "count", "one": "One {@name}", "other": "{count} x {@name}" }
+                "conflict": {
+                  "limit": {
+                    "$plural": "count",
+                    "one": "One {@name}",
+                    "other": "{count} x {@name}"
+                  }
+                }
               }
             }
             """;
@@ -195,8 +203,10 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     [Fact]
     public void should_report_HRESX010_for_duplicate_wire_code_across_catalogs()
     {
-        const string aJson = """{ "name": "Alpha", "prefix": "shared", "errors": { "dup": "First" } }""";
-        const string bJson = """{ "name": "Beta", "prefix": "shared", "errors": { "dup": "Second" } }""";
+        const string aJson =
+            """{ "name": "Alpha", "prefix": "shared", "errors": { "conflict": { "dup": "First" } } }""";
+        const string bJson =
+            """{ "name": "Beta", "prefix": "shared", "errors": { "conflict": { "dup": "Second" } } }""";
 
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
             additionalFiles: [("/proj/Alpha.res.json", aJson), ("/proj/Beta.res.json", bJson)]
@@ -212,9 +222,11 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
             {
               "name": "Order",
               "errors": {
-                "codes": "Reserved",
-                "foo_bar": "First",
-                "foo-bar": "Second"
+                "conflict": {
+                  "codes": "Reserved",
+                  "foo_bar": "First",
+                  "foo-bar": "Second"
+                }
               }
             }
             """;
@@ -254,7 +266,7 @@ public sealed class ResourceCatalogDiagnosticTests : TestBase
     public void should_report_HRESX013_when_errors_used_without_primitives_reference()
     {
         var (_, _, diagnostics) = ResourceGeneratorTestHarness.RunGenerator(
-            additionalFiles: [("/proj/Order.res.json", """{ "errors": { "bad": "Bad." } }""")],
+            additionalFiles: [("/proj/Order.res.json", """{ "errors": { "conflict": { "bad": "Bad." } } }""")],
             references: ResourceGeneratorTestHarness.MinimalReferencesWithoutPrimitives()
         );
 

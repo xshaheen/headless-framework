@@ -359,9 +359,13 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
   "name": "Order",
   "prefix": "order",
   "errors": {
-    "already_cancelled": "Order is already cancelled.",
+    "conflict": {
+      "already_cancelled": "Order is already cancelled."
+    },
     "payment": {
-      "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+      "rate_limited": {
+        "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+      }
     }
   },
   "messages": {
@@ -411,6 +415,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 ### Authoring and behavior
 
 - **Sections:** `errors` emits `<Name>Errors` (methods returning `ErrorDescriptor` + `Codes` constants), `messages` emits `<Name>Messages` (methods returning `MessageDescriptor` + `Codes` constants), and `text` emits `<Name>Text` (methods returning `string`). A `text`-only project needs no reference to `Headless.Primitives`.
+- **Error kinds:** Put every `errors` entry in the neutral file directly under its kind: `errors.<kind>.<name>`, or `errors.<group>.<kind>.<name>` with groups. The kinds are `invalid_request`, `validation`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, and `unavailable`. The kind is not part of the wire code or the generated member, so `errors.payment.rate_limited.retry_limit_exceeded` has the code `order:payment:retry_limit_exceeded` and changing an entry's kind keeps its code. A translation file has no kind level: it uses `errors.payment.retry_limit_exceeded`. A kind name cannot name a group in `errors`, but an entry may use one.
 - **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the description and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
 - **CLDR plurals:** Define an object with `"$plural": "count"` (or `"$plural": "@count"` in `errors`) and CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is required). Arabic (`ar`), English, French, Russian/Ukrainian, Polish, Czech/Slovak, and East Asian cardinal rules compile inline with zero allocations.
 - **Culture fallback:** Every generated method takes optional trailing `CultureInfo? uiCulture = null` (defaulting to `CultureInfo.CurrentUICulture`) and, when parameterized, `CultureInfo? formatCulture = null` (defaulting to `CultureInfo.CurrentCulture`). Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
@@ -443,11 +448,14 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 | <a id="hresx008"></a>`HRESX008` | Error | `{@name}` parameter capture used in `messages` or `text`. | Remove `@` or move the entry to `errors`. |
 | <a id="hresx009"></a>`HRESX009` | Error | A CLDR plural object is missing `"other"`, uses an unknown category, or has an invalid `"$plural"` name. | Define `"other"` and use only `zero`, `one`, `two`, `few`, `many`, `other`. |
 | <a id="hresx010"></a>`HRESX010` | Error | Two entries across generated catalogs or `*ErrorCodes` classes declare the same wire code. | Rename one key or adjust its `"prefix"` so every wire code is unique. |
-| <a id="hresx011"></a>`HRESX011` | Error | Two keys normalize to the same C# member name, collide with `Codes`, or match the enclosing class name. | Rename one JSON key. |
+| <a id="hresx011"></a>`HRESX011` | Error | Two keys normalize to the same C# member name (also when they are under different error kinds), collide with `Codes`, or match the enclosing class name. | Rename one JSON key. |
 | <a id="hresx012"></a>`HRESX012` | Warning | Sibling locale files specify conflicting MSBuild metadata (`Namespace`, `ClassName`, `Prefix`, `Visibility`, `CodeSeparator`). | Set metadata consistently or only on the neutral file. |
 | <a id="hresx013"></a>`HRESX013` | Error | The catalog defines `errors` or `messages` without referencing `Headless.Primitives`. | Reference `Headless.Primitives` or use only the `text` section. |
 | <a id="hresx014"></a>`HRESX014` | Error | A type marked `[GenerateErrorLocalizer]` is not a non-static, non-generic, top-level `partial class`. | Make the target a top-level non-generic `partial class`. |
 | <a id="hresx015"></a>`HRESX015` | Error | `[GenerateErrorLocalizer]` is used without referencing `Headless.Api.Abstractions`. | Reference `Headless.Api.Abstractions`. |
+| <a id="hresx016"></a>`HRESX016` | Error | An `errors` entry in the neutral file is not directly under a kind, or the kind is unknown or misspelled. | Move the entry into one of the kinds the message lists. |
+| <a id="hresx017"></a>`HRESX017` | Error | An error kind contains a group, another kind, or a plural entry without `"$plural"`. | Put the kind inside the group (`errors.<group>.<kind>.<name>`), or add `"$plural"`. |
+| <a id="hresx018"></a>`HRESX018` | Error | A translation file repeats the kind level. | Move the kind's entries up one level; only the neutral file states kinds. |
 | <a id="hresx100"></a>`HRESX100` | Warning | A raw string literal is passed as an error code to `ErrorDescriptor`, `ConflictError`, or an `Error` factory such as `Error.Conflict`. | Pass a catalog constant (`*Errors.Codes.*` or `*ErrorCodes.*`) instead of a raw literal. |
 
 ---

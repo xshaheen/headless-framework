@@ -35,8 +35,10 @@ public sealed class IncrementalCachingTests : TestBase
           "prefix": "order",
           "namespace": "CachingDemo",
           "errors": {
-            "already_cancelled": "Order is already cancelled.",
-            "limit": "Limit {@max} exceeded."
+            "conflict": {
+              "already_cancelled": "Order is already cancelled.",
+              "limit": "Limit {@max} exceeded."
+            }
           },
           "messages": {
             "cancelled": "Order cancelled."

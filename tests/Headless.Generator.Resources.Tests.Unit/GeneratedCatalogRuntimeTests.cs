@@ -20,9 +20,13 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "prefix": "order",
               "namespace": "RuntimeDemo",
               "errors": {
-                "already_cancelled": "Order is already cancelled.",
+                "conflict": {
+                  "already_cancelled": "Order is already cancelled."
+                },
                 "payment": {
-                  "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  "rate_limited": {
+                    "retry_limit_exceeded": "Too many attempts ({@maxAttempts}). Try again in {wait}."
+                  }
                 }
               },
               "messages": {
@@ -144,10 +148,12 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "prefix": "cart",
               "namespace": "PluralDemo",
               "errors": {
-                "items_limit": {
-                  "$plural": "@count",
-                  "one": "Only 1 item allowed.",
-                  "other": "At most {@count} items allowed."
+                "conflict": {
+                  "items_limit": {
+                    "$plural": "@count",
+                    "one": "Only 1 item allowed.",
+                    "other": "At most {@count} items allowed."
+                  }
                 }
               },
               "text": {
@@ -227,8 +233,10 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "prefix": "billing",
               "namespace": "LocalizerDemo",
               "errors": {
-                "card_expired": "Card is expired.",
-                "limit_exceeded": "Limit {@limit} exceeded."
+                "conflict": {
+                  "card_expired": "Card is expired.",
+                  "limit_exceeded": "Limit {@limit} exceeded."
+                }
               }
             }
             """;
@@ -294,7 +302,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "separator": ".",
               "namespace": "OverrideDemo",
               "errors": {
-                "rate_limit": "Too many tries ({@maxAttempts}) in {window}."
+                "rate_limited": {
+                  "rate_limit": "Too many tries ({@maxAttempts}) in {window}."
+                }
               }
             }
             """;
@@ -341,7 +351,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
               "namespace": "BracesDemo",
               "prefix": "g",
               "errors": {
-                "file_size": "The size of '{{PropertyName}}' must be at least {{MinSize}} MB."
+                "validation": {
+                  "file_size": "The size of '{{PropertyName}}' must be at least {{MinSize}} MB."
+                }
               },
               "text": {
                 "template": "Value '{{PropertyName}}' must be unique."
