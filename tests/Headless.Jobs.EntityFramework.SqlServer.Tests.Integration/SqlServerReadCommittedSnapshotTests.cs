@@ -73,6 +73,10 @@ public sealed class SqlServerReadCommittedSnapshotPeekTests(SqlServerReadCommitt
     : SqlServerPeekTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture, readsLastCommittedRow: true);
 
 [Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotSweepTests(SqlServerReadCommittedSnapshotFixture fixture)
+    : SqlServerSweepTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotExecutionTimeoutConformanceTests(
     SqlServerReadCommittedSnapshotFixture fixture
 ) : JobsExecutionTimeoutConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);

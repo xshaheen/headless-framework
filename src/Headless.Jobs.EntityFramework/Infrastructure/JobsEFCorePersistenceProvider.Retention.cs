@@ -121,9 +121,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var roots = dbContext
-            .Set<TTimeJob>()
-            .AsNoTracking()
+        // A requeue may hold the job, and this read must not wait for it; the next pass reads the job again.
+        var roots = JobsSqlDialects
+            .SkippingLocked<TTimeJob>(dbContext)
             .Where(x =>
                 x.Status == status
                 && x.ExecutedAt != null
@@ -269,6 +269,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
+        // Pinned to the parent index, so the walk waits for no job outside these chains, such as one the search skipped.
+        // It does not skip a locked child: a chain that lost one here would look finished.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var jobsByParent = JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.ParentIdIndex);
         var rootOf = rootIds.ToDictionary(static id => id);
         var blockedRoots = new HashSet<Guid>();
         var levels = new List<Guid[]> { rootIds };
@@ -279,10 +283,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             foreach (var parentIds in frontier.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
             {
-                var children = await dbContext
-                    .Set<TTimeJob>()
-                    .AsNoTracking()
-                    .Where(x => x.ParentId != null && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value))
+                // No separate "ParentId is not null" test: SQL Server satisfies the forced seek with that test alone, and
+                // then reads every child in the table.
+                var children = await jobsByParent
+                    .Where(x => ((IEnumerable<Guid>)parentIds).Contains(x.ParentId!.Value))
                     .Select(x => new
                     {
                         x.Id,
@@ -396,18 +400,26 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        return await JobsStoreTransaction
-            .ExecuteAsync<TDbContext, int>(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var occurrences = attempt.DbContext.Set<CronJobOccurrenceEntity<TCronJob>>();
-                    var finished = occurrences
-                        .AsNoTracking()
+
+                    // A requeue may hold the occurrence, and an edit or delete its definition. This read waits for
+                    // neither: a row it cannot see only keeps an occurrence until the next pass.
+                    var unlocked = JobsSqlDialects.SkippingLocked<CronJobOccurrenceEntity<TCronJob>>(attempt.DbContext);
+                    var finished = unlocked
                         .Where(x => x.Status == status && x.ExecutedAt != null)
-                        .Where(x => x.ScheduledAt <= x.CronJob.ReconciledThrough)
+                        .Join(
+                            JobsSqlDialects.SkippingLocked<TCronJob>(attempt.DbContext),
+                            static x => x.CronJobId,
+                            static definition => definition.Id,
+                            (x, definition) => new { Occurrence = x, definition.ReconciledThrough }
+                        )
+                        .Where(x => x.Occurrence.ScheduledAt <= x.ReconciledThrough)
+                        .Select(static x => x.Occurrence)
                         .Where(x =>
-                            occurrences.Any(later =>
+                            unlocked.Any(later =>
                                 later.CronJobId == x.CronJobId
                                 && later.ScheduledAt > x.ScheduledAt
                                 && later.Status != JobStatus.Idle
@@ -455,6 +467,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         deleted += deletedInBatch;
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
                     return deleted;
                 },
