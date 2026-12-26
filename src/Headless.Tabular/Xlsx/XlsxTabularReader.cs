@@ -168,6 +168,7 @@ internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options
     )
     {
         Argument.IsNotNull(stream);
+        TabularLimitsOptionsValidator.ValidateOrThrow(readOptions?.Limits, nameof(readOptions));
 
         var effectiveOptions = readOptions ?? new TabularReadOptions();
         var limits = effectiveOptions.Limits ?? options.Value.Limits;
@@ -288,6 +289,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     {
         Ensure.NotDisposed(_disposed, this);
         Argument.IsNotNullOrEmpty(sheetName);
+        TabularLimitsOptionsValidator.ValidateOrThrow(options?.Limits, nameof(options));
 
         if (!TryGetWorksheetIndex(sheetName, out var sheetIndex) || !_TryOpenWorksheet(_rawWorksheetNames[sheetIndex]))
         {
@@ -304,6 +306,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     )
     {
         Ensure.NotDisposed(_disposed, this);
+        TabularLimitsOptionsValidator.ValidateOrThrow(options?.Limits, nameof(options));
 
         if (
             sheetIndex < 0

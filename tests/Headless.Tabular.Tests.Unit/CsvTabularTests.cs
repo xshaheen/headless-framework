@@ -555,6 +555,25 @@ public sealed class CsvTabularTests : TestBase
                 .Which.Code.Should()
                 .Be(TabularErrors.Codes.TabularMalformedRecord);
         }
+
+        // An Excel sep= directive line sets the delimiter and is not counted as a row.
+        var sepDirectiveCsv = "sep=;\nBanner\nname;amount\na;1\n";
+        await using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(sepDirectiveCsv)))
+        await using (
+            var rowReader = await reader.OpenAsync(
+                stream,
+                TabularFormat.Csv,
+                new TabularReadOptions { HeaderRowIndex = 2 },
+                AbortToken
+            )
+        )
+        {
+            rowReader.Headers.Should().Equal("name", "amount");
+            var rows = await _ReadAllAsync(rowReader);
+            rows.Select(static r => (r.RowNumber, r.GetString("name"), r.GetString("amount")))
+                .Should()
+                .Equal((1, "a", "1"));
+        }
     }
 
     [Fact]

@@ -79,6 +79,9 @@ public sealed class TabularReadOptions
     /// </summary>
     public bool IncludeCellValues { get; init; }
 
-    /// <summary>Optional per-open limits override. When <see langword="null" />, the configured <c>TabularOptions.Limits</c> apply.</summary>
+    /// <summary>
+    /// Optional per-open limits override. When <see langword="null" />, the configured <c>TabularOptions.Limits</c>
+    /// apply. Invalid limits throw <see cref="ArgumentException" /> when opening a reader, workbook, or worksheet.
+    /// </summary>
     public TabularLimitsOptions? Limits { get; init; }
 }
