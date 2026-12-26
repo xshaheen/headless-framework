@@ -1,6 +1,6 @@
 ﻿<Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Argument and state validation helpers for Headless Framework packages and consumers.</Description>
+    <Description>Argument and state validation helpers, and the build rules every Headless Framework consumer gets.</Description>
     <PackageTags>headless;checks;dotnet</PackageTags>
   </PropertyGroup>
   <!--
