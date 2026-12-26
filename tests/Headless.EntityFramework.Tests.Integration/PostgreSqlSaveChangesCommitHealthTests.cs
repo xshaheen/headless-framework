@@ -30,7 +30,7 @@ public sealed class PostgreSqlSaveChangesCommitHealthTests(HeadlessDbContextTest
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(outcome);
-        services.AddScoped<IDomainEventHandler<RowSaved>, RowSavedHandler>();
+        services.AddDomainEventHandler<RowSaved, RowSavedHandler>();
         services
             .AddHeadlessDbContext<ProbeDbContext>(options =>
                 options.UseNpgsql(connectionString).AddInterceptors(interceptor)
@@ -78,7 +78,7 @@ public sealed class PostgreSqlSaveChangesCommitHealthTests(HeadlessDbContextTest
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(outcome);
-        services.AddScoped<IDomainEventHandler<RowSaved>, RowSavedHandler>();
+        services.AddDomainEventHandler<RowSaved, RowSavedHandler>();
         services.AddHeadlessDbContext<ProbeDbContext>(options => options.UseNpgsql(dataSource)).AddDomainEvents();
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();

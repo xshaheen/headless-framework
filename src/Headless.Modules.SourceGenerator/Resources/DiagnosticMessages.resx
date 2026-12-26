@@ -54,6 +54,36 @@
   <data name="StructRequestMessage" xml:space="preserve">
     <value>The request handler '{0}' cannot be registered, because '{1}' is a struct; declare '{1}' as a class or a record class</value>
   </data>
+  <data name="DecoratorDomainEventHandlerTitle" xml:space="preserve">
+    <value>Domain event handler left out of the module, because it takes the handler it implements</value>
+  </data>
+  <data name="DecoratorDomainEventHandlerMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' is left out of the module and does not run for '{1}', because its constructor takes the IDomainEventHandler&lt;{1}&gt; that it implements; if it wraps other handlers, register it by hand after the module with a factory that replaces them, such as services.TryDecorateWith&lt;IDomainEventHandler&lt;{1}&gt;&gt;(...) of Headless.Hosting, and suppress this warning on the class; if it does not, take the parameter away</value>
+  </data>
+  <data name="GenericDomainEventHandlerTitle" xml:space="preserve">
+    <value>Generic domain event handler</value>
+  </data>
+  <data name="GenericDomainEventHandlerMessage" xml:space="preserve">
+    <value>The generic domain event handler '{0}' cannot be registered, because {1}; make it abstract if it is only a base class, make it non-generic to handle one event, or give the class one type parameter T, implement IDomainEventHandler&lt;T&gt;, and derive nothing from it to handle every event</value>
+  </data>
+  <data name="InaccessibleDomainEventHandlerTitle" xml:space="preserve">
+    <value>Inaccessible domain event handler</value>
+  </data>
+  <data name="InaccessibleDomainEventHandlerMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+  </data>
+  <data name="StructDomainEventTitle" xml:space="preserve">
+    <value>Struct as a domain event or a domain event handler</value>
+  </data>
+  <data name="StructDomainEventMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' cannot be registered, because '{1}' is a struct; declare '{1}' as a class or a record class</value>
+  </data>
+  <data name="AbstractDomainEventTitle" xml:space="preserve">
+    <value>Handler of a type that no domain event has</value>
+  </data>
+  <data name="AbstractDomainEventMessage" xml:space="preserve">
+    <value>The domain event handler '{0}' never runs, because an event reaches only the handlers of its exact type, and no event is exactly '{1}'; implement IDomainEventHandler for each concrete event, or give the class one type parameter T and implement IDomainEventHandler&lt;T&gt; to handle every event</value>
+  </data>
   <data name="AbstractEndpointGroupTitle" xml:space="preserve">
     <value>Abstract endpoint group</value>
   </data>

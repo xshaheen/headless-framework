@@ -856,7 +856,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
             new MessagingBuilder(services).AddTenantPropagationServices();
         }
 
-        services.AddScoped<IDomainEventHandler<OrderShipping>, DeriveShippingFacts>();
+        services.AddDomainEventHandler<OrderShipping, DeriveShippingFacts>();
         services.AddDbContext<BridgeTestDbContext>(options =>
         {
             options.UseNpgsql(fixture.ConnectionString);
@@ -1104,7 +1104,9 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         }
     }
 
+#pragma warning disable HA015 // Registered by hand, in the one host builder that every test here uses.
     private sealed class DeriveShippingFacts(EmissionEvidence evidence) : IDomainEventHandler<OrderShipping>
+#pragma warning restore HA015
     {
         public ValueTask HandleAsync(EventContext<OrderShipping> context, CancellationToken cancellationToken = default)
         {

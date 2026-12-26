@@ -164,7 +164,7 @@ public sealed class HeadlessSaveChangesPipelineSharedConnectionTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(evidence);
-        services.AddScoped<IDomainEventHandler<OwnerSaved>, OwnerSavedHandler>();
+        services.AddDomainEventHandler<OwnerSaved, OwnerSavedHandler>();
         services
             .AddHeadlessDbContext<OwnerDbContext>(options =>
             {

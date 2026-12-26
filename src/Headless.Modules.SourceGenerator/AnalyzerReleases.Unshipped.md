@@ -9,6 +9,11 @@ HA004   | Headless.Modules.SourceGenerator | Error | Generic request handler, wi
 HA005   | Headless.Modules.SourceGenerator | Error | Request handler, its request, or its response is inaccessible to generated code
 HA006   | Headless.Modules.SourceGenerator | Error | Struct as a request or a request handler
 HA007   | Headless.Modules.SourceGenerator | Error | Unknown value of the property that turns the generated module on or off
+HA008   | Headless.Modules.SourceGenerator | Warning | Domain event handler left out of the module, because its constructor takes the handler it implements
+HA014   | Headless.Modules.SourceGenerator | Error | Generic domain event handler that is neither a base class nor a handler of every event
+HA015   | Headless.Modules.SourceGenerator | Error | Domain event handler or its event is inaccessible to generated code
+HA016   | Headless.Modules.SourceGenerator | Error | Struct as a domain event or a domain event handler
+HA017   | Headless.Modules.SourceGenerator | Error | Domain event handler of an abstract class, an interface, or object, which never runs
 HE001   | Headless.Modules.SourceGenerator | Error | Abstract type or interface as an endpoint group, with nothing derived from it
 HE002   | Headless.Modules.SourceGenerator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.SourceGenerator | Error | Endpoint group is inaccessible to generated code

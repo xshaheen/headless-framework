@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA007` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Mediator` |
+| `HA001`–`HA017` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Mediator` |
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
@@ -66,7 +66,7 @@ A project that needs no module keeps its type and sets `<GenerateHeadlessAppModu
 
 ## HA002
 
-**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md) or a [job](jobs/declaring.md), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers the class.
+**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md), a [job](jobs/declaring.md), or a [domain event handler](core.md#dispatching-domain-events), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers the class.
 
 **Wrong**
 
@@ -262,6 +262,214 @@ A library that other teams or applications install keeps its module to itself:
 ```
 
 **Suppress:** never. The module is `public`, whatever the value was meant to say.
+
+## HA008
+
+**Warning.** The constructor of a [domain event handler](core.md#dispatching-domain-events) takes the same `IDomainEventHandler<T>` that the class implements, as a decorator does. The container cannot choose the handler it wraps, so the module leaves the class out, and it does not run for that event. A class that takes a handler of another event is registered and not reported.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+public sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+
+public sealed class LoggedHandler(IDomainEventHandler<OrderPlaced> inner) : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        inner.HandleAsync(context, cancellationToken);
+}
+```
+
+**Right**
+
+A class that wraps no handler does not need the parameter: take it away, and the module registers the class. Register a decorator by hand, after the module, and suppress the warning on the class. `TryDecorateWith` of `Headless.Hosting` wraps every handler registered for exactly that event and replaces its registration, so no handler runs twice. `Consumer` stands for the assembly name.
+
+```csharp
+using Headless.Hosting;
+
+public sealed record OrderPlaced(Guid Id);
+
+public sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+
+#pragma warning disable HA008 // AddOrders registers it
+public sealed class LoggedHandler(IDomainEventHandler<OrderPlaced> inner) : IDomainEventHandler<OrderPlaced>
+#pragma warning restore HA008
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        inner.HandleAsync(context, cancellationToken);
+}
+
+public static class SetupOrders
+{
+    public static void AddOrders(IServiceCollection services)
+    {
+        services.AddModule<Consumer.AppModule>();
+        services.TryDecorateWith<IDomainEventHandler<OrderPlaced>>((inner, _) => new LoggedHandler(inner));
+    }
+}
+```
+
+`AddDomainEventHandler<OrderPlaced, LoggedHandler>()` is no way out. The class then depends on itself, and the first event throws the container's circular dependency error, which names `IDomainEventHandler<OrderPlaced>` and not the fix. When another handler of the event is registered after it, there is no error: the class wraps that handler, which then runs twice.
+
+**Suppress:** fair when the class is a decorator that you register by hand, as above.
+
+## HA014
+
+**Error.** A domain event handler is generic, or is nested in a generic type, and no class of the project derives from it. Generated code has no type argument to register it with. The one generic handler the module does register is a handler of every event: a class with one type parameter `T` that implements `IDomainEventHandler<T>`. That class is reported when another handler derives from it, because it would run beside the derived one.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+public sealed class OrderPlacedHandler<TChannel> : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Make it non-generic, make it abstract and derive a non-generic handler from it, or handle every event.
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+public abstract class OrderPlacedHandler<TChannel> : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+
+public sealed class EmailChannel;
+
+public sealed class OrderPlacedEmailHandler : OrderPlacedHandler<EmailChannel>;
+
+// Handles every event.
+public sealed class EventLog<T> : IDomainEventHandler<T>
+    where T : class
+{
+    public ValueTask HandleAsync(EventContext<T> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The class is not registered. A base that only other projects derive from is declared `abstract`, which is not reported.
+
+## HA015
+
+**Error.** A domain event handler or its event is `private`, `protected`, or `file`-local, or is nested in such a type. Generated code cannot name it.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+file sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Make both of them `public` or `internal`.
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+internal sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The handler is not registered. A project that [registers its handlers by hand](core.md#registering-a-handler-by-hand) sets `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>` instead.
+
+## HA016
+
+**Error.** A domain event or a domain event handler is a struct. The compiler rejects a struct event too, with CS0452.
+
+**Wrong**
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+public readonly struct OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Declare it as a class or a record class.
+
+```csharp
+public sealed record OrderPlaced(Guid Id);
+
+public sealed class OrderPlacedHandler : IDomainEventHandler<OrderPlaced>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The handler is not registered.
+
+## HA017
+
+**Error.** A domain event handler handles an abstract class, an interface, or `object`. An event reaches only the handlers of its exact type, and no event has one of these types, so the handler would never run.
+
+**Wrong**
+
+```csharp
+public abstract record OrderEvent(Guid Id);
+
+public sealed record OrderPlaced(Guid Id) : OrderEvent(Id);
+
+public sealed class OrderAudit : IDomainEventHandler<OrderEvent>
+{
+    public ValueTask HandleAsync(EventContext<OrderEvent> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Right**
+
+Implement `IDomainEventHandler` for each concrete event, or give the class one type parameter and handle every event, as in [HA014](#ha014).
+
+```csharp
+public abstract record OrderEvent(Guid Id);
+
+public sealed record OrderPlaced(Guid Id) : OrderEvent(Id);
+
+public sealed record OrderCancelled(Guid Id) : OrderEvent(Id);
+
+public sealed class OrderAudit : IDomainEventHandler<OrderPlaced>, IDomainEventHandler<OrderCancelled>
+{
+    public ValueTask HandleAsync(EventContext<OrderPlaced> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+
+    public ValueTask HandleAsync(EventContext<OrderCancelled> context, CancellationToken cancellationToken = default) =>
+        ValueTask.CompletedTask;
+}
+```
+
+**Suppress:** never. The handler is not registered.
 
 ## HE001
 

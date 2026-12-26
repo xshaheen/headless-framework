@@ -2,6 +2,7 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using Headless.Modules.SourceGenerator.DomainEventHandlers;
 using Headless.Modules.SourceGenerator.Endpoints;
 using Headless.Modules.SourceGenerator.Jobs;
 using Headless.Modules.SourceGenerator.Messaging;
@@ -27,7 +28,13 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
 {
     /// <summary>The sections, in the order the module registers them. A new section is one entry here.</summary>
     internal static ImmutableArray<ModuleSection> Sections { get; } =
-    [new EndpointSection(), new JobSection(), new MessagingSection(), new RequestHandlerSection()];
+    [
+        new EndpointSection(),
+        new JobSection(),
+        new MessagingSection(),
+        new RequestHandlerSection(),
+        new DomainEventHandlerSection(),
+    ];
 
     private readonly ImmutableArray<ModuleSection> _sections;
 

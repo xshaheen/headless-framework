@@ -227,6 +227,7 @@ internal static class SnippetCompiler
             ['H', 'A', ..] or ['H', 'E', ..] => new(
                 [
                     "Headless.Api",
+                    "Headless.Domain",
                     "Headless.Mediator",
                     "Headless.Primitives",
                     "Microsoft.AspNetCore.Builder",

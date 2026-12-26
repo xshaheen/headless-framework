@@ -109,6 +109,66 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor DecoratorDomainEventHandler = new(
+        "HA008",
+        _Resource("DecoratorDomainEventHandlerTitle"),
+        _Resource("DecoratorDomainEventHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("DecoratorDomainEventHandlerMessage"),
+        helpLinkUri: _HelpLinkBase + "ha008",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor GenericDomainEventHandler = new(
+        "HA014",
+        _Resource("GenericDomainEventHandlerTitle"),
+        _Resource("GenericDomainEventHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("GenericDomainEventHandlerMessage"),
+        helpLinkUri: _HelpLinkBase + "ha014",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor InaccessibleDomainEventHandler = new(
+        "HA015",
+        _Resource("InaccessibleDomainEventHandlerTitle"),
+        _Resource("InaccessibleDomainEventHandlerMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InaccessibleDomainEventHandlerMessage"),
+        helpLinkUri: _HelpLinkBase + "ha015",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor StructDomainEvent = new(
+        "HA016",
+        _Resource("StructDomainEventTitle"),
+        _Resource("StructDomainEventMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("StructDomainEventMessage"),
+        helpLinkUri: _HelpLinkBase + "ha016",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor AbstractDomainEvent = new(
+        "HA017",
+        _Resource("AbstractDomainEventTitle"),
+        _Resource("AbstractDomainEventMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("AbstractDomainEventMessage"),
+        helpLinkUri: _HelpLinkBase + "ha017",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor AbstractEndpointGroup = new(
         "HE001",
         _Resource("AbstractEndpointGroupTitle"),

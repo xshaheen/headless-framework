@@ -106,7 +106,7 @@ public sealed class PerEntityCostTests : TestBase
             services =>
             {
                 services.AddSingleton(counter);
-                services.AddScoped<IDomainEventHandler<NoteFiled>, NoteFiledHandler>();
+                services.AddDomainEventHandler<NoteFiled, NoteFiledHandler>();
             },
             headless => headless.AddSaveEntryProcessor<ProcessCounter>(ServiceLifetime.Singleton),
             addDomainEvents: true

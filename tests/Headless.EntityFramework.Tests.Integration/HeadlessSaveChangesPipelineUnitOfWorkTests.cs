@@ -525,7 +525,7 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton<PipelineEvidence>();
         services.AddScoped<IHeadlessOutboxDispatcher, EvidenceOutboxDispatcher>();
-        services.AddScoped<IDomainEventHandler<ProbeSaved>, ProbeSavedHandler>();
+        services.AddDomainEventHandler<ProbeSaved, ProbeSavedHandler>();
         services
             .AddHeadlessDbContext<PipelineTestDbContext>(options =>
             {

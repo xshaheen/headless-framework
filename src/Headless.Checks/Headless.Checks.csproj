@@ -25,6 +25,10 @@
     />
   </ItemGroup>
   <ItemGroup>
+    <!-- Handlers of one domain event run in the order their modules were added. -->
+    <InternalsVisibleTo Include="Headless.Domain" />
+  </ItemGroup>
+  <ItemGroup>
     <None Include="buildTransitive\*.targets" Pack="true" PackagePath="buildTransitive\" />
   </ItemGroup>
   <Import Project="PackAnalyzers.targets" />
