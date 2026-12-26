@@ -25,10 +25,7 @@ public static class ProblemsEndpoints
             throw new InvalidOperationException("This is a test exception.");
         });
 
-        api.MapPost("conflict", () =>
-        {
-            throw Error.Conflict("error-code", "Error message");
-        });
+        api.MapPost("conflict", () => Error.Conflict("error-code", "Error message").ToHttpResult());
 
         api.MapPost("unprocessable", () =>
         {

@@ -3,8 +3,6 @@
 using Headless.Checks;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api;
 
@@ -126,9 +124,7 @@ public static class ResultExtensions
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
     public static ApiAcceptedHttpResult ToAcceptedHttpResult(this Result result)
     {
-        return result.TryGetError(out var error)
-            ? new ApiAcceptedHttpResult(error)
-            : new ApiAcceptedHttpResult(location: null);
+        return result.TryGetError(out var error) ? new ApiAcceptedHttpResult(error) : ApiAcceptedHttpResult.NoLocation;
     }
 
     /// <summary>
@@ -150,32 +146,16 @@ public static class ResultExtensions
     }
 
     /// <summary>
-    /// Maps an <see cref="Error"/> to its problem-details HTTP response. Use it to compose a custom
-    /// <c>Results&lt;...&gt;</c> union.
+    /// Converts an <see cref="Error"/> to its problem-details response. Use it to answer an error you hold, alone or as
+    /// a case of your own <c>Results&lt;...&gt;</c> union.
     /// </summary>
-    /// <param name="error">The error to map.</param>
-    /// <param name="httpContext">
-    /// The current request; its services supply the <see cref="IProblemDetailsCreator"/> and the application's
-    /// <see cref="HeadlessProblemDetailsOptions"/> mappings.
-    /// </param>
-    /// <returns>A problem HTTP result with the appropriate status code and body.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="error"/> or <paramref name="httpContext"/> is <see langword="null"/>.</exception>
-    public static ProblemHttpResult ToHttpResult(this Error error, HttpContext httpContext)
+    /// <param name="error">The error to convert.</param>
+    /// <returns>A result that builds the problem from the request's services when it executes.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
+    public static ApiErrorHttpResult ToHttpResult(this Error error)
     {
         Argument.IsNotNull(error);
-        Argument.IsNotNull(httpContext);
 
-        var services = httpContext.RequestServices;
-        var problemDetails = ErrorProblemDetails.Create(
-            error,
-            services.GetRequiredService<IProblemDetailsCreator>(),
-            ErrorProblemDetails.GetMappings(services),
-            out var retryAfterSeconds,
-            out var noStore
-        );
-
-        ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
-
-        return TypedResults.Problem(problemDetails);
+        return new ApiErrorHttpResult(error);
     }
 }

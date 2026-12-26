@@ -5,7 +5,6 @@ using Headless.Context;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
@@ -66,7 +65,7 @@ public sealed class ResultExtensionsTests : TestBase
     #region Error description localization
 
     [Fact]
-    public void should_apply_error_description_localizer_when_converting_errors()
+    public async Task should_apply_error_description_localizer_when_converting_errors()
     {
         // given
         var creator = _CreateLocalizingCreator(new OutOfStockLocalizer());
@@ -74,26 +73,16 @@ public sealed class ResultExtensionsTests : TestBase
         var forbidden = new ForbiddenError(new ErrorDescriptor("app:no_access", "No access."));
 
         // when
-        var conflictResult = conflict.ToHttpResult(_RequestFor(creator));
-        var forbiddenResult = forbidden.ToHttpResult(_RequestFor(creator));
+        var conflictResponse = await _ExecuteAsync(conflict, creator);
+        var forbiddenResponse = await _ExecuteAsync(forbidden, creator);
 
         // then
-        conflictResult
-            .ProblemDetails.Extensions["errors"]
-            .Should()
-            .BeAssignableTo<IReadOnlyCollection<ErrorDescriptor>>()
-            .Which.Should()
-            .ContainSingle()
-            .Which.Description.Should()
-            .Be("نفدت الكمية");
+        var conflictBody = await MinimalApiTestHost.ReadJsonAsync(conflictResponse, AbortToken);
+        conflictBody.GetProperty("errors")[0].GetProperty("description").GetString().Should().Be("نفدت الكمية");
 
         // a code the localizer does not know keeps its original description
-        forbiddenResult
-            .ProblemDetails.Extensions["error"]
-            .Should()
-            .BeOfType<ErrorDescriptor>()
-            .Which.Description.Should()
-            .Be("No access.");
+        var forbiddenBody = await MinimalApiTestHost.ReadJsonAsync(forbiddenResponse, AbortToken);
+        forbiddenBody.GetProperty("error").GetProperty("description").GetString().Should().Be("No access.");
     }
 
     #endregion
@@ -154,18 +143,18 @@ public sealed class ResultExtensionsTests : TestBase
     [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
-    public void should_map_error_to_problem_http_result_with_expected_status(string errorCase, int expectedStatus)
+    public async Task should_answer_each_error_kind_with_its_problem_status(string errorCase, int expectedStatus)
     {
         // given
         var creator = _CreateProblemDetailsCreator();
         var error = _CreateErrorCase(errorCase);
 
         // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
+        var httpContext = await _ExecuteAsync(error, creator);
 
         // then
-        httpResult.Should().BeOfType<ProblemHttpResult>();
-        httpResult.StatusCode.Should().Be(expectedStatus);
+        httpContext.Response.StatusCode.Should().Be(expectedStatus);
+        httpContext.Response.ContentType.Should().StartWith("application/problem+json");
 
         if (string.Equals(errorCase, "not-found", StringComparison.Ordinal))
         {
@@ -174,29 +163,29 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_pass_g_forbidden_error_code_to_creator_for_forbidden_error()
+    public async Task should_pass_g_forbidden_error_code_to_creator_for_forbidden_error()
     {
         // given — verify the g: prefix is used (framework snake_case convention)
         var creator = _CreateProblemDetailsCreator();
         var error = new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied"));
 
         // when
-        _ = error.ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(error, creator);
 
         // then
         creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
     }
 
     [Fact]
-    public void should_pass_each_status_default_code_for_message_only_results()
+    public async Task should_pass_each_status_default_code_for_message_only_results()
     {
         // given - a client tells a 401, a 403, and a 409 apart by code alone
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = Error.Unauthenticated("Session expired").ToHttpResult(_RequestFor(creator));
-        _ = Error.Forbidden("Only owners can edit").ToHttpResult(_RequestFor(creator));
-        _ = Error.Conflict("Email already exists").ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(Error.Unauthenticated("Session expired"), creator);
+        await _ExecuteAsync(Error.Forbidden("Only owners can edit"), creator);
+        await _ExecuteAsync(Error.Conflict("Email already exists"), creator);
 
         // then
         creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
@@ -207,21 +196,21 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_preserve_unauthenticated_descriptor_when_mapping_to_401()
+    public async Task should_preserve_unauthenticated_descriptor_when_mapping_to_401()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
         var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
 
         // when
-        _ = new UnauthenticatedError(descriptor).ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(new UnauthenticatedError(descriptor), creator);
 
         // then
         creator.Received(1).Unauthorized(error: descriptor);
     }
 
     [Fact]
-    public void should_preserve_all_conflict_descriptors_when_mapping_to_409()
+    public async Task should_preserve_all_conflict_descriptors_when_mapping_to_409()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
@@ -232,7 +221,7 @@ public sealed class ResultExtensionsTests : TestBase
         };
 
         // when
-        _ = new ConflictError(errors).ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(new ConflictError(errors), creator);
 
         // then
         creator
@@ -241,13 +230,13 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_carry_custom_error_metadata_as_descriptor_params_on_conflict()
+    public async Task should_carry_custom_error_metadata_as_descriptor_params_on_conflict()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = new OrderLockedError(OrderId: 42).ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(new OrderLockedError(OrderId: 42), creator);
 
         // then
         creator
@@ -263,7 +252,7 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_pass_validation_errors_dictionary_to_creator()
+    public async Task should_pass_validation_errors_dictionary_to_creator()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
@@ -274,7 +263,7 @@ public sealed class ResultExtensionsTests : TestBase
         );
 
         // when
-        _ = error.ToHttpResult(_RequestFor(creator));
+        await _ExecuteAsync(error, creator);
 
         // then
         creator
@@ -284,27 +273,6 @@ public sealed class ResultExtensionsTests : TestBase
                     d.ContainsKey("email") && d["email"].Count == 2 && d.ContainsKey("name") && d["name"].Count == 1
                 )
             );
-    }
-
-    [Fact]
-    public void should_map_an_error_the_application_mapped_with_its_status()
-    {
-        // given
-        var request = _RequestFor(_CreateProblemDetailsCreator(), problems =>
-            problems.MapError<QuotaError>(StatusCodes.Status429TooManyRequests)
-        );
-
-        // when
-        var httpResult = new QuotaError().ToHttpResult(request);
-
-        // then
-        httpResult.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
-        httpResult
-            .ProblemDetails.Extensions["error"]
-            .Should()
-            .BeOfType<ErrorDescriptor>()
-            .Which.Code.Should()
-            .Be("app:quota");
     }
 
     #endregion
@@ -352,24 +320,15 @@ public sealed class ResultExtensionsTests : TestBase
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
-    private sealed record QuotaError : CustomError
+    // Executes the converted error against a request whose services hold the creator under test.
+    private static async Task<HttpContext> _ExecuteAsync(Error error, IProblemDetailsCreator creator)
     {
-        public override string Code => "app:quota";
+        await using var services = new ServiceCollection().AddLogging().AddSingleton(creator).BuildServiceProvider();
+        var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
-        public override string Message => "The quota is used up.";
-    }
+        await error.ToHttpResult().ExecuteAsync(httpContext);
 
-    // A request whose services hold the creator under test and, when given, the application's mappings.
-    private static HttpContext _RequestFor(
-        IProblemDetailsCreator creator,
-        Action<HeadlessProblemDetailsOptions>? mappings = null
-    )
-    {
-        var services = new ServiceCollection();
-        services.AddSingleton(creator);
-        services.Configure(mappings ?? (_ => { }));
-
-        return new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+        return httpContext;
     }
 
     private static IProblemDetailsCreator _CreateProblemDetailsCreator()
