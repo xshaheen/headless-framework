@@ -758,7 +758,7 @@ internal sealed class BatchSubscribeExecutor(
             var context = binding.CreateContext(
                 members[i].Instance,
                 row,
-                new MessageHeader(row.Origin.Headers),
+                MessageHeader.View(row.Origin.Headers),
                 TenantContextScope.ResolveTenantId(row.Origin.Headers, logger),
                 descriptor.Lane,
                 CultureContextScope.Resolve(row.Origin.Headers, logger)
@@ -1068,8 +1068,7 @@ internal sealed class BatchSubscribeExecutor(
             var reservedInlineAttempts = row.InlineAttempts;
             row.PreEntryFailures++;
             row.InlineAttempts = Math.Max(0, reservedInlineAttempts - 1);
-            row.Origin.AddOrUpdateException(fault);
-            row.HasUnpersistedOriginChanges = true;
+            row.RecordReceiveFailure(fault);
             row.ExceptionInfo = _telemetry.ExceptionInfoOf(fault);
             row.FailureFingerprint = MessagingFailureFingerprints.Of(fault);
             row.ExpiresAt = failedExpiresAt;
