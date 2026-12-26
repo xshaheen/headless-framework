@@ -502,20 +502,17 @@ internal sealed class MessagePublishRequestFactory(
     }
 
     // A publish inside a consumer continues the consumed message: same correlation, the message as its cause. Outside
-    // a consumer it continues the work of the open causal scope, such as a running job. A consumed correlation id past
-    // the limit is a foreign id this host cannot index, so the publish starts its own correlation instead of failing.
+    // a consumer it continues the work of the open causal scope, such as a running job.
     private (string? CorrelationId, string? CausationId) _ResolveAmbientLineage()
     {
         if (consumeContextAccessor?.Current is { } consume)
         {
-            var correlationId = consume.CorrelationId is { Length: <= CausalScope.IdMaxLength } inherited
-                ? inherited
-                : null;
-
-            return (correlationId, consume.MessageId);
+            return (InheritedCorrelation.Resolve(consume.CorrelationId), consume.MessageId);
         }
 
-        return CausalScope.Current is { } scope ? (scope.CorrelationId, scope.CausationId) : default;
+        return CausalScope.Current is { } scope
+            ? (InheritedCorrelation.Resolve(scope.CorrelationId), scope.CausationId)
+            : default;
     }
 
     private static string _ValidateLineageId(string value, string message)

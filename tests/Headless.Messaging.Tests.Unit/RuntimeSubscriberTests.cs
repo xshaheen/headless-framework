@@ -309,6 +309,60 @@ public sealed class RuntimeSubscriberTests : TestBase
         cache.GetAllMessageNames().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_not_attach_when_cancelled_in_the_moment_the_waiting_subscribe_gets_its_turn()
+    {
+        // Whether the cancellation or the freed lock reaches the waiting call first is up to the scheduler, so one
+        // attempt could pass by luck. A cancelled call must not attach in either order.
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            // given
+            IRuntimeSubscriber? runtimeSubscriber = null;
+            Task<RuntimeSubscriptionHandle>? waiting = null;
+            using var waitingCancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+            await using var provider = _CreateProvider(eventId =>
+            {
+                // The first call logs its attachment right before it frees the lock.
+                if (eventId.Id != 3100 || waiting is not null)
+                {
+                    return;
+                }
+
+                waiting = runtimeSubscriber!
+                    .SubscribeAsync<RuntimeMessage>(
+                        (_, _, _) => ValueTask.CompletedTask,
+                        new RuntimeSubscriptionOptions
+                        {
+                            MessageName = "runtime.waiting",
+                            HandlerId = "runtime.waiting",
+                        },
+                        waitingCancellation.Token
+                    )
+                    .AsTask();
+                waitingCancellation.Cancel();
+            });
+            runtimeSubscriber = provider.GetRequiredService<IRuntimeSubscriber>();
+
+            // when
+            await runtimeSubscriber.SubscribeAsync<RuntimeMessage>(
+                (_, _, _) => ValueTask.CompletedTask,
+                new RuntimeSubscriptionOptions { MessageName = "runtime.first", HandlerId = "runtime.first" },
+                AbortToken
+            );
+
+            // then
+            waiting.Should().NotBeNull();
+            await FluentActions.Awaiting(() => waiting!).Should().ThrowAsync<OperationCanceledException>();
+            provider
+                .GetRequiredService<IRuntimeConsumerRegistry>()
+                .GetDescriptors()
+                .Should()
+                .ContainSingle()
+                .Which.MessageName.Should()
+                .Be("runtime.first");
+        }
+    }
+
     [Theory]
     [InlineData(true, null, false)]
     [InlineData(true, "unrelated.alias", false)]
@@ -413,12 +467,17 @@ public sealed class RuntimeSubscriberTests : TestBase
 
     private sealed record QueueOnlyRuntimeMessage(string Id);
 
-    private ServiceProvider _CreateProvider()
+    private ServiceProvider _CreateProvider(Action<EventId>? onLog = null)
     {
         var services = new ServiceCollection();
         services.AddLogging(builder =>
         {
             builder.AddProvider(LoggerProvider);
+            if (onLog is not null)
+            {
+                builder.AddProvider(new CallbackLoggerProvider(onLog));
+            }
+
             builder.SetMinimumLevel(LogLevel.Debug);
         });
 

@@ -3,7 +3,6 @@
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
-using Headless.Context;
 using Headless.Fencing;
 using Headless.Messaging.Persistence;
 using Headless.Messaging.Processor;
@@ -1362,15 +1361,10 @@ internal sealed class SubscribeExecutor(
                     ret.CallbackHeader[Headers.TraceParent] = traceParent;
                 }
 
-                // Match ambient publish lineage: an incoming correlation id past CausalScope.IdMaxLength is a foreign
-                // id this host cannot index, so treat it as missing and correlate the callback response to the
+                // Match ambient publish lineage: without an id the callback response can carry, it correlates to the
                 // consumed message's own id instead of failing after the handler ran.
-                var callbackCorrelationId =
-                    message.Origin.Headers.TryGetValue(Headers.CorrelationId, out var correlationId)
-                    && !string.IsNullOrWhiteSpace(correlationId)
-                    && correlationId.Length <= CausalScope.IdMaxLength
-                        ? correlationId
-                        : message.Origin.Id;
+                message.Origin.Headers.TryGetValue(Headers.CorrelationId, out var incomingCorrelationId);
+                var callbackCorrelationId = InheritedCorrelation.Resolve(incomingCorrelationId) ?? message.Origin.Id;
                 var callbackCausationId = message.Origin.Id;
                 var callbackSequence = message.Origin.GetCorrelationSequence() + 1;
 

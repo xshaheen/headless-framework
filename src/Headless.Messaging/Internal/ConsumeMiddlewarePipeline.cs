@@ -85,10 +85,11 @@ internal sealed class ConsumeMiddlewarePipeline(
         // Work the handler starts outside Messaging, such as a scheduled job, a domain event, or an audit row, joins
         // the consumed message's correlation, caused by this subscriber's received row. An every-instance delivery
         // stores no received row, so its cause is the message itself. The publisher's trace id rides along so log
-        // entries written here can be found by the request that published the message.
+        // entries written here can be found by the request that published the message. A correlation id no message can
+        // carry stays out of the scope, because an event the handler raises is later published with the scope's id.
         var storageId = context.MediumMessage.StorageId;
         var causalScope = CausalScope.Begin(
-            consumeContext.CorrelationId,
+            InheritedCorrelation.Resolve(consumeContext.CorrelationId),
             storageId == Guid.Empty ? consumeContext.MessageId : storageId.ToString("D"),
             PublisherTraceId(originHeaders)
         );

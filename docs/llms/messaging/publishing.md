@@ -223,13 +223,13 @@ The payload follows System.Text.Json's polymorphic rules, whichever contract you
 
 1. `PublishOptions.CorrelationId` wins.
 2. Otherwise the contract's `CorrelateBy(...)` selector runs on the payload.
-3. Otherwise a publish inside a consumer keeps the ambient `ConsumeContext.CorrelationId`. A consumed correlation id longer than 200 characters is skipped, so the publish starts its own correlation instead of failing.
-4. Otherwise a publish inside a running job keeps the job's correlation id (`CausalScope`).
+3. Otherwise a publish inside a consumer keeps the ambient `ConsumeContext.CorrelationId`. A consumed correlation id that is longer than 200 characters or contains a control character is skipped, so the publish starts its own correlation instead of failing. The jobs, domain events, and audit rows the consumer creates do not inherit such an id either.
+4. Otherwise a publish inside a running job keeps the job's correlation id (`CausalScope`), unless that id contains a control character.
 5. Otherwise the message id becomes the root correlation id.
 
 `PublishOptions.CausationId` sets the immediate parent. Otherwise a publish inside a consumer uses that consumer's message id, and a publish inside a running job uses the job's run id. Consumers read it from `ConsumeContext.CausationId`.
 
-An explicit or selector correlation id, or an explicit causation id, longer than 200 characters (`CausalScope.IdMaxLength`) throws `ArgumentOutOfRangeException` at publish.
+An explicit or selector correlation id, or an explicit causation id, longer than 200 characters (`CausalScope.IdMaxLength`) throws `ArgumentOutOfRangeException` at publish. One that contains a control character throws `InvalidOperationException`.
 
 `MessageOptions.SuppressAmbientBusinessContext = true` turns off the ambient correlation, causation, tenant, and culture defaults, the running job's included, so a forwarder can replay a captured snapshot. Explicit options and the contract's selector still apply, and trace propagation is unchanged.
 
@@ -249,7 +249,7 @@ By default (`MessagingOptions.PropagateCulture = true`), every publish stamps th
 
 ### Callbacks
 
-Set `CallbackName` on `PublishOptions` or `QueueOptions` to have the consumer publish a response with `SetResponse<TResponse>`. The response always goes out as a durable Bus publish, including for a Queue-originated message. It keeps the consumed message's correlation id when it is at most 200 characters, and falls back to the consumed message's own id when the header is absent or longer. A callback is fire-and-forget and at-least-once, so response consumers must be idempotent, and a Bus request that fans out gets one response per subscriber. When the caller must wait for the answer, use [request/reply](request-reply.md#requestreply).
+Set `CallbackName` on `PublishOptions` or `QueueOptions` to have the consumer publish a response with `SetResponse<TResponse>`. The response always goes out as a durable Bus publish, including for a Queue-originated message. It keeps the consumed message's correlation id when that id has at most 200 characters and no control character, and falls back to the consumed message's own id otherwise. A callback is fire-and-forget and at-least-once, so response consumers must be idempotent, and a Bus request that fans out gets one response per subscriber. When the caller must wait for the answer, use [request/reply](request-reply.md#requestreply).
 
 ## Strict Publish Tenancy
 

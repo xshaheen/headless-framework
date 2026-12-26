@@ -406,18 +406,21 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
     }
 
     [Theory]
-    [InlineData(true, CausalScope.IdMaxLength, true)]
-    [InlineData(true, CausalScope.IdMaxLength + 1, false)]
-    [InlineData(false, CausalScope.IdMaxLength, true)]
-    [InlineData(false, CausalScope.IdMaxLength + 1, false)]
-    public async Task should_replace_callback_correlation_id_when_incoming_exceeds_limit_and_keep_at_limit(
+    [InlineData(true, CausalScope.IdMaxLength, "", true)]
+    [InlineData(true, CausalScope.IdMaxLength + 1, "", false)]
+    [InlineData(true, 5, "\r\n42", false)]
+    [InlineData(false, CausalScope.IdMaxLength, "", true)]
+    [InlineData(false, CausalScope.IdMaxLength + 1, "", false)]
+    [InlineData(false, 5, "\r\n42", false)]
+    public async Task should_keep_the_incoming_correlation_id_on_the_callback_only_when_a_message_can_carry_it(
         bool transactional,
-        int correlationIdLength,
+        int prefixLength,
+        string suffix,
         bool shouldKeepIncomingCorrelationId
     )
     {
-        // given — an incoming message with a correlation id at or one character past the indexable limit
-        var incomingCorrelationId = new string('c', correlationIdLength);
+        // given — an incoming correlation id at the indexable limit, one past it, or with a control character
+        var incomingCorrelationId = new string('c', prefixLength) + suffix;
         FakeInboxTransactionRunner? runner = null;
         await using var host = _BuildMessagingHost(services =>
         {

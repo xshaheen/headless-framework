@@ -25,6 +25,9 @@ internal sealed class RuntimeSubscriber(
         await _mutationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // The lock can be handed to a waiting call in the moment its token is cancelled.
+            cancellationToken.ThrowIfCancellationRequested();
+
             var result = runtimeRegistry.Register(handler, options);
 
             if (result.Status == RuntimeConsumerRegistrationStatus.Ignored)
