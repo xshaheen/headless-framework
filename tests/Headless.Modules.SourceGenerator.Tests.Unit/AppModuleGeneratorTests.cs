@@ -44,6 +44,38 @@ public sealed class AppModuleGeneratorTests : TestBase
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_write_the_same_module_on_one_thread_and_on_several()
+    {
+        // given groups that reach their role through an interface of another file
+        var compilation = _Compile(
+            "Orders.Api",
+            [
+                _Group,
+                "namespace Shop.Base { public interface IShopGroup : Headless.Api.IEndpointGroup; }",
+                .. Enumerable
+                    .Range(0, 40)
+                    .Select(i =>
+                        $"namespace Shop.F{i % 7} {{ public sealed class Group{i} : Shop.Base.IShopGroup {{ public static void Map(Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints) {{ }} }} }}"
+                    ),
+            ]
+        );
+
+        // when
+        var several = GeneratorTestHelper.Run(compilation, out _);
+        var one = GeneratorTestHelper.Run(
+            compilation.WithOptions(compilation.Options.WithConcurrentBuild(false)),
+            out _
+        );
+
+        // then
+        compilation.Options.ConcurrentBuild.Should().BeTrue();
+        _Written(several).Should().Contain(source => source.Contains("Group39")).And.Equal(_Written(one));
+    }
+
+    private static IEnumerable<string> _Written(GeneratorDriver driver) =>
+        driver.GetRunResult().Results.Single().GeneratedSources.Select(source => source.SourceText.ToString());
+
     [Theory]
     [InlineData("true", Accessibility.Public)]
     [InlineData("internal", Accessibility.Internal)]

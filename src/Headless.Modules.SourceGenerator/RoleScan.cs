@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.Modules.SourceGenerator.Registrations;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
@@ -22,6 +23,9 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
         StringComparer.Ordinal
     );
 
+    // Holds a compilation only as long as something else does.
+    private readonly ConditionalWeakTable<Compilation, object> _prepared = new();
+
     public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
         node is TypeDeclarationSyntax { BaseList: not null };
 
@@ -32,6 +36,8 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
         {
             return null;
         }
+
+        _Prepare(context.SemanticModel.Compilation, cancellationToken);
 
         List<RoleModel>? roles = null;
         var constructors = new ClassConstructors(type, context.SemanticModel.Compilation, cancellationToken);
@@ -67,6 +73,29 @@ internal sealed class RoleScan(IEnumerable<RoleInterface> interfaces)
                 isConstructed ? UnresolvedDependency.Find(type, constructors, cancellationToken) : null
             );
     }
+
+    /// <summary>
+    /// Lets the compiler find the interfaces of every type at once, on several threads. It keeps them, and a cold compiler
+    /// spends most of this scan on finding them one type after the other.
+    /// </summary>
+    private void _Prepare(Compilation compilation, CancellationToken cancellationToken)
+    {
+        // The option says whether the compiler itself may use several threads.
+        if (!compilation.Options.ConcurrentBuild || _prepared.TryGetValue(compilation, out _))
+        {
+            return;
+        }
+
+        Parallel.ForEach(
+            _TypesOf(compilation.SourceModule.GlobalNamespace),
+            new ParallelOptions { CancellationToken = cancellationToken },
+            static type => _ = type.AllInterfaces
+        );
+        _prepared.GetValue(compilation, static _ => new object());
+    }
+
+    private static IEnumerable<INamedTypeSymbol> _TypesOf(INamespaceSymbol @namespace) =>
+        @namespace.GetTypeMembers().Concat(@namespace.GetNamespaceMembers().SelectMany(_TypesOf));
 
     // Several parts of a partial type can have a base list, and the type is still one declaration.
     private static bool _IsReadHere(
