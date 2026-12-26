@@ -130,9 +130,17 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             foreach (var column in sheet.Columns)
             {
                 Argument.IsNotNull(column);
-                Argument.IsPositive(column.Width, "Width must be a positive finite number.", nameof(workbook));
-                Argument.IsPositive(column.MinWidth, "MinWidth must be a positive finite number.", nameof(workbook));
-                Argument.IsPositive(column.MaxWidth, "MaxWidth must be a positive finite number.", nameof(workbook));
+                XlsxTabularWriter.EnsureColumnWidth(column.Width, "Width must be from 0.01 to 255.", nameof(workbook));
+                XlsxTabularWriter.EnsureColumnWidth(
+                    column.MinWidth,
+                    "MinWidth must be from 0.01 to 255.",
+                    nameof(workbook)
+                );
+                XlsxTabularWriter.EnsureColumnWidth(
+                    column.MaxWidth,
+                    "MaxWidth must be from 0.01 to 255.",
+                    nameof(workbook)
+                );
                 Argument.IsLessThanOrEqualTo(
                     column.MinWidth,
                     column.MaxWidth,
@@ -210,7 +218,13 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             );
         }
 
-        Argument.IsPositive(row.Height, "Row height must be a positive finite number.", nameof(row));
+        XlsxTabularWriter.EnsureSize(
+            row.Height,
+            XlsxTabularWriter.MinExcelSize,
+            XlsxTabularWriter.MaxExcelRowHeight,
+            "Row height must be from 0.01 to 409 points.",
+            nameof(row)
+        );
         styles.EnsureValid(row.RowStyle);
         foreach (var cell in row.Cells)
         {
@@ -295,7 +309,12 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
     private static string _NormalizeRange(string range)
     {
-        var corners = range.Replace("$", "", StringComparison.Ordinal).Split(':');
+        var corners = range.Split(':');
+        for (var i = 0; i < corners.Length; i++)
+        {
+            corners[i] = _DropAnchors(corners[i]);
+        }
+
         if (corners is [var first, var last])
         {
             // A data validation stores cells only, so a whole column (A:C) or row (1:3) becomes the cells it spans.
@@ -323,6 +342,17 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         return corners.Length == 1
             ? XlsxTabularWriter.CellRef(startColumn - 1, startRow)
             : _RangeRef(startRow, startColumn, endRow, endColumn);
+    }
+
+    /// <summary>
+    /// Drops the <c>$</c> that may stand before the column and before the row of a corner (<c>$A$1</c>). Any other
+    /// <c>$</c> stays, so the corner does not parse.
+    /// </summary>
+    private static string _DropAnchors(string corner)
+    {
+        var text = corner is ['$', ..] ? corner[1..] : corner;
+        var row = text.AsSpan().IndexOfAnyInRange('0', '9');
+        return row > 1 && text[row - 1] == '$' ? text.Remove(row - 1, 1) : text;
     }
 
     private static string _RangeRef(int startRow, int startColumn, int endRow, int endColumn) =>
@@ -775,10 +805,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         await xml.WriteEndElementAsync().ConfigureAwait(false); // sheetData
 
         // 4. mergeCells (strictly after sheetData)
-        if (sheet.MergedCells.Count > 0)
-        {
-            await _WriteMergedCellsAsync(xml, sheet.MergedCells).ConfigureAwait(false);
-        }
+        await _WriteMergedCellsAsync(xml, sheet.MergedCells).ConfigureAwait(false);
 
         // 5. dataValidations (strictly after mergeCells)
         if (sheet.DataValidations.Count > 0)
@@ -1196,10 +1223,20 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
     private static async ValueTask _WriteMergedCellsAsync(XmlWriter xml, IReadOnlyList<XlsxMergedRange> mergedCells)
     {
-        await _Start(xml, "mergeCells", _SpreadsheetNs).ConfigureAwait(false);
-        await _Attr(xml, "count", mergedCells.Count.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        // A merge joins at least two cells. A range of one, such as a banner over a sheet with a single column, already
+        // looks as asked, so it is left out instead of refused.
+        var ranges = mergedCells
+            .Where(static range => range.StartRow != range.EndRow || range.StartColumn != range.EndColumn)
+            .ToList();
+        if (ranges.Count == 0)
+        {
+            return;
+        }
 
-        foreach (var range in mergedCells)
+        await _Start(xml, "mergeCells", _SpreadsheetNs).ConfigureAwait(false);
+        await _Attr(xml, "count", ranges.Count.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+
+        foreach (var range in ranges)
         {
             var refStr = _RangeRef(range.StartRow, range.StartColumn, range.EndRow, range.EndColumn);
             await _Start(xml, "mergeCell", _SpreadsheetNs).ConfigureAwait(false);
@@ -1676,7 +1713,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
             return null;
         }
 
-        return Math.Min(409.0, (maxLines * 15.0) + 6.0);
+        return Math.Min(XlsxTabularWriter.MaxExcelRowHeight, (maxLines * 15.0) + 6.0);
     }
 
     private static string _DisplayTextForWidth(TabularCellValue value) =>
@@ -1925,7 +1962,13 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                 return;
             }
 
-            Argument.IsPositive(style.FontSize, "Font size must be a positive finite number.", nameof(style));
+            XlsxTabularWriter.EnsureSize(
+                style.FontSize,
+                XlsxTabularWriter.MinExcelFontSize,
+                XlsxTabularWriter.MaxExcelFontSize,
+                "Font size must be from 1 to 409 points.",
+                nameof(style)
+            );
             _ = _NormalizeArgb(style.FontColorHex);
             _ = _NormalizeArgb(style.FillColorHex);
             if (style.ThinBorder)

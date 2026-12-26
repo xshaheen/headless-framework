@@ -1167,9 +1167,9 @@ public sealed class XlsxTabularTests : TestBase
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
     [InlineData(double.NegativeInfinity)]
-    public async Task should_reject_non_positive_or_non_finite_column_width_up_front_in_flat_xlsx_writer(
-        double badWidth
-    )
+    [InlineData(0.004)]
+    [InlineData(255.01)]
+    public async Task should_reject_a_column_width_excel_does_not_accept_up_front_in_flat_xlsx_writer(double badWidth)
     {
         var (_, writer) = _CreateServices();
         TabularColumn[] columns = [new() { Key = "a", Width = badWidth }];

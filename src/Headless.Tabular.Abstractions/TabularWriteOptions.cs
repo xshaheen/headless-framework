@@ -46,7 +46,7 @@ public sealed record TabularColumn
     /// </summary>
     public string? NumberFormat { get; init; }
 
-    /// <summary>Optional <c>.xlsx</c> column width hint in Excel character units (must be positive and finite when set).</summary>
+    /// <summary>Optional <c>.xlsx</c> column width hint in Excel character units, from 0.01 to 255.</summary>
     public double? Width { get; init; }
 
     /// <summary>Gets the effective header text.</summary>

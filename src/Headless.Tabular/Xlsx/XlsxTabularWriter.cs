@@ -30,6 +30,13 @@ internal static class XlsxTabularWriter
     internal const int MaxExcelRows = 1_048_576;
     internal const int MaxExcelColumns = 16_384;
 
+    // Sizes are written with two decimals, so a smaller width or height would reach the file as 0.
+    internal const double MinExcelSize = 0.01;
+    internal const double MaxExcelColumnWidth = 255;
+    internal const double MaxExcelRowHeight = 409;
+    internal const double MinExcelFontSize = 1;
+    internal const double MaxExcelFontSize = 409;
+
     private const string _TooManyRowsMessage = "Worksheet exceeds Excel's maximum of 1,048,576 rows.";
     private const string _TooManyColumnsMessage = "Worksheet exceeds Excel's maximum of 16,384 columns.";
 
@@ -832,7 +839,19 @@ internal static class XlsxTabularWriter
         foreach (var column in columns)
         {
             Argument.IsNotNull(column);
-            Argument.IsPositive(column.Width, "Column width must be a positive finite number.", nameof(columns));
+            EnsureColumnWidth(column.Width, "Column width must be from 0.01 to 255.", nameof(columns));
+        }
+    }
+
+    internal static void EnsureColumnWidth(double? width, string message, string paramName) =>
+        EnsureSize(width, MinExcelSize, MaxExcelColumnWidth, message, paramName);
+
+    /// <summary>Refuses a size that Excel does not accept. A size that is not set passes.</summary>
+    internal static void EnsureSize(double? size, double minimum, double maximum, string message, string paramName)
+    {
+        if (size is { } value)
+        {
+            Argument.IsInclusiveBetween(value, minimum, maximum, message, paramName);
         }
     }
 

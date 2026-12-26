@@ -1383,6 +1383,13 @@ public sealed class XlsxWorkbookTests : TestBase
     [InlineData("A1:B2:C3")]
     [InlineData(":")]
     [InlineData("$")]
+    [InlineData("A1$")]
+    [InlineData("A$1$2")]
+    [InlineData("$A$B1")]
+    [InlineData("$$A$$1")]
+    [InlineData("$1$2:$3$4")]
+    [InlineData("$$1:$$3")]
+    [InlineData("A$:C$")]
     public async Task should_refuse_a_data_validation_range_outside_the_grid(string sqref)
     {
         await using var sp = _BuildServices();
@@ -1401,6 +1408,8 @@ public sealed class XlsxWorkbookTests : TestBase
     [InlineData(" a2:b10  $D$4 ", "A2:B10 D4")]
     [InlineData("A:C", "A1:C1048576")]
     [InlineData("$2:$3", "A2:XFD3")]
+    [InlineData("A$2:$B10", "A2:B10")]
+    [InlineData("$A:C", "A1:C1048576")]
     public async Task should_write_a_data_validation_range_as_plain_cells(string sqref, string expected)
     {
         await using var sp = _BuildServices();
@@ -1554,9 +1563,10 @@ public sealed class XlsxWorkbookTests : TestBase
         await using var sp = _BuildServices();
         var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
 
-        double[] badPositiveDoubles = [0, -5, double.NaN, double.PositiveInfinity, double.NegativeInfinity];
+        // 0.004 is written as 0, and 410 is above every limit Excel has for a width, a height, or a font size.
+        double[] badSizes = [0, -5, 0.004, 410, double.NaN, double.PositiveInfinity, double.NegativeInfinity];
 
-        foreach (var bad in badPositiveDoubles)
+        foreach (var bad in badSizes)
         {
             XlsxWorkbookDocument[] invalidDocs =
             [
@@ -1674,5 +1684,96 @@ public sealed class XlsxWorkbookTests : TestBase
             await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
             ms.Length.Should().Be(0);
         }
+    }
+
+    [Theory]
+    [InlineData(0.01, 0.01, 1, "0.01", "0.01", "1")]
+    [InlineData(255, 409, 409, "255", "409", "409")]
+    public async Task should_write_the_smallest_and_the_largest_sizes_excel_accepts(
+        double width,
+        double height,
+        double fontSize,
+        string expectedWidth,
+        string expectedHeight,
+        string expectedFontSize
+    )
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var style = new XlsxCellStyle { FontSize = fontSize };
+        var workbook = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    Columns =
+                    [
+                        new XlsxColumnDefinition
+                        {
+                            Width = width,
+                            MinWidth = width,
+                            MaxWidth = width,
+                        },
+                    ],
+                    Rows = [XlsxRowDefinition.FromValues(["x"], rowStyle: style, height: height)],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, workbook, AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        var worksheet = spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!;
+        worksheet.Descendants<Column>().Single().Width!.InnerText.Should().Be(expectedWidth);
+        worksheet.Descendants<Row>().Single().Height!.InnerText.Should().Be(expectedHeight);
+        spreadsheet
+            .WorkbookPart!.WorkbookStylesPart!.Stylesheet!.Fonts!.Descendants<FontSize>()
+            .Select(static size => size.Val!.InnerText)
+            .Should()
+            .Contain(expectedFontSize);
+    }
+
+    [Fact]
+    public async Task should_leave_out_a_merged_range_of_one_cell()
+    {
+        var oneCell = new XlsxMergedRange(1, 1, 1, 1);
+
+        (await _WriteMergedCellsAsync(oneCell)).Should().BeNull();
+
+        var merged = await _WriteMergedCellsAsync(oneCell, new XlsxMergedRange(2, 1, 2, 3));
+        merged!.Count!.Value.Should().Be(1);
+        merged.Elements<MergeCell>().Select(static cell => cell.Reference!.Value).Should().Equal("A2:C2");
+    }
+
+    private async Task<MergeCells?> _WriteMergedCellsAsync(params XlsxMergedRange[] ranges)
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbook = new XlsxWorkbookDocument
+        {
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    MergedCells = ranges,
+                    Rows = [XlsxRowDefinition.FromValues(["title"])],
+                },
+            ],
+        };
+
+        await using var output = new MemoryStream();
+        await workbookWriter.WriteAsync(output, workbook, AbortToken);
+
+        output.Position = 0;
+        using var spreadsheet = SpreadsheetDocument.Open(output, isEditable: false);
+        new OpenXmlValidator(FileFormatVersions.Office2019).Validate(spreadsheet, AbortToken).Should().BeEmpty();
+
+        return spreadsheet.WorkbookPart!.WorksheetParts.Single().Worksheet!.Elements<MergeCells>().SingleOrDefault();
     }
 }

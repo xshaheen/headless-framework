@@ -128,13 +128,13 @@ public sealed record XlsxWorksheetDefinition
 [PublicAPI]
 public sealed record XlsxColumnDefinition
 {
-    /// <summary>Optional explicit Excel column width (positive finite character units). Overrides auto-fit when set.</summary>
+    /// <summary>Optional explicit Excel column width in character units, from 0.01 to 255. Overrides auto-fit when set.</summary>
     public double? Width { get; init; }
 
-    /// <summary>Minimum auto-fitted width when auto-fitting is enabled (positive finite, <c>&lt;= MaxWidth</c>). Default: <c>8</c>.</summary>
+    /// <summary>Minimum auto-fitted width when auto-fitting is enabled (from 0.01 to 255, <c>&lt;= MaxWidth</c>). Default: <c>8</c>.</summary>
     public double MinWidth { get; init; } = 8;
 
-    /// <summary>Maximum auto-fitted width when auto-fitting is enabled (positive finite, <c>&gt;= MinWidth</c>). Default: <c>60</c>.</summary>
+    /// <summary>Maximum auto-fitted width when auto-fitting is enabled (from 0.01 to 255, <c>&gt;= MinWidth</c>). Default: <c>60</c>.</summary>
     public double MaxWidth { get; init; } = 60;
 
     /// <summary>Optional default OOXML number format applied to cells in this column (for example, <c>"#,##0.00"</c> or <c>"yyyy-mm-dd"</c>).</summary>
@@ -151,7 +151,7 @@ public sealed record XlsxRowDefinition
     /// <summary>Ordered cells in the row (column 1 = index 0).</summary>
     public required IReadOnlyList<XlsxCellDefinition> Cells { get; init; }
 
-    /// <summary>Optional explicit row height in points (<c>ht</c> with <c>customHeight="1"</c>; must be positive and finite when set).</summary>
+    /// <summary>Optional explicit row height in points (<c>ht</c> with <c>customHeight="1"</c>), from 0.01 to 409.</summary>
     public double? Height { get; init; }
 
     /// <summary>Optional default style applied to cells in this row unless overridden at the cell level (ideal for header bands or error/valid row highlighting).</summary>
@@ -208,7 +208,7 @@ public sealed record XlsxCellStyle
     /// <summary>Italic font style.</summary>
     public bool Italic { get; init; }
 
-    /// <summary>Optional font size in points (must be positive and finite when set). Default: <c>11</c>.</summary>
+    /// <summary>Optional font size in points, from 1 to 409. Default: <c>11</c>.</summary>
     public double? FontSize { get; init; }
 
     /// <summary>Optional font family name. Default: <c>"Calibri"</c>.</summary>
@@ -239,7 +239,10 @@ public sealed record XlsxCellStyle
     public string? NumberFormat { get; init; }
 }
 
-/// <summary>A rectangular merged cell range inside a worksheet (1-based inclusive row and column indices).</summary>
+/// <summary>
+/// A rectangular merged cell range inside a worksheet (1-based inclusive row and column indices). A range of one
+/// cell has nothing to merge and is left out of the file.
+/// </summary>
 [PublicAPI]
 [StructLayout(LayoutKind.Auto)]
 public readonly record struct XlsxMergedRange(int StartRow, int StartColumn, int EndRow, int EndColumn);
@@ -250,7 +253,8 @@ public sealed record XlsxDataValidation
 {
     /// <summary>
     /// Target cell ranges in A1 notation, separated by spaces (for example, <c>"C3:C500"</c> or <c>"B3:B1000 D3:D1000"</c>).
-    /// A <c>$</c> is dropped, and a whole column (<c>A:A</c>) or row (<c>1:3</c>) is written as the cells it spans.
+    /// A <c>$</c> before a column or a row is dropped, and a whole column (<c>A:A</c>) or row (<c>1:3</c>) is written as
+    /// the cells it spans.
     /// </summary>
     public required string Sqref { get; init; }
 
