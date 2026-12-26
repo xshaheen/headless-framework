@@ -122,7 +122,7 @@ internal static class DeliveryDecisionResolver
 
                 throw new InvalidOperationException(
                     $"{subject} through the unit-of-work outbox requires an active unit of work, but none was supplied. "
-                        + "Begin one with IUnitOfWorkFactory.BeginAsync before publishing, or publish through the autonomous bus."
+                        + "Publish inside an IUnitOfWorkFactory.RunAsync block through its unit, or publish through the autonomous bus."
                 );
             }
         }

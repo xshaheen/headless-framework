@@ -31,12 +31,14 @@ public sealed class PostgreSqlEnqueueAtomicityTests(PostgreSqlJobsCoordinationFi
         {
             var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
             await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
-            await using var unitOfWork = await factory.BeginAsync(connection, cancellationToken: ct);
+            await connection.OpenAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            await using var unitOfWork = factory.Enlist(connection, transaction);
             var resource = unitOfWork.Resource.Should().BeAssignableTo<IRelationalUnitOfWorkResource>().Subject;
 
             // Commit the underlying NpgsqlTransaction directly: Npgsql keeps Connection open and Transaction.Connection
             // populated after commit, leaving IsTransactionCompleted as the only live signal.
-            await resource.Transaction.CommitAsync(ct);
+            await transaction.CommitAsync(ct);
             resource.Connection.State.Should().Be(ConnectionState.Open);
             resource.Transaction.Connection.Should().BeSameAs(resource.Connection);
             resource.IsTransactionCompleted.Should().BeTrue();

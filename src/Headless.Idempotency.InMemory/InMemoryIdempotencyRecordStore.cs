@@ -62,7 +62,7 @@ internal sealed class InMemoryIdempotencyRecordStore(
             throw new InvalidOperationException(
                 "The unit of work runs on a database transaction, but Headless.Idempotency.InMemory keeps records "
                     + "in process memory, which cannot commit or roll back with it. Call enlisted idempotency methods "
-                    + "on a resource-less unit (IUnitOfWorkFactory.BeginAsync()), or use IIdempotentOperations for "
+                    + "on a resource-less unit (IUnitOfWorkFactory.RunAsync with no database), or use IIdempotentOperations for "
                     + "autonomous calls."
             );
         }

@@ -296,6 +296,50 @@ public sealed class CoordinatedHarnessTests : TestBase
             .Contain(e => ReferenceEquals(e, rollbackEx) || e.InnerException == rollbackEx);
     }
 
+    [Fact]
+    public async Task should_surface_a_completion_callback_fault()
+    {
+        // RunAsync only logs this fault; a test that asked the harness to complete a unit has to see it.
+        await using var harness = await _CreatePublishOnlyHarnessAsync();
+        var fault = new InvalidOperationException("completion callback failed");
+
+        var act = () =>
+            harness.RunInUnitOfWorkAsync(
+                (_, unitOfWork) =>
+                {
+                    unitOfWork.OnCompleted(() => ValueTask.FromException(fault));
+
+                    return Task.CompletedTask;
+                }
+            );
+
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Should()
+            .Match<Exception>(e => e == fault || e.InnerException == fault);
+    }
+
+    [Fact]
+    public async Task should_surface_a_rollback_fault_after_a_failed_result()
+    {
+        await using var harness = await _CreatePublishOnlyHarnessAsync();
+        var fault = new InvalidOperationException("scope-state disposal failed");
+        Error refused = new ConflictError("test:refused", "The action refused.");
+
+        var act = () =>
+            harness.RunInUnitOfWorkAsync<Result>(
+                (_, unitOfWork) =>
+                {
+                    unitOfWork.GetOrAdd(_ => new ThrowingDisposable(fault));
+
+                    return Task.FromResult<Result>(refused);
+                }
+            );
+
+        (await act.Should().ThrowAsync<Exception>())
+            .Which.Should()
+            .Match<Exception>(e => e == fault || e.InnerException == fault);
+    }
+
     private sealed class ThrowingDisposable(Exception fault) : IDisposable
     {
         public void Dispose() => throw fault;

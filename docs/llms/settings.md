@@ -248,7 +248,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 **Verify:** in a test, throw after `unit.Settings.SetForTenantAsync` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 
-- **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`BeginAsync(db)`, `RunAsync(db, …)`) or a raw ADO.NET unit (`BeginAsync(connection)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Settings` also throws `InvalidOperationException` when `AddHeadlessSettings` was not called.
+- **Which unit joins.** Any unit with a live relational transaction on the database the storage uses: an EF unit (`RunAsync(db, …)`) or a raw ADO.NET unit (`RunAsync(connection, …)`), on any of the three stores. A unit on another database, a unit with no resource, or a completed unit throws `InvalidOperationException` before any write, and the unit stays usable. `unit.Settings` also throws `InvalidOperationException` when `AddHeadlessSettings` was not called.
 - **Versioned save.** `unit.Settings.SetVersionedAsync` saves an edit form's group only while it keeps the version you read. See [Saving a versioned group with your own writes](#saving-a-versioned-group-with-your-own-writes).
 - **One attempt.** An enlisted batch is not retried on a concurrent-write collision. A failed statement aborts the unit's transaction, so the collision surfaces to the unit's owner, which decides whether to run the whole unit again.
 - **After commit.** The committed values go to the cache and `SettingChangedMessage` is published. A rolled-back unit does neither.

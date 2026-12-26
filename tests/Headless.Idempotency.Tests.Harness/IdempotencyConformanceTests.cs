@@ -231,26 +231,31 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                     async () =>
                     {
                         await start.Task.Bounded();
-                        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-                        var admission = await unit.Unit.Idempotency.AdmitAsync(
-                            key,
-                            Fingerprint,
-                            leaseDuration: LongLease,
-                            retention: Retention,
-                            cancellationToken: AbortToken
+                        IdempotentAdmission admission = null!;
+                        await Fixture.RunUnitAsync(
+                            host,
+                            async unit =>
+                            {
+                                admission = await unit.Idempotency.AdmitAsync(
+                                    key,
+                                    Fingerprint,
+                                    leaseDuration: LongLease,
+                                    retention: Retention,
+                                    cancellationToken: AbortToken
+                                );
+
+                                if (admission.IsAdmitted)
+                                {
+                                    await unit.Idempotency.CompleteAsync(
+                                        admission,
+                                        Payload("winner"),
+                                        Contract,
+                                        cancellationToken: AbortToken
+                                    );
+                                }
+                            },
+                            AbortToken
                         );
-
-                        if (admission.IsAdmitted)
-                        {
-                            await unit.Unit.Idempotency.CompleteAsync(
-                                admission,
-                                Payload("winner"),
-                                Contract,
-                                cancellationToken: AbortToken
-                            );
-                        }
-
-                        await unit.CommitAsync(AbortToken);
 
                         return admission;
                     },
@@ -279,35 +284,41 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         _SkipUnlessEnlistedAdmission();
         var key = CreateKey();
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var winner = await Fixture.BeginUnitAsync(host, AbortToken);
+        Task<IdempotentAdmission> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var won = await unit.Idempotency.AdmitAsync(
+                    key,
+                    Fingerprint,
+                    leaseDuration: LongLease,
+                    retention: Retention,
+                    cancellationToken: AbortToken
+                );
+                won.IsAdmitted.Should().BeTrue();
 
-        var won = await winner.Unit.Idempotency.AdmitAsync(
-            key,
-            Fingerprint,
-            leaseDuration: LongLease,
-            retention: Retention,
-            cancellationToken: AbortToken
+                pending = host
+                    .Operations.AdmitAsync(
+                        key,
+                        Fingerprint,
+                        leaseDuration: LongLease,
+                        retention: Retention,
+                        cancellationToken: AbortToken
+                    )
+                    .AsTask();
+                var first = await Task.WhenAny(
+                    pending,
+                    // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                    Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
+                );
+
+                first.Should().NotBeSameAs(pending, "the admission waits on the record the open unit inserted");
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
         );
-        won.IsAdmitted.Should().BeTrue();
-
-        var pending = host
-            .Operations.AdmitAsync(
-                key,
-                Fingerprint,
-                leaseDuration: LongLease,
-                retention: Retention,
-                cancellationToken: AbortToken
-            )
-            .AsTask();
-        var first = await Task.WhenAny(
-            pending,
-            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-            Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
-        );
-
-        first.Should().NotBeSameAs(pending, "the admission waits on the record the open unit inserted");
-
-        await winner.RollbackAsync();
         var next = await pending.WaitAsync(IdempotencyFixtureExtensions.ReleaseTimeout, AbortToken);
 
         next.IsAdmitted.Should().BeTrue("the rolled-back winner left no record and no lease");
@@ -409,19 +420,23 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         var key = CreateKey();
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var admission = await unit.Unit.Idempotency.AdmitAsync(
-                key,
-                Fingerprint,
-                leaseDuration: LongLease,
-                retention: Retention,
-                cancellationToken: AbortToken
-            );
-            admission.IsAdmitted.Should().BeTrue();
-            unit.Unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the admission");
-            await unit.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var admission = await unit.Idempotency.AdmitAsync(
+                    key,
+                    Fingerprint,
+                    leaseDuration: LongLease,
+                    retention: Retention,
+                    cancellationToken: AbortToken
+                );
+                admission.IsAdmitted.Should().BeTrue();
+                unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the admission");
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken)).Should().BeNull();
 
@@ -772,17 +787,25 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             cancellationToken: AbortToken
         );
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        await Fixture.TouchAsync(unit.Unit, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await Fixture.TouchAsync(unit, AbortToken);
 
-        // real-wait: the database clock itself must pass the lease while this unit's open transaction stays frozen at its start; shifting the stored lease would not move that clock
-        await Task.Delay(lease + TimeSpan.FromMilliseconds(500), AbortToken);
+                // real-wait: the database clock itself must pass the lease while this unit's open transaction stays frozen at its start; shifting the stored lease would not move that clock
+                await Task.Delay(lease + TimeSpan.FromMilliseconds(500), AbortToken);
 
-        var fence = async () => await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
+                var fence = async () => await unit.Idempotency.FenceAsync(admitted, AbortToken);
 
-        (await fence.Should().ThrowAsync<StaleAdmissionException>())
-            .Which.Reason.Should()
-            .Be(IdempotentLeaseStatus.Expired);
+                (await fence.Should().ThrowAsync<StaleAdmissionException>())
+                    .Which.Reason.Should()
+                    .Be(IdempotentLeaseStatus.Expired);
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
     }
 
     /// <summary>
@@ -810,31 +833,38 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
         // Aged before the unit begins: a SQLite unit holds the database's single write lock from its start.
         await Fixture.ShiftLeaseIntoPastAsync(recordKey, lease + TimeSpan.FromMinutes(1), AbortToken);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var complete = async () =>
+                    await store.CompleteAsync(unit, recordKey, generation, result, Contract, Retention, AbortToken);
+                var recoveryPoint = async () =>
+                    await store.SetRecoveryPointAsync(
+                        unit,
+                        recordKey,
+                        generation,
+                        "step",
+                        result,
+                        RecoveryContract,
+                        AbortToken
+                    );
 
-        var complete = async () =>
-            await store.CompleteAsync(unit.Unit, recordKey, generation, result, Contract, Retention, AbortToken);
-        var recoveryPoint = async () =>
-            await store.SetRecoveryPointAsync(
-                unit.Unit,
-                recordKey,
-                generation,
-                "step",
-                result,
-                RecoveryContract,
-                AbortToken
-            );
+                foreach (var write in new[] { complete, recoveryPoint })
+                {
+                    var refused = (await write.Should().ThrowAsync<StaleAdmissionException>()).Which;
+                    refused.Reason.Should().Be(IdempotentLeaseStatus.Expired);
+                    refused.Generation.Should().Be(generation);
+                }
 
-        foreach (var write in new[] { complete, recoveryPoint })
-        {
-            var refused = (await write.Should().ThrowAsync<StaleAdmissionException>()).Which;
-            refused.Reason.Should().Be(IdempotentLeaseStatus.Expired);
-            refused.Generation.Should().Be(generation);
-        }
+                (await store.ReleaseAsync(unit, recordKey, generation, Retention, AbortToken))
+                    .Should()
+                    .Be(IdempotentLeaseStatus.Expired);
 
-        (await store.ReleaseAsync(unit.Unit, recordKey, generation, Retention, AbortToken))
-            .Should()
-            .Be(IdempotentLeaseStatus.Expired);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
     }
 
     #endregion
@@ -847,20 +877,31 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var admitted = await AdmitAsync(host, key);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
+        Task<IdempotentAdmission> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
 
-        var pending = AdmitAsync(host, key);
-        var first = await Task.WhenAny(
-            pending,
-            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-            Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
+                pending = AdmitAsync(host, key);
+                var first = await Task.WhenAny(
+                    pending,
+                    // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                    Task.Delay(IdempotencyFixtureExtensions.BlockedObservationWindow, AbortToken)
+                );
+
+                first.Should().NotBeSameAs(pending, "the admission waits on the record the fence holds");
+
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Payload("fenced"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
+            },
+            AbortToken
         );
-
-        first.Should().NotBeSameAs(pending, "the admission waits on the record the fence holds");
-
-        await unit.Unit.Idempotency.CompleteAsync(admitted, Payload("fenced"), Contract, cancellationToken: AbortToken);
-        await unit.CommitAsync(AbortToken);
         var next = await pending.WaitAsync(IdempotencyFixtureExtensions.ReleaseTimeout, AbortToken);
 
         next.Disposition.Should().Be(IdempotentDisposition.Replay);
@@ -885,16 +926,21 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                 async () =>
                 {
                     await start.Task.Bounded();
-                    await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-                    await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
-                    await Task.Yield();
-                    await unit.Unit.Idempotency.CompleteAsync(
-                        admitted,
-                        Payload("done"),
-                        Contract,
-                        cancellationToken: AbortToken
+                    await Fixture.RunUnitAsync(
+                        host,
+                        async unit =>
+                        {
+                            await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                            await Task.Yield();
+                            await unit.Idempotency.CompleteAsync(
+                                admitted,
+                                Payload("done"),
+                                Contract,
+                                cancellationToken: AbortToken
+                            );
+                        },
+                        AbortToken
                     );
-                    await unit.CommitAsync(AbortToken);
                 },
                 AbortToken
             );
@@ -990,17 +1036,26 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var admitted = await AdmitAsync(host, key);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
-        await unit.Unit.Idempotency.CompleteAsync(admitted, Payload("done"), Contract, cancellationToken: AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Payload("done"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
 
-        // The unit stays open for the whole wait, so a peek that queued behind the record's row lock could only finish
-        // by the ceiling failing this test: a peek never takes or waits on that lock.
-        var peek = await host.Operations.PeekAsync(key, AbortToken).Bounded();
+                // The unit stays open for the whole wait, so a peek that queued behind the record's row lock could only finish
+                // by the ceiling failing this test: a peek never takes or waits on that lock.
+                var peek = await host.Operations.PeekAsync(key, AbortToken).Bounded();
 
-        peek.Should().Be(IdempotencyPeekStatus.Pending, "the completing transaction has not committed yet");
-
-        await unit.CommitAsync(AbortToken);
+                peek.Should().Be(IdempotencyPeekStatus.Pending, "the completing transaction has not committed yet");
+            },
+            AbortToken
+        );
 
         (await host.Operations.PeekAsync(key, AbortToken)).Should().Be(IdempotencyPeekStatus.Completed);
     }
@@ -1225,16 +1280,27 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var admitted = await AdmitAsync(host, key);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        await unit.Unit.Idempotency.FenceAsync(admitted, AbortToken);
-        await unit.Unit.Idempotency.CompleteAsync(admitted, Payload("done"), Contract, cancellationToken: AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.FenceAsync(admitted, AbortToken);
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Payload("done"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
 
-        var snapshot = await host.Inspector.InspectAsync(key, AbortToken).Bounded();
+                var snapshot = await host.Inspector.InspectAsync(key, AbortToken).Bounded();
 
-        snapshot!.Status.Should().Be(IdempotencyPeekStatus.Pending, "the completing transaction has not committed yet");
-        snapshot.ResultSizeBytes.Should().BeNull();
-
-        await unit.CommitAsync(AbortToken);
+                snapshot!
+                    .Status.Should()
+                    .Be(IdempotencyPeekStatus.Pending, "the completing transaction has not committed yet");
+                snapshot.ResultSizeBytes.Should().BeNull();
+            },
+            AbortToken
+        );
 
         (await host.Inspector.InspectAsync(key, AbortToken))!.Status.Should().Be(IdempotencyPeekStatus.Completed);
     }
@@ -1469,17 +1535,20 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         var first = await AdmitAsync(host, key);
         first.RecoveryPoint.Should().BeNull("a first admission has nothing to resume");
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await unit.Unit.Idempotency.SetRecoveryPointAsync(
-                first,
-                "reserved",
-                Payload("reservation-1"),
-                RecoveryContract,
-                AbortToken
-            );
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.SetRecoveryPointAsync(
+                    first,
+                    "reserved",
+                    Payload("reservation-1"),
+                    RecoveryContract,
+                    AbortToken
+                );
+            },
+            AbortToken
+        );
 
         // A later point replaces the earlier one; the autonomous form commits on its own.
         await host.Operations.SetRecoveryPointAsync(
@@ -1531,22 +1600,26 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         await host.Operations.SetRecoveryPointAsync(second, "owner", Payload("mine"), RecoveryContract, AbortToken);
         var before = await Fixture.ReadRecordAsync(HostKey(key), AbortToken);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var enlisted = async () =>
-                await unit.Unit.Idempotency.SetRecoveryPointAsync(
-                    first,
-                    "zombie",
-                    Payload("theirs"),
-                    RecoveryContract,
-                    AbortToken
-                );
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var enlisted = async () =>
+                    await unit.Idempotency.SetRecoveryPointAsync(
+                        first,
+                        "zombie",
+                        Payload("theirs"),
+                        RecoveryContract,
+                        AbortToken
+                    );
 
-            (await enlisted.Should().ThrowAsync<StaleAdmissionException>())
-                .Which.Reason.Should()
-                .Be(IdempotentLeaseStatus.Stale);
-            await unit.RollbackAsync();
-        }
+                (await enlisted.Should().ThrowAsync<StaleAdmissionException>())
+                    .Which.Reason.Should()
+                    .Be(IdempotentLeaseStatus.Stale);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))
             .Should()
@@ -1560,18 +1633,22 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
         var first = await AdmitAsync(host, key);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await unit.Unit.Idempotency.FenceAsync(first, AbortToken);
-            await unit.Unit.Idempotency.SetRecoveryPointAsync(
-                first,
-                "rolled-back",
-                Payload("never"),
-                RecoveryContract,
-                AbortToken
-            );
-            await unit.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.FenceAsync(first, AbortToken);
+                await unit.Idempotency.SetRecoveryPointAsync(
+                    first,
+                    "rolled-back",
+                    Payload("never"),
+                    RecoveryContract,
+                    AbortToken
+                );
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))!.RecoveryPoint.Should().BeNull();
 
@@ -1589,23 +1666,26 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
         var admitted = await AdmitAsync(host, key);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await unit.Unit.Idempotency.SetRecoveryPointAsync(
-                admitted,
-                "done",
-                Payload("receipt"),
-                RecoveryContract,
-                AbortToken
-            );
-            await unit.Unit.Idempotency.CompleteAsync(
-                admitted,
-                Payload("result"),
-                Contract,
-                cancellationToken: AbortToken
-            );
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.SetRecoveryPointAsync(
+                    admitted,
+                    "done",
+                    Payload("receipt"),
+                    RecoveryContract,
+                    AbortToken
+                );
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Payload("result"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
+            },
+            AbortToken
+        );
 
         var stored = await Fixture.ReadRecordAsync(HostKey(key), AbortToken);
         stored!.Status.Should().Be(IdempotencyRecordStatus.Completed);
@@ -1668,20 +1748,24 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
 
         await autonomous.Should().ThrowAsync<ArgumentException>();
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var enlisted = async () =>
-                await unit.Unit.Idempotency.SetRecoveryPointAsync(
-                    admitted,
-                    "big",
-                    oversized,
-                    RecoveryContract,
-                    AbortToken
-                );
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var enlisted = async () =>
+                    await unit.Idempotency.SetRecoveryPointAsync(
+                        admitted,
+                        "big",
+                        oversized,
+                        RecoveryContract,
+                        AbortToken
+                    );
 
-            await enlisted.Should().ThrowAsync<ArgumentException>();
-            await unit.RollbackAsync();
-        }
+                await enlisted.Should().ThrowAsync<ArgumentException>();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadRecordAsync(HostKey(key), AbortToken))
             .Should()
@@ -2100,24 +2184,31 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         var admitted = await AdmitAsync(host, key);
 
         // Enlisted tag rolled back leaves no tag.
-        await using (var rollbackTagUnit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await rollbackTagUnit.Unit.Idempotency.AddTagAsync(admitted, rolledBackTag, AbortToken);
-            await rollbackTagUnit.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.AddTagAsync(admitted, rolledBackTag, AbortToken);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // Enlisted tag + completion committed together.
-        await using (var commitUnit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            await commitUnit.Unit.Idempotency.AddTagAsync(admitted, committedTag, AbortToken);
-            await commitUnit.Unit.Idempotency.CompleteAsync(
-                admitted,
-                Payload("original-pii"),
-                Contract,
-                cancellationToken: AbortToken
-            );
-            await commitUnit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Idempotency.AddTagAsync(admitted, committedTag, AbortToken);
+                await unit.Idempotency.CompleteAsync(
+                    admitted,
+                    Payload("original-pii"),
+                    Contract,
+                    cancellationToken: AbortToken
+                );
+            },
+            AbortToken
+        );
 
         (
             await host.Operations.ReplaceResultsByTagAsync(
@@ -2131,77 +2222,91 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             .Be(0, "the rolled-back tag was never committed");
 
         // Enlisted scrub rolled back leaves original settled response intact.
-        await using (var rollbackScrub = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (
-                await rollbackScrub.Unit.Idempotency.ReplaceResultsByTagAsync(
-                    committedTag,
-                    Payload("erased"),
-                    Contract,
-                    expectedContract: Contract,
-                    cancellationToken: AbortToken
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (
+                    await unit.Idempotency.ReplaceResultsByTagAsync(
+                        committedTag,
+                        Payload("erased"),
+                        Contract,
+                        expectedContract: Contract,
+                        cancellationToken: AbortToken
+                    )
                 )
-            )
-                .Should()
-                .Be(1);
-            await rollbackScrub.RollbackAsync();
-        }
+                    .Should()
+                    .Be(1);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload)
             .Should()
             .Be("original-pii", "rolling back the erasure unit preserves the original settled result");
 
         // Enlisted scrub committed persists the replacement.
-        await using (var commitScrub = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (
-                await commitScrub.Unit.Idempotency.ReplaceResultsByTagAsync(
-                    committedTag,
-                    Payload("erased"),
-                    Contract,
-                    expectedContract: Contract,
-                    cancellationToken: AbortToken
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (
+                    await unit.Idempotency.ReplaceResultsByTagAsync(
+                        committedTag,
+                        Payload("erased"),
+                        Contract,
+                        expectedContract: Contract,
+                        cancellationToken: AbortToken
+                    )
                 )
-            )
-                .Should()
-                .Be(1);
-            await commitScrub.CommitAsync(AbortToken);
-        }
+                    .Should()
+                    .Be(1);
+            },
+            AbortToken
+        );
 
         Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("erased");
 
         // Enlisted ReplaceResultAsync by key also obeys commit/rollback.
-        await using (var rollbackKeyScrub = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (
-                await rollbackKeyScrub.Unit.Idempotency.ReplaceResultAsync(
-                    key,
-                    Payload("re-erased"),
-                    Contract,
-                    cancellationToken: AbortToken
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (
+                    await unit.Idempotency.ReplaceResultAsync(
+                        key,
+                        Payload("re-erased"),
+                        Contract,
+                        cancellationToken: AbortToken
+                    )
                 )
-            )
-                .Should()
-                .BeTrue();
-            await rollbackKeyScrub.RollbackAsync();
-        }
+                    .Should()
+                    .BeTrue();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("erased");
 
-        await using (var commitKeyScrub = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (
-                await commitKeyScrub.Unit.Idempotency.ReplaceResultAsync(
-                    key,
-                    Payload("re-erased"),
-                    Contract,
-                    cancellationToken: AbortToken
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (
+                    await unit.Idempotency.ReplaceResultAsync(
+                        key,
+                        Payload("re-erased"),
+                        Contract,
+                        cancellationToken: AbortToken
+                    )
                 )
-            )
-                .Should()
-                .BeTrue();
-            await commitKeyScrub.CommitAsync(AbortToken);
-        }
+                    .Should()
+                    .BeTrue();
+            },
+            AbortToken
+        );
 
         Text((await host.Operations.GetResultAsync(key, AbortToken))!.Payload).Should().Be("re-erased");
     }

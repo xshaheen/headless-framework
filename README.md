@@ -711,13 +711,13 @@ Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, 
 
 ### Unit of Work
 
-Explicit unit of work: begin it on the line you choose from a singleton factory, do business work, and complete it. Messages published through `unit.Outbox` and durable jobs scheduled inside it commit with the transaction, dispatch after it commits, and are discarded on rollback.
+Explicit unit of work: run your business work as a block of a singleton factory's `RunAsync`, which commits when the block returns. Messages published through `unit.Outbox` and durable jobs scheduled inside it commit with the transaction, dispatch after it commits, and are discarded on rollback.
 
 | Package | Description |
 |---------|-------------|
 | [Headless.UnitOfWork.Abstractions](src/Headless.UnitOfWork.Abstractions/README.md) | Unit-of-work contracts: `IUnitOfWorkFactory`, `IUnitOfWork`, `IUnitOfWorkResource`, `IUnitOfWorkFeature` (zero dependencies) |
 | [Headless.UnitOfWork](src/Headless.UnitOfWork/README.md) | The singleton factory, engine, and `AddUnitOfWork()` registration |
-| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | EF Core provider: `BeginAsync(db)` / `Enlist(db, tx)` / `RunAsync(db, ...)` |
+| [Headless.UnitOfWork.EntityFramework](src/Headless.UnitOfWork.EntityFramework/README.md) | EF Core provider: `RunAsync(db, ...)` / `Enlist(db, tx)` |
 | [Headless.UnitOfWork.Analyzers](src/Headless.UnitOfWork.Analyzers/README.md) | Roslyn analyzers and code fixes that flag an autonomous write made while a unit of work is in scope and name the enlisted receiver (`unit.Outbox`, `unit.Jobs`), or a unit begun on a `DbContext` that may already track entities |
 
 The raw-ADO providers (`NpgsqlConnection`, `SqlConnection`, `SqliteConnection`) ship in the matching `Headless.Sql.*` package; see [SQL](#sql).

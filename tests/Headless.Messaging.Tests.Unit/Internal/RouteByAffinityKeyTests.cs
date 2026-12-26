@@ -276,15 +276,17 @@ public sealed class RouteByAffinityKeyTests : TestBase
             new QueueOptions { DeliveryMode = DeliveryMode.Durable, RoutingAffinityKey = key },
             AbortToken
         );
-        await using var unitOfWork = await provider
+        var outboxReceipt = await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-        var outboxReceipt = await unitOfWork.Outbox.EnqueueAsync(
-            new OrderUpdated("44"),
-            new OutboxOptions { TransportName = partner, RoutingAffinityKey = key },
-            AbortToken
-        );
-        await unitOfWork.CompleteAsync(AbortToken);
+            .RunAsync(
+                (unit, cancellationToken) =>
+                    unit.Outbox.EnqueueAsync(
+                        new OrderUpdated("44"),
+                        new OutboxOptions { TransportName = partner, RoutingAffinityKey = key },
+                        cancellationToken
+                    ),
+                AbortToken
+            );
 
         // then: the named transport gets all three with their key, the stored ones from the dispatcher
         await partnerTransport.WhenSentAsync(3, AbortToken);

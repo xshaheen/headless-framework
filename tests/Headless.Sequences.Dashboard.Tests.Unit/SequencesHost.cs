@@ -171,22 +171,25 @@ internal sealed class SequencesHost : IAsyncDisposable
         using var scope = _ChangeTenant(tenant);
         var factory = App.Services.GetRequiredService<IUnitOfWorkFactory>();
         await using var connection = new SqliteConnection(_database!.ConnectionString);
-        await using var unit = await factory.BeginAsync(connection, cancellationToken);
-
-        for (var i = 0; i < count; i++)
-        {
-            // A document number takes the partition the policy's reset chooses; an explicit partition is stored as given.
-            if (partition is null)
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
             {
-                await unit.Sequences.NextNumberAsync(name, cancellationToken);
-            }
-            else
-            {
-                await unit.Sequences.NextAsync(name, partition, cancellationToken);
-            }
-        }
-
-        await unit.CompleteAsync(cancellationToken);
+                for (var i = 0; i < count; i++)
+                {
+                    // A document number takes the partition the policy's reset chooses; an explicit partition is stored as given.
+                    if (partition is null)
+                    {
+                        await unit.Sequences.NextNumberAsync(name, cancellationToken);
+                    }
+                    else
+                    {
+                        await unit.Sequences.NextAsync(name, partition, cancellationToken);
+                    }
+                }
+            },
+            cancellationToken
+        );
     }
 
     /// <summary>Reports <paramref name="value"/> as the reported counter <paramref name="name"/>'s value.</summary>
@@ -195,9 +198,14 @@ internal sealed class SequencesHost : IAsyncDisposable
         using var scope = _ChangeTenant(tenant);
         var factory = App.Services.GetRequiredService<IUnitOfWorkFactory>();
         await using var connection = new SqliteConnection(_database!.ConnectionString);
-        await using var unit = await factory.BeginAsync(connection, cancellationToken);
-        await unit.Sequences.AdvanceToAsync(name, value, cancellationToken: cancellationToken);
-        await unit.CompleteAsync(cancellationToken);
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                await unit.Sequences.AdvanceToAsync(name, value, cancellationToken: cancellationToken);
+            },
+            cancellationToken
+        );
     }
 
     /// <summary>Takes <paramref name="count"/> fast numbers of <paramref name="name"/>.</summary>

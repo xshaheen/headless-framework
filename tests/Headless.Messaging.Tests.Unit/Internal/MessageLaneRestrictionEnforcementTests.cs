@@ -168,36 +168,41 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
         await using var host = _BuildHost(addNamedPartnerTransport: true);
         var partnerBus = host.GetRequiredKeyedService<IBus>("partner");
         var partnerQueue = host.GetRequiredKeyedService<IQueue>("partner");
-        await using var unit = await host.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+        await host.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unit, _) =>
+                {
+                    // when
+                    var keyedBus = () => partnerBus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
+                    var keyedQueue = () => partnerQueue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
+                    var enlistedBus = () =>
+                        unit.Outbox.PublishAsync(
+                            new QueueOnlyWorker("w1"),
+                            new OutboxOptions { TransportName = "partner" },
+                            AbortToken
+                        );
+                    var enlistedQueue = () => unit.Outbox.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
 
-        // when
-        var keyedBus = () => partnerBus.PublishAsync(new QueueOnlyWorker("w1"), AbortToken);
-        var keyedQueue = () => partnerQueue.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
-        var enlistedBus = () =>
-            unit.Outbox.PublishAsync(
-                new QueueOnlyWorker("w1"),
-                new OutboxOptions { TransportName = "partner" },
+                    // then
+                    await keyedBus
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
+                    await keyedQueue
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{nameof(BusOnlyAnnouncement)}*Queue*");
+                    await enlistedBus
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
+                    await enlistedQueue
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{nameof(BusOnlyAnnouncement)}*Queue*");
+                },
                 AbortToken
             );
-        var enlistedQueue = () => unit.Outbox.EnqueueAsync(new BusOnlyAnnouncement("a1"), AbortToken);
-
-        // then
-        await keyedBus.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
-        await keyedQueue
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*{nameof(BusOnlyAnnouncement)}*Queue*");
-        await enlistedBus
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
-        await enlistedQueue
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage($"*{nameof(BusOnlyAnnouncement)}*Queue*");
-
-        await unit.CompleteAsync(AbortToken);
         (await _PublishedRowsAsync(host)).Should().BeEmpty();
     }
 
@@ -212,31 +217,44 @@ public sealed class MessageLaneRestrictionEnforcementTests : TestBase
                 builder.AddPublishMiddlewareFor<RecordingOrderMiddleware, UnrestrictedOrder>(MessageLane.Bus),
             configureServices: services => services.AddSingleton(middleware)
         );
-        await using var unit = await host.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-        var publisher = host.GetRequiredService<MessagePublisher>();
-        await using var batch = new OutboxStoreBatch(publisher, unit);
+        await host.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unit, _) =>
+                {
+                    var publisher = host.GetRequiredService<MessagePublisher>();
+                    await using var batch = new OutboxStoreBatch(publisher, unit);
 
-        // Hold one valid Bus-only publish (no middleware targets BusOnlyAnnouncement, so it is held in the batch).
-        await batch.PublishAsync(new BusOnlyAnnouncement("held-1"), options: null, AbortToken);
-        (await _PublishedRowsAsync(host)).Should().BeEmpty("the held row is still in the batch");
+                    // Hold one valid Bus-only publish (no middleware targets BusOnlyAnnouncement, so it is held in the batch).
+                    await batch.PublishAsync(new BusOnlyAnnouncement("held-1"), options: null, AbortToken);
+                    (await _PublishedRowsAsync(host)).Should().BeEmpty("the held row is still in the batch");
 
-        // when — attempt a forbidden publish of QueueOnlyWorker on Bus and an alias targeting the excluded Bus name
-        var byType = () => batch.PublishAsync(new QueueOnlyWorker("w1"), options: null, AbortToken);
-        var byName = () =>
-            batch.PublishAsync(
-                new UnrestrictedOrder("o1"),
-                new OutboxOptions { MessageName = _QueueOnlyName },
+                    // when — attempt a forbidden publish of QueueOnlyWorker on Bus and an alias targeting the excluded Bus name
+                    var byType = () => batch.PublishAsync(new QueueOnlyWorker("w1"), options: null, AbortToken);
+                    var byName = () =>
+                        batch.PublishAsync(
+                            new UnrestrictedOrder("o1"),
+                            new OutboxOptions { MessageName = _QueueOnlyName },
+                            AbortToken
+                        );
+
+                    // then — both fail BEFORE batch eligibility/flush or middleware
+                    await byType
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
+                    await byName
+                        .Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage($"*{_Prefix}.{_QueueOnlyName}*Bus*");
+                    middleware
+                        .Invocations.Should()
+                        .Be(0, "the forbidden alias publish must fail before middleware or flush");
+
+                    // Rolling back proves the held row was never prematurely flushed to storage before the rejection.
+                    await unit.RollbackAsync();
+                },
                 AbortToken
             );
-
-        // then — both fail BEFORE batch eligibility/flush or middleware
-        await byType.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{nameof(QueueOnlyWorker)}*Bus*");
-        await byName.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{_Prefix}.{_QueueOnlyName}*Bus*");
-        middleware.Invocations.Should().Be(0, "the forbidden alias publish must fail before middleware or flush");
-
-        // Rolling back proves the held row was never prematurely flushed to storage before the rejection.
-        await unit.RollbackAsync();
         (await _PublishedRowsAsync(host)).Should().BeEmpty();
     }
 

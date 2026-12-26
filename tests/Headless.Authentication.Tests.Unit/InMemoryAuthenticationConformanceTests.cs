@@ -37,6 +37,12 @@ public sealed class InMemoryAuthenticationFixture : IAuthenticationFixture
         return Task.CompletedTask;
     }
 
+    public Task RunUnitAsync(
+        IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    ) => factory.RunAsync((unit, _) => operation(unit), cancellationToken);
+
     public async Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>
         new(await factory.BeginAsync(cancellationToken: cancellationToken));
 
@@ -48,9 +54,7 @@ public sealed class InMemoryAuthenticationFixture : IAuthenticationFixture
         var resource = Substitute.For<IRelationalUnitOfWorkResource>();
         resource.IsOwned.Returns(true);
 
-        return new(
-            await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), cancellationToken)
-        );
+        return new(factory.Enlist(resource));
     }
 
     public Task<TestUnit> EnlistObservedUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>

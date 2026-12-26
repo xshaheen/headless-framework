@@ -26,10 +26,14 @@ public interface ITabularImportFixture
     /// <summary>Opens a relational connection matching the store's database when <see cref="IsRelational" /> is true.</summary>
     DbConnection? CreateConnection();
 
-    /// <summary>Begins an owned unit of work over <paramref name="connection" /> (or a resource-less unit for InMemory).</summary>
-    ValueTask<IUnitOfWork> BeginOwnedAsync(
+    /// <summary>
+    /// Runs <paramref name="operation"/> through <c>RunAsync</c> in an owned unit over <paramref name="connection" />
+    /// (or a resource-less unit for InMemory).
+    /// </summary>
+    Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     );
 }

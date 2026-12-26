@@ -59,16 +59,18 @@ public sealed class InMemoryLeaseStoreTests : TestBase
         var factory = services.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        LeaseGrantResult granted;
-        LeaseRenewalResult renewed;
+        LeaseGrantResult granted = null!;
+        var renewed = default(LeaseRenewalResult);
 
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            granted = await unit.Leases.GrantAsync("job", "order-1", _Duration, AbortToken);
-            clock.AdjustTime(start - TimeSpan.FromSeconds(5));
-            renewed = await unit.Leases.RenewAsync(granted.Lease!, _Duration, AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                granted = await unit.Leases.GrantAsync("job", "order-1", _Duration, AbortToken);
+                clock.AdjustTime(start - TimeSpan.FromSeconds(5));
+                renewed = await unit.Leases.RenewAsync(granted.Lease!, _Duration, AbortToken);
+            },
+            AbortToken
+        );
 
         // then — the renewal decides on the grant's instant, not the earlier one the clock stepped back to
         granted.ExpiresAt.Should().Be(start + _Duration);
@@ -166,22 +168,24 @@ public sealed class InMemoryLeaseStoreTests : TestBase
         var granted = await leases.GrantAsync("job", "order-1", _Duration, AbortToken);
 
         // when — the unit already holds the key after the fence, so the settlement must not wait on itself
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
-            var settled = await unit
-                .Leases.SettleAsync(granted.Lease!, AbortToken)
-                .AsTask()
-                .WaitAsync(_Returns, AbortToken);
-            var fenceAfterSettle = async () => await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+                var settled = await unit
+                    .Leases.SettleAsync(granted.Lease!, AbortToken)
+                    .AsTask()
+                    .WaitAsync(_Returns, AbortToken);
+                var fenceAfterSettle = async () => await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-            (await fenceAfterSettle.Should().ThrowAsync<StaleLeaseException>())
-                .Which.Reason.Should()
-                .Be(LeaseFenceStatus.Settled, "the unit reads its own settlement");
+                (await fenceAfterSettle.Should().ThrowAsync<StaleLeaseException>())
+                    .Which.Reason.Should()
+                    .Be(LeaseFenceStatus.Settled, "the unit reads its own settlement");
 
-            settled.Should().Be(LeaseSettlementStatus.Settled);
-            await unit.CompleteAsync(AbortToken);
-        }
+                settled.Should().Be(LeaseSettlementStatus.Settled);
+            },
+            AbortToken
+        );
 
         // then
         (await leases.RenewAsync(granted.Lease!, _Duration, AbortToken))
@@ -204,11 +208,14 @@ public sealed class InMemoryLeaseStoreTests : TestBase
         var granted = await leases.GrantAsync("job", "order-1", _Duration, AbortToken);
 
         // when
-        await using (var unit = await factory.BeginAsync(cancellationToken: AbortToken))
-        {
-            (await unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
-            await unit.RollbackAsync();
-        }
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                (await unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then — the settlement never happened, and the key is free for the next call at once
         var renewed = await leases

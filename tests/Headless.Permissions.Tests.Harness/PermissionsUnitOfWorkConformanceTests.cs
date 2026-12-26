@@ -74,7 +74,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
 
@@ -85,9 +85,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
             (await store.IsGrantedAsync("Users.Create", "Role", "admin", AbortToken))
                 .Should()
                 .Be(PermissionGrantStatus.Undefined);
-
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // and the committed grant is read once the unit committed
         (await store.IsGrantedAsync("Users.Create", "Role", "admin", AbortToken))
@@ -105,7 +103,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.SetAsync(
                 [Permission.FromRuntimeName("Users.Create"), Permission.FromRuntimeName("Users.Delete")],
@@ -115,7 +113,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
                 AbortToken
             );
             await unit.RollbackAsync();
-        }
+        });
 
         // then
         (await _CountGrantsAsync()).Should().Be(0);
@@ -135,20 +133,18 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when the unit flips it to a grant, then commits
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         var afterGrant = await store.IsGrantedAsync("Users.Create", "Role", "admin", AbortToken);
 
         // and a second unit deletes the subject
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.DeleteAsync("Role", "admin", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         afterGrant.Should().Be(PermissionGrantStatus.Granted);
@@ -184,16 +180,21 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // given
         using var host = await _StartHostAsync();
         await using var connection = await _OpenAsync(fixture.OtherDatabaseConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            var act = () =>
+                unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
 
-        // when
-        var act = () =>
-            unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
+            // then
+            await act.Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage($"*database '{connection.Database}'*");
+            unit.State.Should().Be(UnitOfWorkState.Active);
+            (await _CountGrantsAsync()).Should().Be(0);
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*database '{connection.Database}'*");
-        unit.State.Should().Be(UnitOfWorkState.Active);
-        (await _CountGrantsAsync()).Should().Be(0);
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -213,7 +214,7 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         // when — unset one permission inside a rolled-back unit of work
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using (var rolledBack = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async rolledBack =>
         {
             await rolledBack.Permissions.UnsetForRoleAsync(
                 Permission.FromRuntimeName("Users.Create"),
@@ -221,21 +222,20 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
                 AbortToken
             );
             await rolledBack.RollbackAsync();
-        }
+        });
 
         // then — rollback leaves both rows intact
         (await _CountGrantsAsync()).Should().Be(2);
 
         // when — commit the selective unset of Users.Create only
-        await using (var committed = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async committed =>
         {
             await committed.Permissions.UnsetForRoleAsync(
                 Permission.FromRuntimeName("Users.Create"),
                 "admin",
                 AbortToken
             );
-            await committed.CompleteAsync(AbortToken);
-        }
+        });
 
         // then — only Users.Delete remains
         (await _CountGrantsAsync()).Should().Be(1);
@@ -278,11 +278,10 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when one grant is unset autonomously and the other inside a unit
         await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
 
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "editor", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // and unsetting the now absent grant again does nothing
         await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
@@ -297,12 +296,14 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var set = () => manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
         await set.Should().ThrowAsync<ConflictException>();
 
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             var enlistedSet = () =>
                 unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
             await enlistedSet.Should().ThrowAsync<ConflictException>();
-        }
+
+            await unit.RollbackAsync();
+        });
 
         (await _CountGrantsAsync()).Should().Be(1);
     }
@@ -341,11 +342,10 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         // when the batch is unset autonomously for one role and inside a unit for the other
         await manager.UnsetAsync(batch, PermissionGrantProviderNames.Role, "admin", AbortToken);
 
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Permissions.UnsetAsync(batch, PermissionGrantProviderNames.Role, "editor", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then each role keeps only the grant outside the batch
         (await repository.GetListAsync("Role", "admin", AbortToken))
@@ -394,21 +394,20 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         // when — enlisted delete of batch-3 rolls back, then commits
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using (var rolledBack = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async rolledBack =>
         {
             await rolledBack.Permissions.DeleteAsync("Role", ["batch-3"], AbortToken);
             await rolledBack.RollbackAsync();
-        }
+        });
 
         (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
 
-        await using (var committed = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async committed =>
         {
             await committed.Permissions.DeleteAsync("Role", ["batch-3"], AbortToken);
-            await committed.CompleteAsync(AbortToken);
-        }
+        });
 
         // then — only batch-keep remains
         (await store.IsGrantedAsync("Users.Create", "Role", "batch-3", AbortToken))
@@ -457,21 +456,20 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         // when — enlisted prefix delete rolls back, then commits
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using (var rolledBack = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async rolledBack =>
         {
             await rolledBack.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
             await rolledBack.RollbackAsync();
-        }
+        });
 
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
             .Should()
             .Be(PermissionGrantStatus.Granted);
 
-        await using (var committed = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async committed =>
         {
             await committed.Permissions.DeleteByProviderKeyPrefixAsync("Role", "ws_a:", AbortToken);
-            await committed.CompleteAsync(AbortToken);
-        }
+        });
 
         // then — ws_a:* deleted and cache synced; ws_ab:u1 and ws_XX_a1\:u1 remain
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
@@ -671,13 +669,14 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
 
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the injected save starts while the unit holds the group
-        await _SaveAsync(unit, (true, null), read.Version);
-        var losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the injected save starts while the unit holds the group
+            await _SaveAsync(unit, (true, null), read.Version);
+            losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -696,13 +695,15 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var manager = host.Services.GetRequiredService<IPermissionManager>();
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await unit.Permissions.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            await unit.Permissions.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
 
-        // when a versioned save starts from the version read before it
-        var losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+            // when a versioned save starts from the version read before it
+            losing = manager.SetVersionedAsync(_Values((null, false)), "Role", "admin", read.Version, AbortToken);
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -764,25 +765,26 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var create = await readAsync(_Permission);
         var delete = await readAsync(_OtherPermission);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the second save waits for the first
-        await unit.Permissions.SetVersionedAsync(
-            new Dictionary<string, bool?>(StringComparer.Ordinal) { [_Permission] = true },
-            "Role",
-            "admin",
-            create.Version,
-            AbortToken
-        );
-        var waiting = manager.SetVersionedAsync(
-            new Dictionary<string, bool?>(StringComparer.Ordinal) { [_OtherPermission] = false },
-            "Role",
-            "admin",
-            delete.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(waiting);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> waiting = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the second save waits for the first
+            await unit.Permissions.SetVersionedAsync(
+                new Dictionary<string, bool?>(StringComparer.Ordinal) { [_Permission] = true },
+                "Role",
+                "admin",
+                create.Version,
+                AbortToken
+            );
+            waiting = manager.SetVersionedAsync(
+                new Dictionary<string, bool?>(StringComparer.Ordinal) { [_OtherPermission] = false },
+                "Role",
+                "admin",
+                delete.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(waiting);
+        });
         await waiting;
 
         // then
@@ -808,12 +810,11 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when one save changes nothing and one sets a single name
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             var version = await _SaveAsync(unit, (null, null), read.Version);
             await _SaveAsync(unit, (true, null), version);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         (await fixture.ReadInsertCommandCountAsync(_Schema, AbortToken)).Should().Be(1);
@@ -841,21 +842,21 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         }
 
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await _HoldUnchangedAsync(manager, unit, "admin");
-
-        // when another tenant and the host write the same role before the unit ends
-        using (tenant.Change("tenant-b"))
+        await _RunAsync(host, connection, async unit =>
         {
-            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
-        }
+            await _HoldUnchangedAsync(manager, unit, "admin");
 
-        using (tenant.Change(null))
-        {
-            await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
-        }
+            // when another tenant and the host write the same role before the unit ends
+            using (tenant.Change("tenant-b"))
+            {
+                await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
+            }
 
-        await unit.CompleteAsync(AbortToken);
+            using (tenant.Change(null))
+            {
+                await manager.RevokeFromRoleAsync(_PermissionKey, "admin", AbortToken);
+            }
+        });
 
         // then each wrote its own grant under its own lock row
         (await _CountGrantsAsync()).Should().Be(3);
@@ -877,17 +878,17 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var own = _Record("admin", "tenant-b");
         await repository.InsertAsync(held, AbortToken);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await _HoldUnchangedAsync(host.Services.GetRequiredService<IPermissionManager>(), unit, "admin");
-
-        // when another tenant deletes its own record together with records of the first tenant
-        using (tenant.Change("tenant-b"))
+        await _RunAsync(host, connection, async unit =>
         {
-            await repository.InsertAsync(own, AbortToken);
-            await repository.DeleteManyAsync([held, neverLocked, own], AbortToken);
-        }
+            await _HoldUnchangedAsync(host.Services.GetRequiredService<IPermissionManager>(), unit, "admin");
 
-        await unit.CompleteAsync(AbortToken);
+            // when another tenant deletes its own record together with records of the first tenant
+            using (tenant.Change("tenant-b"))
+            {
+                await repository.InsertAsync(own, AbortToken);
+                await repository.DeleteManyAsync([held, neverLocked, own], AbortToken);
+            }
+        });
 
         // then only its own record is gone, and the other tenant's untouched role has no lock row
         (await repository.GetListAsync("Role", "admin", AbortToken))
@@ -915,14 +916,17 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         var deletes = roles.Select(role => _Record(role, name: _OtherPermission)).Reverse().ToArray();
         await repository.InsertManyAsync([.. creates, .. deletes], AbortToken);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Update"), "admin", AbortToken);
+        Task first = null!;
+        Task second = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Update"), "admin", AbortToken);
 
-        // when
-        var first = repository.DeleteManyAsync(creates, AbortToken);
-        var second = repository.DeleteManyAsync(deletes, AbortToken);
-        await _WaitUntilBlockedAsync(Task.WhenAny(first, second), sessions: 2);
-        await unit.CompleteAsync(AbortToken);
+            // when
+            first = repository.DeleteManyAsync(creates, AbortToken);
+            second = repository.DeleteManyAsync(deletes, AbortToken);
+            await _WaitUntilBlockedAsync(Task.WhenAny(first, second), sessions: 2);
+        });
         await Task.WhenAll(first, second);
 
         // then neither was a deadlock victim, and only the unit's grant remains
@@ -941,13 +945,15 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await manager.GrantToRoleAsync(_PermissionKey, "admin", AbortToken);
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await unit.Permissions.DeleteByProviderKeyPrefixAsync("Role", "adm", AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            await unit.Permissions.DeleteByProviderKeyPrefixAsync("Role", "adm", AbortToken);
 
-        // when a versioned save starts from the version read before it
-        var losing = manager.SetVersionedAsync(_Values((true, false)), "Role", "admin", read.Version, AbortToken);
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+            // when a versioned save starts from the version read before it
+            losing = manager.SetVersionedAsync(_Values((true, false)), "Role", "admin", read.Version, AbortToken);
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -1233,6 +1239,16 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         await connection.OpenAsync(AbortToken);
 
         return connection;
+    }
+
+    private Task _RunAsync(IHost host, DbConnection connection, Func<IUnitOfWork, Task> operation)
+    {
+        return fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            operation,
+            AbortToken
+        );
     }
 
     private ValueTask<IUnitOfWork> _BeginAsync(IHost host, DbConnection connection)

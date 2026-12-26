@@ -24,28 +24,31 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             services.Replace(ServiceDescriptor.Singleton(Substitute.For<ISessionStore>()));
             services.Replace(ServiceDescriptor.Singleton(Substitute.For<ITotpStore>()));
         });
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var issueChallenge = () =>
+                unit.Challenges.IssueAsync(
+                    new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
+                    AbortToken
+                );
+            var revokeSession = () => unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: AbortToken);
+            var disableTotp = () => unit.Totp.DisableAsync("user", AbortToken);
 
-        var issueChallenge = () =>
-            unit.Challenges.IssueAsync(
-                new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
-                AbortToken
-            );
-        var revokeSession = () => unit.Sessions.RevokeAsync(Guid.NewGuid(), cancellationToken: AbortToken);
-        var disableTotp = () => unit.Totp.DisableAsync("user", AbortToken);
+            await issueChallenge
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*does not implement IEnlistableChallengeStore*");
+            await revokeSession
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*does not implement IEnlistableSessionStore*");
+            await disableTotp
+                .Should()
+                .ThrowAsync<InvalidOperationException>()
+                .WithMessage("*does not implement IEnlistableTotpStore*");
 
-        await issueChallenge
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("*does not implement IEnlistableChallengeStore*");
-        await revokeSession
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("*does not implement IEnlistableSessionStore*");
-        await disableTotp
-            .Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("*does not implement IEnlistableTotpStore*");
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -55,15 +58,18 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         services.AddLogging();
         services.AddUnitOfWork();
         await using var provider = services.BuildServiceProvider();
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var challenges = () => unit.Challenges;
+            var sessions = () => unit.Sessions;
+            var totp = () => unit.Totp;
 
-        var challenges = () => unit.Challenges;
-        var sessions = () => unit.Sessions;
-        var totp = () => unit.Totp;
+            challenges.Should().Throw<InvalidOperationException>().WithMessage("*AddChallenges*");
+            sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
+            totp.Should().Throw<InvalidOperationException>().WithMessage("*AddTotp*");
 
-        challenges.Should().Throw<InvalidOperationException>().WithMessage("*AddChallenges*");
-        sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
-        totp.Should().Throw<InvalidOperationException>().WithMessage("*AddTotp*");
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -83,16 +89,19 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         await using var provider = services.BuildServiceProvider(
             new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true }
         );
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var issued = await unit.Challenges.IssueAsync(
+                new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
+                AbortToken
+            );
+            var sessions = () => unit.Sessions;
 
-        var issued = await unit.Challenges.IssueAsync(
-            new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "a@example.com" },
-            AbortToken
-        );
-        var sessions = () => unit.Sessions;
+            issued.Secret.Should().NotBeNullOrEmpty();
+            sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
 
-        issued.Secret.Should().NotBeNullOrEmpty();
-        sessions.Should().Throw<InvalidOperationException>().WithMessage("*AddSessions*");
+            await unit.RollbackAsync();
+        });
     }
 
     [Theory]
@@ -107,12 +116,18 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             )
         );
         await using var scope = provider.CreateAsyncScope();
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var sessions = () => unit.Sessions;
 
-        var sessions = () => unit.Sessions;
+            sessions
+                .Should()
+                .Throw<InvalidOperationException>()
+                .WithMessage($"ISessionStore is registered as {lifetime}*");
+            scope.ServiceProvider.GetRequiredService<ISessionManager>().Should().NotBeNull();
 
-        sessions.Should().Throw<InvalidOperationException>().WithMessage($"ISessionStore is registered as {lifetime}*");
-        scope.ServiceProvider.GetRequiredService<ISessionManager>().Should().NotBeNull();
+            await unit.RollbackAsync();
+        });
     }
 
     [Theory]
@@ -126,12 +141,15 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             )
         );
         await using var scope = provider.CreateAsyncScope();
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var totp = () => unit.Totp;
 
-        var totp = () => unit.Totp;
+            totp.Should().Throw<InvalidOperationException>().WithMessage($"ITotpStore is registered as {lifetime}*");
+            scope.ServiceProvider.GetRequiredService<ITotpService>().Should().NotBeNull();
 
-        totp.Should().Throw<InvalidOperationException>().WithMessage($"ITotpStore is registered as {lifetime}*");
-        scope.ServiceProvider.GetRequiredService<ITotpService>().Should().NotBeNull();
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -140,11 +158,14 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         await using var provider = _CreateProvider(services =>
             services.Replace(ServiceDescriptor.Scoped<IFieldEncryptor, TestFieldEncryptor>())
         );
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var totp = () => unit.Totp;
 
-        var totp = () => unit.Totp;
+            totp.Should().Throw<InvalidOperationException>().WithMessage("IFieldEncryptor is registered as Scoped*");
 
-        totp.Should().Throw<InvalidOperationException>().WithMessage("IFieldEncryptor is registered as Scoped*");
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -159,11 +180,12 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         // wall-clock: the host under test verifies codes on the system clock
         var code = TotpAlgorithm.ComputeCode(setup.SharedKey, TimeProvider.System.GetUtcNow());
 
-        await using var unit = await _BeginAsync(provider);
-        (await unit.Totp.ConfirmSetupAsync("confirming", code, AbortToken)).Succeeded.Should().BeTrue();
-        var enrollAnother = () => totp.BeginSetupAsync(_MakeSetup("another"), AbortToken);
-        await enrollAnother.Should().ThrowAsync<InvalidOperationException>().WithMessage("*capacity (1)*");
-        await unit.CompleteAsync(AbortToken);
+        await _RunAsync(provider, async unit =>
+        {
+            (await unit.Totp.ConfirmSetupAsync("confirming", code, AbortToken)).Succeeded.Should().BeTrue();
+            var enrollAnother = () => totp.BeginSetupAsync(_MakeSetup("another"), AbortToken);
+            await enrollAnother.Should().ThrowAsync<InvalidOperationException>().WithMessage("*capacity (1)*");
+        });
 
         (await totp.GetStatusAsync("confirming", AbortToken)).IsEnrolled.Should().BeTrue();
     }
@@ -193,13 +215,14 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         var sessionId = (await sessions.IssueAsync(_MakeSession("copy-user"), AbortToken)).Session.SessionId;
         var updates = new Dictionary<string, string>(StringComparer.Ordinal) { ["store"] = "7" };
 
-        await using var unit = await _BeginAsync(provider);
-        await unit.Sessions.UpdateScopeAsync(
-            new SessionScopeUpdateRequest { SessionId = sessionId, MetadataUpdates = updates },
-            AbortToken
-        );
-        updates["store"] = "8";
-        await unit.CompleteAsync(AbortToken);
+        await _RunAsync(provider, async unit =>
+        {
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest { SessionId = sessionId, MetadataUpdates = updates },
+                AbortToken
+            );
+            updates["store"] = "8";
+        });
 
         (await sessions.GetAsync(sessionId, AbortToken))!.Metadata!["store"].Should().Be("7");
     }
@@ -213,22 +236,24 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         var issued = await sessions.IssueAsync(_MakeSession("merge-user"), AbortToken);
         var sessionId = issued.Session.SessionId;
 
-        await using var unit = await _BeginAsync(provider);
-        await unit.Sessions.UpdateScopeAsync(
-            new SessionScopeUpdateRequest
-            {
-                SessionId = sessionId,
-                UpdateAccountId = true,
-                AccountId = "account-2",
-            },
-            AbortToken
-        );
-        (await sessions.GetAsync(sessionId, AbortToken))!.AccountId.Should().BeNull();
-        var refreshed = await sessions.RefreshAsync(
-            new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
-            AbortToken
-        );
-        await unit.CompleteAsync(AbortToken);
+        SessionRefreshResult refreshed = null!;
+        await _RunAsync(provider, async unit =>
+        {
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = sessionId,
+                    UpdateAccountId = true,
+                    AccountId = "account-2",
+                },
+                AbortToken
+            );
+            (await sessions.GetAsync(sessionId, AbortToken))!.AccountId.Should().BeNull();
+            refreshed = await sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = issued.RefreshToken },
+                AbortToken
+            );
+        });
 
         var stored = await sessions.GetAsync(sessionId, AbortToken);
         stored!.AccountId.Should().Be("account-2");
@@ -245,19 +270,21 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         var sessionId = issued.Session.SessionId;
         var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
 
-        await using var unit = await _BeginAsync(provider);
-        await unit.Sessions.UpdateScopeAsync(
-            new SessionScopeUpdateRequest
-            {
-                SessionId = sessionId,
-                UpdateAccountId = true,
-                AccountId = "account-2",
-            },
-            AbortToken
-        );
-        await sessions.RefreshAsync(request, AbortToken);
-        var refreshed = await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
-        await unit.CompleteAsync(AbortToken);
+        UnitOfWorkSessionRefreshResult refreshed = null!;
+        await _RunAsync(provider, async unit =>
+        {
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = sessionId,
+                    UpdateAccountId = true,
+                    AccountId = "account-2",
+                },
+                AbortToken
+            );
+            await sessions.RefreshAsync(request, AbortToken);
+            refreshed = await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken);
+        });
 
         refreshed.ReusedWithinGrace.Should().BeTrue();
         var stored = await sessions.GetAsync(sessionId, AbortToken);
@@ -281,32 +308,34 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             CustomGraceWindow = TimeSpan.Zero,
         };
 
-        await using var unit = await _BeginAsync(provider);
-        await unit.Sessions.UpdateScopeAsync(
-            new SessionScopeUpdateRequest
+        UnitOfWorkSessionRefreshResult result = null!;
+        await _RunAsync(provider, async unit =>
+        {
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = sessionId,
+                    UpdateAccountId = true,
+                    AccountId = "account-2",
+                },
+                AbortToken
+            );
+
+            if (revoke)
             {
-                SessionId = sessionId,
-                UpdateAccountId = true,
-                AccountId = "account-2",
-            },
-            AbortToken
-        );
+                await sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
+            }
+            else
+            {
+                await sessions.RefreshAsync(request, AbortToken);
+            }
 
-        if (revoke)
-        {
-            await sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
-        }
-        else
-        {
-            await sessions.RefreshAsync(request, AbortToken);
-        }
-
-        var result = await unit.Sessions.RefreshAsync(
-            request,
-            static (_, _) => throw new InvalidOperationException("The guard must not run."),
-            AbortToken
-        );
-        await unit.CompleteAsync(AbortToken);
+            result = await unit.Sessions.RefreshAsync(
+                request,
+                static (_, _) => throw new InvalidOperationException("The guard must not run."),
+                AbortToken
+            );
+        });
 
         result
             .FailureReason.Should()
@@ -323,13 +352,15 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         var issued = await sessions.IssueAsync(_MakeSession("abandoned-user"), AbortToken);
         var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
 
-        Task<SessionRefreshResult> waiting;
-        await using (var unit = await _BeginAsync(provider))
+        Task<SessionRefreshResult> waiting = null!;
+        await _RunAsync(provider, async unit =>
         {
             (await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken)).Succeeded.Should().BeTrue();
             waiting = sessions.RefreshAsync(request, AbortToken);
             waiting.IsCompleted.Should().BeFalse();
-        }
+
+            await unit.RollbackAsync();
+        });
 
         var refreshed = await waiting;
         refreshed.ReusedWithinGrace.Should().BeFalse();
@@ -344,18 +375,19 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
         var sessionId = (await sessions.IssueAsync(_MakeSession("revoked-user"), AbortToken)).Session.SessionId;
 
-        await using var unit = await _BeginAsync(provider);
-        await unit.Sessions.UpdateScopeAsync(
-            new SessionScopeUpdateRequest
-            {
-                SessionId = sessionId,
-                UpdateAccountId = true,
-                AccountId = "account-2",
-            },
-            AbortToken
-        );
-        await sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
-        await unit.CompleteAsync(AbortToken);
+        await _RunAsync(provider, async unit =>
+        {
+            await unit.Sessions.UpdateScopeAsync(
+                new SessionScopeUpdateRequest
+                {
+                    SessionId = sessionId,
+                    UpdateAccountId = true,
+                    AccountId = "account-2",
+                },
+                AbortToken
+            );
+            await sessions.RevokeAsync(sessionId, cancellationToken: AbortToken);
+        });
 
         (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
     }
@@ -374,12 +406,13 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
             AccountType = "staff",
         };
 
-        await using var unit = await _BeginAsync(provider);
-        (await unit.Sessions.UpdateScopeAsync(update, AbortToken))!.AccountType.Should().Be("staff");
-        (await unit.Sessions.UpdateScopeAsync(update with { SessionId = Guid.NewGuid() }, AbortToken))
-            .Should()
-            .BeNull();
-        await unit.CompleteAsync(AbortToken);
+        await _RunAsync(provider, async unit =>
+        {
+            (await unit.Sessions.UpdateScopeAsync(update, AbortToken))!.AccountType.Should().Be("staff");
+            (await unit.Sessions.UpdateScopeAsync(update with { SessionId = Guid.NewGuid() }, AbortToken))
+                .Should()
+                .BeNull();
+        });
 
         (await sessions.GetAsync(sessionId, AbortToken))!.AccountType.Should().Be("staff");
     }
@@ -388,24 +421,27 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     public async Task should_refuse_a_challenge_lifetime_too_short_to_store()
     {
         await using var provider = _CreateProvider();
-        await using var unit = await _BeginAsync(provider);
+        await _RunAsync(provider, async unit =>
+        {
+            var issue = () =>
+                unit.Challenges.IssueAsync(
+                    new ChallengeIssueRequest
+                    {
+                        Purpose = ChallengePurpose.SignInOtp,
+                        Target = "a@example.com",
+                        TimeToLive = TimeSpan.FromTicks(1),
+                    },
+                    AbortToken
+                );
 
-        var issue = () =>
-            unit.Challenges.IssueAsync(
-                new ChallengeIssueRequest
-                {
-                    Purpose = ChallengePurpose.SignInOtp,
-                    Target = "a@example.com",
-                    TimeToLive = TimeSpan.FromTicks(1),
-                },
-                AbortToken
-            );
+            await issue.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*at least 1 microsecond*");
 
-        await issue.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*at least 1 microsecond*");
+            await unit.RollbackAsync();
+        });
     }
 
-    private ValueTask<IUnitOfWork> _BeginAsync(IServiceProvider provider) =>
-        provider.GetRequiredService<IUnitOfWorkFactory>().BeginAsync(cancellationToken: AbortToken);
+    private Task _RunAsync(IServiceProvider provider, Func<IUnitOfWork, Task> operation) =>
+        provider.GetRequiredService<IUnitOfWorkFactory>().RunAsync((unit, _) => operation(unit), AbortToken);
 
     private static TotpSetupRequest _MakeSetup(string subjectId) =>
         new() { SubjectId = subjectId, AccountLabel = "unit@example.com" };

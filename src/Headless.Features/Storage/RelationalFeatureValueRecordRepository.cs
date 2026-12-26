@@ -22,7 +22,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
 ) : IFeatureValueRecordRepository
 {
     private const string _ReplayPreventedReason =
-        "A feature value write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A feature value write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The feature values changed after the version was read.";
 

@@ -416,10 +416,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     public async Task should_keep_the_first_reason_when_replay_is_prevented_twice()
     {
         var factory = new UnitOfWorkFactory();
-        await using var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            AbortToken
-        );
+        await using var unit = factory.Enlist(new FakeUnitOfWorkResource());
 
         unit.PreventRetry("first");
         unit.PreventRetry("second");
@@ -433,10 +430,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
     public async Task should_refuse_a_joined_call_that_passed_a_replay_policy_before_the_block_runs()
     {
         var factory = new UnitOfWorkFactory();
-        await using var owner = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            AbortToken
-        );
+        await using var owner = factory.Enlist(new FakeUnitOfWorkResource());
         var blockRuns = 0;
 
         var act = () =>
@@ -542,7 +536,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                     var resource = new FakeUnitOfWorkResource { RollbackFault = RollbackFault };
                     Resources.Add(resource);
 
-                    return _factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), ct);
+                    return ValueTask.FromResult(_factory.Enlist(resource));
                 },
                 operation,
                 UnitOfWorkScopeOption.JoinIfActive,

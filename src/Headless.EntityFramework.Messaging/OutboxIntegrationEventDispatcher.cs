@@ -12,8 +12,8 @@ namespace Headless.EntityFramework;
 /// in the EF save's unit of work, so outbox rows persist atomically with the business data.
 /// </summary>
 /// <remarks>
-/// The save pipeline hands over the unit that owns its transaction (its own, or the caller's begun with
-/// <c>IUnitOfWorkFactory.BeginAsync(db)</c> / <c>RunAsync(db, …)</c>). Publishing each event through that unit's
+/// The save pipeline hands over the unit that owns its transaction (its own, or the caller's from
+/// <c>IUnitOfWorkFactory.RunAsync(db, …)</c> or <c>Enlist(db, transaction)</c>). Publishing each event through that unit's
 /// <c>Outbox</c> places the stored row inside the unit's transaction; the unit dispatches it to the broker after
 /// the commit and discards it on rollback. <see cref="IBus"/> is deliberately not used here: it publishes
 /// autonomously, so its rows would survive the save's rollback. Register via
@@ -96,7 +96,7 @@ internal sealed class OutboxIntegrationEventDispatcher(IntegrationEventPublishIn
         DispatchAsync(unitOfWork, integrationEvents, CancellationToken.None).GetAwaiter().GetResult();
     }
 
-    // Fail loud rather than dispatch non-atomically. A resource-less unit (BeginAsync() with no db) coordinates
+    // Fail loud rather than dispatch non-atomically. A resource-less unit (RunAsync with no db) coordinates
     // nothing transactional, so an outbox write under it would still be autonomous; the guard is on the resource,
     // not on the unit's presence. Surface the mis-wire instead of silently shipping a message a caller rollback
     // can no longer recall.

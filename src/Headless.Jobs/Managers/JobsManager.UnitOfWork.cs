@@ -19,7 +19,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
     where TCronJob : CronJobEntity, new()
 {
     private const string _ReplayPreventedReason =
-        "A job scheduled through unit.Jobs joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A job scheduled through unit.Jobs joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     // Captured unit of work + live relational resource for one coordinated enqueue.
     private readonly record struct CoordinatedJobContext(
@@ -49,7 +49,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
             throw new InvalidOperationException(
                 $"Scheduling '{function}' through unit.Jobs requires the unit of work to carry a live relational "
                     + "resource for the job store, but this one has none. Begin the unit of work on the job store's "
-                    + "database (BeginAsync(db) or RunAsync(db, …)), or schedule through an injected scheduler for an "
+                    + "database (RunAsync(db, …)), or schedule through an injected scheduler for an "
                     + "autonomous write."
             );
         }
@@ -77,7 +77,7 @@ internal sealed partial class JobsManager<TTimeJob, TCronJob>
         context.Writer.ValidateContext(context.Relational, context.RequireSavepoints);
 
         // Jobs writes use a separate context, so a replay cannot restore them from the retained tracker; they have
-        // to be re-run. Replay re-runs the block that owns the unit: an owned unit (BeginAsync / RunAsync) is the
+        // to be re-run. Replay re-runs the block that owns the unit: an owned unit (a RunAsync block) is the
         // caller's block, which schedules again, so it stays replayable. An observed unit belongs to someone
         // else's commit edge — the EF save pipeline enlisting its own save — which replays without re-running the
         // domain-event handler that scheduled, so that write must end replay before it lands. A handler scheduling

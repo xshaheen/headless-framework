@@ -115,15 +115,19 @@ public abstract class EntityFrameworkVersionedRepositoryConformanceTests<TContex
         await using var owner = await CreateOwnerAsync();
 
         // when
-        await using (var unit = await Factory.BeginAsync(owner, AbortToken))
-        {
-            await InsertEnlistedAsync(unit, [CreateRecord(Name), CreateRecord(OtherName)]);
+        await Factory.RunAsync(
+            owner,
+            async (unit, _) =>
+            {
+                await InsertEnlistedAsync(unit, [CreateRecord(Name), CreateRecord(OtherName)]);
 
-            (await GetListEnlistedAsync(unit, names: null)).Should().HaveCount(2);
-            (await GetListEnlistedAsync(unit, [Name])).Should().ContainSingle();
+                (await GetListEnlistedAsync(unit, names: null)).Should().HaveCount(2);
+                (await GetListEnlistedAsync(unit, [Name])).Should().ContainSingle();
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then
         (await GetListAsync()).Should().BeEmpty();

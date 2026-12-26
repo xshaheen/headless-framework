@@ -9,15 +9,15 @@ packages: UnitOfWork.Abstractions, UnitOfWork, UnitOfWork.EntityFramework, UnitO
 
 ## Orientation
 
-You open a unit of work on the line you choose, do the business work, publish messages and schedule jobs **through the unit**, and complete it. Everything enlisted inside commits atomically with the transaction and dispatches after the commit.
+You run the business work as a block with `RunAsync`, and publish messages and schedule jobs **through the unit** the block receives. Everything enlisted inside commits atomically with the transaction and dispatches after the commit.
 
-The entry point is `IUnitOfWorkFactory`, a **singleton**. A controller, a consumer, a hosted service, and a background job all inject the same object and call `BeginAsync(...)` or `RunAsync(...)` on it. There is no `Current`. The unit is the `IUnitOfWork` handle the caller holds, and other code reaches it in one of three ways:
+The entry point is `IUnitOfWorkFactory`, a **singleton**. A controller, a consumer, a hosted service, and a background job all inject the same object and call `RunAsync(...)` on it. There is no `Current`. The unit is the `IUnitOfWork` handle the block receives, and other code reaches it in one of three ways:
 
 - It receives the handle as a parameter.
 - It reads the handle from the object the unit was begun on: `db.UnitOfWork()`, `connection.UnitOfWork()`, or `ConsumeContext.UnitOfWork` in a consumer.
 - It wraps its own work in `RunAsync(db, …)` or `RunAsync(connection, …)` on that same object, which by default **joins** the live unit instead of opening a second one. A service that wraps itself this way composes under any caller that already opened the transaction on the same context or connection.
 
-`IUnitOfWorkFactory.BeginAsync(...)` with no resource opens a coordination window with no transaction. The provider packages add `BeginAsync(db, ...)` for EF Core and `BeginAsync(connection, ...)` for raw ADO. These begin the transaction on that line (**owned mode**). `IUnitOfWork.CompleteAsync` commits, then runs the registered post-commit work in order. Disposing without completing rolls back. `Enlist(resource, transaction)` is the advanced entry point for code that already commits the transaction itself (**observed mode**): the caller commits, and `CompleteAsync` only runs the post-commit work.
+`RunAsync` is the only call that begins a unit's transaction. `RunAsync(operation, ct)` with no resource runs the block as a coordination window with no transaction. The provider packages add `RunAsync(db, …)` for EF Core and `RunAsync(connection, …)` for raw ADO, which begin the transaction, run the block, and commit (**owned mode**): the post-commit work runs in order after the commit, and a block that throws or returns a failed result rolls back. `Enlist(db, transaction)` or `Enlist(connection, transaction)` is the advanced entry point for code that commits the transaction itself (**observed mode**): you get the handle, you commit, and `CompleteAsync` only runs the post-commit work.
 
 Pick a provider by what owns the transaction:
 
@@ -25,7 +25,7 @@ Pick a provider by what owns the transaction:
 - Raw ADO on PostgreSQL: `Headless.Sql.PostgreSql`, which ships the `NpgsqlConnection` overloads.
 - Raw ADO on SQL Server: `Headless.Sql.SqlServer`, which ships the `SqlConnection` overloads.
 - Raw ADO on SQLite: `Headless.Sql.Sqlite`, which ships the `SqliteConnection` overloads.
-- No relational resource (a script spanning several independent saves, a test harness): the resource-less `BeginAsync` on `Headless.UnitOfWork`.
+- No relational resource (a script spanning several independent saves, a test harness): the resource-less `RunAsync(operation, ct)` on `Headless.UnitOfWork`.
 
 The receiver at the call site decides whether a write enlists:
 
@@ -41,20 +41,20 @@ See [Choosing a Provider](#choosing-a-provider) for the selection table.
 - To enlist a write, call it on the handle: `unit.Outbox.PublishAsync(...)`, `unit.Jobs.ScheduleAsync(...)`, `unit.TimeJobs<T>().AddAsync(...)`. The injected publishers and schedulers never enlist, whatever scope they came from. Read the accessors at each call site; each binds once per unit. An accessor read on a unit that already completed, failed, or rolled back throws, and a binding kept past that point throws on its next use, before anything is stored.
 - Do not use a `TransactionScope` to commit a framework call with your own writes. An injected service that stores in a relational database, and a PostgreSQL or SQL Server lock, works on its own connection outside your scope. When your scope rolls back, what the call wrote stays. The call also does not see what your scope has not committed. Use the unit's accessor instead. Two services differ. A write through the injected settings, features, or permissions services on EF Core storage throws `InvalidOperationException` inside a scope. `IAuditLog<TContext>` follows [the transaction on its context](audit-log.md#transaction-enrollment-on-raw-storage).
 - To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules HF2001 to HF2005 report the call and name the enlisted receiver, and a code fix rewrites the one-to-one calls. HF2006 reports a `RunAsync(db, …)` that would begin on a context the same method already left tracking entities. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
-- To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `BeginAsync` in a callee to "get one": on a context or connection that already carries a live unit, `BeginAsync` and `Enlist` throw and name the join.
+- To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `Enlist` in a callee to "get one": on a context or connection that already carries a live unit, `Enlist` throws and names the join.
 - To fail a block, return a failed `Result` or `Result<T>`, or throw. Both roll back everything the block wrote. See [Return an error from a block](#return-an-error-from-a-block).
 - To keep a write and still answer with an error (a failed attempt, a payment outcome, a recovery point), return the outcome as a plain value, let the block commit, and turn it into an error after `RunAsync` returns. A block that writes the row and then returns the error loses the row.
 - Before you commit a transaction you passed to `Enlist`, read `unit.RollbackOnlyError`. When it is set, roll back and return that error, because a block that joined the unit failed.
 - To return any other value without committing, call `await unit.RollbackAsync()` in a block that owns its unit and return immediately. `RunAsync` commits every return value it does not recognize as a failed result. Never call `CompleteAsync` or dispose the unit inside the block. Completing it yourself logs a warning and returns the result. Disposing it instead of rolling back throws `InvalidOperationException` on return. A joined block must leave the owner's unit active.
-- Open every unit yourself, except in a message consumer. No mediator behavior or endpoint filter opens one for you: if a handler needs a unit, call `factory.BeginAsync(...)` or `factory.RunAsync(...)`. The transactional inbox opens one unit per consume attempt and passes it as `ConsumeContext.UnitOfWork`.
+- Open every unit yourself, except in a message consumer. No mediator behavior or endpoint filter opens one for you: if a handler needs a unit, call `factory.RunAsync(...)`. The transactional inbox opens one unit per consume attempt and passes it as `ConsumeContext.UnitOfWork`.
 - In a message consumer, call a command that uses `RunAsync(db, …)` only when messages are stored through EF Core on that `DbContext`. In a durable consumer under the `Transactional` inbox guarantee, the command then joins the attempt's unit and commits with the inbox record. In an every-instance consumer, or under a weaker guarantee, there is no attempt unit and the command commits alone. A raw-connection messaging storage refuses the same command unless its transactional inbox is off. See [Run a command from a consumer](messaging/storage.md#run-a-command-from-a-consumer).
-- Two begins are two units. Consecutive or concurrent `BeginAsync` calls on *different* resources each open an independent unit with its own resource, post-commit work, and outcome. The join is keyed on the resource, never on the factory or a DI scope: `RunAsync` on a bound `DbContext` or `DbConnection` joins by default, `BeginAsync` on one throws, and a begin on any other object is a new unit. A joined block receives the owner's own handle.
+- Two resources are two units. Consecutive or concurrent `RunAsync` calls on *different* resources each open an independent unit with its own resource, post-commit work, and outcome, and every resource-less `RunAsync` is a unit of its own. An `OnCompleted` callback that throws there is logged and does not reach the caller, as on every `RunAsync`. The join is keyed on the resource, never on the factory or a DI scope: `RunAsync` on a bound `DbContext` or `DbConnection` joins by default, `Enlist` on one throws, and a call on any other object is a new unit. A joined block receives the owner's own handle.
 - To commit two `DbContext` types over one database atomically, build the second over the first one's connection (the same `DbConnection` in its options, or `SetDbConnection` before first use). The second context then joins the first one's unit on `RunAsync(second, …)`, `second.UnitOfWork()`, or a `HeadlessDbContext` save, by adopting its transaction, and releases it when the unit ends. Two contexts with their own connections are two transactions, even on the same database, and cannot share a unit.
-- Call `BeginAsync(...)` or `RunAsync(...)` by default. Use `Enlist(...)` only when your code already commits the transaction and you need the post-commit work to follow that commit. Most application code never calls it.
+- Call `RunAsync(...)`. No member begins a unit and hands you the handle to complete later, so put the work in the block. Use `Enlist(...)` only when your code already commits the transaction and you need the post-commit work to follow that commit. Most application code never calls it.
 - Treat `OnCompleted` callbacks as a fast path, never as durability. They are process-local, run once, receive no cancellation token, and are lost on a crash before they run. Durable delivery is the row committed in the transaction plus the relay or the jobs poller. Never make correctness depend on a callback running.
 - Use `OnFailed` only to release a non-transactional resource reserved for the commit (a lock, a reservation). Its exceptions are logged, never thrown.
-- Open units only through the factory. `BeginAsync`, `Enlist`, and `RunAsync` are extension members on `IUnitOfWorkFactory`. No context, connection, or helper type has a second spelling, and none of them takes a `services:` parameter.
-- Under a retrying EF execution strategy, call `factory.RunAsync(db, ...)`, not `BeginAsync(db)`. `BeginAsync(db)` throws there, because a transaction you begin cannot survive a strategy replay. `RunAsync` runs begin, block, and complete inside the strategy and replays only a failure raised before the commit started.
+- Open units only through the factory. `RunAsync` and `Enlist` are members of `IUnitOfWorkFactory`, and the provider packages add their overloads as extension members. No context, connection, or helper type has a second spelling, and none of them takes a `services:` parameter.
+- Under a retrying EF execution strategy, `factory.RunAsync(db, ...)` runs begin, block, and complete inside the strategy and replays only a failure raised before the commit started. Do not begin a transaction yourself to pass to `Enlist` there: EF Core refuses it, because a transaction you begin cannot survive a strategy replay.
 - Load, add, and edit inside a `RunAsync(db, …)` block what the block changes, and begin it on a context that tracks nothing. A block that owns its unit throws `InvalidOperationException` before it opens a transaction when the context already tracks an entity, with or without a retrying strategy, so a SQLite test fails as production does. Before each replay, `RunAsync` clears that context's change tracker, so the block re-reads its rows from the rolled-back database.
   - When the message names unsaved changes, move that write into the block. Do not clear the tracker: that drops the write.
   - When every tracked entity is unchanged (an earlier read, or a previous block on the same context), load it inside the block instead, or read it before the block with `AsNoTracking()`. To reuse a context for a second block, call `db.ChangeTracker.Clear()` between the two and load again inside the second. An entity you still hold from before the clear is detached, so an edit to it saves nothing.
@@ -77,37 +77,36 @@ See [Choosing a Provider](#choosing-a-provider) for the selection table.
 
 ### A singleton factory, a handle you hold
 
-`IUnitOfWorkFactory` is a singleton that creates units and keeps no record of them. `BeginAsync` returns an `IUnitOfWork` handle, and that handle is the unit's only identity. Whoever holds it can register post-commit work, enlist writes, and complete or roll back the unit. No ambient unit (`AsyncLocal`, a scoped slot) exists, so nothing is lost across an `await`, nothing leaks between requests, and a singleton can depend on the factory safely.
+`IUnitOfWorkFactory` is a singleton that creates units and keeps no record of them. A `RunAsync` block receives an `IUnitOfWork` handle, and that handle is the unit's only identity. Whoever holds it can register post-commit work, enlist writes, and roll back the unit. No ambient unit (`AsyncLocal`, a scoped slot) exists, so nothing is lost across an `await`, nothing leaks between requests, and a singleton can depend on the factory safely.
 
 ### Owned vs observed mode
 
 `IUnitOfWork` looks the same in both modes.
 
-- **Owned mode** (`BeginAsync(...)`): the unit begins the transaction on that line and owns the commit. `CompleteAsync` commits, then runs `OnCompleted` registrations, then disposes unit-local state. A dispose without `CompleteAsync` rolls back.
+- **Owned mode** (`RunAsync(...)`): the call begins the transaction, runs the block, and commits when the block returns, then runs `OnCompleted` registrations and disposes unit-local state. A block that throws or returns a failed result rolls back. To discard the work from inside the block, `await unit.RollbackAsync()`; never call `CompleteAsync` there.
 - **Observed mode** (`Enlist(resource, transaction)`): you own and commit the transaction. The unit never commits or rolls back the transaction. Read `unit.RollbackOnlyError` before your commit, and roll back when it is set. Call `CompleteAsync` after your commit, or `RollbackAsync` after your rollback. A dispose that follows neither, after the transaction finished, logs a forgotten-completion warning. The durable rows are still recovered by the relay; only the fast-path dispatch is lost.
 
-`IUnitOfWork.CompleteAsync` is the one commit verb in both modes.
+In observed mode you call `IUnitOfWork.CompleteAsync` after your commit. In owned mode `RunAsync` completes the unit for you.
 
 ### Independent units, and the join keyed on the resource
 
-Every `BeginAsync` opens a new, independent unit. Two units from one factory share nothing: each has its own resource, registrations, and outcome, and each runs only its own `OnCompleted` work. A begin on a *different* resource while another unit is open is a second unit.
+Every `RunAsync` on a resource with no live unit opens a new, independent unit. Two units from one factory share nothing: each has its own resource, registrations, and outcome, and each runs only its own `OnCompleted` work. A call on a *different* resource while another unit is open opens a second unit.
 
-The default `UnitOfWorkScopeOption.JoinIfActive` lets a callee join the caller's transaction through the resource both hold. Pass `scopeOption` immediately after `operation`, before any `isolation`, `retry`, and cancellation token arguments. This works with and without a result. `BeginAsync` always requires ownership. The data source and connection factory overloads already open their own connections.
+The default `UnitOfWorkScopeOption.JoinIfActive` lets a callee join the caller's transaction through the resource both hold. Pass `scopeOption` immediately after `operation`, before any `isolation`, `retry`, and cancellation token arguments. This works with and without a result. `Enlist` never joins. The data source and connection factory overloads already open their own connections.
 
 | Call on an object that already carries a live unit | Result |
 |---|---|
 | `RunAsync(db, operation, UnitOfWorkScopeOption.RejectAmbient, ct)` or the same call on a connection | **Throws** before the block runs. A second context sharing the connection does not adopt the transaction. As with a refused isolation level, the owner remains active but cannot replay. |
 | `RunAsync(db, …)` / `RunAsync(connection, …)` | **Joins by default.** The block receives the owner's handle and runs inside the owner's transaction (for EF, outside any execution strategy of its own). It neither commits nor rolls back. A failed result it returns marks the unit rollback-only and reaches its caller ([Return an error from a block](#return-an-error-from-a-block)). An exception propagates to the owner's block, which unwinds the unit. The block runs at the owner's isolation level. An `isolation` argument above `ReadCommitted` that the owner's transaction does not meet throws `InvalidOperationException` before the block runs, and so does a `retry` policy on the EF spelling. `Serializable` meets every request. `RepeatableRead` and `Snapshot` each meet only themselves. A request at `ReadCommitted` or below always joins. A joined block that completes, rolls back, or disposes the owner's unit throws `InvalidOperationException` once it returns. If the callee must decide the outcome, hand it the owner's work instead. |
 | `RunOrConflictAsync(db, …)` and `RunOrResolveAsync(db, …)` from `Headless.EntityFramework`, which [read the row that won a constraint race](orm.md#read-the-row-that-won) after their own rollback | **Throws** before the block runs, as `RejectAmbient` does. |
-| `BeginAsync(db)` / `BeginAsync(connection)` | **Throws**, naming the join and the accessor. |
-| `Enlist(db, tx)` / `Enlist(connection, tx)` | **Throws**, same message. |
+| `Enlist(db, tx)` / `Enlist(connection, tx)` | **Throws**, naming the join and the accessor. |
 | Default `RunAsync(db, …)`, `db.UnitOfWork()`, or a `HeadlessDbContext` save on a context with no unit of its own, built over the connection of a context that has one | **Joins.** The context receives the owner's handle and adopts the transaction if needed. Its writes commit or roll back with the owner's. The unit releases adoptions it created when the unit ends. A context that already uses the same transaction joins and keeps ownership of its wrapper. A context that uses a different transaction throws. |
-| `BeginAsync(db)` / `Enlist(db, tx)` on such a second context | **Throws**, naming the join. The context is left without the unit's transaction. |
-| Any EF entry point (`BeginAsync(db)`, `Enlist(db, tx)`, `RunAsync(db, …)`) on a context whose *connection* a raw-ADO unit owns | **Throws** with an EF-specific message. Begin the EF unit first and let the ADO code join it from the connection, or run the work as an ADO block on that unit. |
+| `Enlist(db, tx)` on such a second context | **Throws**, naming the join. The context is left without the unit's transaction. |
+| Any EF entry point (`RunAsync(db, …)`, `Enlist(db, tx)`) on a context whose *connection* a raw-ADO unit owns | **Throws** with an EF-specific message. Run the EF block on the outside and let the ADO code join it from the connection, or run the work as an ADO block on that unit. |
 
 ### The `DbContext` and `DbConnection` bindings
 
-`BeginAsync(db)`, `Enlist(db, tx)`, and `RunAsync(db, …)` bind the `DbContext` to the unit, and `db.UnitOfWork()` returns it. The raw-ADO providers bind the `DbConnection` the same way (`connection.UnitOfWork()`). The EF provider also binds the connection beneath its context, so a raw-ADO helper handed `db.Database.GetDbConnection()` (a Dapper repository, a bulk insert) joins the EF unit through `RunAsync(connection, …)` or reads it through `connection.UnitOfWork()`.
+`RunAsync(db, …)` and `Enlist(db, tx)` bind the `DbContext` to the unit, and `db.UnitOfWork()` returns it. The raw-ADO providers bind the `DbConnection` the same way (`connection.UnitOfWork()`). The EF provider also binds the connection beneath its context, so a raw-ADO helper handed `db.Database.GetDbConnection()` (a Dapper repository, a bulk insert) joins the EF unit through `RunAsync(connection, …)` or reads it through `connection.UnitOfWork()`.
 
 Both accessors return an `Active` unit or `null` when no unit remains bound. Accessors and new work on a bound resource throw `InvalidOperationException` while its unit is `Completing`. A binding also detects an **owned** unit whose transaction ended without going through the unit, such as a pooled context reset or a transaction disposed by hand. The next read abandons that unit (it becomes `Failed`, and a handle still held over it throws `ObjectDisposedException` on registrations), so the next entry point begins fresh instead of writing on a dead transaction. The binding retains an observed unit after its transaction ends so its owner can call `CompleteAsync` after committing or `RollbackAsync` after rolling back. `RunAsync` refuses to join the finished transaction before it runs the block.
 
@@ -121,7 +120,7 @@ Every `RunAsync` follows one replay rule:
 - A fault once the commit started (it may already be durable), or after `IUnitOfWork.PreventRetry()`, never replays and reaches the caller.
 - A command that ran past its timeout inside the block never replays, whatever the execution strategy, `retry:` policy, or host default says, because a replay would hold the caller for the whole timeout again. On PostgreSQL this overrides Npgsql, which calls that fault transient. A timeout raised in the block by another PostgreSQL connection counts too, also when that connection could not open in time. A timeout while the attempt opens its own connection or begins its transaction still replays.
 - A failed result the block returns never replays, whatever the execution strategy or `retry:` policy says. The unit rolls back once and the result reaches the caller.
-- An `OnCompleted` fault after a durable commit is logged, and the block's result is returned.
+- An `OnCompleted` fault after the unit completes (a durable commit, or a resource-less unit's block returning) is logged, and the block's result is returned.
 - A block that joins a live unit never replays on its own. It runs again only when its owner replays. A join that asks for a replay policy or a stronger isolation level than the owner's throws before the block runs, and the owner's block does not replay that refusal.
 
 What differs per overload is whether a replay can happen and what classifies the fault:
@@ -184,7 +183,6 @@ public Task<Result<OrderId>> PlaceAsync(PlaceOrder command, CancellationToken ct
 | The unit's owner | Returns an error or throws | Goes on as if the block succeeded |
 |---|---|---|
 | A `RunAsync` block | Rolls back. The owner's own error or exception reaches the caller. | Rolls back and throws `UnitOfWorkRollbackOnlyException`, with no replay. |
-| `BeginAsync` with `CompleteAsync` | `RollbackAsync` or a dispose rolls back. | `CompleteAsync` rolls back and throws `UnitOfWorkRollbackOnlyException`. |
 | A `HeadlessDbContext` save that owns its transaction (the block ran in an event handler) | The handler's exception rolls the save back. | `SaveChanges` rolls back and throws `UnitOfWorkRollbackOnlyException`, with no replay. |
 | A transactional consumer | The handler's exception rolls the attempt back. | The attempt rolls back and fails with `UnitOfWorkRollbackOnlyException`. Its error decides whether the message retries: see [retries.md § Classification](messaging/retries.md#classification). |
 | Your own transaction, passed to `Enlist` | Roll it back and call `RollbackAsync`. | Read `unit.RollbackOnlyError` before your commit. The framework cannot stop that commit, and `CompleteAsync` after it throws and runs only the `OnFailed` callbacks. |
@@ -195,7 +193,7 @@ public Task<Result<OrderId>> PlaceAsync(PlaceOrder command, CancellationToken ct
 - **An exception your code catches does not mark the unit.** When a joined block throws and the owner swallows the exception, the owner still commits what the joined block wrote. Return a failed result, or let the exception reach the owner.
 - **A block that ended its own unit keeps that outcome.** A failed result returned after the block called `CompleteAsync` itself rolls nothing back, because the commit already happened, and the usual warning is logged.
 - **`IUnitOfWork.MarkRollbackOnly(error)`** refuses the commit from code that holds the unit but does not own it, such as a guard in a shared service. It throws once the unit is no longer active.
-- **The EF Core context is empty afterward.** An owned `RunAsync(db, …)` block that does not commit, for any reason, clears that context's change tracker, so a later save cannot store what the block rolled back, and the next block starts. An entity you still hold is detached. A committed block keeps its entities tracked. A joined block, a `BeginAsync(db)` unit, and a second context that joined the unit are not cleared: clear them yourself or discard the context.
+- **The EF Core context is empty afterward.** An owned `RunAsync(db, …)` block that does not commit, for any reason, clears that context's change tracker, so a later save cannot store what the block rolled back, and the next block starts. An entity you still hold is detached. A committed block keeps its entities tracked. A joined block, an `Enlist(db, tx)` unit, and a second context that joined the unit are not cleared: clear them yourself or discard the context.
 
 **Keep a write and still answer with an error.** Some rows must survive the failure, such as a declined charge or a counted sign-in attempt. Return the outcome as a value the block commits, and decide after it:
 
@@ -245,7 +243,7 @@ var accepted = await factory.RunAsync(
 
 On explicit rollback, `RunAsync` skips `CompleteAsync`, runs only the failure callbacks with `RolledBack`, and returns the block's result without replay. A rollback fault propagates. A joined block that calls `RollbackAsync` has already rolled back its owner's unit when `RunAsync` reports the misuse.
 
-The owned `RunAsync(db, …)` call clears the context's change tracker when the block did not commit. After a `BeginAsync(db)` unit that rolled back, EF Core still tracks its entities: use a fresh context, or call `db.ChangeTracker.Clear()`. Otherwise the next `RunAsync` on the context throws, and a later save outside a block can write pending edits or collide with a reused key.
+The owned `RunAsync(db, …)` call clears the context's change tracker when the block did not commit. After an `Enlist(db, tx)` unit that rolled back, EF Core still tracks its entities: use a fresh context, or call `db.ChangeTracker.Clear()`. Otherwise the next `RunAsync` on the context throws, and a later save outside a block can write pending edits or collide with a reused key.
 
 **Verify:** on the rejection path, assert that the result is `false`, a fresh context finds no order, and no `OnCompleted` callback ran.
 
@@ -339,12 +337,11 @@ Every illegal transition throws with a message that names the fix:
 
 | Condition | Message |
 |---|---|
-| `BeginAsync(db)` / `Enlist(db, tx)` on a context that already carries a live unit | `This DbContext already carries an active unit of work. Run the block with RunAsync(db, …) to join it, or pass that unit to the code that needs it (read it with db.UnitOfWork()), instead of beginning a second one on the same context.` |
-| `BeginAsync(db)` / `Enlist(db, tx)` on a second context whose connection carries another context's live unit | `The connection beneath this DbContext already carries an active unit of work begun on another DbContext over the same connection. Run the block with RunAsync(db, …) to join it, or read it with db.UnitOfWork(), instead of beginning a second one on the same connection.` |
+| `Enlist(db, tx)` on a context that already carries a live unit | `This DbContext already carries an active unit of work. Run the block with RunAsync(db, …) to join it, or pass that unit to the code that needs it (read it with db.UnitOfWork()), instead of beginning a second one on the same context.` |
+| `Enlist(db, tx)` on a second context whose connection carries another context's live unit | `The connection beneath this DbContext already carries an active unit of work begun on another DbContext over the same connection. Run the block with RunAsync(db, …) to join it, or read it with db.UnitOfWork(), instead of beginning a second one on the same connection.` |
 | A second context that already uses a different transaction on the unit's connection | `The connection beneath this DbContext carries an active unit of work, but the context already uses a different transaction, so it cannot join that unit. Do not begin a transaction on a context that shares a unit of work's connection; let it join the unit through RunAsync(db, …) or db.UnitOfWork().` |
-| `BeginAsync(connection)` / `Enlist(connection, tx)` on a connection that already carries a live unit (the ADO providers, and EF for the connection beneath its context) | `This connection already carries an active unit of work. Run the block with RunAsync(connection, …) to join it, or pass that unit to the code that needs it (read it with connection.UnitOfWork()), instead of beginning a second one on the same connection.` |
-| `BeginAsync(db)`, or `RunAsync(db, …)` that begins its own unit, on a context with an open transaction no unit owns. `RunAsync` checks this before tracked entities, because a block that joins the enlisted transaction keeps them | `The DbContext already has an active transaction. Begin the unit of work before beginning the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.` |
-| `BeginAsync(db)` under a retrying execution strategy | EF's own text, plus: `Use IUnitOfWorkFactory.RunAsync(db, …) to run the unit of work as a retriable block.` |
+| `Enlist(connection, tx)` on a connection that already carries a live unit (the ADO providers, and EF for the connection beneath its context) | `This connection already carries an active unit of work. Run the block with RunAsync(connection, …) to join it, or pass that unit to the code that needs it (read it with connection.UnitOfWork()), instead of beginning a second one on the same connection.` |
+| `RunAsync(db, …)` that begins its own unit, on a context with an open transaction no unit owns. `RunAsync` checks this before tracked entities, because a block that joins the enlisted transaction keeps them | `The DbContext already has an active transaction. Let IUnitOfWorkFactory.RunAsync(db, …) begin the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.` |
 | `RunAsync(db, …)` that begins its own unit on a context with an added, modified, or deleted entity | `{Context} tracks unsaved changes to {N} entities ({types}), made before RunAsync began. RunAsync must begin on a context that tracks no entities, because a replay of the block cannot repeat a change made outside it. Move the write into the block: load, add, edit, or remove these entities inside it.` |
 | `RunAsync(db, …)` that begins its own unit on a context whose tracked entities are all unchanged | `{Context} already tracks {N} entities ({types}), loaded or saved before RunAsync began. RunAsync must begin on a context that tracks no entities, because the block could save a value it read before its transaction. Load these entities inside the block, or before it with AsNoTracking() when you only read them. If nothing they hold is still needed, call ChangeTracker.Clear() before RunAsync and load them again inside the block.` |
 | `RunAsync` with `RejectAmbient` on a bound resource | `RunAsync with RejectAmbient requires its own transaction, but this resource already carries an active unit of work. Use a separate connection or allow the block to join with JoinIfActive.` |
@@ -356,14 +353,14 @@ Every illegal transition throws with a message that names the fix:
 | `MarkRollbackOnly` on a unit that is no longer active | `The unit of work is {State}; it can be marked rollback-only only while it is Active.` |
 | `OnCompleted`/`OnFailed`/`GetOrAdd` after a terminal state | `The unit of work is {State}; registrations are accepted only while it is Active.` |
 | A member call after dispose | `ObjectDisposedException("UnitOfWork")` |
-| A caller-owned transaction saved with integration events but no unit bound to the context | `SaveChanges ran inside a caller-owned transaction that no unit of work owns, so integration events and jobs would dispatch non-atomically. Begin the unit of work on this context (IUnitOfWorkFactory.BeginAsync(db)) before beginning the transaction, or enlist the transaction with Enlist(db, transaction).` |
+| A caller-owned transaction saved with integration events but no unit bound to the context | `SaveChanges ran inside a caller-owned transaction that no unit of work owns, so integration events and jobs would dispatch non-atomically. Run the work in IUnitOfWorkFactory.RunAsync(db, …), which begins the transaction, or enlist the transaction you began with Enlist(db, transaction).` |
 | `unit.Outbox` in a host that never called `AddHeadlessMessaging` | `No messaging outbox is registered for this unit of work. Call AddHeadlessMessaging during startup to register it.` |
 | `unit.Jobs` in a host that never called `AddHeadlessJobs` | `No Jobs feature is registered for this unit of work. Call AddHeadlessJobs during startup to register it.` |
 | `unit.Features` in a host that never called `AddHeadlessFeatures` | `No features storage is registered for this unit of work. Call AddHeadlessFeatures during startup with UseEntityFramework, UsePostgreSql, or UseSqlServer.` |
 | `unit.Settings` in a host that never called `AddHeadlessSettings` | `No settings storage is registered for this unit of work. Call AddHeadlessSettings during startup with UseEntityFramework, UsePostgreSql, or UseSqlServer.` |
 | `unit.Permissions` in a host that never called `AddHeadlessPermissions` | `No permissions storage is registered for this unit of work. Call AddHeadlessPermissions during startup with UseEntityFramework, UsePostgreSql, or UseSqlServer.` |
 | An enlisted publish into a unit the messaging storage cannot join | `Publishing '{MessageType}' cannot join the active unit of work ({Mismatch}): {detail}. {advice}`. For example: `… (MissingRelationalCapability): the active unit of work exposes no relational resource for the messaging storage to write into. Begin the unit of work over a relational resource for the messaging database, or publish without coordination.` |
-| `unit.Jobs` over a unit with no live relational resource | `Scheduling '{Function}' through unit.Jobs requires the unit of work to carry a live relational resource for the job store, but this one has none. Begin the unit of work on the job store's database (BeginAsync(db) or RunAsync(db, …)), or schedule through an injected scheduler for an autonomous write.` |
+| `unit.Jobs` over a unit with no live relational resource | `Scheduling '{Function}' through unit.Jobs requires the unit of work to carry a live relational resource for the job store, but this one has none. Begin the unit of work on the job store's database (RunAsync(db, …)), or schedule through an injected scheduler for an autonomous write.` |
 | `unit.Jobs` over an incompatible or dead resource | `The active unit of work's transaction belongs to another database or is no longer live (closed, completed, or changed), so the Jobs write cannot enlist. Use the same database, or schedule through an injected scheduler for an autonomous write.` |
 | A relational unit of work, but the configured Jobs provider cannot write inside it | `An active unit of work has a joinable relational resource but the configured job persistence provider does not support coordinated writes. The coordinated-enqueue path requires the EF Core operational store (UseEntityFramework).` |
 | A commit whose connection failed after it may have reached the database | `UnitOfWorkInDoubtException`: `The unit of work's commit may have reached the database, but the connection failed before the outcome was known, so the transaction may or may not have committed. Check the operation's durable idempotency key before retrying it; the inner exception is the driver's fault.` The factory also logs a warning (event ID 7) that names `IIdempotentOperations.PeekAsync` as the check. |
@@ -413,17 +410,21 @@ A store must check that the unit's connection reaches the database it is configu
 
 The context releases the unit's transaction even when `work` is cancelled.
 
-**Verify:** in an integration test, begin a unit, call your store's enlisted write, and roll the unit back. The row is absent. Begin a unit on a second database and assert that the write throws `InvalidOperationException` naming both databases.
+### Own a unit for an autonomous call
+
+A store contract that asks you for a unit of its own, such as `BeginOwnedUnitAsync` on a lease or idempotency store, has no block to run in. Begin the transaction, wrap it in an `IUnitOfWorkResource` whose `IsOwned` is `true` and whose `CommitAsync` and `RollbackAsync` end it, and return `factory.Enlist(resource)`. The caller's `CompleteAsync` then commits your transaction, and a rollback or a dispose rolls it back.
+
+**Verify:** in an integration test, call your store's enlisted write inside a `RunAsync` block that returns a failed result. The row is absent. Call it inside a block on a second database and assert that it throws `InvalidOperationException` naming both databases.
 
 ## Choosing a Provider
 
 | Provider | Use when | Avoid when | Trade-off |
 |---|---|---|---|
-| `Headless.UnitOfWork.EntityFramework` | EF Core owns the transaction (`DbContext`). | The unit is raw ADO. | `BeginAsync(db)` cannot run under a retrying execution strategy. Use `RunAsync(db, …)` there. Works with any `DbContext`, not only `HeadlessDbContext`. |
+| `Headless.UnitOfWork.EntityFramework` | EF Core owns the transaction (`DbContext`). | The unit is raw ADO. | `RunAsync(db, …)` refuses a context that already tracks entities. Works with any `DbContext`, not only `HeadlessDbContext`. |
 | `Headless.Sql.PostgreSql` | Raw `NpgsqlConnection` transactions. | EF owns the transaction (use the EF provider). | In observed mode you must call `CompleteAsync` or `RollbackAsync` yourself, or a forgotten completion is logged. Replay only through `RunAsync(NpgsqlDataSource, …)`, which opens a connection per attempt. |
 | `Headless.Sql.SqlServer` | Raw `SqlConnection` transactions. | EF owns the transaction (use the EF provider). | Same explicit completion as PostgreSQL. Replay only through `RunAsync(connectionFactory, …)`, because SqlClient ships no `DbDataSource`. |
 | `Headless.Sql.Sqlite` | Raw `SqliteConnection` transactions, for the Headless stores that have a SQLite provider. | Many concurrent writers: SQLite admits one writer per file. | Same explicit completion as PostgreSQL. Every unit begins `IMMEDIATE` and holds the database write lock until it ends. Replay only through `RunAsync(connectionFactory, …)`. |
-| The resource-less core (`Headless.UnitOfWork`, no provider) | A coordination window with no transaction of its own: a test harness, or a script whose post-commit work should run once at the end. | Any relational write must enlist: none can enlist on a resource-less unit, and a resource-bearing begin inside it is an independent unit. | Each resource-bearing operation inside opens and commits its own transaction. Messaging's in-memory storage is the one participant that can join it. |
+| The resource-less core (`Headless.UnitOfWork`, no provider) | A coordination window with no transaction of its own: a test harness, or a script whose post-commit work should run once at the end. | Any relational write must enlist: none can enlist on a resource-less unit, and a `RunAsync` on a database inside it is an independent unit. | Each resource-bearing operation inside opens and commits its own transaction. Messaging's in-memory storage is the one participant that can join it. |
 
 ---
 
@@ -448,24 +449,26 @@ public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext d
         var order = new Order(cmd.OrderId);
         var dueAt = time.GetUtcNow().AddMinutes(15);
 
-        await using var unit = await factory.BeginAsync(db, ct); // the EF provider's overload
-        db.Orders.Add(order);
-        await db.SaveChangesAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
-        await unit.Jobs.ScheduleAsync(new ExpireReservation(order.Id), dueAt, ct);  // job row inside the same transaction
-        await unit.CompleteAsync(ct);                                               // commit, then dispatch both
-        return order.Id;
+        // The EF provider's overload: it commits when the block returns, then dispatches both.
+        return await factory.RunAsync(db, async (unit, ct) =>
+        {
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(ct);
+            await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
+            await unit.Jobs.ScheduleAsync(new ExpireReservation(order.Id), dueAt, ct);  // job row inside the same transaction
+            return order.Id;
+        }, ct);
     }
 }
 ```
 
 `unit.Outbox` comes from `Headless.Messaging.Abstractions` (registered by `AddHeadlessMessaging`), and `unit.Jobs` from `Headless.Jobs.Abstractions` (registered by `AddHeadlessJobs`). Publishing the same message through an injected `IBus`, or scheduling through an injected `IJobScheduler`, would store a standalone row that outlives a rollback of this unit.
 
-**Verify:** in an integration test, throw before `CompleteAsync` and assert that neither the order row nor the outbox row exists, then complete and assert `unit.State == UnitOfWorkState.Completed` and that both rows exist. A missing `AddHeadlessMessaging` or `AddHeadlessJobs` throws on the first `unit.Outbox` or `unit.Jobs` read (see the [Message catalogue](#message-catalogue)).
+**Verify:** in an integration test, throw at the end of the block and assert that neither the order row nor the outbox row exists, then run it without the throw and assert that both rows exist. A missing `AddHeadlessMessaging` or `AddHeadlessJobs` throws on the first `unit.Outbox` or `unit.Jobs` read (see the [Message catalogue](#message-catalogue)).
 
 ### Design and runtime behavior
 
-- `IUnitOfWorkFactory` (singleton): the resource-less `BeginAsync(ct)`. The provider packages add the resource overloads as extension members.
+- `IUnitOfWorkFactory` (singleton): the resource-less `RunAsync(operation, ct)`, with a `TResult` overload, and `Enlist(resource)`, which store authors use. The provider packages add the resource overloads of both as extension members.
 - `IUnitOfWork`: `State`, `Failure`, `Resource`, `OnCompleted(Func<ValueTask>)`, `OnFailed(Func<UnitOfWorkFailure, ValueTask>)`, `GetOrAdd<TState>` (two overloads), `GetFeature<TFeature>()`, `PreventRetry()`, `PreventRetry(reason)`, `IsRetryPrevented`, and `RetryPreventedReason`, `MarkRollbackOnly(error)` and `RollbackOnlyError`, `CompleteAsync(ct)`, idempotent `RollbackAsync()`, and both dispose forms.
 - `IUnitOfWorkFeature`: the marker a package's singleton feature implements. See [Typed features on a unit](#typed-features-on-a-unit-getfeature).
 - `IUnitOfWorkResource` (`IsOwned`, `IsTransactionCompleted`, `CommitAsync`, `RollbackAsync`) and `IRelationalUnitOfWorkResource` (`Connection`, `Transaction`, non-null while active). Cast `unit.Resource` to `IRelationalUnitOfWorkResource` to issue raw commands on the unit's transaction.
@@ -488,12 +491,14 @@ using Headless.UnitOfWork;
 
 services.AddUnitOfWork();
 
-await using var uow = await factory.BeginAsync(cancellationToken: ct);
-uow.OnCompleted(async () => await cache.RemoveAsync(key));
-await uow.CompleteAsync(ct);
+await factory.RunAsync((unit, ct) =>
+{
+    unit.OnCompleted(async () => await cache.RemoveAsync(key));
+    return Task.CompletedTask;
+}, ct);
 ```
 
-**Verify:** resolve `IUnitOfWorkFactory` from the built provider. A host without `AddUnitOfWork()` (or a setup that calls it) fails resolution with `InvalidOperationException`. In a test, assert that the `OnCompleted` callback ran after `CompleteAsync` and did not run after a dispose without it.
+**Verify:** resolve `IUnitOfWorkFactory` from the built provider. A host without `AddUnitOfWork()` (or a setup that calls it) fails resolution with `InvalidOperationException`. In a test, assert that the `OnCompleted` callback ran after `RunAsync` returned and did not run when the block threw.
 
 ### Configuration
 
@@ -524,7 +529,7 @@ services.Configure<UnitOfWorkRetryOptions>(options =>
 
 - `AddUnitOfWork()`: idempotent registration of the singleton `IUnitOfWorkFactory`. `AddHeadlessMessaging`, `AddHeadlessJobs`, `AddHeadlessDbContextServices`, and `AddEntityFrameworkUnitOfWork` all call it, so one registration exists whichever setup runs first. It also registers the options infrastructure, so `services.Configure<UnitOfWorkRetryOptions>(…)` works before or after it. The factory resolves from the root and from any scope.
 - `UnitOfWorkRetryOptions`: the host's default replay policy for the per-attempt-connection `RunAsync` overloads. See [Configuration](#configuration).
-- `connection.UnitOfWork()`: an extension on `DbConnection` declared in `System.Data.Common`, so it is in scope wherever the connection type is. It reads the binding created by any provider's `BeginAsync`, `Enlist`, or `RunAsync`, including the connection beneath an EF context. See [The `DbContext` and `DbConnection` bindings](#the-dbcontext-and-dbconnection-bindings).
+- `connection.UnitOfWork()`: an extension on `DbConnection` declared in `System.Data.Common`, so it is in scope wherever the connection type is. It reads the binding created by any provider's `RunAsync` or `Enlist`, including the connection beneath an EF context. See [The `DbContext` and `DbConnection` bindings](#the-dbcontext-and-dbconnection-bindings).
 - `RelationalTransientFaults.IsTransient(exception, cancellationToken)`: the replay classification that `UnitOfWorkRetryOptions.DefaultShouldHandle` applies. Use it in a hand-written retry loop. See [Replay per `RunAsync` overload](#replay-per-runasync-overload).
 - A synchronous `Dispose` of an uncompleted unit blocks until the rollback and the `OnFailed` callbacks finish, so code that keeps using the same context or connection after the dispose never races the rollback. It cannot deadlock on a captured `SynchronizationContext`. `DisposeAsync` does the same work asynchronously.
 - A row written inside a savepoint that rolled back disappears, and its `OnCompleted` callback has nothing to dispatch. Durability is the committed row, not the callback.
@@ -533,7 +538,7 @@ services.Configure<UnitOfWorkRetryOptions>(options =>
 
 ## Headless.UnitOfWork.EntityFramework
 
-Unit-of-work entry points for any EF Core `DbContext`: an owned begin, an observed enlist, an execution-strategy-safe block, and the `db.UnitOfWork()` accessor for code that only has the context.
+Unit-of-work entry points for any EF Core `DbContext`: an execution-strategy-safe block, an observed enlist, and the `db.UnitOfWork()` accessor for code that only has the context.
 
 ### Setup
 
@@ -549,21 +554,15 @@ using Microsoft.EntityFrameworkCore;
 services.AddDbContext<MyDbContext>(options => options.UseNpgsql(connectionString));
 services.AddEntityFrameworkUnitOfWork();
 
-// Owned mode: the transaction begins on this line; CompleteAsync commits and drains.
-await using var unit = await factory.BeginAsync(db, ct);
-db.Orders.Add(order);
-await db.SaveChangesAsync(ct);
-await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row in this transaction, dispatched after commit
-await unit.CompleteAsync(ct);
-
-// Retrying strategy configured? Run the unit as a retriable block instead:
+// Owned mode: begins the transaction, runs the block, commits, and drains. Under a retrying execution
+// strategy the same call replays the whole block.
 await factory.RunAsync(
     db,
     async (unit, ct) =>
     {
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);
+        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row in this transaction, dispatched after commit
     },
     cancellationToken: ct
 );
@@ -574,7 +573,7 @@ if (db.UnitOfWork() is { } bound)
     await bound.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);
 }
 
-// Or wrap your own work in RunAsync as if you owned the transaction: under a caller that already began on
+// Or wrap your own work in RunAsync as if you owned the transaction: under a caller that already opened one on
 // this context, the block joins that unit (receives the same handle, commits nothing itself); with no caller
 // unit, it begins and commits its own. To call it several times on one context, or after a tracked read, open one
 // outer RunAsync and do all of it inside: a block that owns its unit refuses a context that already tracks entities.
@@ -610,20 +609,19 @@ The same calls work on a `HeadlessDbContext`, a `HeadlessIdentityDbContext`, and
 
 For a message that is a post-commit notification and must not be atomic with the write, use `unit.OnCompleted(async () => await bus.PublishAsync(…))`. The message is lost if the process dies before the callback runs.
 
-**Verify:** in an integration test, assert `db.UnitOfWork()` is the handle `BeginAsync(db, ct)` returned while the unit is open, and `null` after `CompleteAsync`. Calling `BeginAsync(db, ct)` on a context configured with `EnableRetryOnFailure` throws `InvalidOperationException` naming `RunAsync`, which proves the strategy is in effect.
+**Verify:** in an integration test, assert that `db.UnitOfWork()` is the block's handle inside `RunAsync(db, …)` and `null` after it returns.
 
 ### Design and runtime behavior
 
-- **Overloads come in pairs, never with an optional isolation level.** One overload begins at `ReadCommitted`. The other takes an explicit `IsolationLevel` before the token. Pass the token positionally: `BeginAsync(db, ct)`, `RunAsync(db, operation, ct)`, `BeginAsync(db, IsolationLevel.Serializable, ct)`. A third overload, `(…, isolation, retry, ct)`, takes a per-call replay policy. To use it at `ReadCommitted`, pass `IsolationLevel.ReadCommitted` explicitly. This applies to every provider's `BeginAsync` and `RunAsync`.
-- `IUnitOfWorkFactory.BeginAsync(db, ct)` and `BeginAsync(db, isolation, ct)`: owned mode. Begins the transaction on that line and binds the context and its connection to the unit. Throws for a context (or its connection) that already carries a live unit, a context that already has a transaction, and a retrying execution strategy, each message naming the fix. `CompleteAsync` commits, then runs the post-commit work.
-- `IUnitOfWorkFactory.Enlist(db, transaction)`: observed mode for a transaction you commit. Read `unit.RollbackOnlyError` before your commit. `CompleteAsync` runs the post-commit work without committing. `RollbackAsync` reports your rollback. Binds and throws like `BeginAsync`.
-- `IUnitOfWorkFactory.RunAsync(db, operation, ct)` and `RunAsync(db, operation, isolation, ct)`, with `TResult` overloads. On a context that already carries a live unit, the block joins it by default (see the join table in [Independent units](#independent-units-and-the-join-keyed-on-the-resource)). On a context whose connection a raw-ADO unit owns, it throws before the strategy runs, and so it does on a context that already tracks an entity. Otherwise it runs begin, block, and complete inside `db.Database.CreateExecutionStrategy()`. A retriable failure before the commit rolls the attempt back (`OnFailed` sees `RolledBack`) and replays with a fresh transaction and unit. Once the commit started, after `PreventRetry()`, or when a command ran past its timeout, the fault is rethrown outside the strategy, so EF cannot replay a block that may have committed. When replay was prevented and the strategy would have retried the fault, the factory logs warning event 14 with the reason. An `OnCompleted` fault after a durable commit is logged and the block's result is returned, because throwing would invite a retry that applies a committed block twice.
+- **Overloads come in pairs, never with an optional isolation level.** One overload begins at `ReadCommitted`. The other takes an explicit `IsolationLevel` before the token. Pass the token positionally: `RunAsync(db, operation, ct)`, `RunAsync(db, operation, IsolationLevel.Serializable, ct)`. A third overload, `(…, isolation, retry, ct)`, takes a per-call replay policy. To use it at `ReadCommitted`, pass `IsolationLevel.ReadCommitted` explicitly. This applies to every provider's `RunAsync`.
+- `IUnitOfWorkFactory.Enlist(db, transaction)`: observed mode for a transaction you commit. Read `unit.RollbackOnlyError` before your commit. `CompleteAsync` runs the post-commit work without committing. `RollbackAsync` reports your rollback. Binds the context and its connection to the unit. Throws for a context (or its connection) that already carries a live unit.
+- `IUnitOfWorkFactory.RunAsync(db, operation, ct)` and `RunAsync(db, operation, isolation, ct)`, with `TResult` overloads: owned mode. On a context that already carries a live unit, the block joins it by default (see the join table in [Independent units](#independent-units-and-the-join-keyed-on-the-resource)). On a context whose connection a raw-ADO unit owns, it throws before the strategy runs, and so it does on a context that already tracks an entity or already has a transaction no unit owns. Otherwise it runs begin, block, and complete inside `db.Database.CreateExecutionStrategy()`. A retriable failure before the commit rolls the attempt back (`OnFailed` sees `RolledBack`) and replays with a fresh transaction and unit. Once the commit started, after `PreventRetry()`, or when a command ran past its timeout, the fault is rethrown outside the strategy, so EF cannot replay a block that may have committed. When replay was prevented and the strategy would have retried the fault, the factory logs warning event 14 with the reason. An `OnCompleted` fault after a durable commit is logged and the block's result is returned, because throwing would invite a retry that applies a committed block twice.
 - `IUnitOfWorkFactory.RunAsync(db, operation, isolation, retry, ct)`, with a `TResult` overload: the same block with a Polly `RetryStrategyOptions` for this call. A fault the policy handles before the commit started rolls the attempt back, waits the policy's delay in real time, clears the change tracker, and runs the block again. `retry: null` behaves as the overload without it. A joined call that passes a policy throws `InvalidOperationException` before the block runs. The policy cannot override a refusal: there is no replay once the commit started, after `PreventRetry()`, after a command ran past its timeout, after the block ended its own unit, or when a second context the unit knows (one that joined, or any `HeadlessDbContext` that tracked inside the unit) still tracks an entity. A cancelled token ends the loop. A block that exhausts the policy throws its last fault unchanged.
 - `EntityFrameworkConflictRetry.Create(maxAttempts = 3)`: the policy for a lost optimistic-concurrency check. It handles `DbUpdateConcurrencyException` only. On PostgreSQL that includes a save that hit a deadlock or serialization failure; on SQL Server those throw other exceptions, so enable `EnableRetryOnFailure` to replay them. It runs the block at most `maxAttempts` times in total (two or more), and waits a jittered exponential delay between attempts (25 ms base, 500 ms ceiling). Each call returns a new `RetryStrategyOptions` you may adjust. `EntityFrameworkConflictRetry.DefaultShouldHandle` is its predicate, for a policy you build yourself. When each of N writers contending for one row must succeed, set `maxAttempts` to at least N: each lost attempt means another writer committed.
 - `db.UnitOfWork()`: an extension on `DbContext` declared in `Microsoft.EntityFrameworkCore`, so it is in scope wherever the context type is. Returns the unit bound to this context while it is `Active`, else `null`. On a second context built over a bound context's connection, it returns that unit and adopts its transaction.
 - `AddEntityFrameworkUnitOfWork()`: idempotent. Calls `AddUnitOfWork()` and registers nothing else: no interceptor, no hosted service, no options.
 
-**One live unit per context, and `RunAsync` is the join.** A second `BeginAsync(db)` or `Enlist(db, tx)` while a unit is bound and active throws. `RunAsync(db, …)` on that context joins unless you pass `UnitOfWorkScopeOption.RejectAmbient`. Once the bound unit ends, a new begin is accepted.
+**One live unit per context, and `RunAsync` is the join.** An `Enlist(db, tx)` while a unit is bound and active throws. `RunAsync(db, …)` on that context joins unless you pass `UnitOfWorkScopeOption.RejectAmbient`. Once the bound unit ends, a new unit is accepted.
 
 **A `retry:` policy and a retrying strategy add, never multiply.** The policy's replays count for the whole call. With a policy of `MaxRetryAttempts` P and a strategy that retries R times, the block runs at most 1 + P + R times: `EntityFrameworkConflictRetry.Create()` (P = 2) under `EnableRetryOnFailure()` at its default of six retries runs at most nine times. Once the policy's replays are spent, a later fault goes to the strategy, which retries it only if it is transient.
 
@@ -650,15 +648,18 @@ using Npgsql;
 services.AddUnitOfWork();
 
 // factory is the singleton IUnitOfWorkFactory.
-await using var unit = await factory.BeginAsync(connection, ct);
-var relational = (IRelationalUnitOfWorkResource)unit.Resource!;
-await using (var command = new NpgsqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, (NpgsqlTransaction)relational.Transaction))
-{
-    command.Parameters.AddWithValue("id", orderId);
-    await command.ExecuteNonQueryAsync(ct);
-}
-await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
-await unit.CompleteAsync(ct);
+await factory.RunAsync(
+    connection,
+    async (unit, ct) =>
+    {
+        var tx = (NpgsqlTransaction)((IRelationalUnitOfWorkResource)unit.Resource!).Transaction;
+        await using var command = new NpgsqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, tx);
+        command.Parameters.AddWithValue("id", orderId);
+        await command.ExecuteNonQueryAsync(ct);
+        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
+    },
+    ct
+);
 ```
 
 A replayable block, for a `Serializable` workload that expects `40001`. Each attempt gets its own connection; issue every command on it:
@@ -700,13 +701,12 @@ await tx.CommitAsync(ct);
 await unit.CompleteAsync(ct); // required — nothing completes the unit for you
 ```
 
-**Verify:** in an integration test, assert `connection.UnitOfWork()` returns the unit while it is open, and that a dispose without `CompleteAsync` leaves neither the `orders` row nor the outbox row. In observed mode, a dispose after your commit without `CompleteAsync` logs the forgotten-completion warning.
+**Verify:** in an integration test, assert that `connection.UnitOfWork()` returns the block's unit inside the block, and that a block that throws leaves neither the `orders` row nor the outbox row. In observed mode, a dispose after your commit without `CompleteAsync` logs the forgotten-completion warning.
 
 ### Design and runtime behavior
 
-- `IUnitOfWorkFactory.BeginAsync(connection, ct)` and `BeginAsync(connection, isolation, ct)`: owned mode. Begins the transaction on that line, opening a closed connection, and binds the unit to the connection (`connection.UnitOfWork()`). `CompleteAsync` commits and runs the post-commit work. `RollbackAsync` or a dispose without completing rolls back. Throws on a connection that already carries a live unit.
-- `IUnitOfWorkFactory.Enlist(connection, transaction)`: observed mode for a transaction you commit yourself. Read `unit.RollbackOnlyError` before your commit. Call `CompleteAsync` after your commit or `RollbackAsync` after your rollback; nothing completes the unit for you. Binds and throws like `BeginAsync`.
-- `IUnitOfWorkFactory.RunAsync(connection, operation, ct)` and the `isolation` overload: on a connection that already carries a live unit (begun by this provider, or by EF over the same connection), joins it by default. Pass `UnitOfWorkScopeOption.RejectAmbient` to refuse the join. Otherwise runs begin, operation, and complete in one call. A throwing operation rolls back and rethrows its own exception, and a returned failed result rolls back and is returned. Never replays.
+- `IUnitOfWorkFactory.Enlist(connection, transaction)`: observed mode for a transaction you commit yourself. Read `unit.RollbackOnlyError` before your commit. Call `CompleteAsync` after your commit or `RollbackAsync` after your rollback; nothing completes the unit for you. Binds the connection to the unit and throws on a connection that already carries a live unit.
+- `IUnitOfWorkFactory.RunAsync(connection, operation, ct)` and the `isolation` overload: on a connection that already carries a live unit (begun by this provider, or by EF over the same connection), joins it by default. Pass `UnitOfWorkScopeOption.RejectAmbient` to refuse the join. Otherwise owned mode: opens a closed connection, binds the unit to it, and runs begin, operation, and complete in one call. A throwing operation rolls back and rethrows its own exception, and a returned failed result rolls back and is returned. Never replays.
 - `IUnitOfWorkFactory.RunAsync(dataSource, operation, ct)`, the `isolation` overload, and the `isolation, retry` overload, with `TResult` overloads: each attempt opens a connection from the `NpgsqlDataSource`, begins an owned unit on it, and hands the block `(unit, connection, ct)`. A fault before the commit that the policy classifies as transient replays the block on a fresh connection, transaction, and unit. The attempt's connection is disposed once its unit ends. The policy is `retry`, else `UnitOfWorkRetryOptions.RetryStrategy`. With neither, the block runs once.
 - No provider-specific registration and no provider options. `AddUnitOfWork()` registers the factory.
 
@@ -728,17 +728,20 @@ using Microsoft.Data.SqlClient;
 
 services.AddUnitOfWork();
 
-// factory is the singleton IUnitOfWorkFactory; BeginAsync opens a closed connection.
+// factory is the singleton IUnitOfWorkFactory; RunAsync opens a closed connection.
 await using var connection = new SqlConnection(connectionString);
-await using var unit = await factory.BeginAsync(connection, ct);
-var relational = (IRelationalUnitOfWorkResource)unit.Resource!;
-await using (var command = new SqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, (SqlTransaction)relational.Transaction))
-{
-    command.Parameters.AddWithValue("@id", orderId);
-    await command.ExecuteNonQueryAsync(ct);
-}
-await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
-await unit.CompleteAsync(ct);
+await factory.RunAsync(
+    connection,
+    async (unit, ct) =>
+    {
+        var tx = (SqlTransaction)((IRelationalUnitOfWorkResource)unit.Resource!).Transaction;
+        await using var command = new SqlCommand("INSERT INTO orders (id) VALUES (@id)", connection, tx);
+        command.Parameters.AddWithValue("@id", orderId);
+        await command.ExecuteNonQueryAsync(ct);
+        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // enlisted; an injected IBus would not be
+    },
+    ct
+);
 ```
 
 A replayable block with a per-call policy (overriding any host default):
@@ -785,11 +788,11 @@ await tx.CommitAsync(ct);
 await unit.CompleteAsync(ct); // required — nothing completes the unit for you
 ```
 
-**Verify:** the same assertions as on [PostgreSQL](#raw-ado-on-postgresql): `connection.UnitOfWork()` returns the open unit, and a dispose without `CompleteAsync` leaves no `orders` row and no outbox row.
+**Verify:** the same assertions as on [PostgreSQL](#raw-ado-on-postgresql): `connection.UnitOfWork()` returns the block's unit, and a block that throws leaves no `orders` row and no outbox row.
 
 ### Design and runtime behavior
 
-- `BeginAsync(connection, …)`, `Enlist(connection, transaction)`, and `RunAsync(connection, operation, …)` behave as on [PostgreSQL](#raw-ado-on-postgresql), with `SqlConnection` and `SqlTransaction`.
+- `Enlist(connection, transaction)` and `RunAsync(connection, operation, …)` behave as on [PostgreSQL](#raw-ado-on-postgresql), with `SqlConnection` and `SqlTransaction`.
 - `IUnitOfWorkFactory.RunAsync(connectionFactory, operation, …)`, with the `isolation` and `isolation, retry` overloads and `TResult` overloads: `connectionFactory` is a `Func<CancellationToken, ValueTask<SqlConnection>>` that returns a **new** connection per attempt (a closed one is opened). Each attempt begins an owned unit on it and hands the block `(unit, connection, ct)`. Replay, policy, and disposal behave as in the PostgreSQL data-source overload. SqlClient ships no `DbDataSource`, so the overload takes a delegate.
 - No provider-specific registration and no provider options.
 
@@ -805,13 +808,12 @@ The raw-ADO overloads ship in [`Headless.Sql.Sqlite`](sql.md#headlesssqlsqlite),
 dotnet add package Headless.Sql.Sqlite
 ```
 
-**Verify:** in a test, open a unit with `BeginAsync(connection, ct)` and assert that a second unit's `BeginAsync` on another connection to the same file fails with `SQLITE_BUSY` after the `Default Timeout`, which proves the `IMMEDIATE` write lock.
+**Verify:** in a test, inside a `RunAsync(connection, …)` block, call `RunAsync` on another connection to the same file and assert that it fails with `SQLITE_BUSY` after the `Default Timeout`, which proves the `IMMEDIATE` write lock.
 
 ### Design and runtime behavior
 
-- `IUnitOfWorkFactory.BeginAsync(connection, …)`: owned mode, as on PostgreSQL. The transaction begins `IMMEDIATE`, so the unit holds the database write lock from this line. A second unit's `BeginAsync` waits for it, up to the connection's `Default Timeout`, then fails with `SQLITE_BUSY`. `Microsoft.Data.Sqlite` runs every isolation level except `ReadUncommitted` as serializable.
 - `IUnitOfWorkFactory.Enlist(connection, transaction)`: observed mode, with explicit completion as on PostgreSQL. Begin the transaction with `BeginTransaction()` (immediate). A `deferred: true` transaction that reads before it writes can fail with `SQLITE_BUSY` when another writer got there first.
-- `IUnitOfWorkFactory.RunAsync(connection, operation, …)`, with `TResult` overloads: joins a live unit on the connection by default. Pass `UnitOfWorkScopeOption.RejectAmbient` to refuse the join. With no live unit the call owns the transaction. Never replays.
+- `IUnitOfWorkFactory.RunAsync(connection, operation, …)`, with `TResult` overloads: joins a live unit on the connection by default. Pass `UnitOfWorkScopeOption.RejectAmbient` to refuse the join. With no live unit the call owns the transaction, as on PostgreSQL. The transaction begins `IMMEDIATE`, so the unit holds the database write lock before the block runs. A second unit waits for it, up to its connection's `Default Timeout`, then fails with `SQLITE_BUSY`. `Microsoft.Data.Sqlite` runs every isolation level except `ReadUncommitted` as serializable. Never replays.
 - `IUnitOfWorkFactory.RunAsync(connectionFactory, operation, …)`, with the `isolation, retry` overload and `TResult` overloads: each attempt takes a new `SqliteConnection` from the factory, as on SQL Server. `SQLITE_BUSY` and `SQLITE_LOCKED` before the commit are transient under `UnitOfWorkRetryOptions.DefaultShouldHandle`.
 - No provider-specific registration and no provider options. A store and a unit share a database file when their paths resolve to the same real file (see [Database identity](#database-identity-and-several-databases)).
 
@@ -835,7 +837,7 @@ The package is a development dependency: it adds analyzers to the project that r
 
 HF2001 to HF2005 report a call only when an `IUnitOfWork` local or parameter is visible at the call:
 
-- The unit is a lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or `await factory.BeginAsync(ct)`. A unit captured from an enclosing method or lambda counts at any depth.
+- The unit is a lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or the handle `factory.Enlist(db, transaction)` returns. A unit captured from an enclosing method or lambda counts at any depth.
 - The unit is declared before the call and definitely assigned there.
 - The compiler's nullable flow state for the unit at the call is not-null. `db.UnitOfWork()`, `connection.UnitOfWork()`, and `context.UnitOfWork` return `IUnitOfWork?`, so the call counts only after a check such as `if (unit is null) return;`, `?? throw`, or `is { } unit`. `context.GetRequiredUnitOfWork()` returns `IUnitOfWork` and needs none. Where nullable analysis is off, the unit counts.
 - Inside a callback passed to `OnCompleted` or `OnFailed` (a lambda, or a local function passed as a method group), a unit declared outside the callback does not count: the callback runs after the transaction ends, where the autonomous call is correct and the enlisted receiver refuses the write.

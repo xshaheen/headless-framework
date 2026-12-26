@@ -18,7 +18,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     private sealed record PaymentCaptured(string UniqueId);
 
     // A resource-bearing unit models the save pipeline having enlisted its transaction (or the caller's
-    // BeginAsync(db) unit) and handed it to the dispatcher.
+    // RunAsync(db, …) unit) and handed it to the dispatcher.
     private static IUnitOfWork _ResourceBearingUnitOfWork(IUnitOfWorkOutbox? outbox = null)
     {
         var unitOfWork = Substitute.For<IUnitOfWork>();
@@ -471,7 +471,7 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
     [Fact]
     public async Task should_fail_loud_when_dispatch_async_under_a_resource_less_unit_of_work()
     {
-        // given — a resource-less unit (BeginAsync() with no db) coordinates nothing transactional, so an outbox
+        // given — a resource-less unit (RunAsync with no db) coordinates nothing transactional, so an outbox
         // write under it would still be autonomous; the guard is on the resource, not on the unit's presence.
         var unitOfWork = _ResourceLessUnitOfWork();
         var dispatcher = new OutboxIntegrationEventDispatcher(new IntegrationEventPublishInvokerCache());
@@ -481,7 +481,9 @@ public sealed class OutboxIntegrationEventDispatcherTests : TestBase
         var act = async () => await dispatcher.DispatchAsync(unitOfWork, events, AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IUnitOfWorkFactory.RunAsync(db, …)*"
+        );
     }
 
     #endregion

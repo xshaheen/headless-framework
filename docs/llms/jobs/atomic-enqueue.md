@@ -38,8 +38,6 @@ await factory.RunAsync(
 // for a HeadlessDbContext and a plain DbContext alike.
 ```
 
-You can also begin a unit explicitly with `await using var unit = await factory.BeginAsync(db, ct)`.
-
 | Receiver | Write |
 | --- | --- |
 | `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()` over a unit with a live relational resource on the Jobs database | The row enlists in the unit's transaction. Side effects run after commit |

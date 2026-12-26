@@ -318,10 +318,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var session = fixture.CreateSession();
         var resource = new StubRelationalUnitOfWorkResource();
 
-        await using var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var unitOfWork = session.Factory.Enlist(resource);
 
         unitOfWork.Resource.Should().BeSameAs(resource);
         unitOfWork.Resource.Should().BeAssignableTo<IRelationalUnitOfWorkResource>();
@@ -344,12 +341,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
             return ValueTask.CompletedTask;
         });
 
-        await using (
-            var inner = await session.Factory.BeginAsync(
-                _ => ValueTask.FromResult<IUnitOfWorkResource>(new StubRelationalUnitOfWorkResource()),
-                cancellationToken: AbortToken
-            )
-        )
+        await using (var inner = session.Factory.Enlist(new StubRelationalUnitOfWorkResource()))
         {
             inner.Should().NotBeSameAs(outer, "every begin opens its own unit; there is nothing to join");
             inner.OnCompleted(() =>
@@ -381,14 +373,8 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var resource = new FakeUnitOfWorkResource();
         var order = new List<string>();
 
-        await using var first = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
-        await using var second = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var first = session.Factory.Enlist(resource);
+        await using var second = session.Factory.Enlist(resource);
 
         second.Should().NotBeSameAs(first);
         first.OnCompleted(() =>
@@ -415,39 +401,12 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
-    public virtual async Task should_propagate_a_resource_begin_fault_and_stay_usable()
-    {
-        var session = fixture.CreateSession();
-
-        var act = () =>
-            session
-                .Factory.BeginAsync(
-                    static _ =>
-                        ValueTask.FromException<IUnitOfWorkResource>(new InvalidOperationException("begin fault")),
-                    cancellationToken: AbortToken
-                )
-                .AsTask();
-
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("begin fault");
-
-        await using var second = await session.Factory.BeginAsync(
-            static _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            cancellationToken: AbortToken
-        );
-
-        second.State.Should().Be(UnitOfWorkState.Active, "a faulted begin leaves nothing behind");
-    }
-
-    [Fact]
     public virtual async Task should_commit_the_owned_resource_on_complete()
     {
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource();
 
-        await using var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var unitOfWork = session.Factory.Enlist(resource);
 
         await unitOfWork.CompleteAsync(AbortToken);
 
@@ -460,20 +419,14 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
     {
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource();
-        var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        var unitOfWork = session.Factory.Enlist(resource);
 
         await unitOfWork.RollbackAsync();
 
         resource.RollbackCalls.Should().Be(1);
 
         var second = new FakeUnitOfWorkResource();
-        var secondUnit = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(second),
-            cancellationToken: AbortToken
-        );
+        var secondUnit = session.Factory.Enlist(second);
 
         await secondUnit.DisposeAsync();
 
@@ -486,10 +439,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource(isOwned: false);
 
-        await using var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var unitOfWork = session.Factory.Enlist(resource);
 
         await unitOfWork.CompleteAsync(AbortToken);
 
@@ -502,10 +452,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource(isOwned: false) { TransactionCompleted = true };
 
-        var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        var unitOfWork = session.Factory.Enlist(resource);
 
         await unitOfWork.DisposeAsync();
 
@@ -520,10 +467,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource(isOwned: false) { TransactionCompleted = true };
 
-        var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        var unitOfWork = session.Factory.Enlist(resource);
 
         await unitOfWork.RollbackAsync();
         await unitOfWork.DisposeAsync();
@@ -537,10 +481,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
         var session = fixture.CreateSession();
         var resource = new FakeUnitOfWorkResource { CommitFault = new InvalidOperationException("commit fault") };
 
-        await using var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var unitOfWork = session.Factory.Enlist(resource);
         UnitOfWorkFailure? failure = null;
         unitOfWork.OnFailed(f =>
         {
@@ -580,10 +521,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
             RollbackFault = new InvalidOperationException("rollback fault"),
         };
 
-        await using var unitOfWork = await session.Factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(resource),
-            cancellationToken: AbortToken
-        );
+        await using var unitOfWork = session.Factory.Enlist(resource);
 
         var act = () => unitOfWork.CompleteAsync(AbortToken).AsTask();
 

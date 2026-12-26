@@ -11,7 +11,7 @@ internal sealed class UnitOfWorkTabularFeature(ITabularImportStore store, Tabula
     : IUnitOfWorkTabular
 {
     private const string _ReplayPreventedReason =
-        "A tabular import checkpoint write joined a unit of work observed by an outer save pipeline. Open the unit with BeginAsync or RunAsync to keep replayable chunk commits.";
+        "A tabular import checkpoint write joined a unit of work observed by an outer save pipeline. Open the unit with RunAsync to keep replayable chunk commits.";
 
     public async ValueTask RecordChunkCheckpointAsync(
         IUnitOfWork unitOfWork,

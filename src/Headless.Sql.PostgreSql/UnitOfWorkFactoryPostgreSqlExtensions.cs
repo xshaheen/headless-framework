@@ -12,8 +12,7 @@ using Polly.Retry;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// Npgsql entry points for the unit of work: <c>BeginAsync(connection)</c> (owned mode — the unit begins
-/// the transaction eagerly and owns commit), <c>Enlist(connection, transaction)</c> (observed mode — the caller
+/// Npgsql entry points for the unit of work: <c>Enlist(connection, transaction)</c> (observed mode — the caller
 /// commits, then calls <c>CompleteAsync</c>), <c>RunAsync(connection, …)</c> (begin → operation → complete in one
 /// call, never replayed), and <c>RunAsync(dataSource, …)</c> (the same on a connection of its own per attempt,
 /// replayable).
@@ -31,11 +30,11 @@ namespace Headless.UnitOfWork;
 /// replays.
 /// </para>
 /// <para>
-/// Begin and enlist bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
+/// Enlist and run bind the unit to the connection (<see cref="HeadlessDbConnectionUnitOfWorkExtensions.UnitOfWork" />), and
 /// <c>RunAsync(connection, …)</c> on a connection that already carries a live unit joins it by default: the block runs
 /// inside the owner's unit and neither commits nor rolls back, so a service that wraps its own work in
-/// <c>RunAsync</c> composes under a caller that already opened the transaction. A second <c>BeginAsync</c> or
-/// <c>Enlist</c> on a bound connection is refused instead, because two units cannot own one transaction.
+/// <c>RunAsync</c> composes under a caller that already opened the transaction. An <c>Enlist</c> on a bound
+/// connection is refused instead, because two units cannot own one transaction.
 /// </para>
 /// <para>
 /// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
@@ -57,17 +56,12 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
     extension(IUnitOfWorkFactory factory)
     {
         /// <summary>
-        /// Begins an owned unit of work on <paramref name="connection" />: the transaction starts on this line and
-        /// <c>CompleteAsync</c> commits it, then drains.
+        /// Opens an owned unit on <paramref name="connection" /> at <see cref="IsolationLevel.ReadCommitted" /> that
+        /// the caller ends by hand, opening the connection when it is closed. Framework stores and tests that hold a
+        /// unit across calls use it; applications run a block through <c>RunAsync</c>.
         /// </summary>
-        /// <param name="connection">The connection whose transaction the unit owns; opened when closed.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the open and begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The connection already carries an active unit of work: join it with <c>RunAsync</c> or pass it along.
-        /// </exception>
-        /// <remarks>Begins every unit at <see cref="IsolationLevel.ReadCommitted" />.</remarks>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <exception cref="InvalidOperationException">The connection already carries an active unit of work.</exception>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             NpgsqlConnection connection,
             CancellationToken cancellationToken = default
         )
@@ -75,18 +69,8 @@ public static class UnitOfWorkFactoryPostgreSqlExtensions
             return factory.BeginAsync(connection, IsolationLevel.ReadCommitted, cancellationToken);
         }
 
-        /// <summary>
-        /// Begins an owned unit of work on <paramref name="connection" />: the transaction starts on this line and
-        /// <c>CompleteAsync</c> commits it, then drains.
-        /// </summary>
-        /// <param name="connection">The connection whose transaction the unit owns; opened when closed.</param>
-        /// <param name="isolation">Transaction isolation level.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the open and begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The connection already carries an active unit of work: join it with <c>RunAsync</c> or pass it along.
-        /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <summary>Opens a hand-ended owned unit on <paramref name="connection" /> at <paramref name="isolation" />.</summary>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             NpgsqlConnection connection,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default

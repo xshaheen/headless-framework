@@ -49,11 +49,12 @@ public sealed class NatsPostgreSqlMessagingIntegrationTests(NatsPostgreSqlFixtur
     protected override DbConnection CreateStorageConnection() =>
         new NpgsqlConnection(fixture.PostgreSqlConnectionString);
 
-    protected override ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
+    protected override Task RunUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync((NpgsqlConnection)connection, cancellationToken);
+    ) => factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
 
     protected override Task InterruptBrokerAsync(CancellationToken cancellationToken) =>
         fixture.PauseBrokerAsync(cancellationToken);

@@ -458,7 +458,7 @@ internal static partial class UnitOfWorkRunner
     [LoggerMessage(
         EventId = 11,
         Level = LogLevel.Error,
-        Message = "Post-commit drain faulted after a durable commit; the relay will recover any enlisted work."
+        Message = "Post-commit drain faulted: an OnCompleted callback or a unit-state disposal threw after the unit completed. The unit's outcome stands, and the relay recovers any enlisted rows it committed."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogPostCommitDrainFaulted(ILogger logger, Exception exception);

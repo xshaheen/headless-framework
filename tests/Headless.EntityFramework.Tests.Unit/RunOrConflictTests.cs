@@ -384,17 +384,24 @@ public sealed class RunOrConflictTests : TestBase
     public async Task should_reject_an_ambient_unit_and_leave_it_to_its_owner()
     {
         await using var db = _CreateContext();
-        await using var owner = await Factory.BeginAsync(db, AbortToken);
-        db.Slots.Add(new Slot { Name = "owner" });
+        await Factory.RunAsync(
+            db,
+            async (owner, _) =>
+            {
+                db.Slots.Add(new Slot { Name = "owner" });
 
-        var run = async () => await _RunFailingAsync(db, _Violation());
+                var run = async () => await _RunFailingAsync(db, _Violation());
 
-        await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*requires its own transaction*");
-        _resolverCalls.Should().Be(0);
-        owner.State.Should().Be(UnitOfWorkState.Active);
-        db.ChangeTracker.Entries().Should().ContainSingle();
-        await db.SaveChangesAsync(AbortToken);
-        await owner.CompleteAsync(AbortToken);
+                await run.Should()
+                    .ThrowAsync<InvalidOperationException>()
+                    .WithMessage("*requires its own transaction*");
+                _resolverCalls.Should().Be(0);
+                owner.State.Should().Be(UnitOfWorkState.Active);
+                db.ChangeTracker.Entries().Should().ContainSingle();
+                await db.SaveChangesAsync(AbortToken);
+            },
+            AbortToken
+        );
         (await db.Slots.CountAsync(AbortToken)).Should().Be(1);
     }
 

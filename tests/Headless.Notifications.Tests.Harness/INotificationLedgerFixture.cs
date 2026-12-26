@@ -18,9 +18,13 @@ public interface INotificationLedgerFixture
     /// <summary>Creates a new unopened database connection for relational providers, or <see langword="null"/> for in-memory.</summary>
     DbConnection? CreateConnection();
 
-    /// <summary>Begins an owned unit of work suitable for enlisted <c>unit.Notifications</c> writes.</summary>
-    ValueTask<(IUnitOfWork Unit, DbConnection? Connection)> BeginEnlistableUnitAsync(
+    /// <summary>
+    /// Runs <paramref name="operation"/> through <c>RunAsync</c> in a unit the ledger can enlist in: over a new
+    /// connection, or resource-less for InMemory.
+    /// </summary>
+    Task RunEnlistableAsync(
         IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     );
 

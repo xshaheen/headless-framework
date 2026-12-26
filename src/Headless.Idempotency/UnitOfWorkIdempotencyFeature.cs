@@ -15,7 +15,7 @@ internal sealed class UnitOfWorkIdempotencyFeature(IdempotencyRequestResolver re
     : IUnitOfWorkIdempotency
 {
     private const string _ReplayPreventedReason =
-        "An idempotency record write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "An idempotency record write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     /// <summary>What an enlisted idempotency call is called in refusal messages; relational stores reuse it.</summary>
     internal const string Operation = "durable idempotency call";

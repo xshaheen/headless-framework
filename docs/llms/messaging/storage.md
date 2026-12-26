@@ -70,7 +70,7 @@ A raw storage holds the inbox record on its own connection, so a command on a `D
 On an EF storage, the attempt's transaction covers only the scoped `TContext` that the handler and its services inject, and contexts built over its connection. On a raw storage, it covers only writes on the attempt's connection and transaction. These writes commit on their own on both kinds of storage, and nothing refuses them:
 
 - A save on a plain `DbContext` that does not derive from a Headless context, when it is not the storage's scoped context.
-- `ExecuteUpdate`, `ExecuteDelete`, and raw SQL outside the attempt's transaction, a transaction the handler opens itself (with `Database.BeginTransactionAsync` or `IUnitOfWorkFactory.BeginAsync(db)`), and `RunAsync(connection, ...)` or `RunAsync(dataSource, ...)` on another connection.
+- `ExecuteUpdate`, `ExecuteDelete`, and raw SQL outside the attempt's transaction, a transaction the handler opens itself (with `Database.BeginTransactionAsync`), and `RunAsync(connection, ...)` or `RunAsync(dataSource, ...)` on another connection.
 - On an EF storage, a command on another `DbContext` type or on a context from `IDbContextFactory<TContext>`.
 - Framework stores that commit alone: a job scheduled through the injected `IJobScheduler`, an `IBus` or `IQueue` publish, a setting, feature, or permission value written without the unit, and an entry written through `IAuditLogWriter<TContext>`. Schedule and publish through the attempt's unit to commit with the message.
 

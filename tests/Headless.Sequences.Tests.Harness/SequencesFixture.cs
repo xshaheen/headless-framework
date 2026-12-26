@@ -30,6 +30,16 @@ public interface ISequencesFixture
     /// <summary>Creates an unopened connection to a different database on the same server.</summary>
     DbConnection CreateOtherDatabaseConnection();
 
+    /// <summary>
+    /// Runs <paramref name="operation"/> in an owned unit on <paramref name="connection"/>, through <c>RunAsync</c>.
+    /// </summary>
+    Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Begins an owned unit on <paramref name="connection" /> through the provider's raw-ADO entry point.</summary>
     ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
@@ -119,6 +129,30 @@ public static class SequencesFixtureExtensions
         return new SequencesHost(provider);
     }
 
+    /// <summary>Runs <paramref name="operation"/> in an owned unit on a new connection, through <c>RunAsync</c>.</summary>
+    public static async ValueTask RunUnitAsync(
+        this ISequencesFixture fixture,
+        SequencesHost host,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = fixture.CreateConnection();
+        await fixture.RunOwnedAsync(host.Factory, connection, operation, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Runs <paramref name="operation"/> in an owned unit on a new connection to the other database, through <c>RunAsync</c>.</summary>
+    public static async ValueTask RunUnitOnOtherDatabaseAsync(
+        this ISequencesFixture fixture,
+        SequencesHost host,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = fixture.CreateOtherDatabaseConnection();
+        await fixture.RunOwnedAsync(host.Factory, connection, operation, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Begins an owned unit on a new connection to the counter database.</summary>
     public static ValueTask<SequencesUnit> BeginUnitAsync(
         this ISequencesFixture fixture,
@@ -127,16 +161,6 @@ public static class SequencesFixtureExtensions
     )
     {
         return _BeginOwnedAsync(fixture, host, fixture.CreateConnection(), cancellationToken);
-    }
-
-    /// <summary>Begins an owned unit on a new connection to the other database.</summary>
-    public static ValueTask<SequencesUnit> BeginUnitOnOtherDatabaseAsync(
-        this ISequencesFixture fixture,
-        SequencesHost host,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _BeginOwnedAsync(fixture, host, fixture.CreateOtherDatabaseConnection(), cancellationToken);
     }
 
     /// <summary>

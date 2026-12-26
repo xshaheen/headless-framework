@@ -21,10 +21,7 @@ public sealed class UnitOfWorkBindingTests : TestBase
         var binding = new UnitOfWorkBinding<object>();
         var key = new object();
         var factory = new UnitOfWorkFactory();
-        var unit = await factory.BeginAsync(
-            _ => ValueTask.FromResult<IUnitOfWorkResource>(new FakeUnitOfWorkResource()),
-            AbortToken
-        );
+        var unit = factory.Enlist(new FakeUnitOfWorkResource());
         binding.Bind(key, unit);
 
         (await binding.TryGetAsync(key)).Should().BeSameAs(unit);
@@ -47,7 +44,7 @@ public sealed class UnitOfWorkBindingTests : TestBase
         resource.CommitAsync(AbortToken).Returns(new ValueTask(commitGate.Task));
         var driver = new DbConnectionUnitOfWorkDriver<SqliteConnection>();
         var factory = new UnitOfWorkFactory();
-        await using var unit = await factory.BeginAsync(_ => ValueTask.FromResult(resource), AbortToken);
+        await using var unit = factory.Enlist(resource);
         DbConnectionUnitOfWorkBinding.Bind(connection, unit);
         UnitOfWorkState? callbackState = null;
         using var registration = unit.OnCompleted(() =>
@@ -105,7 +102,7 @@ public sealed class UnitOfWorkBindingTests : TestBase
         var key = new object();
         var factory = new UnitOfWorkFactory();
         var resource = new GatedResource();
-        var unit = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unit = factory.Enlist(resource);
         UnitOfWorkFailure? failure = null;
         unit.OnFailed(f =>
         {
@@ -140,7 +137,7 @@ public sealed class UnitOfWorkBindingTests : TestBase
         var key = new object();
         var factory = new UnitOfWorkFactory();
         var resource = new FakeUnitOfWorkResource();
-        var unit = await factory.BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(resource), AbortToken);
+        var unit = factory.Enlist(resource);
         binding.Bind(key, unit);
         resource.TransactionCompleted = true;
 
