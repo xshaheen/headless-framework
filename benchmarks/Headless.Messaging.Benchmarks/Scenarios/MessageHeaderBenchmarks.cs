@@ -5,9 +5,9 @@ using BenchmarkDotNet.Attributes;
 namespace Headless.Messaging.Benchmarks.Scenarios;
 
 /// <summary>
-/// Isolates F-14 — the per-dispatch header copy. <see cref="MessageHeader"/> wraps a fresh
-/// <see cref="Dictionary{TKey,TValue}"/> copied from the origin headers at construction; this happens once
-/// per consume dispatch (× consumer fan-out). Allocation scales with <see cref="HeaderCount"/>.
+/// Isolates the header copy of a publish that sets headers. <see cref="MessageHeader"/> wraps a fresh
+/// <see cref="Dictionary{TKey,TValue}"/> copied from the caller's headers at construction, so allocation scales with
+/// <see cref="HeaderCount"/>. A consume dispatch does not copy.
 /// </summary>
 [MemoryDiagnoser]
 public class MessageHeaderBenchmarks
