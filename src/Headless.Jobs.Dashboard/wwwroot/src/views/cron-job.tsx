@@ -46,7 +46,7 @@ export default function CronJobPage() {
       {(data) => (
         <>
           <StaleNotice what="this recurring job" onRefresh={() => void cronJob.refetch()} failed={cronJob.isError} />
-          <CronPanel cronJob={data} fires={data.nextFires} page onDeleted={setDeleted} />
+          <CronPanel cronJob={data} read={cronJob} page onDeleted={setDeleted} />
         </>
       )}
     </QueryState>

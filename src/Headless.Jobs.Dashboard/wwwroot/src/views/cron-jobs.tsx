@@ -282,12 +282,7 @@ function OpenCronJob({ id, row }: { id: string; row: CronJob | undefined }) {
         {detail.isError ? (
           <LoadError kept message={detail.error.message} onRetry={() => void detail.refetch()} />
         ) : null}
-        <CronPanel
-          cronJob={cronJob}
-          fires={detail.data?.nextFires}
-          firesFailed={detail.isError && !detail.data}
-          onDeleted={setDeleted}
-        />
+        <CronPanel cronJob={cronJob} read={detail} onDeleted={setDeleted} />
       </>
     )
   }

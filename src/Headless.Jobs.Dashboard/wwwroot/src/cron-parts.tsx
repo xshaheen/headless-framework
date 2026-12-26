@@ -486,21 +486,22 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
   )
 }
 
-/** `fires` is unset while they load. */
+/** `read` is the cron job's own read, the only one that carries its next fires. */
 export function CronPanel({
   cronJob,
-  fires,
-  firesFailed,
+  read,
   page,
   onDeleted,
 }: {
   cronJob: CronJob
-  fires: readonly string[] | undefined
-  firesFailed?: boolean
+  read: ReturnType<typeof useCronJob>
   page?: boolean
   onDeleted?: (outcome: string) => void
 }) {
   const zone = useCronZone(cronJob)
+  const fires = read.data?.nextFires
+  // A paused cron job is read without fires, so after it resumes, an empty list says nothing until a new read succeeds.
+  const known = fires?.length || (read.isSuccess && !read.isFetching) ? fires : undefined
 
   return (
     <DetailPanel
@@ -520,7 +521,12 @@ export function CronPanel({
                 <CronFields key={cronJob.id} cronJob={cronJob} />
               </div>
               <div>
-                <NextFires fires={fires} zone={zone} paused={cronJob.isPaused} failed={firesFailed} />
+                <NextFires
+                  fires={known}
+                  zone={zone}
+                  paused={cronJob.isPaused}
+                  failed={read.isError && !read.isFetching}
+                />
               </div>
             </>
           ),

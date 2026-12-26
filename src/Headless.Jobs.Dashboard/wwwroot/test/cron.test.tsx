@@ -119,6 +119,63 @@ describe('jobs cron job page', () => {
     )
   })
 
+  it('shows a resumed cron job’s next fires as loading, then as unread, and never as none', async () => {
+    const actor = user()
+    const paused = cronJob({ isPaused: true })
+    const resumed: CronJob = { ...paused, isPaused: false, nextFires: fires, version: '2' }
+    let failReread: ((reason: Error) => void) | undefined
+    let reads = 0
+    const view = open(
+      {
+        cronJobs: [paused],
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === `jobs/cron-jobs/${paused.id}`) {
+            reads += 1
+
+            if (reads === 2) {
+              return new Promise<CronJob>((_, reject) => {
+                failReread = reject
+              })
+            }
+
+            return reads === 1 ? paused : resumed
+          }
+
+          return undefined
+        },
+      },
+      { path: `cron-jobs/${paused.id}` },
+    )
+
+    await screen.findByText('No fires scheduled. Resume the cron job to schedule its next fires.')
+
+    const projection: Record<string, unknown> = { ...resumed }
+    delete projection.nextFires
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        id: paused.id,
+        topic: 'jobs.cron-job',
+        version: '2',
+        projection,
+      }),
+    )
+
+    expect(await screen.findByRole('status', { name: 'Loading the next fires' })).toBeTruthy()
+    expect(screen.queryByText('No fires scheduled.')).toBeNull()
+
+    await act(async () => failReread?.(new DashboardApiError(500, 'Store unavailable')))
+
+    expect(await screen.findByText('The next fires could not be read.')).toBeTruthy()
+    expect(screen.queryByText('No fires scheduled.')).toBeNull()
+
+    await actor.click(screen.getByRole('button', { name: 'Retry' }))
+
+    const list = await screen.findByRole('list', { name: 'Next fires, Europe/Berlin' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(5)
+  })
+
   it('shows the scheduler zone in an editable cron job’s Time zone when it stores none of its own', async () => {
     const job = cronJob({ timeZoneId: '' })
     open({ cronJobs: [job] }, { path: `cron-jobs/${job.id}` })
