@@ -20,7 +20,9 @@ public sealed class NotificationCallbackAspNetCoreTests : TestBase
         var capturedRawBodies = new List<string>();
         var verifier = new TestTwilioVerifier(capturedRawBodies);
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddControllers().AddApplicationPart(typeof(TestNotificationWebhookController).Assembly);
         builder.Services.AddSingleton<INotificationWebhookVerifier>(verifier);

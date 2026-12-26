@@ -164,7 +164,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
     public async Task should_write_read_and_delete_refresh_token_cookie_with_hardened_attributes(bool persistent)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -260,7 +262,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         using var tenantRsa = RSA.Create(2048);
         using var adminRsa = RSA.Create(2048);
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -392,7 +396,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -480,7 +486,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         var rsaPem = rsa.ExportPkcs8PrivateKeyPem();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddHeadlessAuthentication(auth =>
@@ -653,7 +661,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
 
     private static WebApplication _BuildCookieApp(Action<HeadlessAuthenticationSetupBuilder> configure)
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(new CookieNameSource("services"));
         builder.Services.AddHeadlessAuthentication(configure);
@@ -748,7 +758,9 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         bool registerProblemDetailsCreator
     )
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
 
         if (registerProblemDetailsCreator)

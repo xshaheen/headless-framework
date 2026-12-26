@@ -450,7 +450,7 @@ To follow new messages live, wait on the version instead of polling the list: ca
 // Program.cs
 builder.Services.AddHeadlessSms(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // ISmsSender and IBulkSmsSender, capture only
     }
@@ -467,7 +467,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_otp()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<ISmsCaptureStore>();
         var before = store.Version;
 
@@ -491,7 +491,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures each message, appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. A file that cannot be written returns `Failed` with the I/O error, and the capture records it in `FailureError`.
 - Both senders implement `ISmsSender` and `IBulkSmsSender`, and both validate the request: a null destination or empty text throws, and nothing is captured.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Sms.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `Sms.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development.
 - `UseNoop()` discards every message, captures nothing, and returns `Succeeded()`.
 
 ---

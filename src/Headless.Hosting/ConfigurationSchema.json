@@ -51,6 +51,20 @@
     "Headless": {
       "type": "object",
       "properties": {
+        "DevelopmentOnly": {
+          "type": "object",
+          "description": "The development-only rules an application accepts outside Development and Test. Configure it with services.ConfigureDevelopmentOnlyRules(options => options.AllowOutsideDevelopment(DevelopmentOnlyRules.FencingInMemory)) or bind it from configuration.",
+          "properties": {
+            "AllowedRules": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The IDs from DevelopmentOnlyRules that never fail a start, compared ordinally. An ID no registered rule uses is ignored, so one configuration can serve hosts that register different providers. Default: empty."
+            }
+          },
+          "additionalProperties": false
+        },
         "HealthChecks": {
           "type": "object",
           "description": "What an application can change about one health check a Headless provider package contributes. Configure it under the check's name with services.ConfigureHeadlessHealthCheck(name, options => ...), or in configuration under Headless:HealthChecks:{name}; a check nobody configures keeps the defaults. Code wins over configuration.",
@@ -98,20 +112,6 @@
           }
         }
       }
-    },
-    "ProductionGuard": {
-      "type": "object",
-      "description": "The production guard rules an application accepts in Production. Configure it with services.ConfigureProductionGuard(options => options.AllowInProduction(ProductionGuardRules.FencingInMemory)) or bind it from configuration.",
-      "properties": {
-        "AllowedRules": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The IDs from ProductionGuardRules that never fail a Production start, compared ordinally. An ID no registered rule uses is ignored, so one configuration can serve hosts that register different providers. Default: empty."
-        }
-      },
-      "additionalProperties": false
     }
   }
 }

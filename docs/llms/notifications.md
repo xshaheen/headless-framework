@@ -234,7 +234,7 @@ dotnet add package Headless.Notifications
 ```csharp
 builder.Services.AddHeadlessNotifications(setup =>
 {
-    setup.UseInMemory();
+    setup.UseInMemory(); // Development and Test only; a deployed host registers a database provider
     setup.UseMessagingDelivery();
     setup.ConfigureOptions(options =>
     {
@@ -273,7 +273,7 @@ Set `NotificationsOptions` with `setup.ConfigureOptions()` (binding `Headless:No
 
 ## Headless.Notifications.InMemory
 
-In-process send-ledger provider backed by `TimeProvider` and `RowLeaseRules`. Development and tests only.
+In-process send-ledger provider backed by `TimeProvider` and `RowLeaseRules`. Development and tests only: a host outside `Development` and `Test` that registers it fails to start until you allow the `Notifications.InMemory` [development-only rule](utilities.md#development-only-rules).
 
 ### Setup
 

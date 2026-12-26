@@ -250,9 +250,9 @@ internal sealed record DevPushNotificationRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
-        services.AddProductionGuardRule(
-            ProductionGuardRules.PushNotificationsDev,
-            "UseDevelopment() keeps push notifications in a local capture store and never delivers them. Register a real push provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.PushNotificationsDev,
+            "UseDevelopment() keeps push notifications in a local capture store and never delivers them. Register a real push provider instead."
         );
         configureOptions(services, name);
         services.AddSingleton(new DevPushNotificationRegistration(name));

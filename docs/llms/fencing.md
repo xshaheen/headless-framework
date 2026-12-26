@@ -499,7 +499,7 @@ dotnet add package Headless.Fencing.InMemory
 builder.Services.AddHeadlessFencing(setup => setup.UseInMemory());
 ```
 
-`UseInMemory()` takes no options. A `Production` host that registers it fails to start until you acknowledge the `Fencing.InMemory` [production guard](utilities.md#production-guard) rule. It registers `TimeProvider.System` and the unit-of-work factory when the host has not. Register a `FakeTimeProvider` first to drive expiry in tests.
+`UseInMemory()` takes no options. A host outside `Development` and `Test` that registers it fails to start until you allow the `Fencing.InMemory` [development-only rule](utilities.md#development-only-rules). It registers `TimeProvider.System` and the unit-of-work factory when the host has not. Register a `FakeTimeProvider` first to drive expiry in tests.
 
 **Verify:** no startup signal. In a test, grant a lease, advance the `FakeTimeProvider` past its duration, and assert a second grant answers `Takeover`.
 

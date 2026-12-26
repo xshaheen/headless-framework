@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Emails;
+using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,14 +9,14 @@ using NSubstitute;
 
 namespace Tests;
 
-public sealed class EmailsDevProductionGuardTests : TestBase
+public sealed class InMemoryFencingDevelopmentOnlyRuleTests : TestBase
 {
     [Fact]
-    public async Task should_fail_production_startup_validation_naming_the_development_email_sender_when_a_production_host_registers_it()
+    public async Task should_fail_staging_startup_validation_naming_the_in_memory_lease_store_when_a_staging_host_registers_it()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessEmails(static setup => setup.UseDevelopment("emails.txt"));
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
+        services.AddHeadlessFencing(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -24,41 +24,26 @@ public sealed class EmailsDevProductionGuardTests : TestBase
 
         // then
         failures
-            .OfType<ProductionGuardException>()
+            .OfType<DevelopmentOnlyRuleException>()
             .Should()
             .ContainSingle()
             .Which.RuleIds.Should()
-            .Equal("Emails.Dev");
+            .Equal("Fencing.InMemory");
     }
 
     [Fact]
-    public async Task should_pass_startup_validation_in_development_when_the_development_email_sender_is_registered()
+    public async Task should_pass_startup_validation_in_development_when_the_in_memory_lease_store_is_registered()
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Development);
-        services.AddHeadlessEmails(static setup => setup.UseDevelopment("emails.txt"));
+        services.AddHeadlessFencing(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_pass_startup_validation_in_production_when_the_noop_email_sender_is_registered()
-    {
-        // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessEmails(static setup => setup.UseNoop());
-        await using var provider = services.BuildServiceProvider();
-
-        // when
-        var failures = await _RunStartupValidatorsAsync(provider);
-
-        // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     private static ServiceCollection _CreateServices(string environmentName)
@@ -73,7 +58,7 @@ public sealed class EmailsDevProductionGuardTests : TestBase
         return services;
     }
 
-    // Collects every validator's failure, because the guard is one validator among the ones this feature registers.
+    // Collects every validator's failure, because the development-only check is one validator among the ones this feature registers.
     private static async Task<IReadOnlyList<Exception>> _RunStartupValidatorsAsync(IServiceProvider provider)
     {
         List<Exception> failures = [];

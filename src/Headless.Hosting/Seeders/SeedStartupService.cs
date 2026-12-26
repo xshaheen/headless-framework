@@ -23,8 +23,8 @@ internal sealed class SeedStartupService(
             return;
         }
 
-        // Before any write: this service may start ahead of the startup validators, which run the same guard.
-        ProductionGuardStartupValidator.ThrowIfViolated(services);
+        // Before any write: this service may start ahead of the startup validators, which run the same check.
+        DevelopmentOnlyRuleStartupValidator.ThrowIfViolated(services);
 
         if (resourceSetup is not null)
         {

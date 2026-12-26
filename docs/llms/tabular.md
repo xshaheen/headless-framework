@@ -208,7 +208,7 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 
 ## Headless.Tabular.Imports.InMemory
 
-In-process import-run ledger provider using `RowLeaseRules` (zero SQL dependencies).
+In-process import-run ledger provider using `RowLeaseRules` (zero SQL dependencies). A host outside `Development` and `Test` that registers it fails to start until you allow the `Tabular.Imports.InMemory` [development-only rule](utilities.md#development-only-rules).
 
 ```bash
 dotnet add package Headless.Tabular.Imports.InMemory
