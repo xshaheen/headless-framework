@@ -36,18 +36,30 @@ public sealed class PackageReferenceFenceTests : TestBase
             $"tests/Headless.Messaging.PackageReference.Tests.Unit/Probes/{probeName}/{probeName}.csproj"
         );
 
-        // when
-        var result = await _RunDotnetBuildAsync(projectPath, AbortToken);
+        // The probe builds the packages it references. In their own output folders that would replace the assemblies, and
+        // delete the XML files, that other test projects of the same run pack or load.
+        var artifacts = Directory.CreateTempSubdirectory("headless-fence-");
 
-        // then
-        result.ExitCode.Should().NotBe(0);
-        var output = result.Output.ToString();
-        output.Should().Contain("CS0246");
-        output.Should().Contain(missingType);
+        try
+        {
+            // when
+            var result = await _RunDotnetBuildAsync(projectPath, artifacts.FullName, AbortToken);
+
+            // then
+            result.ExitCode.Should().NotBe(0);
+            var output = result.Output.ToString();
+            output.Should().Contain("CS0246");
+            output.Should().Contain(missingType);
+        }
+        finally
+        {
+            artifacts.Delete(recursive: true);
+        }
     }
 
     private static async Task<ProcessResult> _RunDotnetBuildAsync(
         string projectPath,
+        string artifactsPath,
         CancellationToken cancellationToken
     )
     {
@@ -60,6 +72,8 @@ public sealed class PackageReferenceFenceTests : TestBase
                 projectPath,
                 "-c",
                 "Release",
+                "--artifacts-path",
+                artifactsPath,
                 "-v:q",
                 "-nologo",
                 "/clp:ErrorsOnly",
