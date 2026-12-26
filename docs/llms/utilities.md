@@ -154,7 +154,7 @@ RuleFor(x => x.Items)
 
 Every package that ships Arabic messages ships them twice: formal Arabic under `ar` and Egyptian Arabic under `ar-EG`. .NET resource fallback runs from the region to `ar`, then to English. So an `ar-EG` request reads Egyptian Arabic, and `ar` or any other `ar-*` region (`ar-SA`, `ar-AE`) reads formal Arabic.
 
-| Culture | Register | Example (`g:rate_limit_exceeded`) |
+| Culture | Register | Example (`g:rate_limited`) |
 | --- | --- | --- |
 | `ar` | Formal Arabic, in the plain register regional products use | `عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.` |
 | `ar-EG` | Professional Egyptian Arabic | `عدد الطلبات كتير. جرّب تاني بعد شوية.` |

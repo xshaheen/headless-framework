@@ -9,31 +9,31 @@ namespace Headless.Context;
 
 /// <summary>
 /// Extension methods on <see cref="ICurrentUser"/> that assert identity fields are present and
-/// throw <see cref="Headless.Primitives.UnauthorizedException"/> (HTTP 401) when they are not.
+/// throw <see cref="Headless.Primitives.UnauthenticatedException"/> (HTTP 401) when they are not.
 /// </summary>
 public static class CurrentUserExtensions
 {
     /// <summary>Returns the current user's account ID.</summary>
     /// <param name="user">The current user context.</param>
     /// <returns>The non-null <see cref="AccountId"/>.</returns>
-    /// <exception cref="Headless.Primitives.UnauthorizedException">
+    /// <exception cref="Headless.Primitives.UnauthenticatedException">
     /// <see cref="ICurrentUser.AccountId"/> is <see langword="null"/> — the caller is not authenticated
     /// or the token does not contain an account identifier.
     /// </exception>
     public static AccountId GetRequiredAccountId(this ICurrentUser user)
     {
-        return user.AccountId ?? throw Error.Unauthorized(GeneralErrors.Unauthorized());
+        return user.AccountId ?? throw Error.Unauthenticated(GeneralErrors.Unauthenticated());
     }
 
     /// <summary>Returns the current user's user ID.</summary>
     /// <param name="user">The current user context.</param>
     /// <returns>The non-null <see cref="UserId"/>.</returns>
-    /// <exception cref="Headless.Primitives.UnauthorizedException">
+    /// <exception cref="Headless.Primitives.UnauthenticatedException">
     /// <see cref="ICurrentUser.UserId"/> is <see langword="null"/> — the caller is not authenticated
     /// or the token does not contain a user identifier.
     /// </exception>
     public static UserId GetRequiredUserId(this ICurrentUser user)
     {
-        return user.UserId ?? throw Error.Unauthorized(GeneralErrors.Unauthorized());
+        return user.UserId ?? throw Error.Unauthenticated(GeneralErrors.Unauthenticated());
     }
 }

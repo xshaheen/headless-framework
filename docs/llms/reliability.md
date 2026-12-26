@@ -47,12 +47,12 @@ An exception that no rule matches is retryable. Rules accumulate, and a repeated
 
 #### Expected failures
 
-A handler that throws an `Error`, or calls `GetValueOrThrow()` or `ThrowIfFailed()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only a `ServiceUnavailableError` and a `TooManyRequestsError` can succeed later, so end the rest at once:
+A handler that throws an `Error`, or calls `GetValueOrThrow()` or `ThrowIfFailed()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only an `UnavailableError` and a `RateLimitedError` can succeed later, so end the rest at once:
 
 ```csharp
 policy
     .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
-    .FailWhen(static ex => ex is IHasError { Error: not (ServiceUnavailableError or TooManyRequestsError) });
+    .FailWhen(static ex => ex is IHasError { Error: not (UnavailableError or RateLimitedError) });
 ```
 
 Keep a kind that another message or job may resolve retryable, such as a `NotFoundError` for a row an earlier event creates. `FailOn<ConflictException>()` ends one kind. `FailOn<ErrorException>()` also ends the two that can succeed later.

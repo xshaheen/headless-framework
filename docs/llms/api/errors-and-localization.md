@@ -92,14 +92,14 @@ An `Error` decides its response once, so a handler that returns `Error.Conflict(
 
 | Error | Thrown as | Response |
 | --- | --- | --- |
-| `UnauthorizedError` | `UnauthorizedException` | 401. A descriptor becomes `error` and its description becomes `detail` |
+| `UnauthenticatedError` | `UnauthenticatedException` | 401. A descriptor becomes `error` and its description becomes `detail` |
 | `ForbiddenError` | `ForbiddenException` | 403 with `error`. Its description becomes `detail` |
 | `NotFoundError` | `NotFoundException` | 404 `entity-not-found`. The body never names the entity or its key |
 | `ConflictError` | `ConflictException` | 409 with `errors` |
 | `PreconditionFailedError` | `PreconditionFailedException` | 412 `precondition-failed` with `error` (`g:precondition_failed` by default). Use it when a precondition the request sent evaluates to false, such as a create-only write whose resource already exists ([ETag concurrency](mvc.md#etag-concurrency)) |
 | `ValidationError` | `ValidationFailedException` | 422 with field errors under camelCase field paths |
-| `TooManyRequestsError` | `TooManyRequestsException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`, whose description becomes `detail` |
-| `ServiceUnavailableError` | `ServiceUnavailableException` | 503 with `Cache-Control: no-store`, an optional `error`, whose description becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
+| `RateLimitedError` | `RateLimitedException` | 429 with a `Retry-After` header (whole seconds, rounded up, at least 1), `retryAfter`, and an optional `error`, whose description becomes `detail` |
+| `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store`, an optional `error`, whose description becomes `detail`, and `Retry-After` with `retryAfter` only when the error sets `RetryAfter`. Use it when a dependency the request needs cannot answer. A thrown one logs event 5016 (Warning) with the exception, so keep its message safe to log |
 | `CustomError` | `ErrorException` | The status you map with `MapError<TError>`, else 409 |
 
 The framework throws some of these itself, each under its own type to catch by name:
@@ -110,8 +110,8 @@ The framework throws some of these itself, each under its own type to catch by n
 | `TenantMismatchException` (a `ForbiddenException`, thrown by `ICurrentTenant.EnterOrVerify`) | 403 with `error.code: g:tenant_mismatch`. Neither tenant id reaches the response |
 | `CrossTenantWriteException` (a `ConflictException`) | 409 with `errors[].code: g:cross_tenant_write` |
 | `VersionMismatchException` (a `ConflictException`, thrown by versioned saves in Settings, Features, and Permissions) | 412 with `error.code: g:precondition_failed` when the endpoint's `If-Match` check accepted the request's tag. A tag set on `IIfMatchContext` by hand does not count. Otherwise 409 with `errors` carrying the exception's descriptors (for example `g:setting_version_mismatch`, `g:feature_version_mismatch`, or `g:permission_version_mismatch`) |
-| `LockAcquisitionTimeoutException` (a `DistributedLockException` that carries a `ServiceUnavailableError`) | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs |
-| `AttemptLimiterUnavailableException` (a `ServiceUnavailableException`) | 503 with no `Retry-After` |
+| `LockAcquisitionTimeoutException` (a `DistributedLockException` that carries an `UnavailableError`) | 503 with `error.code: g:resource_busy` and no `Retry-After`, because the lock wait says nothing about when the holder finishes. The resource name stays in the logs |
+| `AttemptLimiterUnavailableException` (an `UnavailableException`) | 503 with no `Retry-After` |
 
 `AddHeadlessProblemDetails()` maps these exceptions too:
 

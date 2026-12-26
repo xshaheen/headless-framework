@@ -47,11 +47,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 
     [Theory]
     [InlineData("forbidden", HttpStatusCode.Forbidden)]
-    [InlineData("unauthorized", HttpStatusCode.Unauthorized)]
-    [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
+    [InlineData("unauthenticated", HttpStatusCode.Unauthorized)]
+    [InlineData("rate_limited", HttpStatusCode.TooManyRequests)]
     [InlineData("not_found", HttpStatusCode.NotFound)]
     [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
-    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("unavailable", HttpStatusCode.ServiceUnavailable)]
     [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
     [InlineData("custom", HttpStatusCode.Conflict)]
     [InlineData("other_base", HttpStatusCode.ServiceUnavailable)]
@@ -65,30 +65,27 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         (Action Derived, Action Framework) endpoints = kind switch
         {
             "forbidden" => (() => throw new AppForbiddenException(error), () => throw Error.Forbidden(error)),
-            "unauthorized" => (() => throw new AppUnauthorizedException(error), () => throw Error.Unauthorized(error)),
-            "too_many_requests" => (
-                () => throw new AppTooManyRequestsException(error),
-                () => throw Error.TooManyRequests(TimeSpan.FromSeconds(30), error)
+            "unauthenticated" => (
+                () => throw new AppUnauthenticatedException(error),
+                () => throw Error.Unauthenticated(error)
+            ),
+            "rate_limited" => (
+                () => throw new AppRateLimitedException(error),
+                () => throw Error.RateLimited(TimeSpan.FromSeconds(30), error)
             ),
             "not_found" => (() => throw new AppNotFoundException(), () => throw Error.NotFound("Account", "42")),
             "precondition_failed" => (
                 () => throw new AppPreconditionFailedException(error),
                 () => throw Error.PreconditionFailed(error)
             ),
-            "service_unavailable" => (
-                () => throw new AppServiceUnavailableException(error),
-                () => throw Error.ServiceUnavailable(error)
-            ),
+            "unavailable" => (() => throw new AppUnavailableException(error), () => throw Error.Unavailable(error)),
             "validation" => (
                 () => throw new AppValidationFailedException(),
                 () => throw Error.Validation(("email", "Email is required."))
             ),
             "custom" => (() => throw new AppOrderLockedException(), () => throw new OrderLockedError()),
             // A type that already has a base class of its own joins through the interface.
-            "other_base" => (
-                () => throw new AppStoreTimeoutException(error),
-                () => throw Error.ServiceUnavailable(error)
-            ),
+            "other_base" => (() => throw new AppStoreTimeoutException(error), () => throw Error.Unavailable(error)),
             _ => throw new InvalidOperationException($"unknown kind {kind}"),
         };
 
@@ -108,11 +105,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     [InlineData("validation", HttpStatusCode.UnprocessableEntity)]
     [InlineData("conflict", HttpStatusCode.Conflict)]
     [InlineData("forbidden", HttpStatusCode.Forbidden)]
-    [InlineData("unauthorized", HttpStatusCode.Unauthorized)]
+    [InlineData("unauthenticated", HttpStatusCode.Unauthorized)]
     [InlineData("precondition_failed", HttpStatusCode.PreconditionFailed)]
-    [InlineData("too_many_requests", HttpStatusCode.TooManyRequests)]
-    [InlineData("service_unavailable", HttpStatusCode.ServiceUnavailable)]
-    [InlineData("service_unavailable_retry", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("rate_limited", HttpStatusCode.TooManyRequests)]
+    [InlineData("unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("unavailable_retry", HttpStatusCode.ServiceUnavailable)]
     [InlineData("app_mapped", HttpStatusCode.PaymentRequired)]
     [InlineData("app_mapped_gateway", HttpStatusCode.BadGateway)]
     [InlineData("app_unmapped", HttpStatusCode.Conflict)]
@@ -274,19 +271,19 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     private sealed class AppForbiddenException(ErrorDescriptor error)
         : ForbiddenException(Error.Forbidden(error), _LogOnlyMessage);
 
-    private sealed class AppUnauthorizedException(ErrorDescriptor error)
-        : UnauthorizedException(Error.Unauthorized(error), _LogOnlyMessage);
+    private sealed class AppUnauthenticatedException(ErrorDescriptor error)
+        : UnauthenticatedException(Error.Unauthenticated(error), _LogOnlyMessage);
 
-    private sealed class AppTooManyRequestsException(ErrorDescriptor error)
-        : TooManyRequestsException(Error.TooManyRequests(TimeSpan.FromSeconds(30), error), _LogOnlyMessage);
+    private sealed class AppRateLimitedException(ErrorDescriptor error)
+        : RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(30), error), _LogOnlyMessage);
 
     private sealed class AppNotFoundException() : NotFoundException(Error.NotFound("Account", "42"), _LogOnlyMessage);
 
     private sealed class AppPreconditionFailedException(ErrorDescriptor error)
         : PreconditionFailedException(Error.PreconditionFailed(error), _LogOnlyMessage);
 
-    private sealed class AppServiceUnavailableException(ErrorDescriptor error)
-        : ServiceUnavailableException(Error.ServiceUnavailable(error), _LogOnlyMessage);
+    private sealed class AppUnavailableException(ErrorDescriptor error)
+        : UnavailableException(Error.Unavailable(error), _LogOnlyMessage);
 
     private sealed class AppValidationFailedException()
         : ValidationFailedException(Error.Validation(("email", "Email is required.")), _LogOnlyMessage);
@@ -295,7 +292,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 
     private sealed class AppStoreTimeoutException(ErrorDescriptor error) : TimeoutException(_LogOnlyMessage), IHasError
     {
-        public Error Error { get; } = Error.ServiceUnavailable(error);
+        public Error Error { get; } = Error.Unavailable(error);
     }
 }
 
@@ -318,14 +315,14 @@ public sealed class ResultParityController(IProblemDetailsCreator creator) : Con
             "validation" => ValidationError.FromFields(("email", "Email is required.")),
             "conflict" => Error.Conflict("order:closed", "The order is closed."),
             "forbidden" => Error.Forbidden(new ErrorDescriptor("order:not_owner", "Only the owner can do this.")),
-            "unauthorized" => Error.Unauthorized("Your session expired.", "app:session_expired"),
+            "unauthenticated" => Error.Unauthenticated("Your session expired.", "app:session_expired"),
             "precondition_failed" => Error.PreconditionFailed(),
-            "too_many_requests" => Error.TooManyRequests(
+            "rate_limited" => Error.RateLimited(
                 TimeSpan.FromSeconds(15),
                 new ErrorDescriptor("app:rate_limit", "Slow down.")
             ),
-            "service_unavailable" => Error.ServiceUnavailable(new ErrorDescriptor("app:store_down", "Try later.")),
-            "service_unavailable_retry" => Error.ServiceUnavailable(
+            "unavailable" => Error.Unavailable(new ErrorDescriptor("app:store_down", "Try later.")),
+            "unavailable_retry" => Error.Unavailable(
                 new ErrorDescriptor("app:store_down", "Try later."),
                 TimeSpan.FromSeconds(20)
             ),

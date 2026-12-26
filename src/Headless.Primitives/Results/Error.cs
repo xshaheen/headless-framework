@@ -115,24 +115,24 @@ public closed record Error
 
     /// <summary>Creates the error for a caller who is not signed in.</summary>
     /// <returns>The error, which answers HTTP 401.</returns>
-    public static UnauthorizedError Unauthorized() => UnauthorizedError.Instance;
+    public static UnauthenticatedError Unauthenticated() => UnauthenticatedError.Instance;
 
     /// <summary>Creates the error for a caller who is not signed in, with a reason.</summary>
     /// <param name="message">The reason. The response shows it to the client.</param>
     /// <param name="code">The machine-readable code.</param>
     /// <returns>The error, which answers HTTP 401.</returns>
-    public static UnauthorizedError Unauthorized(
+    public static UnauthenticatedError Unauthenticated(
         [LocalizationRequired] string message,
-        string code = CommonErrorCodes.Unauthorized
+        string code = CommonErrorCodes.Unauthenticated
     )
     {
-        return new UnauthorizedError(new ErrorDescriptor(code, message));
+        return new UnauthenticatedError(new ErrorDescriptor(code, message));
     }
 
     /// <summary>Creates the error for a caller who is not signed in, with a reason.</summary>
     /// <param name="descriptor">The reason.</param>
     /// <returns>The error, which answers HTTP 401.</returns>
-    public static UnauthorizedError Unauthorized(ErrorDescriptor descriptor) => new(descriptor);
+    public static UnauthenticatedError Unauthenticated(ErrorDescriptor descriptor) => new(descriptor);
 
     /// <summary>Creates the error for a precondition of the request that did not hold.</summary>
     /// <returns>The error, which answers HTTP 412.</returns>
@@ -162,27 +162,27 @@ public closed record Error
     /// <param name="windowSeconds">The window length in whole seconds, when the caller should know it.</param>
     /// <returns>The error, which answers HTTP 429 with <c>Retry-After</c>.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="limit"/> or <paramref name="windowSeconds"/> is supplied and not positive.</exception>
-    public static TooManyRequestsError TooManyRequests(
+    public static RateLimitedError RateLimited(
         TimeSpan retryAfter,
         ErrorDescriptor? descriptor = null,
         int? limit = null,
         int? windowSeconds = null
     )
     {
-        return new TooManyRequestsError(retryAfter, descriptor, limit, windowSeconds);
+        return new RateLimitedError(retryAfter, descriptor, limit, windowSeconds);
     }
 
     /// <summary>Creates the error for a dependency that cannot answer now.</summary>
     /// <returns>The error, which answers HTTP 503.</returns>
-    public static ServiceUnavailableError ServiceUnavailable() => ServiceUnavailableError.Instance;
+    public static UnavailableError Unavailable() => UnavailableError.Instance;
 
     /// <summary>Creates the error for a dependency that cannot answer now, with a reason or a wait.</summary>
     /// <param name="descriptor">What is unavailable, or <see langword="null"/> for the standard body.</param>
     /// <param name="retryAfter">How long to wait, when the recovery time is known.</param>
     /// <returns>The error, which answers HTTP 503, with <c>Retry-After</c> when a wait was given.</returns>
-    public static ServiceUnavailableError ServiceUnavailable(ErrorDescriptor? descriptor, TimeSpan? retryAfter = null)
+    public static UnavailableError Unavailable(ErrorDescriptor? descriptor, TimeSpan? retryAfter = null)
     {
-        return new ServiceUnavailableError(descriptor, retryAfter);
+        return new UnavailableError(descriptor, retryAfter);
     }
 
     /// <summary>Lets <see langword="throw"/> take an error directly: <c>throw Error.NotFound("Order", id);</c>.</summary>
@@ -240,10 +240,10 @@ public closed record Error
                 .FirstOrDefault(match => match is not null),
             _ when !string.Equals(Code, code, StringComparison.Ordinal) => null,
             ForbiddenError forbidden => forbidden.Descriptor,
-            UnauthorizedError { Descriptor: { } descriptor } => descriptor,
+            UnauthenticatedError { Descriptor: { } descriptor } => descriptor,
             PreconditionFailedError { Descriptor: { } descriptor } => descriptor,
-            TooManyRequestsError { Descriptor: { } descriptor } => descriptor,
-            ServiceUnavailableError { Descriptor: { } descriptor } => descriptor,
+            RateLimitedError { Descriptor: { } descriptor } => descriptor,
+            UnavailableError { Descriptor: { } descriptor } => descriptor,
             _ => ToErrorDescriptor(),
         };
 
@@ -301,19 +301,19 @@ public sealed record NotFoundError : Error
 /// Caller is not authenticated.
 /// </summary>
 [PublicAPI]
-public sealed record UnauthorizedError : Error
+public sealed record UnauthenticatedError : Error
 {
     /// <summary>
     /// Cached singleton instance for common case.
     /// </summary>
-    public static readonly UnauthorizedError Instance = new();
+    public static readonly UnauthenticatedError Instance = new();
 
-    /// <summary>Initializes the generic unauthorized error without a public descriptor.</summary>
-    public UnauthorizedError() { }
+    /// <summary>Initializes the generic unauthenticated error without a public descriptor.</summary>
+    public UnauthenticatedError() { }
 
-    /// <summary>Initializes an unauthorized error carrying a structured descriptor.</summary>
+    /// <summary>Initializes an unauthenticated error carrying a structured descriptor.</summary>
     /// <param name="descriptor">The descriptor exposed in the 401 ProblemDetails response.</param>
-    public UnauthorizedError(ErrorDescriptor descriptor)
+    public UnauthenticatedError(ErrorDescriptor descriptor)
     {
         Descriptor = Argument.IsNotNull(descriptor);
     }
@@ -322,21 +322,21 @@ public sealed record UnauthorizedError : Error
     public ErrorDescriptor? Descriptor { get; }
 
     /// <inheritdoc/>
-    public override string Code => Descriptor?.Code ?? CommonErrorCodes.Unauthorized;
+    public override string Code => Descriptor?.Code ?? CommonErrorCodes.Unauthenticated;
 
     /// <inheritdoc/>
     public override string Message => Descriptor?.Description ?? "Authentication required.";
 
     /// <inheritdoc/>
-    public override UnauthorizedException ToException(Exception? innerException = null, string? message = null)
+    public override UnauthenticatedException ToException(Exception? innerException = null, string? message = null)
     {
-        return new UnauthorizedException(this, message, innerException);
+        return new UnauthenticatedException(this, message, innerException);
     }
 
     /// <summary>Determines equality from descriptor presence plus the public code and message.</summary>
-    /// <param name="other">The unauthorized error to compare with.</param>
+    /// <param name="other">The unauthenticated error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry the same code and message.</returns>
-    public bool Equals(UnauthorizedError? other) =>
+    public bool Equals(UnauthenticatedError? other) =>
         other is not null
         && (Descriptor is null) == (other.Descriptor is null)
         && string.Equals(Code, other.Code, StringComparison.Ordinal)
@@ -497,9 +497,9 @@ public sealed record PreconditionFailedError : Error
 /// with a <c>Retry-After</c> header.
 /// </summary>
 [PublicAPI]
-public sealed record TooManyRequestsError : Error
+public sealed record RateLimitedError : Error
 {
-    /// <summary>Initializes a too-many-requests error with the wait duration and an optional descriptor.</summary>
+    /// <summary>Initializes a rate-limited error with the wait duration and an optional descriptor.</summary>
     /// <param name="retryAfter">How long the caller must wait before the budget reopens.</param>
     /// <param name="descriptor">Optional descriptor naming the exhausted budget.</param>
     /// <param name="limit">Optional maximum permits allowed per window; must be positive when supplied.</param>
@@ -507,7 +507,7 @@ public sealed record TooManyRequestsError : Error
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="limit"/> or <paramref name="windowSeconds"/> is supplied and not positive.
     /// </exception>
-    public TooManyRequestsError(
+    public RateLimitedError(
         TimeSpan retryAfter,
         ErrorDescriptor? descriptor = null,
         int? limit = null,
@@ -536,21 +536,21 @@ public sealed record TooManyRequestsError : Error
     public int? WindowSeconds { get; }
 
     /// <inheritdoc/>
-    public override string Code => Descriptor?.Code ?? CommonErrorCodes.RateLimitExceeded;
+    public override string Code => Descriptor?.Code ?? CommonErrorCodes.RateLimited;
 
     /// <inheritdoc/>
     public override string Message => Descriptor?.Description ?? "Too many requests. Try again later.";
 
     /// <inheritdoc/>
-    public override TooManyRequestsException ToException(Exception? innerException = null, string? message = null)
+    public override RateLimitedException ToException(Exception? innerException = null, string? message = null)
     {
-        return new TooManyRequestsException(this, message, innerException);
+        return new RateLimitedException(this, message, innerException);
     }
 
     /// <summary>Determines equality from retry window, quota metadata, descriptor presence, code, and message.</summary>
-    /// <param name="other">The too-many-requests error to compare with.</param>
+    /// <param name="other">The rate-limited error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry equivalent rate-limit state and descriptor text.</returns>
-    public bool Equals(TooManyRequestsError? other) =>
+    public bool Equals(RateLimitedError? other) =>
         other is not null
         && RetryAfter == other.RetryAfter
         && Limit == other.Limit
@@ -569,18 +569,18 @@ public sealed record TooManyRequestsError : Error
 /// HTTP 503 Service Unavailable with <c>Cache-Control: no-store</c>.
 /// </summary>
 [PublicAPI]
-public sealed record ServiceUnavailableError : Error
+public sealed record UnavailableError : Error
 {
     /// <summary>Cached singleton instance for the generic 503 failure without a descriptor or retry delay.</summary>
-    public static readonly ServiceUnavailableError Instance = new();
+    public static readonly UnavailableError Instance = new();
 
-    /// <summary>Initializes a generic service-unavailable error without a descriptor or retry duration.</summary>
-    public ServiceUnavailableError() { }
+    /// <summary>Initializes a generic unavailable error without a descriptor or retry duration.</summary>
+    public UnavailableError() { }
 
-    /// <summary>Initializes a service-unavailable error carrying a descriptor and optional retry duration.</summary>
+    /// <summary>Initializes an unavailable error carrying a descriptor and optional retry duration.</summary>
     /// <param name="descriptor">Optional descriptor describing the failed capability.</param>
     /// <param name="retryAfter">Optional wait duration when the outage has a known recovery window.</param>
-    public ServiceUnavailableError(ErrorDescriptor? descriptor, TimeSpan? retryAfter = null)
+    public UnavailableError(ErrorDescriptor? descriptor, TimeSpan? retryAfter = null)
     {
         Descriptor = descriptor;
         RetryAfter = retryAfter;
@@ -593,22 +593,22 @@ public sealed record ServiceUnavailableError : Error
     public TimeSpan? RetryAfter { get; }
 
     /// <inheritdoc/>
-    public override string Code => Descriptor?.Code ?? CommonErrorCodes.ServiceUnavailable;
+    public override string Code => Descriptor?.Code ?? CommonErrorCodes.Unavailable;
 
     /// <inheritdoc/>
     public override string Message =>
         Descriptor?.Description ?? "The service is temporarily unavailable. Try again later.";
 
     /// <inheritdoc/>
-    public override ServiceUnavailableException ToException(Exception? innerException = null, string? message = null)
+    public override UnavailableException ToException(Exception? innerException = null, string? message = null)
     {
-        return new ServiceUnavailableException(this, message, innerException);
+        return new UnavailableException(this, message, innerException);
     }
 
     /// <summary>Determines equality from retry duration, descriptor presence, code, and message.</summary>
-    /// <param name="other">The service-unavailable error to compare with.</param>
+    /// <param name="other">The unavailable error to compare with.</param>
     /// <returns><see langword="true"/> when both errors carry the same retry delay, code, and message.</returns>
-    public bool Equals(ServiceUnavailableError? other) =>
+    public bool Equals(UnavailableError? other) =>
         other is not null
         && RetryAfter == other.RetryAfter
         && (Descriptor is null) == (other.Descriptor is null)

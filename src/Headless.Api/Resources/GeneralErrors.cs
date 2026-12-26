@@ -9,9 +9,9 @@ namespace Headless.Api;
 // without declaring a second constant for the same wire code.
 public static partial class GeneralErrors
 {
-    /// <summary>Returns the error for a request that is not authenticated (<see cref="CommonErrorCodes.Unauthorized"/>).</summary>
-    public static ErrorDescriptor Unauthorized() =>
-        new(CommonErrorCodes.Unauthorized, ApiMessagesText.General.Unauthorized());
+    /// <summary>Returns the error for a request that is not authenticated (<see cref="CommonErrorCodes.Unauthenticated"/>).</summary>
+    public static ErrorDescriptor Unauthenticated() =>
+        new(CommonErrorCodes.Unauthenticated, ApiMessagesText.General.Unauthenticated());
 
     /// <summary>
     /// Returns the error for a write whose <c>If-Match</c> entity tag no longer matches
@@ -20,7 +20,7 @@ public static partial class GeneralErrors
     public static ErrorDescriptor PreconditionFailed() =>
         new(CommonErrorCodes.PreconditionFailed, ApiMessagesText.General.PreconditionFailed());
 
-    /// <summary>Returns the error for a request over its rate limit (<see cref="CommonErrorCodes.RateLimitExceeded"/>).</summary>
-    public static ErrorDescriptor RateLimitExceeded() =>
-        new(CommonErrorCodes.RateLimitExceeded, ApiMessagesText.General.RateLimitExceeded());
+    /// <summary>Returns the error for a request over its rate limit (<see cref="CommonErrorCodes.RateLimited"/>).</summary>
+    public static ErrorDescriptor RateLimited() =>
+        new(CommonErrorCodes.RateLimited, ApiMessagesText.General.RateLimited());
 }

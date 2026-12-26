@@ -63,7 +63,7 @@ When you design a new method, return `Result<T>`, or `Result` when it has no val
 | The request itself is malformed: a missing field, a bad format, a value too long | Write a FluentValidation validator, which answers 422 before your code runs |
 | A rule on a named field needs data your validator does not have | Return or throw `Error.Validation(...)`, the same 422 |
 | A bug: a bad argument, a call in the wrong state | Throw `ArgumentException` or `InvalidOperationException`, or use `Argument` |
-| A database, broker, or HTTP dependency failed | Let its exception through. Wrap it only when the client should see 503 instead of 500: `throw Error.ServiceUnavailable().ToException(exception);` |
+| A database, broker, or HTTP dependency failed | Let its exception through. Wrap it only when the client should see 503 instead of 500: `throw Error.Unavailable().ToException(exception);` |
 
 ```csharp
 // The signature carries a result: return the error.
@@ -100,14 +100,14 @@ public void Ship()
 | `Error.NotFound(entity, key)` | `NotFoundError` | `NotFoundException` | 404 |
 | `Error.Validation(...)`: `(field, message)` pairs, or descriptors keyed by field | `ValidationError` | `ValidationFailedException` | 422 |
 | `Error.Conflict(...)`: a message, a code and message, or one or more `ErrorDescriptor`s | `ConflictError` | `ConflictException` | 409 |
-| `Error.Unauthorized(...)`: nothing, a message, or a descriptor | `UnauthorizedError` | `UnauthorizedException` | 401 |
+| `Error.Unauthenticated(...)`: nothing, a message, or a descriptor | `UnauthenticatedError` | `UnauthenticatedException` | 401 |
 | `Error.Forbidden(...)`: a message or a descriptor | `ForbiddenError` | `ForbiddenException` | 403 |
 | `Error.PreconditionFailed(...)`: nothing, a message, or a descriptor | `PreconditionFailedError` | `PreconditionFailedException` | 412 |
-| `Error.TooManyRequests(retryAfter, ...)`: optional descriptor, `limit`, and `windowSeconds` | `TooManyRequestsError` | `TooManyRequestsException` | 429 with `Retry-After` |
-| `Error.ServiceUnavailable(...)`: optional descriptor and `retryAfter` | `ServiceUnavailableError` | `ServiceUnavailableException` | 503 with `Cache-Control: no-store` |
+| `Error.RateLimited(retryAfter, ...)`: optional descriptor, `limit`, and `windowSeconds` | `RateLimitedError` | `RateLimitedException` | 429 with `Retry-After` |
+| `Error.Unavailable(...)`: optional descriptor and `retryAfter` | `UnavailableError` | `UnavailableException` | 503 with `Cache-Control: no-store` |
 | Your own type | derived from `CustomError` | `ErrorException` | The status you map with `MapError<TError>(status)`, else 409 |
 
-An error without a code of its own takes one from `CommonErrorCodes`: `g:conflict`, `g:unauthorized`, `g:forbidden`, `g:precondition_failed`, `g:rate_limit_exceeded`, `g:service_unavailable`, or `CommonErrorCodes.ValidationFailed` for a `(field, message)` pair.
+An error without a code of its own takes one from `CommonErrorCodes`: `g:conflict`, `g:unauthenticated`, `g:forbidden`, `g:precondition_failed`, `g:rate_limited`, `g:unavailable`, or `CommonErrorCodes.ValidationFailed` for a `(field, message)` pair.
 
 To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. An error without a descriptor uses its code, message, and metadata.
 
@@ -131,7 +131,7 @@ public async Task<Result> CancelAsync(Guid id, CancellationToken ct)
 
 `throw Error.X(...)` raises the exception in the table, because an `Error` converts to it. `GetValueOrThrow()` on a `Result<T>` and `ThrowIfFailed()` on a `Result` throw the same exception for a failed result.
 
-- **Catch by kind.** `catch (NotFoundException)` catches every thrown `NotFoundError`, and `catch (ErrorException)` every thrown error. The framework's refusals join the kind they answer with: `MissingTenantContextException` and `TenantMismatchException` are `ForbiddenException`s, `CrossTenantWriteException` and `VersionMismatchException` are `ConflictException`s, and `AttemptLimiterUnavailableException` is a `ServiceUnavailableException`. When you retry on a conflict, exclude `CrossTenantWriteException` first.
+- **Catch by kind.** `catch (NotFoundException)` catches every thrown `NotFoundError`, and `catch (ErrorException)` every thrown error. The framework's refusals join the kind they answer with: `MissingTenantContextException` and `TenantMismatchException` are `ForbiddenException`s, `CrossTenantWriteException` and `VersionMismatchException` are `ConflictException`s, and `AttemptLimiterUnavailableException` is an `UnavailableException`. When you retry on a conflict, exclude `CrossTenantWriteException` first.
 - **Read the error.** `exception.Error` is the `Error` that was thrown. Match on its kind for what the kind adds: `if (exception.Error is ConflictError { Errors: var errors })`.
 - **Add a cause or a log message with `ToException`.** `throw Error.Conflict("order:closed", "The order is closed.").ToException(exception, $"Order {id} was closed by {userId}.");`. Both arguments are optional and reach only the logs. The client reads the error's own code and message. Without a log message, the exception's message is the error's code and message.
 - **Derive a type only when code catches it by name,** and throw that type by its constructor. `public sealed class OrderClosedException(Guid id) : ConflictException(Error.Conflict("order:closed", "The order is closed."), $"Order {id} is closed.");`. It answers as its base does, with no mapping. An exception that needs another base class implements `IHasError` instead, as `LockAcquisitionTimeoutException` does over `DistributedLockException`.

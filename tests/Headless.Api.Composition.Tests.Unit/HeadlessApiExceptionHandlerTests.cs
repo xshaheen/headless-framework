@@ -491,7 +491,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     [Theory]
     [InlineData(1500, 2)]
     [InlineData(0, 1)]
-    public async Task should_map_too_many_requests_exception_to_429_with_retry_after_header(
+    public async Task should_map_rate_limited_exception_to_429_with_retry_after_header(
         int retryAfterMilliseconds,
         int expectedSeconds
     )
@@ -500,7 +500,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var error = new ErrorDescriptor("otp_attempts_exceeded", "Too many codes.");
-        Exception exception = Error.TooManyRequests(TimeSpan.FromMilliseconds(retryAfterMilliseconds), error);
+        Exception exception = Error.RateLimited(TimeSpan.FromMilliseconds(retryAfterMilliseconds), error);
 
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
@@ -529,16 +529,16 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         Error[] errors =
         [
             Error.NotFound("Order", 1),
-            Error.Unauthorized(),
-            Error.Unauthorized(reason),
+            Error.Unauthenticated(),
+            Error.Unauthenticated(reason),
             Error.Forbidden(reason),
             Error.Conflict(reason, new ErrorDescriptor("app:taken", "The name is taken.")),
             Error.Validation(fieldErrors),
             Error.PreconditionFailed(),
             Error.PreconditionFailed(reason),
-            Error.TooManyRequests(TimeSpan.FromSeconds(15), reason, limit: 3, windowSeconds: 60),
-            Error.ServiceUnavailable(),
-            Error.ServiceUnavailable(reason, TimeSpan.FromSeconds(15)),
+            Error.RateLimited(TimeSpan.FromSeconds(15), reason, limit: 3, windowSeconds: 60),
+            Error.Unavailable(),
+            Error.Unavailable(reason, TimeSpan.FromSeconds(15)),
             new QuotaError(),
         ];
         (Exception Thrown, Error Returned)[] pairs =
@@ -546,10 +546,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             .. errors.Select(error => ((Exception)error, error)),
             // Exceptions with a base class or a source of their own answer as the error they stand for.
             (new FluentValidation.ValidationException(failures), Error.Validation(fieldErrors)),
-            (
-                new LockAcquisitionTimeoutException("wallet"),
-                Error.ServiceUnavailable(DistributedLockErrors.ResourceBusy())
-            ),
+            (new LockAcquisitionTimeoutException("wallet"), Error.Unavailable(DistributedLockErrors.ResourceBusy())),
             (new MissingTenantContextException(), Error.Forbidden(TenancyErrors.TenantRequired())),
             (new CrossTenantWriteException("Order", "Modified"), Error.Conflict(TenancyErrors.CrossTenantWrite())),
         ];
@@ -805,14 +802,14 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     }
 
     [Fact]
-    public async Task should_map_service_unavailable_to_503_with_no_store_and_without_retry_after()
+    public async Task should_map_unavailable_to_503_with_no_store_and_without_retry_after()
     {
         // given
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var error = new ErrorDescriptor("otp_unavailable", "Codes cannot be sent right now.");
         var exception = Error
-            .ServiceUnavailable(error)
+            .Unavailable(error)
             .ToException(
                 new InvalidOperationException("redis-prod-01:6379 refused the connection"),
                 "The OTP store is unavailable."
@@ -1191,7 +1188,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers.Accept = "text/html";
-        Exception exception = Error.ServiceUnavailable(descriptor: null, TimeSpan.FromSeconds(30));
+        Exception exception = Error.Unavailable(descriptor: null, TimeSpan.FromSeconds(30));
 
         // when
         var result = await harness.Handler.TryHandleAsync(httpContext, exception, AbortToken);
@@ -1211,7 +1208,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         var harness = _CreateHarness();
         var httpContext = new DefaultHttpContext();
         var exception = Error
-            .ServiceUnavailable()
+            .Unavailable()
             .ToException(
                 new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout."),
                 "The payment provider timed out."

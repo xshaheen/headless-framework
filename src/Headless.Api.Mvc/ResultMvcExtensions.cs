@@ -14,10 +14,10 @@ namespace Headless.Api;
 ///   <item><see cref="NotFoundError"/> → 404 Not Found</item>
 ///   <item><see cref="ValidationError"/> → 422 Unprocessable Entity</item>
 ///   <item><see cref="ForbiddenError"/> → 403 Forbidden</item>
-///   <item><see cref="UnauthorizedError"/> → 401 Unauthorized</item>
+///   <item><see cref="UnauthenticatedError"/> → 401 Unauthorized</item>
 ///   <item><see cref="PreconditionFailedError"/> → 412 Precondition Failed</item>
-///   <item><see cref="TooManyRequestsError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
-///   <item><see cref="ServiceUnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
+///   <item><see cref="RateLimitedError"/> → 429 Too Many Requests, with a <c>Retry-After</c> header</item>
+///   <item><see cref="UnavailableError"/> → 503 Service Unavailable, with <c>Cache-Control: no-store</c></item>
 ///   <item><see cref="ConflictError"/> → 409 Conflict</item>
 ///   <item>
 ///   <see cref="CustomError"/> → the status mapped through

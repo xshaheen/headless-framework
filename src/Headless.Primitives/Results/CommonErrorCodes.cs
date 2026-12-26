@@ -8,18 +8,18 @@ namespace Headless.Primitives;
 
 /// <summary>Stable general error codes emitted by the built-in <see cref="Error"/> types.</summary>
 /// <remarks>
-/// Each failure status has its own default code, so a client can tell an unauthorized, a forbidden, and a conflict
-/// error apart by <c>code</c> alone: <see cref="Unauthorized"/> (401), <see cref="Forbidden"/> (403), and
+/// Each failure status has its own default code, so a client can tell an unauthenticated, a forbidden, and a conflict
+/// error apart by <c>code</c> alone: <see cref="Unauthenticated"/> (401), <see cref="Forbidden"/> (403), and
 /// <see cref="Conflict"/> (409).
 /// </remarks>
 [PublicAPI]
 public static class CommonErrorCodes
 {
     /// <summary>
-    /// The request lacks valid authentication credentials: the default code of an unauthorized (401) error created
+    /// The request lacks valid authentication credentials: the default code of an unauthenticated (401) error created
     /// from a message alone.
     /// </summary>
-    public const string Unauthorized = "g:unauthorized";
+    public const string Unauthenticated = "g:unauthenticated";
 
     /// <summary>
     /// Caller is authenticated but is not permitted to perform the operation: the default code of a forbidden (403)
@@ -42,10 +42,10 @@ public static class CommonErrorCodes
     public const string ValidationFailed = "g:validation_failed";
 
     /// <summary>The caller exceeded an HTTP rate or attempt limit. Maps to 429.</summary>
-    public const string RateLimitExceeded = "g:rate_limit_exceeded";
+    public const string RateLimited = "g:rate_limited";
 
     /// <summary>A dependency the request needs is temporarily unavailable. Maps to 503.</summary>
-    public const string ServiceUnavailable = "g:service_unavailable";
+    public const string Unavailable = "g:unavailable";
 }
 
 internal sealed class CommonErrorCodesCatalog : IResourceCatalog
@@ -57,11 +57,11 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
         new(
-            CommonErrorCodes.Unauthorized,
+            CommonErrorCodes.Unauthenticated,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(CommonErrorCodes.Unauthorized),
+            nameof(CommonErrorCodes.Unauthenticated),
             _Group
         ),
         new(
@@ -97,19 +97,19 @@ internal sealed class CommonErrorCodesCatalog : IResourceCatalog
             _Group
         ),
         new(
-            CommonErrorCodes.RateLimitExceeded,
+            CommonErrorCodes.RateLimited,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(CommonErrorCodes.RateLimitExceeded),
+            nameof(CommonErrorCodes.RateLimited),
             _Group
         ),
         new(
-            CommonErrorCodes.ServiceUnavailable,
+            CommonErrorCodes.Unavailable,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(CommonErrorCodes.ServiceUnavailable),
+            nameof(CommonErrorCodes.Unavailable),
             _Group
         ),
     ];
