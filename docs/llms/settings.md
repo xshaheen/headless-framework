@@ -624,7 +624,7 @@ builder.Services.AddHeadlessSettings(setup =>
 
 Then add an EF Core migration for the settings tables and apply it as you apply every migration. This provider writes no DDL. The model includes the [scope lock table](#concurrent-writes-to-one-scope), so an existing database needs a migration that creates it. The definitions table has a `Scope` column. The generated migration gives saved rows the default `3` (`User`), so each saved definition stays as wide as it was until the next seed run writes its scope.
 
-If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for setting definitions and values. A plain EF `DbContext` needs no dispatcher.
+If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for setting definitions and values. Without one, a host that defines settings does not start, because saving their definitions in the `seed` step would throw. A host that defines none, or sets `SettingManagementOptions.SaveStaticSettingsToDatabase` to `false`, may only read, so it starts, and its first write throws instead. A plain EF `DbContext` needs no dispatcher.
 
 **Verify:** `dotnet app.dll check` passes. Without `ConfigureHeadlessSettings(this)`, it fails with `InvalidOperationException`: "the registered DbContext … does not contain …. Call `modelBuilder.ConfigureHeadlessSettings(this)` in your `OnModelCreating`." A scoped or transient context factory fails with `InvalidServiceLifetimeException`.
 

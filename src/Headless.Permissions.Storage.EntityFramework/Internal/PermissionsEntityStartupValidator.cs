@@ -4,6 +4,7 @@ using Headless.EntityFramework.Internal;
 using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions.Internal;
 
@@ -41,6 +42,21 @@ internal sealed class PermissionsEntityStartupValidator<TContext>(IServiceProvid
             nameof(PermissionGrantRecord.ProviderKey),
             nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
         );
+
+        // The seeder saves the definitions of the host. Without definitions, or with the seeder off, the host may only
+        // read, and then no save raises an event.
+        if (
+            services.GetRequiredService<IOptions<PermissionManagementOptions>>().Value.SaveStaticPermissionsToDatabase
+            && (
+                await services
+                    .GetRequiredService<IStaticPermissionDefinitionStore>()
+                    .GetGroupsAsync(cancellationToken)
+                    .ConfigureAwait(false)
+            ).Count != 0
+        )
+        {
+            DomainEventDispatcherCheck.EnsureRegistered(context, services, "Headless.Permissions");
+        }
     }
 
     private static void _EnsureEntity(DbContext context, Type entityType, string entityName)

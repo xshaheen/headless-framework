@@ -665,7 +665,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 
 Then add an EF migration for the feature tables. The EF provider writes no DDL. The model includes the [scope lock table](#concurrent-writes-to-one-scope), so an existing database needs a migration that creates it.
 
-If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for feature definitions and values. A plain EF `DbContext` needs no dispatcher.
+If you use `HeadlessDbContext`, register a dispatcher with `builder.Services.AddHeadlessDbContextServices().AddDomainEvents();` so the save pipeline can dispatch lifecycle events for feature definitions and values. Without one, a host that defines features does not start, because saving their definitions in the `seed` step would throw. A host that defines none, or sets `FeatureManagementOptions.SaveStaticFeaturesToDatabase` to `false`, may only read, so it starts, and its first write throws instead. A plain EF `DbContext` needs no dispatcher.
 
 **Verify:** the host starts. A context that does not map the feature entities fails the start with `InvalidOperationException`: "the registered DbContext ... does not contain ... Call `modelBuilder.ConfigureHeadlessFeatures(this)`".
 
