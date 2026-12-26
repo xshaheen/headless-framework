@@ -21,12 +21,12 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ## Agent Rules
 
-- Describe every expected failure (not found, conflict, validation) with a factory on `Error`, and let the signature decide how to report it. In a method that returns `Result<T>`, return it: `return Error.NotFound("Order", id);`. In any other method, throw it: `throw Error.NotFound("Order", id);`. An endpoint answers both the same way. See [Return, throw, or validate](#return-throw-or-validate).
+- Describe every expected failure (not found, conflict, validation) with a factory on `Error`, and let the signature decide how to report it. In a method that returns `Result<T>` or `Result`, return it: `return Error.NotFound("Order", id);`. In any other method, throw it: `throw Error.NotFound("Order", id);`. An endpoint answers both the same way. See [Return, throw, or validate](#return-throw-or-validate).
 - Give a new method a `Result<T>` return type, or `Result` when it has no value, when its caller handles the failure or is an endpoint. Otherwise return the plain value and throw.
 - Never catch an exception only to turn it into a `Result<T>`. Let it reach the exception handler or the retry policy, which already know it.
 - Throw .NET's own exceptions for a bug (`ArgumentException`, `InvalidOperationException`), never an `Error`: a client must not read a defect as a business answer.
 - Return the value or the error itself: `return user;`, `return Error.NotFound("User", id);`, or `return Result.Success;`. A value or an `Error` converts to `Result<T>`, and an `Error` to `Result`. Never use a `default` result of either type: it is neither outcome, and reading it throws `InvalidOperationException`.
-- Read a result with `TryGetValue(out var value, out var error)`, a `switch` over the value and the error kinds, or `Match`. There is no `.Value` or `.Error` property. In a job, message consumer, or hosted service, whose retry policy acts on exceptions, call `GetValueOrThrow()`.
+- Read a result with `TryGetValue(out var value, out var error)`, a `switch` over the value and the error kinds, or `Match`. There is no `.Value` or `.Error` property. In a job, message consumer, or hosted service, whose retry policy acts on exceptions, call `GetValueOrThrow()`, or `ThrowIfFailed()` on a `Result`.
 - Never drop a result: `await orders.CancelAsync(id);` loses the failure. Read it, return it, or throw its error with `GetValueOrThrow()`, or `ThrowIfFailed()` on a `Result`. `Headless.NET.Sdk` reports that statement as `EPC13`, a build error in CI and only a suggestion in test projects. Nothing reports a result dropped by an expression body (`async Task RunAsync() => await orders.CancelAsync(id);`) or by returning a `Task<Result<T>>` as a `Task`.
 - Derive your own errors from `CustomError`, and only for a failure no framework kind describes. A broken business rule is a `ConflictError` with your own code. `Error` is `closed`, so no other base compiles, and a `switch` that handles every framework kind plus `CustomError` needs no default arm.
 - Never serialize a `Result<T>` or a `Result`, or put one in a cache, message, or response body: `System.Text.Json` throws `NotSupportedException`. Serialize the value, or convert the result to an HTTP response.
@@ -51,15 +51,15 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ### Return, throw, or validate
 
-One `Error` describes a failure, whether you return it or throw it. The method's signature decides which: a method that returns `Result<T>` returns the error, and any other method throws it.
+One `Error` describes a failure, whether you return it or throw it. The method's signature decides which: a method that returns `Result<T>` or `Result` returns the error, and any other method throws it.
 
-When you design a new method, return `Result<T>` when its caller handles the failure. An endpoint counts as such a caller, because it answers with the result. When every caller would only pass the failure on, return the plain value and throw.
+When you design a new method, return `Result<T>`, or `Result` when it has no value, if its caller handles the failure. An endpoint counts as such a caller, because it answers with the result. When every caller would only pass the failure on, return the plain value and throw.
 
 | Situation | Do this |
 | --- | --- |
-| An expected failure in a method that returns `Result<T>` | `return Error.NotFound("Order", id);` |
+| An expected failure in a method that returns `Result<T>` or `Result` | `return Error.NotFound("Order", id);` |
 | An expected failure in any other method, such as an entity's method, an event handler, or an interface you do not own | `throw Error.Conflict("order:closed", "The order is closed.");` |
-| A job, message consumer, or hosted service | Throw, or call `GetValueOrThrow()` on a result: the retry policy acts only on exceptions |
+| A job, message consumer, or hosted service | Throw, or call `GetValueOrThrow()` on a `Result<T>` or `ThrowIfFailed()` on a `Result`: the retry policy acts only on exceptions |
 | The request itself is malformed: a missing field, a bad format, a value too long | Write a FluentValidation validator, which answers 422 before your code runs |
 | A rule on a named field needs data your validator does not have | Return or throw `Error.Validation(...)`, the same 422 |
 | A bug: a bad argument, a call in the wrong state | Throw `ArgumentException` or `InvalidOperationException`, or use `Argument` |
