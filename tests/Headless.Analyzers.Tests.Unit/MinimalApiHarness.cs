@@ -3,9 +3,11 @@
 using System.Collections.Immutable;
 using Headless.Api;
 using Headless.Hosting;
+using Headless.Idempotency;
 using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
@@ -23,6 +25,16 @@ internal static class MinimalApiHarness
             typeof(IEndpointGroup).Assembly,
             typeof(IEndpointRouteBuilder).Assembly,
             typeof(IEndpointConventionBuilder).Assembly,
+            typeof(WebApplication).Assembly,
+            typeof(AuthAppBuilderExtensions).Assembly,
+            typeof(AuthorizationAppBuilderExtensions).Assembly,
+            typeof(CorsMiddlewareExtensions).Assembly,
+            typeof(CorsPolicyBuilder).Assembly,
+            typeof(OutputCacheApplicationBuilderExtensions).Assembly,
+            typeof(ResponseCachingExtensions).Assembly,
+            typeof(ResponseCompressionBuilderExtensions).Assembly,
+            typeof(SetupApiTenancy).Assembly,
+            typeof(HttpIdempotencyApplicationBuilderExtensions).Assembly,
             typeof(EndpointRouteBuilderExtensions).Assembly,
             typeof(RouteData).Assembly,
             typeof(TypedResults).Assembly,

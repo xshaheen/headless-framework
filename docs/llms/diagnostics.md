@@ -12,7 +12,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
 | `HA001`–`HA035` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `Headless.Messaging`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
-| `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
+| `HE001`–`HE008` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
@@ -1433,6 +1433,52 @@ public static class Routes
 Calling `MapEndpoints<TGroup>()` on every path, or putting the same condition around `AddModule`, fixes it too. The rule reads one method, lambda, or local function at a time. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
 
 **Suppress:** fair when the module is added under the same condition in another method, such as `ConfigureServices` of a `Startup` class: suppress at the call and give that reason.
+
+## HE008
+
+**Error.** A middleware is added before one that has to see the request first. The message names both calls, says what goes wrong, and says which call to move. The rule knows these pairs:
+
+| Call | Comes after | Otherwise |
+| --- | --- | --- |
+| `UseHeadlessTenancy()` | `UseAuthentication()` | No request gets the tenant of its user |
+| `UseResponseCaching()`, `UseOutputCache()` | `UseCors(...)` with a policy | A response from the cache has no CORS headers, also when the cache varies by `Origin` |
+| `UseHeadlessHttpIdempotency()` | `UseResponseCompression()` | A retry gets the encoding that the first request accepted |
+
+**Wrong**
+
+```csharp
+public static class Pipeline
+{
+    public static void Configure(WebApplication app)
+    {
+        app.UseHeadlessTenancy();
+        app.UseAuthentication();
+    }
+}
+```
+
+**Right**
+
+```csharp
+public static class Pipeline
+{
+    public static void Configure(WebApplication app)
+    {
+        app.UseAuthentication();
+        app.UseHeadlessTenancy();
+    }
+}
+```
+
+The rule compares calls on one builder in one method, in the order they are written. It cannot see a call inside another method, and it says nothing about branches that exclude each other, or about `UseCors()` without a policy. It also says nothing about an order that is right for some hosts, so check these yourself:
+
+- `UseAuthorization()` before `UseAuthentication()` refuses every caller, except on an endpoint whose policy names its authentication schemes.
+- `UseHeadlessHttpIdempotency()` before `UseAuthentication()` never sees the user, and before `UseAuthorization()` it replays a stored response without an authorization check. Both are right only for anonymous endpoints whose key does not come from the user.
+- `UseHeadlessTenancy()` after `UseAuthorization()` breaks authorization that depends on the tenant.
+
+The [standard middleware order](api.md#standard-middleware-order) is right for every host.
+
+**Suppress:** fair when no request can reach the difference, such as a cache whose endpoints all disable CORS: suppress at the call and give that reason.
 
 ## HF001
 

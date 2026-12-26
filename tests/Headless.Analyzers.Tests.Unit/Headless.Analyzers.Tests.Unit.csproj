@@ -25,6 +25,7 @@
     <ProjectReference Include="..\..\src\Headless.Features.Abstractions\Headless.Features.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions.Abstractions\Headless.Permissions.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.Abstractions\Headless.Fencing.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Idempotency.ResponseReplay\Headless.Idempotency.ResponseReplay.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />

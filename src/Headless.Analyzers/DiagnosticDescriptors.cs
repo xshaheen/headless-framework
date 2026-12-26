@@ -145,6 +145,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor MiddlewareOrder = new(
+        "HE008",
+        _Resource("MiddlewareOrderTitle"),
+        _Resource("MiddlewareOrderMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("MiddlewareOrderDescription"),
+        helpLinkUri: _HelpLinkBase + "he008",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string name) =>
         new(name, _Resources, typeof(DiagnosticDescriptors));
 }

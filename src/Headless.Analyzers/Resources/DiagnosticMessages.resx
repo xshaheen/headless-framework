@@ -99,4 +99,13 @@
   <data name="ConditionalEndpointGroupDescription" xml:space="preserve">
     <value>MapEndpoints() maps every endpoint group of the added modules that no earlier call mapped, so a condition around MapEndpoints&lt;TGroup&gt;() serves the group at the root instead of leaving it out. Put the condition inside the Map method of the group and return early there. To leave out a whole module, add the module under the same condition.</value>
   </data>
+  <data name="MiddlewareOrderTitle" xml:space="preserve">
+    <value>Middleware in an order that is never right</value>
+  </data>
+  <data name="MiddlewareOrderMessage" xml:space="preserve">
+    <value>'{0}()' runs before '{1}()', so {2}; move '{0}()' below '{1}()'</value>
+  </data>
+  <data name="MiddlewareOrderDescription" xml:space="preserve">
+    <value>A middleware sees the request before every middleware that is added after it. Tenancy reads the tenant from the user that authentication signs in. A response cache that runs before CORS answers without the CORS headers. Idempotency stores what the middlewares after it wrote, so compression comes first.</value>
+  </data>
 </root>

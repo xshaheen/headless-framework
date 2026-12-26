@@ -114,6 +114,8 @@ app.MapHeadlessEndpoints();
 app.MapControllers();
 ```
 
+The build fails with [HE008](diagnostics.md#he008) for the pairs whose wrong order is never right. The other lines depend on the host, so the build does not check them.
+
 **Verify:** the host starts. With `Headless.Api.ServiceDefaults`, a host that never called `UseHeadless()`, `UseStatusCodesRewriter()`, or `MapHeadlessEndpoints()` fails at start with an `InvalidOperationException` naming each missing call.
 
 ### Idempotency as HTTP middleware

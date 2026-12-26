@@ -265,6 +265,7 @@ internal static partial class SnippetCompiler
                     () => new RawResultEndpointAnalyzer(),
                     () => new DirectEndpointGroupMapAnalyzer(),
                     () => new ConditionalEndpointGroupAnalyzer(),
+                    () => new MiddlewareOrderAnalyzer(),
                 ]
             ),
             ['H', 'M', ..] => new(
