@@ -699,6 +699,9 @@ public sealed class UnitScopeTests : TestBase
     [InlineData(
         "switch (kind) { case 1: await unit.CompleteAsync(ct); break; case 2: return; default: { await unit.RollbackAsync(); break; } }"
     )]
+    [InlineData(
+        "switch (kind) { case 1: if (ok) { await unit.CompleteAsync(ct); break; } else { return; } default: await unit.RollbackAsync(); break; }"
+    )]
     public async Task should_not_report_after_every_branch_ends_the_unit(string end) =>
         (await _AnalyzeAfterAsync(end)).Should().BeEmpty();
 
@@ -711,9 +714,32 @@ public sealed class UnitScopeTests : TestBase
     [InlineData(
         "switch (kind) { case 1: if (ok) break; await unit.CompleteAsync(ct); break; default: await unit.RollbackAsync(); break; }"
     )]
+    [InlineData(
+        "switch (kind) { case 1: if (ok) { break; } else { await unit.CompleteAsync(ct); } break; default: await unit.RollbackAsync(); break; }"
+    )]
     [InlineData("Func<ValueTask> later = () => unit.CompleteAsync(ct);")]
     public async Task should_report_when_a_branch_leaves_the_unit_open(string end) =>
         _ShouldReport(await _AnalyzeAfterAsync(end), "unit");
+
+    [Theory]
+    [InlineData("unit.OnCompleted(() => NotifyAsync(1)); async ValueTask NotifyAsync(int id) { CALL }")]
+    [InlineData("try { await unit.CompleteAsync(ct); } catch (Exception) { CALL throw; }")]
+    public async Task should_not_report_where_the_unit_may_have_ended(string body)
+    {
+        var diagnostics = await _AnalyzeAsync(
+            $$"""
+            public sealed class Handler(IBus bus)
+            {
+                public async Task Handle(IUnitOfWork unit, CancellationToken ct)
+                {
+                    {{body.Replace("CALL", "await bus.PublishAsync(new OrderPlaced(1));", StringComparison.Ordinal)}}
+                }
+            }
+            """
+        );
+
+        diagnostics.Should().BeEmpty();
+    }
 
     [Theory]
     [InlineData("UnitOfWorkOutbox outbox", "outbox.PublishAsync(new OrderPlaced(1))")]
@@ -763,6 +789,14 @@ public sealed class UnitScopeTests : TestBase
     [InlineData("CALL")]
     [InlineData("if (context.UnitOfWork is null) { CALL }")]
     [InlineData("GC.KeepAlive(context.UnitOfWork); CALL")]
+    // The branch without a unit, before a path that requires one.
+    [InlineData("if (context.UnitOfWork is null) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork());")]
+    [InlineData("if (context.UnitOfWork is null) { CALL } else { GC.KeepAlive(context.GetRequiredUnitOfWork()); }")]
+    [InlineData("if (ct.CanBeCanceled) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork());")]
+    [InlineData("CALL if (ct.CanBeCanceled) return; GC.KeepAlive(context.GetRequiredUnitOfWork());")]
+    [InlineData(
+        "try { if (ct.CanBeCanceled) { CALL return; } GC.KeepAlive(context.GetRequiredUnitOfWork()); } finally { GC.KeepAlive(ct); }"
+    )]
     [InlineData("if (ct.CanBeCanceled) { GC.KeepAlive(context.GetRequiredUnitOfWork()); } CALL")]
     [InlineData("Func<IUnitOfWork> later = () => context.GetRequiredUnitOfWork(); GC.KeepAlive(later); CALL")]
     [InlineData("var unit = context.GetRequiredUnitOfWork(); await unit.RollbackAsync(); CALL")]

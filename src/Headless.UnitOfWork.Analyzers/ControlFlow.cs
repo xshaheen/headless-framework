@@ -46,6 +46,56 @@ internal static class ControlFlow
             _ => false,
         };
 
+    /// <summary>What a statement or an expression evaluates before the part of it that holds the call.</summary>
+    public static ExpressionSyntax? HeaderOf(SyntaxNode node, SyntaxNode part) =>
+        node switch
+        {
+            IfStatementSyntax branch when part != branch.Condition => branch.Condition,
+            SwitchStatementSyntax @switch when part != @switch.Expression => @switch.Expression,
+            SwitchExpressionSyntax @switch when part != @switch.GoverningExpression => @switch.GoverningExpression,
+            ConditionalExpressionSyntax conditional when part != conditional.Condition => conditional.Condition,
+            CommonForEachStatementSyntax loop when part != loop.Expression => loop.Expression,
+            WhileStatementSyntax loop when part != loop.Condition => loop.Condition,
+            BinaryExpressionSyntax binary when part == binary.Right => binary.Left,
+            _ => null,
+        };
+
+    /// <summary>
+    /// Whether a statement inside <paramref name="node"/>, or <paramref name="node"/> itself, can leave it early. A nested
+    /// function leaves only itself.
+    /// </summary>
+    public static bool CanLeave(SyntaxNode node) => JumpsIn(node).Any();
+
+    /// <summary>
+    /// The statements inside <paramref name="node"/> that skip what follows it: a return, a throw, a goto, and a break or a
+    /// continue whose loop or switch is not inside <paramref name="node"/>.
+    /// </summary>
+    public static IEnumerable<StatementSyntax> JumpsIn(SyntaxNode node) =>
+        node.DescendantNodesAndSelf(inner => !IsFunction(inner))
+            .OfType<StatementSyntax>()
+            .Where(statement =>
+                statement switch
+                {
+                    ReturnStatementSyntax or ThrowStatementSyntax or GotoStatementSyntax => true,
+                    YieldStatementSyntax => statement.IsKind(SyntaxKind.YieldBreakStatement),
+                    BreakStatementSyntax => !_IsCaught(statement, node, bySwitch: true),
+                    ContinueStatementSyntax => !_IsCaught(statement, node, bySwitch: false),
+                    _ => false,
+                }
+            );
+
+    private static bool _IsCaught(StatementSyntax jump, SyntaxNode node, bool bySwitch) =>
+        jump.Ancestors()
+            .TakeWhile(ancestor => node.Span.Contains(ancestor.Span))
+            .Any(ancestor =>
+                ancestor
+                    is WhileStatementSyntax
+                        or DoStatementSyntax
+                        or ForStatementSyntax
+                        or CommonForEachStatementSyntax
+                || (bySwitch && ancestor is SwitchStatementSyntax)
+            );
+
     /// <summary>
     /// Every call inside <paramref name="node"/> that has run once <paramref name="node"/> has. A call in a branch, in a
     /// loop body, in the unevaluated side of an operator, or in a nested function is left out.

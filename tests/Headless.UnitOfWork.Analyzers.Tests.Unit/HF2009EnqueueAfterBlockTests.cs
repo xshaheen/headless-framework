@@ -63,7 +63,7 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     [InlineData(
         "await queue.EnqueueAsync(await factory.RunAsync(db, Find, cancellationToken: ct) ?? new OrderPlaced(1), ct);"
     )]
-    [InlineData("await using (var scope = db) { " + _Block + " } " + _Enqueue)]
+    [InlineData("await using (var owned = db) { " + _Block + " } " + _Enqueue)]
     // The path on which the block succeeded.
     [InlineData(_ResultBlock + _Enqueue)]
     [InlineData(_ResultBlock + "if (result.TryGetError(out var error)) return; " + _Enqueue)]
@@ -77,6 +77,14 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     [InlineData(_FoundBlock + "if (order is null) return; " + _Enqueue)]
     [InlineData(_FoundBlock + "if (order != null) { " + _Enqueue + " }")]
     [InlineData(_FoundBlock + "if (order is { } found) { " + _Enqueue + " }")]
+    [InlineData(_FoundBlock + "if (order is not { } found) return; " + _Enqueue)]
+    [InlineData(_ResultBlock + "if (result is { IsSuccess: true }) { " + _Enqueue + " }")]
+    [InlineData("using (scope) { " + _ResultBlock + " if (!result.IsSuccess) return; } " + _Enqueue)]
+    [InlineData("using (scope) { " + _ResultBlock + " if (flag) return; } " + _Enqueue)]
+    [InlineData(_ResultBlock + "foreach (var id in ids) { if (id == 0) return; } " + _Enqueue)]
+    [InlineData(
+        "_last = await factory.RunAsync(db, Place, cancellationToken: ct); if (!_last.IsSuccess) return; " + _Enqueue
+    )]
     public async Task should_report_wherever_the_block_has_committed(string body) =>
         (await _AnalyzeAsync(body)).Should().ContainSingle().Which.Id.Should().Be("HF2009");
 
@@ -91,6 +99,33 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
     [InlineData(_FoundBlock + "if (order is null) { " + _Enqueue + " }")]
     [InlineData("try { " + _Block + " } catch (Exception) { " + _Enqueue + " }")]
     [InlineData("try { " + _Block + " } finally { " + _Enqueue + " }")]
+    [InlineData(_ResultBlock + "if (result is { IsSuccess: false }) { " + _Enqueue + " }")]
+    [InlineData("using (scope) { " + _ResultBlock + " if (result.IsSuccess) return; } " + _Enqueue)]
+    [InlineData("{ " + _ResultBlock + " if (result.IsSuccess) { return; } } " + _Enqueue)]
+    [InlineData("try { " + _ResultBlock + " if (result.IsSuccess) return; } catch (Exception) { throw; } " + _Enqueue)]
+    [InlineData("do { " + _ResultBlock + " if (result.IsSuccess) return; } while (flag); " + _Enqueue)]
+    [InlineData("do { " + _ResultBlock + " if (!result.IsSuccess) break; return; } while (flag); " + _Enqueue)]
+    [InlineData(_ResultBlock + "if (flag) { if (result.IsSuccess) return; } " + _Enqueue)]
+    [InlineData(_ResultBlock + "try { if (result.IsSuccess) return; } finally { Console.WriteLine(); } " + _Enqueue)]
+    // The result is kept outside a local.
+    [InlineData(
+        "_last = await factory.RunAsync(db, Place, cancellationToken: ct); if (!_last.IsSuccess) { " + _Enqueue + " }"
+    )]
+    [InlineData(
+        "this._last = await factory.RunAsync(db, Place, cancellationToken: ct); if (!this._last.IsSuccess) { "
+            + _Enqueue
+            + " }"
+    )]
+    [InlineData(
+        "kept = await factory.RunAsync(db, Place, cancellationToken: ct); if (!kept.IsSuccess) { " + _Enqueue + " }"
+    )]
+    [InlineData(
+        "string? error; int id; (id, error) = await factory.RunAsync(db, Pair, cancellationToken: ct); if (error is not null) { "
+            + _Enqueue
+            + " }"
+    )]
+    // A part of the result can say the opposite of the whole.
+    [InlineData(_ResultBlock + "result.TryGetError(out var error); if (error is not null) { " + _Enqueue + " }")]
     // The condition reads the result, and it could mean either.
     [InlineData(_FoundBlock + "if (order?.Id == 5) { " + _Enqueue + " }")]
     [InlineData(_ResultBlock + "var failed = !result.IsSuccess; if (failed) { " + _Enqueue + " }")]
@@ -147,6 +182,11 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
                     ICronJobManager<NightlyJob> cronJobs
                 )
                 {
+                    private Result<OrderPlaced> _last = new OrderPlaced(1);
+
+                    private static Task<(int Id, string? Error)> Pair(IUnitOfWork unit, CancellationToken token) =>
+                        Task.FromResult<(int, string?)>((1, null));
+
                     private static Task Save(IUnitOfWork unit, CancellationToken token) => Task.CompletedTask;
 
                     private static Task<Result<OrderPlaced>> Place(IUnitOfWork unit, CancellationToken token) =>
@@ -155,7 +195,14 @@ public sealed class HF2009EnqueueAfterBlockTests : TestBase
                     private static Task<OrderPlaced?> Find(IUnitOfWork unit, CancellationToken token) =>
                         Task.FromResult<OrderPlaced?>(null);
 
-                    public async Task Handle(DbContext db, int[] ids, bool flag, CancellationToken ct)
+                    public async Task Handle(
+                        DbContext db,
+                        int[] ids,
+                        bool flag,
+                        IDisposable scope,
+                        Result<OrderPlaced> kept,
+                        CancellationToken ct
+                    )
                     {
                         {{body}}
                     }
