@@ -115,6 +115,10 @@ public abstract class SavePipelineReturnedErrorTests<TFixture>(TFixture fixture)
             {
                 fixture.UseConnection(options, connection);
                 options.ReplaceService<IExecutionStrategyFactory, RetryEveryFaultOnceFactory>();
+
+                // A replaced service gives this context its own internal provider, and EF Core fails every later
+                // context in the process once it has cached twenty of them.
+                options.EnableServiceProviderCaching(false);
             })
             .AddDomainEvents();
         var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
