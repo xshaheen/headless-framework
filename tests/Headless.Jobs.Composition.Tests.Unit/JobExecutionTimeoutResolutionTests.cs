@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -215,6 +216,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
                     [_Unset] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = noop,
                         MaxConcurrency = 0,
@@ -222,6 +224,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
                     [_Declared] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = noop,
                         MaxConcurrency = 0,
@@ -230,6 +233,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
                     [_DeclaredOff] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = noop,
                         MaxConcurrency = 0,
@@ -258,6 +262,7 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
                     ["timeout.invalid-raw"] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 0,

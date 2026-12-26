@@ -97,7 +97,8 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     /// <summary>
     /// Sets the failure policy of every job on this host that neither declares one on its attribute nor has one tuned.
-    /// Without this call such a job does not retry.
+    /// Without this call such a job fails startup; use <see cref="NoRetryFailurePolicy"/> to state that jobs do not retry
+    /// unless they say so.
     /// </summary>
     /// <remarks>
     /// <c>Headless:Jobs:Jobs:{identity}:FailurePolicy</c> configuration still adjusts the retry counts and delays of a

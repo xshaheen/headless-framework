@@ -23,7 +23,7 @@ Use `Headless.Jobs` for every background job in an app built on Headless. Do not
 
 The default path:
 
-1. Declare a job as a class that implements `IJob` (no arguments) or `IJob<TArgs>` and carries `[Job("owner.name")]`. Add `Cron = "0 0 2 * * *"` for a recurring job: six fields, seconds first.
+1. Declare a job as a class that implements `IJob` (no arguments) or `IJob<TArgs>` and carries `[Job("owner.name")]`. Add `Cron = "0 0 2 * * *"` for a recurring job: six fields, seconds first. State its failure policy, on the attribute or as the host default.
 2. Register Jobs with `AddHeadlessJobs`, add each assembly's generated module with `options.AddModule<MyApp.JobsModule>()`, and pick the store with `UsePostgreSql<AppDbContext>` or `UseSqlServer<AppDbContext>`.
 3. Schedule work with the injected `IJobScheduler`, or with `unit.Jobs` when the job must commit with your business writes.
 4. Run `seed` (or `deploy`) as a deploy step so declared cron jobs exist.
@@ -37,7 +37,7 @@ The default path:
 - **Pick the receiver for the transaction.** Schedule through `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()` to commit the job with the unit's business writes. The injected `IJobScheduler` and managers never enlist, whatever unit is open around them. See [atomic-enqueue.md](jobs/atomic-enqueue.md).
 - **Write handlers for at-least-once execution.** A retry, a crash re-run under `NodeDeathPolicy.Retry`, or a requeue runs the handler again. Use `JobContext.Id`, stable across those runs, as the deduplication key for side effects. A follow-up job scheduled through `unit.Jobs` commits with your writes, not with the job's completion, so key it with `JobOptions.IdempotencyKey` built from `JobContext.Id` plus the step name.
 - **Choose `OnNodeDeath` for non-idempotent jobs.** Set `NodeDeathPolicy.MarkFailed` or `Skip`. The default `Retry` re-runs a job after its node crashes.
-- **Retries come from a failure policy.** Declare `[Job(id, FailurePolicy = typeof(TPolicy))]`, replace it with `Tune(id, j => j.FailurePolicy<TPolicy>())`, or set `options.DefaultFailurePolicy(...)`. Without any of these a job does not retry. Startup policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Retries`. See [failures.md](jobs/failures.md#failure-policy).
+- **Give every job a failure policy.** Declare `[Job(id, FailurePolicy = typeof(TPolicy))]`, replace it with `Tune(id, j => j.FailurePolicy<TPolicy>())`, or set `options.DefaultFailurePolicy(...)`. A host that registers a job with none of these does not start, even when the host only schedules. For a job that must not retry, use `NoRetryFailurePolicy`. Startup policies (`ConfigureDefaults`, `ConfigureJob<TRequest>`, `Tune(...).Options(...)`) reject `Retries`. See [failures.md](jobs/failures.md#failure-policy).
 - **Declare startup-known cron jobs in code.** Use `[Job(..., Cron = ...)]` or `options.SeedRecurringJob(key, ...)`, applied by the `seed` deploy step. `ScheduleRecurringAsync` and `ICronJobManager.AddAsync` insert a new definition on every call, so calling them at startup on N replicas creates N definitions that each fire. See [recurring.md](jobs/recurring.md#seeded-recurring-jobs).
 - **Set a distinct `options.SeedOwner("...")` per app** when apps share one Jobs store, and the same owner on every host of one app. Otherwise apps delete each other's seeded rows.
 - **Give cron definitions no tenant.** Cron is always system scope. Fan out to tenant-scoped time jobs with an explicit `JobOptions.TenantId`. See [tenancy.md](jobs/tenancy.md).
@@ -91,6 +91,7 @@ Declare a job, register Jobs on your application's PostgreSQL context, and sched
 
 ```csharp
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
@@ -98,11 +99,13 @@ builder.Services.AddHeadlessJobs(options =>
 {
     // One generated module per assembly that declares [Job] classes or Jobs middleware.
     options.AddModule<MyApp.JobsModule>();
+    // Every job needs a failure policy. This one covers each job that declares none.
+    options.DefaultFailurePolicy(policy => policy.Delayed(3, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)));
     options.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
 });
 
-// A recurring job without arguments: six cron fields, seconds first.
-[Job("maintenance.cleanup", Cron = "0 */5 * * * *")]
+// A recurring job without arguments: six cron fields, seconds first. The next run repeats a failed one, so it never retries.
+[Job("maintenance.cleanup", Cron = "0 */5 * * * *", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class CleanupJob(ILogger<CleanupJob> logger) : IJob
 {
     public ValueTask ExecuteAsync(JobContext context, CancellationToken ct)

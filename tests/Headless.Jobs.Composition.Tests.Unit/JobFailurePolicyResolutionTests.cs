@@ -13,9 +13,9 @@ using Microsoft.Extensions.Hosting;
 namespace Tests;
 
 /// <summary>
-/// A job's failure policy is resolved once per identity (tuning, then declaration, then host default, then no
-/// retries, with configuration adjusting the numbers last) and flattened into the retry snapshot a scheduling call
-/// stores, unless the call supplies its own retry count.
+/// A job's failure policy is resolved once per identity (tuning, then declaration, then host default, with
+/// configuration adjusting the numbers last) and flattened into the retry snapshot a scheduling call stores, unless the
+/// call supplies its own retry count. <see cref="JobFailurePolicyRequiredTests"/> covers a job that has no policy.
 /// </summary>
 public sealed class JobFailurePolicyResolutionTests : TestBase
 {
@@ -93,7 +93,7 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
     }
 
     [Fact]
-    public async Task should_store_no_retries_when_no_policy_is_set_anywhere()
+    public async Task should_store_no_retries_under_the_no_retry_policy()
     {
         // given
         await using var provider = _Provider();
@@ -465,7 +465,8 @@ public sealed class JobFailurePolicyResolutionTests : TestBase
 
         services.AddHeadlessJobs(options =>
         {
-            options.DisableBackgroundServices();
+            // The undeclared job needs a source. A test that sets its own host default or tuning replaces this one.
+            options.DisableBackgroundServices().DefaultFailurePolicy<NoRetryFailurePolicy>();
             _ = module switch
             {
                 ModuleKind.NullFactory => options.AddModule<NullFactoryJobsModule>(),

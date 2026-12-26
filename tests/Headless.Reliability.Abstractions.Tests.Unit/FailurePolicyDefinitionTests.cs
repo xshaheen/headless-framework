@@ -37,6 +37,18 @@ public sealed class FailurePolicyDefinitionTests : TestBase
         definition.FailWhenRuleCount.Should().Be(0);
     }
 
+    [Fact]
+    public void should_allow_a_single_attempt_under_the_named_no_retry_policy()
+    {
+        // when
+        var definition = new NoRetryFailurePolicy().Build();
+
+        // then
+        definition.TotalAttempts.Should().Be(1);
+        definition.FailOnExceptionTypes.Should().BeEmpty();
+        definition.FailWhenRuleCount.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(1, 30)]
     [InlineData(2, 60)]

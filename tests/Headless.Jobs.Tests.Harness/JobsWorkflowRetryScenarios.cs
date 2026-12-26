@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Internal;
+using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -1859,6 +1860,7 @@ public sealed class WorkflowRetryTestModule : IJobsModule
                 [StepFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(RetryStepJob),
@@ -1877,6 +1879,7 @@ public sealed class WorkflowRetryTestModule : IJobsModule
                 [UndoFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     MaxConcurrency = 0,
                     JobType = typeof(RetryUndoJob),

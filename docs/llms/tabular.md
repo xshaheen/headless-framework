@@ -191,6 +191,13 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 | `BlobStoreName` | `null` | Optional named `IBlobStorage` key |
 | `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob once confirmation completes |
 
+### Import job retries
+
+`UseJobsConfirm()` adds two jobs. Both declare their own failure policy, so they need no `DefaultFailurePolicy`.
+
+- **`tabular.import-confirm`** makes up to 5 delayed retries, from 30 seconds capped at 15 minutes, and resumes after the last committed row. A lease another host holds (`g:tabular_import_lease_conflict`) and a handler this host does not register (`g:tabular_import_handler_not_found`) retry too. Any other `TabularException` fails the job at once, because the run is already `Failed`. The retries span about 15 minutes, so when you raise `ConfirmLeaseDuration` past that, replace the policy with `Tune("tabular.import-confirm", job => job.FailurePolicy(...))`.
+- **`tabular.import-sweep`** does not retry. The next occurrence, 15 minutes later, sweeps the same rows.
+
 ### Error catalogs
 
 - Format errors live in `TabularErrors.Codes` (`Headless.Tabular.Abstractions`, `g:tabular_*`) with `en`, `ar`, and `ar-EG` localizations.

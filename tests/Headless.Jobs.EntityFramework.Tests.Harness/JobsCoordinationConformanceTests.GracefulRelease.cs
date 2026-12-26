@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing;
 
 namespace Tests;
@@ -469,6 +470,7 @@ public sealed class GracefulStopJobsModule : IJobsModule
                 [FunctionName] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (_, context, cancellationToken) => _RunAsync(context.Id, cancellationToken),
                     MaxConcurrency = 0,

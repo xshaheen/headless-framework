@@ -2,6 +2,7 @@
 
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -64,6 +65,7 @@ public sealed class ClusterJobsModule : IJobsModule
                 [FunctionName] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = RunAsync,
                     MaxConcurrency = 0,

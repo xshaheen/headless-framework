@@ -7,6 +7,7 @@ using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -937,6 +938,7 @@ public sealed class JobCulturePropagationTests : TestBase
                     ["culture.wired"] = new()
                     {
                         CronExpression = "",
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (sp, ctx, ct) =>
                             ActivatorUtilities.CreateInstance<WiredCultureJob>(sp).ExecuteAsync(ctx, ct).AsTask(),
@@ -1031,6 +1033,7 @@ public sealed class JobCulturePropagationTests : TestBase
                         new JobFunctionRegistration
                         {
                             CronExpression = "",
+                            FailurePolicy = static () => new NoRetryFailurePolicy(),
                             Priority = JobPriority.Normal,
                             Delegate = (_, _, _) => Task.CompletedTask,
                             MaxConcurrency = 0,
