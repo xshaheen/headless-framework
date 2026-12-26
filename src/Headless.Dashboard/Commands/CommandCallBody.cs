@@ -30,7 +30,7 @@ internal sealed record CommandCallBody
 
     /// <summary>Reads the request body of a call that takes <paramref name="fields"/>.</summary>
     /// <returns>
-    /// The body, or the errors of every field the call does not take and every field of the wrong JSON type, or of a
+    /// The body, or one error for each field the call does not take or that has the wrong JSON type, or the error of a
     /// body that is not a JSON object.
     /// </returns>
     public static async Task<(CommandCallBody? Body, IReadOnlyList<CommandFieldError> Errors)> ReadAsync(
@@ -103,7 +103,11 @@ internal sealed record CommandCallBody
                 Cursor = _String(root, "cursor", errors),
             };
 
-            return errors.Count == 0 ? (body, []) : (null, errors);
+            // The first error of a field is its only one: telling a caller the right type of a field the call does not
+            // take would ask for the field again.
+            return errors.Count == 0
+                ? (body, [])
+                : (null, [.. errors.DistinctBy(static error => error.Field, StringComparer.Ordinal)]);
         }
     }
 

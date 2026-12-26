@@ -353,9 +353,21 @@ public sealed class CommandEndpointTests : TestBase
         "filter, arguments, reason"
     )]
     [InlineData(
+        _ConfirmRoute,
+        """{"filter":{"queue":"default"},"reason":"stuck","ids":"run-000001"}""",
+        "ids",
+        "filter, arguments, reason"
+    )]
+    [InlineData(
         _ChunksRoute,
         """{"token":"not-a-token","confirmed":true,"arguments":{"scheduledAt":"2026-12-15T10:00:00Z"}}""",
         "arguments",
+        "token, cursor, confirmed, typedCount"
+    )]
+    [InlineData(
+        _ChunksRoute,
+        """{"token":"not-a-token","confirmed":true,"reason":1}""",
+        "reason",
         "token, cursor, confirmed, typedCount"
     )]
     public async Task should_answer_400_naming_the_field_and_run_nothing_when_a_body_has_a_field_its_call_does_not_take(
@@ -382,12 +394,14 @@ public sealed class CommandEndpointTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var problem = await ReadAsync(response, AbortToken);
         problem.GetProperty("rules").GetRawText().Should().Be($$"""{"{{field}}":"invalid"}""");
+        // The only message, also when the value has the wrong type: a type error would tell the caller to send the field.
         problem
             .GetProperty("errors")
-            .GetProperty(field)[0]
-            .GetString()
+            .GetProperty(field)
+            .EnumerateArray()
+            .Select(static message => message.GetString())
             .Should()
-            .Be($"'{field}' is not a field of this call. Its fields are {callFields}.");
+            .Equal($"'{field}' is not a field of this call. Its fields are {callFields}.");
         _log.Entries.Should().BeEmpty();
         Module(app).Executed.Should().BeEmpty();
         Module(app).Chunks.Should().BeEmpty();
