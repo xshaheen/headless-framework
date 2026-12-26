@@ -25,11 +25,9 @@ internal sealed class DefinitionProviderSection : ModuleSection
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
     private static RoleInterface _RoleOf(DefinitionFamily family) =>
-        new(_NamespaceOf(family), $"I{family}DefinitionProvider", IsConstructed: true, (candidate, _) =>
+        new(family.Namespace, $"I{family}DefinitionProvider", IsConstructed: true, (candidate, _) =>
             DefinitionProvider.Parse(family, candidate)
         );
-
-    private static string _NamespaceOf(DefinitionFamily family) => $"Headless.{family}s";
 
     /// <summary>
     /// Whether the module registers <paramref name="provider"/>. It leaves out one that the project makes itself, with
@@ -113,7 +111,7 @@ internal sealed class DefinitionProviderSection : ModuleSection
         foreach (var provider in providers)
         {
             writer.AppendLine(
-                $"global::{_NamespaceOf(provider.Family)}.Setup{provider.Family}Definitions.Add{provider.Family}DefinitionProvider<{provider.TypeName}>(services);"
+                $"global::{provider.Family.Namespace}.Setup{provider.Family}Definitions.Add{provider.Family}DefinitionProvider<{provider.TypeName}>(services);"
             );
         }
 

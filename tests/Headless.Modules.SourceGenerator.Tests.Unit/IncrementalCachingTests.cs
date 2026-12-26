@@ -111,6 +111,7 @@ public sealed class IncrementalCachingTests : TestBase
             {
                 public void Define(IPermissionDefinitionContext context) { }
             }
+            public static class Keys { public static readonly Permission Edit = new("Orders.Edit"); }
             public static class Setup
             {
                 public static void Add(IServiceCollection services) => services.AddSingleton<Counter>();
@@ -125,6 +126,7 @@ public sealed class IncrementalCachingTests : TestBase
             .Contain([
                 "AppModule.Validators.g.cs",
                 "AppModule.DefinitionProviders.g.cs",
+                "AppModule.DefinitionKeys.g.cs",
                 "AppModule.NeededClasses.g.cs",
             ]);
 
@@ -220,6 +222,22 @@ public sealed class IncrementalCachingTests : TestBase
             .Should()
             .Contain(IncrementalStepRunReason.Modified);
         IncrementalGeneratorAssertions.AssertStepsReused(result, _SourceSteps);
+    }
+
+    [Fact]
+    public void should_not_re_emit_the_keys_when_an_edit_only_moves_them()
+    {
+        const string keys =
+            "public static class Keys { public static readonly Headless.Permissions.Permission Edit = new(\"Orders.Edit\"); }";
+        var compilation = GeneratorTestHelper.CreateCompilation(
+            "Shop.App",
+            [(_GroupsPath, _GroupsSource), (_UnrelatedPath, keys)]
+        );
+        var driver = _CreateDriver(AppModuleGenerator.Sections).RunGenerators(compilation, AbortToken);
+
+        var result = _Run(driver, _ReplaceText(compilation, _UnrelatedPath, "// moved\n\n" + keys));
+
+        IncrementalGeneratorAssertions.AssertStepsReused(result, ["DefinitionKeysOutput", .. _SourceSteps]);
     }
 
     [Fact]

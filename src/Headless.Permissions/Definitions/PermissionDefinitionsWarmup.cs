@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Permissions;
@@ -15,17 +16,46 @@ namespace Headless.Permissions;
 /// gates itself: with <see cref="PermissionManagementOptions.IsDynamicPermissionStoreEnabled"/> off it neither holds
 /// readiness nor resolves the store, whose dependencies such a host may never have registered.
 /// </remarks>
-internal sealed class PermissionDefinitionsWarmup(
+internal sealed partial class PermissionDefinitionsWarmup(
     IServiceProvider services,
-    IOptions<PermissionManagementOptions> optionsAccessor
+    IStaticPermissionDefinitionStore staticStore,
+    IEnumerable<DeclaredKeys<Permission>> declaredKeys,
+    IOptions<PermissionManagementOptions> optionsAccessor,
+    IServiceScopeFactory scopes,
+    ILogger<PermissionDefinitionsWarmup> logger
 ) : IWarmup
 {
     public string Name => "PermissionDefinitions";
 
     public bool GatesReadiness => optionsAccessor.Value.IsDynamicPermissionStoreEnabled;
 
-    public Task WarmUpAsync(CancellationToken cancellationToken) =>
-        GatesReadiness
-            ? services.GetRequiredService<IDynamicPermissionDefinitionStore>().GetGroupsAsync(cancellationToken)
-            : Task.CompletedTask;
+    public async Task WarmUpAsync(CancellationToken cancellationToken)
+    {
+        if (!GatesReadiness)
+        {
+            return;
+        }
+
+        var stored = await services
+            .GetRequiredService<IDynamicPermissionDefinitionStore>()
+            .GetPermissionsAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var definitions = await staticStore.GetAllPermissionsAsync(cancellationToken).ConfigureAwait(false);
+
+        // The start could not decide this without the stored definitions. A warning and not a failure: the application
+        // that defines the key may be deployed after this one.
+        var problem = declaredKeys.DescribeUndefined<Permission, IPermissionDefinitionProvider>(
+            definitions.Concat(stored).Select(static definition => definition.Name),
+            "permission",
+            scopes
+        );
+
+        if (problem is not null)
+        {
+            LogUndefinedKeys(logger, problem);
+        }
+    }
+
+    [LoggerMessage(EventId = 1, EventName = "UndefinedPermissionKeys", Level = LogLevel.Warning, Message = "{Problem}")]
+    private static partial void LogUndefinedKeys(ILogger logger, string problem);
 }

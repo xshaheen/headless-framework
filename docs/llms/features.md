@@ -77,7 +77,8 @@ public static class AppFeatures
 ```
 
 - **Name.** `Name` is what the store, the cache, and `FeatureChangedMessage` use. Changing it orphans the stored values. An empty or white-space name throws `ArgumentException`.
-- **Run-time names.** `Feature.FromRuntimeName<T>(name)` makes a key for a name that is only known at run time, such as one an administrator picked. `Feature.FromRuntimeName<string?>(name)` reads and writes the stored text of any feature.
+- **Run-time names.** `Feature.FromRuntimeName<T>(name)` makes a key for a name that is only known at run time, such as one an administrator picked. `Feature.FromRuntimeName<string?>(name)` reads and writes the stored text of any feature. Nothing checks such a name before it is used.
+- **Define every declared key.** The host does not start while no provider defines one of them. See [Keys that nothing defines](core.md#keys-that-nothing-defines).
 - **Attributes keep names.** `[RequiresFeature]` takes a string because an attribute cannot take a field. Declare the name as a `const string` and build the field from it.
 - **One key type per name.** The library does not compare the types of two keys with one name. Declare each name once.
 
@@ -326,7 +327,7 @@ A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#h
 
 ### Definition validation
 
-A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, failing fast on a duplicate feature or group name.
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, failing fast on a duplicate feature or group name, or on a [declared key that no provider defines](core.md#keys-that-nothing-defines).
 
 ### Definition seeding
 
@@ -550,7 +551,7 @@ The lock table repeats `ProviderName` and `ProviderKey`. Widen both tables toget
 - `IFeatureManager` is a singleton. A replacement must be singleton-safe, because the feature authorization handler holds it.
 - `AddHeadlessFeatures` registers an `AsyncLocal` `ICurrentTenant` fallback. A real tenancy registration replaces it.
 - `AddHeadlessFeatures` calls `AddUnitOfWork()`, so `IUnitOfWorkFactory` resolves.
-- The `FeatureDefinitions` warm-up adds the `warmup` readiness check. It loads and holds readiness only when `IsDynamicFeatureStoreEnabled` is true.
+- The `FeatureDefinitions` warm-up adds the `warmup` readiness check. It loads and holds readiness only when `IsDynamicFeatureStoreEnabled` is true. After the load it logs a warning (`UndefinedFeatureKeys`) for each declared key that neither store defines.
 
 ### Custom value providers
 

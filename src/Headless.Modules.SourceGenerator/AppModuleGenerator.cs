@@ -2,6 +2,7 @@
 
 using System.Collections.Immutable;
 using System.Text;
+using Headless.Modules.SourceGenerator.DefinitionKeys;
 using Headless.Modules.SourceGenerator.DefinitionProviders;
 using Headless.Modules.SourceGenerator.DomainEventHandlers;
 using Headless.Modules.SourceGenerator.Endpoints;
@@ -25,9 +26,9 @@ namespace Headless.Modules.SourceGenerator;
 /// <remarks>
 /// The generator holds no knowledge of a feature: each <see cref="ModuleSection"/> finds its own declarations and writes
 /// its own file, so an edit that changes one section re-emits that file only. It runs in every project that reaches
-/// <c>Headless.Checks</c>, and writes no module where <c>GenerateHeadlessAppModule</c> is <see langword="false"/> or where no class
-/// has a role. Where the property is absent it does nothing. In a host, <see cref="HostStep"/> then checks the attributes
-/// of every reference.
+/// <c>Headless.Checks</c>, and writes no module where <c>GenerateHeadlessAppModule</c> is <see langword="false"/> or where the
+/// project declares nothing that a section registers. Where the property is absent it does nothing. In a host,
+/// <see cref="HostStep"/> then checks the attributes of every reference.
 /// </remarks>
 [Generator]
 public sealed class AppModuleGenerator : IIncrementalGenerator
@@ -42,6 +43,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         new DomainEventHandlerSection(),
         new ValidatorSection(),
         new DefinitionProviderSection(),
+        new DefinitionKeySection(),
         // Last, so that it sees what the other sections registered.
         new NeededClassSection(),
     ];

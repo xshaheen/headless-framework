@@ -90,7 +90,8 @@ await settings.SetForTenantAndCommitAsync(BillingSettings.GracePeriodDays, 30, t
 - **Scope.** `SettingScope` is the narrowest level that may hold a value. A `Global` setting takes a default, a configuration value, and a global value. A `Tenant` setting also takes a value per tenant, and a `User` setting one per user. A read skips a value stored at a narrower level, and a write to one throws `ConflictException` with `g:setting_scope_not_allowed` (`SettingErrors.Codes.SettingScopeNotAllowed`). Clearing or deleting such a value stays possible, so you can narrow a scope and then clean up.
 - **The definition decides.** The scope of a read or write is the one the setting was defined with, not the one on the key you pass. Definitions saved to the database carry their scope.
 - **Default value.** `Add` requires one, so a read of a defined setting always has a value, unless `Providers` leaves out `DefaultValue` (see [Definitions and values](#definitions-and-values)). For a setting that may have none, use a nullable type and pass `null`.
-- **Run-time names.** `Setting.FromRuntimeName<T>(name)` makes a key for a name that is only known at run time, such as one an administrator picked. `Setting.FromRuntimeName<string?>(name)` reads and writes the stored text of any setting.
+- **Run-time names.** `Setting.FromRuntimeName<T>(name)` makes a key for a name that is only known at run time, such as one an administrator picked. `Setting.FromRuntimeName<string?>(name)` reads and writes the stored text of any setting. Nothing checks such a name before it is used.
+- **Define every declared key.** The host does not start while no provider defines one of them. See [Keys that nothing defines](core.md#keys-that-nothing-defines).
 - **One key type per name.** The library does not compare the types of two keys with one name. Declare each name once.
 
 ### Definitions and values
@@ -185,7 +186,7 @@ Static definitions come from the registered `ISettingDefinitionProvider` impleme
 The dynamic store reads definitions from the database, so definitions can change without a redeploy. It is off by default (`IsDynamicSettingStoreEnabled = false`). When it is on:
 
 - Definitions are cached in process for `DynamicDefinitionsMemoryCacheExpiration` (30 seconds by default), then re-checked against a distributed stamp.
-- The `SettingDefinitions` [warm-up](utilities.md#warm-up) loads the store after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load is retried in the background.
+- The `SettingDefinitions` [warm-up](utilities.md#warm-up) loads the store after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load is retried in the background. After the load it logs a warning (`UndefinedSettingKeys`) for each declared key that neither store defines.
 
 With the dynamic store off, the warm-up does nothing and does not hold readiness.
 
@@ -392,7 +393,7 @@ To change how values are protected, replace `ISettingEncryptionService`. Its `En
 
 ### Definition validation
 
-A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, so a definition provider that throws fails the start instead of the first setting read.
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, so a definition provider that throws fails the start instead of the first setting read. The start also fails while no provider defines a [declared key](core.md#keys-that-nothing-defines).
 
 ### Definition Seeding
 

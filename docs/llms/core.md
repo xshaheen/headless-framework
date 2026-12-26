@@ -113,6 +113,8 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | `IPermissionDefinitionProvider`, `ISettingDefinitionProvider`, `IFeatureDefinitionProvider` | [Validators and definition providers](#validators-and-definition-providers) |
 | None of these, but a class with a role takes it in its constructor | [Classes that your features need](#classes-that-your-features-need) |
 
+It also passes on each permission, setting, and feature key that the project declares. See [Keys that nothing defines](#keys-that-nothing-defines).
+
 Add the module of each such project once, before the application is built:
 
 ```csharp
@@ -123,7 +125,7 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 ```
 
 - **The call never changes.** The next build adds a new class to the module of its project. Nothing scans assemblies at startup.
-- **A project with no such class has no `AppModule`**, so naming it does not compile. Write the class first.
+- **A project with no such class and no such key has no `AppModule`**, so naming it does not compile. Write the class or the key first.
 - **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
 - **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`. Write it in the call when several projects of an application have a module: after `using Orders.Application;`, a bare `AppModule` is the module of that project.
 - **`GenerateHeadlessAppModule`** in a project file says what the build writes:
@@ -139,7 +141,7 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 
 A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
-**Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
+**Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class or key.
 
 ### Host checks
 
@@ -148,7 +150,7 @@ The build of the host reads what every referenced project declares, and fails on
 | Rule | Reports |
 | --- | --- |
 | [HA020](diagnostics.md#ha020), error | One job, message consumer, or request that two projects own. |
-| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. |
+| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. A module that holds only keys counts when the host references a package that checks them. |
 | [HA022](diagnostics.md#ha022), error | A request that a project sends and no project handles. |
 | [HA023](diagnostics.md#ha023), warning | A reference whose facts this build cannot read, because its Headless packages have another version. |
 | [HA024](diagnostics.md#ha024), warning | An exemption that excuses nothing. |
@@ -177,6 +179,7 @@ The build of the host reads what every referenced project declares, and fails on
 Orders.Application
   bus consumer "orders.on-placed": Orders.Application.OnOrderPlaced for Orders.Contracts.OrderPlaced
   job "orders.sweep": Orders.Application.SweepOrders
+  permission "Orders.Edit": Orders.Application.OrderPermissions
   request handler: Orders.Application.PlaceOrderHandler for Orders.Application.PlaceOrder, returns System.Guid
 
 Shop.Api
@@ -227,6 +230,30 @@ The module registers each validator and each definition provider of its project.
 
 - **An open generic validator** has no request type of its own, so register it by hand: `services.AddScoped(typeof(IValidator<>), typeof(CommonRules<>))`. It runs beside the ones of the module.
 - An abstract or generic validator is not registered. Neither is a validator that the container cannot create, such as one with a `string` parameter, nor one whose constructor takes another validator of the same type or all of them, because both would run. When it validates a mediator request, [HA019](diagnostics.md#ha019) reports it.
+
+### Keys that nothing defines
+
+A `Permission`, `Setting<T>`, or `Feature<T>` key says nothing about its definition. Without one, a permission check is refused in silence, and a read of a setting or a feature throws. So the module passes each key of its project to the start, and **the host does not start while no definition provider defines one of them**. `dotnet app.dll check` fails the same way. One failure lists every such key of a family, by the field that declares it:
+
+```text
+No definition provider defines a permission that the code declares:
+  - Orders.OrderPermissions.Edit ("Orders.Edit"): define it in Orders.OrderPermissionDefinitions.
+  If another project defines it, add the module of that project to this host, or its definition provider when it has no module. If another application defines it, keep its keys in a project that this host does not reference, or store the definitions in the database. Delete a key that nothing uses.
+```
+
+- **Define a key in every environment.** A definition behind a condition that is false is a missing one. To turn a permission off, define it with `isEnabled: false`. Give a setting or a feature a default value instead. A definition from a loop or from another project counts, because the start looks at the finished definitions.
+- **Only a family that the host sets up is checked.** A worker that never calls `AddHeadlessPermissions` starts with permission keys that nothing defines.
+- **Only keys of an added module are checked.** A project that holds only keys has a module too: add it. Nothing checks the keys of a project that sets `GenerateHeadlessAppModule` to `false`.
+- **Give each application its own project of keys.** When two applications share one, each start asks for the keys of the other. Split the project by the application that defines the keys. An application that checks a key of another one needs its definition: store the definitions in the database. When neither fits, and the project holds only keys, leave its module out of the host with an [exemption](#host-checks). The start then checks none of its keys, not even the ones this host uses:
+
+  ```csharp
+  [assembly: HostCheckExemption("HA021", typeof(Shop.Contracts.AppModule), "The billing host defines its keys.")]
+  ```
+
+- **A name from `FromRuntimeName` is not checked.**
+- **With definitions in the database** (`IsDynamicPermissionStoreEnabled`, `IsDynamicSettingStoreEnabled`, `IsDynamicFeatureStoreEnabled`), another application may define the key, and the start does not read the database to find out. The host starts. Once the [warm-up](utilities.md#warm-up) has loaded the stored definitions, it logs the same text as a warning: event `UndefinedPermissionKeys`, `UndefinedSettingKeys`, or `UndefinedFeatureKeys`. The `check` verb runs no warm-up, so it does not show the warning.
+
+**Verify:** delete one definition and run `dotnet app.dll check`. It exits 1 and names the field.
 
 ### Classes that your features need
 

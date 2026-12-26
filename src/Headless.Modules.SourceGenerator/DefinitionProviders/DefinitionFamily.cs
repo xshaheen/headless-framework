@@ -9,3 +9,21 @@ internal enum DefinitionFamily
     Setting = 1,
     Feature = 2,
 }
+
+internal static class DefinitionFamilyExtensions
+{
+    extension(DefinitionFamily family)
+    {
+        /// <summary>The namespace of the family, which is also the assembly of the package that sets it up.</summary>
+        public string Namespace => $"Headless.{family}s";
+
+        /// <summary>The kind of the fact that states a key of the family.</summary>
+        public string FactKind =>
+            family switch
+            {
+                DefinitionFamily.Permission => "permission",
+                DefinitionFamily.Setting => "setting",
+                _ => "feature",
+            };
+    }
+}

@@ -29,7 +29,7 @@ builder.Services.AddHeadlessPermissions(setup => setup.UseEntityFramework<AppDbC
 
 Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect a Minimal API endpoint with `.RequirePermission(OrderPermissions.Edit)` and an MVC action with the permission name as the policy name: `[Authorize("Orders.Edit")]`.
 
-**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`), the EF model lacks the permission entities, or the static permission definitions contain a duplicate name, unknown `DependsOn` target, or dependency cycle. After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
+**Verify:** `dotnet app.dll check` runs the startup validators and exits 1 with `check failed: …` when a prerequisite is missing (`MissingRequiredServiceException`), the EF model lacks the permission entities, the static permission definitions contain a duplicate name, unknown `DependsOn` target, or dependency cycle, or no provider defines a [declared key](core.md#keys-that-nothing-defines). After the deployment runs `seed`, `dotnet app.dll seed verify` prints `Current` for `PermissionDefinitions`.
 
 ## Agent Rules
 
@@ -79,7 +79,8 @@ public static class OrderPermissions
 ```
 
 - **Name.** `Name` is what grants are stored under and what a policy name matches. Changing it orphans the stored grants. An empty or white-space name throws `ArgumentException`.
-- **Run-time names.** `Permission.FromRuntimeName(name)` makes a key for a name that is only known at run time. A key says nothing about whether the permission is defined: a check of an undefined one is not granted.
+- **Run-time names.** `Permission.FromRuntimeName(name)` makes a key for a name that is only known at run time. Nothing checks such a name before it is used: a check of an undefined one is not granted.
+- **Define every declared key.** The host does not start while no provider defines one of them. See [Keys that nothing defines](core.md#keys-that-nothing-defines).
 - **Attributes keep names.** `[Authorize]` takes a string because an attribute cannot take a field. Declare the name as a `const string` and build the field from it.
 
 ### Permission Definitions and Groups
@@ -313,11 +314,11 @@ A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#h
 
 ### Static vs. Dynamic Definition Store
 
-The static store builds and validates the catalog once from every registered `IPermissionDefinitionProvider`. A zero-I/O startup validator runs it during host startup and `dotnet app.dll check`, failing fast on duplicate names, unknown `DependsOn` targets, or dependency cycles.
+The static store builds and validates the catalog once from every registered `IPermissionDefinitionProvider`. A zero-I/O startup validator runs it during host startup and `dotnet app.dll check`, failing fast on duplicate names, unknown `DependsOn` targets, dependency cycles, or a [declared key that no provider defines](core.md#keys-that-nothing-defines).
 
 The dynamic store reads definitions from the database. It is off by default (`IsDynamicPermissionStoreEnabled = false`). Turn it on only when definitions must change at runtime without a redeploy. It caches definitions in process for `DynamicDefinitionsMemoryCacheExpiration` (default 30 seconds), then checks a distributed stamp that other instances bump.
 
-- With the dynamic store on, the `PermissionDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. With it off, the warm-up does nothing.
+- With the dynamic store on, the `PermissionDefinitions` [warm-up](utilities.md#warm-up) loads it after the host starts. The `warmup` readiness check reports `Unhealthy` until that load succeeds, and a failed load retries in the background. After the load it logs a warning (`UndefinedPermissionKeys`) for each declared key that neither store defines. With it off, the warm-up does nothing.
 - A save that adds or updates definitions publishes `DynamicPermissionDefinitionsChanged` over `IBus`, listing the names. Its wire name is `headless.permissions.definitions-changed`, contract version `1` (`DynamicPermissionDefinitionsChanged.MessageName`). Without messaging or when the default transport has no Bus, the announcement is skipped and other instances still refresh through the stamp on their next read.
 - `IPermissionDefinitionManager` merges both stores. A static definition wins over a dynamic one with the same name.
 

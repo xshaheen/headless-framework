@@ -157,6 +157,52 @@ public sealed class AppMapAgreementTests : TestBase
             .BeEquivalentTo("bus-consumer", "module-added", "request-handler", "request-sent");
     }
 
+    [Fact]
+    public void should_show_every_declared_key_as_one_line_with_the_class_that_holds_it()
+    {
+        // given - keys that generated code cannot name the class of, in a private and in a file class
+        var contracts = HostTestProjects.Library(
+            "Shop.Contracts",
+            """
+            using Headless.Features;
+            using Headless.Permissions;
+            using Headless.Settings;
+
+            namespace Shop.Contracts;
+
+            public static class Keys
+            {
+                public static readonly Feature<bool> Export = new("Reports.Export");
+                public static readonly Setting<int> PageSize = new("Orders.PageSize", SettingScope.Tenant);
+                public static readonly Permission Edit = new("Orders.Edit");
+                public static class Nested { public static readonly Permission Read = new("Orders.Read"); }
+                private static class Hidden { public static readonly Permission Purge = new("Orders.Purge"); }
+            }
+
+            public static class Keys<T> { public static readonly Permission Of = new("Orders.Of"); }
+            file static class Local { public static readonly Permission Drop = new("Orders.Drop"); }
+            """
+        );
+
+        // when
+        var lines = _ReadFile(contracts)!.Facts.Select(FactText.Of);
+
+        // then
+        lines
+            .Should()
+            .BeEquivalentTo(
+                "permission \"Orders.Edit\": Shop.Contracts.Keys",
+                "permission \"Orders.Purge\": Shop.Contracts.Keys",
+                "permission \"Orders.Read\": Shop.Contracts.Keys.Nested",
+                "permission \"Orders.Of\": Shop.Contracts.Keys<>",
+                "setting \"Orders.PageSize\": Shop.Contracts.Keys",
+                "feature \"Reports.Export\": Shop.Contracts.Keys",
+                "module used by \"Headless.Permissions\": Shop.Contracts.AppModule",
+                "module used by \"Headless.Settings\": Shop.Contracts.AppModule",
+                "module used by \"Headless.Features\": Shop.Contracts.AppModule"
+            );
+    }
+
     private static PortableExecutableReference _State(
         string name,
         string source,

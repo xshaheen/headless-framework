@@ -106,4 +106,24 @@ public static class ModuleServices
             }
         }
     }
+
+    /// <summary>
+    /// Records the keys of one family that a project declares, so that the start of a host that uses the family names
+    /// each one that nothing defines.
+    /// </summary>
+    /// <remarks>
+    /// It only records them. A host that never sets the family up checks nothing, so a project may declare keys that its
+    /// host has no use for.
+    /// </remarks>
+    /// <typeparam name="TKey">The key type of the family, such as <c>Permission</c>.</typeparam>
+    /// <param name="services">The service collection to register in.</param>
+    /// <param name="keys">The keys. The array is kept, not copied.</param>
+    public static void AddKeys<TKey>(IServiceCollection services, params DeclaredKey[] keys)
+        where TKey : class
+    {
+        Argument.IsNotNull(services);
+        Argument.IsNotNull(keys);
+
+        services.AddSingleton(new DeclaredKeys<TKey>(keys));
+    }
 }
