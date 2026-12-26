@@ -8,8 +8,8 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Headless.Analyzers;
 
 /// <summary>
-/// Reports a typed key that is not declared in a <c>static readonly</c> field with a constant name, and a
-/// <c>CacheEntry</c> or <c>LockKey</c> whose constructor always throws.
+/// Reports a typed key that is not declared in a <c>static readonly</c> field with a constant name, and one whose
+/// constructor always throws.
 /// </summary>
 /// <remarks>
 /// It runs in every consumer project, on every edit. A project that references none of the key types registers no action,
@@ -58,10 +58,12 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        var refusal =
-            isDefinition ? null
-            : isKeyless ? _FindRefusedName(creation)
-            : _FindRefusedKeyType(creation, type, keys);
+        var refusal = _FindBlankName(creation)
+            ?? (
+                isDefinition ? _FindRefusedScope(creation)
+                : isKeyless ? _FindRefusedSeparator(creation)
+                : _FindRefusedFormatter(creation, type, keys)
+            );
 
         if (refusal is not null)
         {
@@ -102,12 +104,47 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
         );
     }
 
-    /// <summary>Says why a key that takes no value refuses its name, when the name is known.</summary>
-    private static string? _FindRefusedName(IObjectCreationOperation creation)
+    /// <summary>Says why the name is refused when it is known to be null, empty, or white space.</summary>
+    private static string? _FindBlankName(IObjectCreationOperation creation)
+    {
+        if (_FindArgument(creation, ordinal: 0)?.ConstantValue is not { HasValue: true, Value: var value })
+        {
+            return null;
+        }
+
+        return value is null ? "its name is null; pass a constant name"
+            : value is string name && string.IsNullOrWhiteSpace(name)
+                ? "its name is blank; pass a constant name with text"
+            : null;
+    }
+
+    /// <summary>Says why a setting refuses its scope, when the scope is known and is no member of the enum.</summary>
+    private static string? _FindRefusedScope(IObjectCreationOperation creation)
     {
         if (
-            creation.Arguments.IsEmpty
-            || creation.Arguments[0].Value.ConstantValue is not { HasValue: true, Value: string name }
+            _FindArgument(creation, ordinal: 1) is not { Type: { TypeKind: TypeKind.Enum } scope } argument
+            || argument.ConstantValue is not { HasValue: true, Value: { } value }
+        )
+        {
+            return null;
+        }
+
+        foreach (var member in scope.GetMembers())
+        {
+            if (member is IFieldSymbol { HasConstantValue: true } field && value.Equals(field.ConstantValue))
+            {
+                return null;
+            }
+        }
+
+        return $"its scope is not a member of '{scope.Name}'; pass one of its members";
+    }
+
+    /// <summary>Says why a key that takes no value refuses its name, when the name is known.</summary>
+    private static string? _FindRefusedSeparator(IObjectCreationOperation creation)
+    {
+        if (
+            _FindArgument(creation, ordinal: 0)?.ConstantValue is not { HasValue: true, Value: string name }
             || name.IndexOf(':') < 0
         )
         {
@@ -117,22 +154,33 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
         return $"it takes no key, so its name cannot contain ':'; name it '{name.Replace(':', '.')}', or declare a key type";
     }
 
-    /// <summary>Says why a key type cannot be used without a function that formats it.</summary>
-    private static string? _FindRefusedKeyType(
+    /// <summary>Says why a key cannot be formed: the function that formats it is null, or is missing and needed.</summary>
+    private static string? _FindRefusedFormatter(
         IObjectCreationOperation creation,
         INamedTypeSymbol type,
         KeyDeclarationTypes keys
     )
     {
-        var keyType = type.TypeArguments[0];
+        var isPassed = creation.Constructor is not { Parameters.Length: 1 };
 
-        if (creation.Constructor is not { Parameters.Length: 1 } || keys.HasTextForm(keyType))
+        if (isPassed && _FindArgument(creation, ordinal: 1)?.ConstantValue is not { HasValue: true, Value: null })
         {
             return null;
         }
 
-        return $"'{keyType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}' has no text form of its own; "
-            + "pass a function that formats it as the second argument";
+        var keyType = type.TypeArguments[0];
+        var hasTextForm = keys.HasTextForm(keyType);
+
+        if (!isPassed && hasTextForm)
+        {
+            return null;
+        }
+
+        var keyName = keyType.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+
+        return hasTextForm
+            ? $"the function that formats its key is null; remove the argument, because '{keyName}' has a text form of its own"
+            : $"'{keyName}' has no text form of its own; pass a function that formats it as the second argument";
     }
 
     private static string _GetKeyedName(INamedTypeSymbol type)
@@ -167,15 +215,21 @@ public sealed class KeyDeclarationAnalyzer : DiagnosticAnalyzer
 
     private static bool _HasConstantName(IObjectCreationOperation creation)
     {
+        // Code that does not compile yet has its own error.
+        return _FindArgument(creation, ordinal: 0) is null or IInvalidOperation or { ConstantValue.HasValue: true };
+    }
+
+    /// <summary>Finds an argument by its parameter, because named arguments may be written in any order.</summary>
+    private static IOperation? _FindArgument(IObjectCreationOperation creation, int ordinal)
+    {
         foreach (var argument in creation.Arguments)
         {
-            if (argument.Parameter?.Ordinal == 0)
+            if (argument.Parameter?.Ordinal == ordinal)
             {
-                // Code that does not compile yet has its own error.
-                return argument.Value.ConstantValue.HasValue || argument.Value is IInvalidOperation;
+                return argument.Value;
             }
         }
 
-        return true;
+        return null;
     }
 }
