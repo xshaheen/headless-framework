@@ -4,6 +4,7 @@ using Headless.Api;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
@@ -367,15 +368,21 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         ];
 
         // when
-        var statuses = errors.Select(error => ((IStatusCodeHttpResult)Result.Failure(error).ToHttpResult()).StatusCode);
+        var statuses = errors.Select(error => ((IStatusCodeHttpResult)error.ToHttpResult()).StatusCode);
+        var resultStatuses = errors.Select(error =>
+            ((IStatusCodeHttpResult)Result.Failure(error).ToHttpResult()).StatusCode
+        );
 
         // then - an error the framework does not know reports no status before it executes: the application may map
         // it to another status, and only the request's services can say which
         statuses.Should().Equal(404, 422, 403, 401, 412, 429, 503, 409, null);
+        resultStatuses.Should().Equal(statuses);
     }
 
-    [Fact]
-    public async Task should_write_retry_after_and_cache_control_headers_for_429_and_503_results()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_write_retry_after_and_cache_control_headers_for_429_and_503(bool returnsTheError)
     {
         // given
         await using var services = MinimalApiTestHost.CreateServices();
@@ -383,11 +390,8 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var unavailableContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result
-            .Failure(Error.RateLimited(TimeSpan.FromSeconds(15)))
-            .ToHttpResult()
-            .ExecuteAsync(rateLimitedContext);
-        await Result.Failure(Error.Unavailable()).ToHttpResult().ExecuteAsync(unavailableContext);
+        await convert(Error.RateLimited(TimeSpan.FromSeconds(15))).ExecuteAsync(rateLimitedContext);
+        await convert(Error.Unavailable()).ExecuteAsync(unavailableContext);
 
         // then
         rateLimitedContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
@@ -397,6 +401,94 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         unavailableContext.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
         unavailableContext.Response.Headers.CacheControl.ToString().Should().Be("no-store");
         unavailableContext.Response.Headers.RetryAfter.Should().BeEmpty();
+
+        IResult convert(Error error) => returnsTheError ? error.ToHttpResult() : Result.Failure(error).ToHttpResult();
+    }
+
+    [Theory]
+    [InlineData(true, StatusCodes.Status200OK)]
+    [InlineData(false, StatusCodes.Status404NotFound)]
+    public async Task should_execute_a_returned_error_as_a_case_of_a_results_union(bool exists, int expectedStatus)
+    {
+        // given
+        await using var services = MinimalApiTestHost.CreateServices();
+        var httpContext = MinimalApiTestHost.CreateHttpContext(services);
+
+        // when
+        await getItem().ExecuteAsync(httpContext);
+
+        // then
+        httpContext.Response.StatusCode.Should().Be(expectedStatus);
+
+        Results<Ok<Item>, ApiErrorHttpResult> getItem() =>
+            exists ? TypedResults.Ok(new Item("a1", "Pen")) : Error.NotFound("Item", "a1").ToHttpResult();
+    }
+
+    [Fact]
+    public void should_reject_a_null_error()
+    {
+        var action = () => ((Error)null!).ToHttpResult();
+
+        action.Should().Throw<ArgumentNullException>().WithParameterName("error");
+    }
+
+    [Fact]
+    public void should_report_the_error_of_every_converted_failure()
+    {
+        // given
+        var error = Error.Conflict("Taken.");
+        var failure = Result<Item>.Failure(error);
+
+        object[] converted =
+        [
+            error.ToHttpResult(),
+            Result.Failure(error).ToHttpResult(),
+            Result.Failure(error).ToAcceptedHttpResult(),
+            failure.ToHttpResult(),
+            failure.ToCreatedHttpResult(item => item.Id),
+            failure.ToAcceptedHttpResult(),
+        ];
+
+        // when & then - code that receives any value, such as a transaction runner, sees the failure
+        foreach (var value in converted)
+        {
+            var outcome = value.Should().BeAssignableTo<IResultOutcome>().Subject;
+            outcome.IsSuccess.Should().BeFalse();
+            outcome.TryGetError(out var reported).Should().BeTrue();
+            reported.Should().BeSameAs(error);
+        }
+    }
+
+    [Fact]
+    public void should_report_no_error_for_every_converted_success()
+    {
+        // given
+        var success = (Result<Item>)new Item("a1", "Pen");
+
+        object[] converted =
+        [
+            Result.Success.ToHttpResult(),
+            Result.Success.ToAcceptedHttpResult(),
+            success.ToHttpResult(),
+            success.ToCreatedHttpResult(item => item.Id),
+            success.ToAcceptedHttpResult(),
+        ];
+
+        // when & then
+        foreach (var value in converted)
+        {
+            var outcome = value.Should().BeAssignableTo<IResultOutcome>().Subject;
+            outcome.IsSuccess.Should().BeTrue();
+            outcome.TryGetError(out var reported).Should().BeFalse();
+            reported.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public void should_reuse_one_instance_for_a_success_that_carries_nothing()
+    {
+        Result.Success.ToHttpResult().Should().BeSameAs(Result.Success.ToHttpResult());
+        Result.Success.ToAcceptedHttpResult().Should().BeSameAs(Result.Success.ToAcceptedHttpResult());
     }
 
     [Fact]

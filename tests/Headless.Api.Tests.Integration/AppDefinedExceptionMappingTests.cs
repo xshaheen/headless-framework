@@ -119,7 +119,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
     )
     {
         // given
-        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"mvc/{kind}"];
+        string[] routes = [$"unwrap/{kind}", $"minimal/{kind}", $"minimal/error/{kind}", $"mvc/{kind}"];
         await using var app = await _CreateParityAppAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         JsonNode? expectedBody = null;
@@ -209,6 +209,11 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         app.UseExceptionHandler();
         app.MapControllers();
         app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
+        app.MapGet("/parity/minimal/error/{kind}", (string kind) =>
+            ResultParityController.BuildResult(kind).TryGetError(out var error)
+                ? error.ToHttpResult()
+                : throw new InvalidOperationException($"{kind} has no error")
+        );
         app.MapGet("/parity/minimal/accepted/{kind}", (string kind) =>
             ResultParityController.BuildResult(kind).ToAcceptedHttpResult("/orders/7")
         );
