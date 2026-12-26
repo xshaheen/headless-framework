@@ -141,9 +141,11 @@ dotnet add package Headless.Tabular.Imports.PostgreSql
 ```
 
 ```csharp
+using Headless.Jobs;
 using Headless.Tabular;
 
 builder.Services.AddPostgreSqlSql(connectionString);
+builder.Services.AddHeadlessJobs(); // UseJobsConfirm() adds two jobs; the package is Headless.Jobs
 builder.Services.AddHeadlessTabularImports(tabular =>
 {
     tabular.UsePostgreSql();

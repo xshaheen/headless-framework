@@ -22,6 +22,12 @@ internal sealed class JobsSetupCheck(
 {
     public ValidateOptionsResult Validate(string? name, JobsSetupRequirement options)
     {
+        // A ConfigureJobs call that recorded nothing leaves no job to run.
+        if (!modules.Any() && !tunings.Any())
+        {
+            return ValidateOptionsResult.Success;
+        }
+
         // Only AddHeadlessJobs registers the manager. The probe never builds it, and a container without the probe is
         // not one that skipped the setup.
         if (services.GetService<IServiceProviderIsService>()?.IsService(typeof(IInternalJobManager)) is not false)
