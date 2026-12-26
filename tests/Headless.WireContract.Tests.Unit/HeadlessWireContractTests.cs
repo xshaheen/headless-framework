@@ -161,12 +161,24 @@ public sealed partial class HeadlessWireContractTests : TestBase
         [
             Error.Conflict("Taken."),
             Error.Forbidden("Not yours."),
-            Error.Unauthorized(),
+            Error.Unauthenticated(),
             Error.PreconditionFailed(),
-            Error.TooManyRequests(TimeSpan.FromSeconds(1)),
-            Error.ServiceUnavailable(),
+            Error.RateLimited(TimeSpan.FromSeconds(1)),
+            Error.Unavailable(),
         ];
 
+        // Literal values: a client that is not .NET compares against these strings, so a rename must not pass unseen.
+        errors
+            .Select(error => error.Code)
+            .Should()
+            .Equal(
+                "g:conflict",
+                "g:forbidden",
+                "g:unauthenticated",
+                "g:precondition_failed",
+                "g:rate_limited",
+                "g:unavailable"
+            );
         FrameworkErrorCodes.Read().Select(entry => entry.Code).Should().Contain(errors.Select(error => error.Code));
     }
 

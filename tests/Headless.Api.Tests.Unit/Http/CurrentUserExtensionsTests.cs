@@ -10,25 +10,25 @@ namespace Tests.Http;
 public sealed class CurrentUserExtensionsTests : TestBase
 {
     [Fact]
-    public void should_throw_unauthorized_with_g_unauthorized_when_account_id_is_missing()
+    public void should_throw_unauthenticated_with_g_unauthenticated_when_account_id_is_missing()
     {
         var user = Substitute.For<ICurrentUser>();
         user.AccountId.Returns((AccountId?)null);
 
         var act = () => user.GetRequiredAccountId();
 
-        act.Should().Throw<UnauthorizedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthorized);
+        act.Should().Throw<UnauthenticatedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthenticated);
     }
 
     [Fact]
-    public void should_throw_unauthorized_with_g_unauthorized_when_user_id_is_missing()
+    public void should_throw_unauthenticated_with_g_unauthenticated_when_user_id_is_missing()
     {
         var user = Substitute.For<ICurrentUser>();
         user.UserId.Returns((UserId?)null);
 
         var act = () => user.GetRequiredUserId();
 
-        act.Should().Throw<UnauthorizedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthorized);
+        act.Should().Throw<UnauthenticatedException>().Which.Error.Code.Should().Be(CommonErrorCodes.Unauthenticated);
     }
 
     [Fact]

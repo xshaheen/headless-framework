@@ -17,10 +17,10 @@ public sealed class ErrorExceptionTests
             { Error.Conflict(_Descriptor), typeof(ConflictException) },
             { Error.Validation(("email", "Required.")), typeof(ValidationFailedException) },
             { Error.Forbidden(_Descriptor), typeof(ForbiddenException) },
-            { Error.Unauthorized(), typeof(UnauthorizedException) },
+            { Error.Unauthenticated(), typeof(UnauthenticatedException) },
             { Error.PreconditionFailed(), typeof(PreconditionFailedException) },
-            { Error.TooManyRequests(TimeSpan.FromSeconds(12), _Descriptor, 3, 60), typeof(TooManyRequestsException) },
-            { Error.ServiceUnavailable(_Descriptor, TimeSpan.FromSeconds(12)), typeof(ServiceUnavailableException) },
+            { Error.RateLimited(TimeSpan.FromSeconds(12), _Descriptor, 3, 60), typeof(RateLimitedException) },
+            { Error.Unavailable(_Descriptor, TimeSpan.FromSeconds(12)), typeof(UnavailableException) },
             { new AppError(), typeof(ErrorException) },
         };
 
@@ -168,10 +168,10 @@ public sealed class ErrorExceptionTests
             new VersionMismatchException(Error.Conflict(_Descriptor), "log text", _Cause),
             new ValidationFailedException(Error.Validation(("email", "Required.")), "log text", _Cause),
             new ForbiddenException(Error.Forbidden(_Descriptor), "log text", _Cause),
-            new UnauthorizedException(Error.Unauthorized(), "log text", _Cause),
+            new UnauthenticatedException(Error.Unauthenticated(), "log text", _Cause),
             new PreconditionFailedException(Error.PreconditionFailed(), "log text", _Cause),
-            new TooManyRequestsException(Error.TooManyRequests(TimeSpan.FromSeconds(3)), "log text", _Cause),
-            new ServiceUnavailableException(Error.ServiceUnavailable(), "log text", _Cause),
+            new RateLimitedException(Error.RateLimited(TimeSpan.FromSeconds(3)), "log text", _Cause),
+            new UnavailableException(Error.Unavailable(), "log text", _Cause),
         ];
 
         // then

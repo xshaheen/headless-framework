@@ -220,7 +220,7 @@ internal sealed class ProblemDetailsTransformer : IOpenApiOperationTransformer
         );
     }
 
-    // Both writers of a 429 (the rate limiter rejection and TooManyRequestsException) always send the header; a 503
+    // Both writers of a 429 (the rate limiter rejection and RateLimitedException) always send the header; a 503
     // sends it only when the server knows when to retry.
     private static void _AddRetryAfterHeader(OpenApiResponse response, string statusCode)
     {

@@ -119,7 +119,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                     typeof(NotFoundException),
                     typeof(ValidationFailedException),
                     typeof(ForbiddenException),
-                    typeof(UnauthorizedException),
+                    typeof(UnauthenticatedException),
                     typeof(ConflictException),
                     typeof(VersionMismatchException),
                     typeof(MissingTenantContextException),
@@ -127,8 +127,8 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
                     typeof(PreconditionFailedException),
                     typeof(IfMatchRequiredException),
                     typeof(IfMatchInvalidException),
-                    typeof(TooManyRequestsException),
-                    typeof(ServiceUnavailableException),
+                    typeof(RateLimitedException),
+                    typeof(UnavailableException),
                 ],
                 "switch parsing must extract the framework exception cases from HeadlessApiExceptionHandler"
             );

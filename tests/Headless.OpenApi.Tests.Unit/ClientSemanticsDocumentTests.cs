@@ -252,7 +252,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .Contain([
                 HttpIdempotencyErrors.Codes.IdempotencyKeyReused,
                 CommonErrorCodes.ValidationFailed,
-                CommonErrorCodes.Unauthorized,
+                CommonErrorCodes.Unauthenticated,
                 CommonErrorCodes.Forbidden,
                 CommonErrorCodes.Conflict,
             ])

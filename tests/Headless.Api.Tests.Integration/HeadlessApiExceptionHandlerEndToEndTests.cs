@@ -81,7 +81,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     // A client tells a 401, a 403, and a 409 apart by code alone, so each exception created from a message alone must
     // answer with its own status's default code. The literals pin the wire values a non-.NET client compares against.
     [Theory]
-    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("unauthenticated", 401, "g:unauthenticated")]
     [InlineData("forbidden", 403, "g:forbidden")]
     [InlineData("conflict", 409, "g:conflict")]
     public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_minimal_api(
@@ -105,7 +105,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     }
 
     [Theory]
-    [InlineData("unauthorized", 401, "g:unauthorized")]
+    [InlineData("unauthenticated", 401, "g:unauthenticated")]
     [InlineData("forbidden", 403, "g:forbidden")]
     [InlineData("conflict", 409, "g:conflict")]
     public async Task should_answer_a_message_only_exception_with_its_status_default_code_on_mvc(
@@ -208,7 +208,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     }
 
     [Fact]
-    public async Task should_map_service_unavailable_to_normalized_503_that_no_cache_stores()
+    public async Task should_map_unavailable_to_normalized_503_that_no_cache_stores()
     {
         // given - a dependency outage whose own text names the server
         const string sentinel = "LEAKED-REDIS-HOST";
@@ -216,7 +216,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
             handlerSetup: _ => { },
             endpoint: () =>
                 throw Error
-                    .ServiceUnavailable()
+                    .Unavailable()
                     .ToException(
                         new InvalidOperationException(sentinel + ":6379 refused the connection"),
                         "The counter store is unavailable."
@@ -399,8 +399,8 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
                     "not_found" => Error.NotFound("Order", 7),
                     "forbidden" => Error.Forbidden("Only owners can edit"),
                     "conflict" => Error.Conflict("Email already exists"),
-                    "rate_limited" => Error.TooManyRequests(TimeSpan.FromSeconds(30)),
-                    "unavailable" => Error.ServiceUnavailable(),
+                    "rate_limited" => Error.RateLimited(TimeSpan.FromSeconds(30)),
+                    "unavailable" => Error.Unavailable(),
                     _ => new InvalidOperationException($"unknown kind {kind}"),
                 }
         );
@@ -595,7 +595,7 @@ public sealed class HeadlessApiExceptionHandlerEndToEndTests : TestBase
     {
         return kind switch
         {
-            "unauthorized" => Error.Unauthorized("Session expired"),
+            "unauthenticated" => Error.Unauthenticated("Session expired"),
             "forbidden" => Error.Forbidden("Only owners can edit"),
             "conflict" => Error.Conflict("Email already exists"),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null),

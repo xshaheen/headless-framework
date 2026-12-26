@@ -16,8 +16,8 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
-/// <see cref="UnauthorizedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="TooManyRequestsError"/>
-/// 429, <see cref="ServiceUnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
+/// <see cref="UnauthenticatedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="RateLimitedError"/>
+/// 429, <see cref="UnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
 /// application mapped through <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every
 /// other <see cref="CustomError"/> 409. The status is the returned <see cref="ProblemDetails.Status"/>.
 /// </remarks>
@@ -42,31 +42,28 @@ internal static class ErrorProblemDetails
     {
         retryAfterSeconds = error switch
         {
-            TooManyRequestsError e => RetryAfterSeconds.From(e.RetryAfter),
-            ServiceUnavailableError { RetryAfter: { } delay } => RetryAfterSeconds.From(delay),
+            RateLimitedError e => RetryAfterSeconds.From(e.RetryAfter),
+            UnavailableError { RetryAfter: { } delay } => RetryAfterSeconds.From(delay),
             _ => null,
         };
-        noStore = error is ServiceUnavailableError;
+        noStore = error is UnavailableError;
 
         return error switch
         {
             NotFoundError => creator.EntityNotFound(),
             ValidationError e => creator.UnprocessableEntity(_CamelizeFields(e.Errors)),
             ForbiddenError e => creator.Forbidden(error: e.Descriptor),
-            UnauthorizedError e => creator.Unauthorized(error: e.Descriptor),
+            UnauthenticatedError e => creator.Unauthorized(error: e.Descriptor),
             PreconditionFailedError e => creator.PreconditionFailed(
                 error: e.Descriptor ?? GeneralErrors.PreconditionFailed()
             ),
-            TooManyRequestsError e => creator.TooManyRequests(
+            RateLimitedError e => creator.TooManyRequests(
                 retryAfterSeconds!.Value,
                 error: e.Descriptor,
                 limit: e.Limit,
                 windowSeconds: e.WindowSeconds
             ),
-            ServiceUnavailableError e => creator.ServiceUnavailable(
-                retryAfterSeconds: retryAfterSeconds,
-                error: e.Descriptor
-            ),
+            UnavailableError e => creator.ServiceUnavailable(retryAfterSeconds: retryAfterSeconds, error: e.Descriptor),
             ConflictError e => creator.Conflict(e.Errors),
             CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
                 creator,
@@ -154,10 +151,10 @@ internal static class ErrorProblemDetails
             NotFoundError => StatusCodes.Status404NotFound,
             ValidationError => StatusCodes.Status422UnprocessableEntity,
             ForbiddenError => StatusCodes.Status403Forbidden,
-            UnauthorizedError => StatusCodes.Status401Unauthorized,
+            UnauthenticatedError => StatusCodes.Status401Unauthorized,
             PreconditionFailedError => StatusCodes.Status412PreconditionFailed,
-            TooManyRequestsError => StatusCodes.Status429TooManyRequests,
-            ServiceUnavailableError => StatusCodes.Status503ServiceUnavailable,
+            RateLimitedError => StatusCodes.Status429TooManyRequests,
+            UnavailableError => StatusCodes.Status503ServiceUnavailable,
             ConflictError => StatusCodes.Status409Conflict,
             CustomError => null,
         };

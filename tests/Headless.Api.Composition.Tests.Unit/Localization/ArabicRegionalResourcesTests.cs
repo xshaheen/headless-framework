@@ -95,8 +95,8 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_compiled_regional_variant_without_satellite_assemblies()
     {
         // when: compiled catalogs resolve ar-EG directly from each assembly with no satellite DLL lookup
-        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded).Description;
-        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded).Description;
+        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited).Description;
+        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimited).Description;
         var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Description;
         var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Description;
         var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Description;
@@ -115,9 +115,9 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_each_register_under_its_own_culture()
     {
         // when
-        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimitExceeded);
-        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimitExceeded);
-        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimitExceeded);
+        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited);
+        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimited);
+        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimited);
 
         // then
         egyptian.Code.Should().Be(arabic.Code);

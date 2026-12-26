@@ -5,8 +5,8 @@
   "text": {
     "general": {
       "precondition_failed": "The resource no longer matches the precondition the request sent. Read it again, then retry.",
-      "unauthorized": "You must be authenticated to make this request.",
-      "rate_limit_exceeded": "Too many requests. Try again later."
+      "unauthenticated": "You must be authenticated to make this request.",
+      "rate_limited": "Too many requests. Try again later."
     },
     "problem": {
       "endpoint_not_found": "The requested endpoint '{path}' was not found.",

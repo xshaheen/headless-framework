@@ -246,7 +246,7 @@ public sealed class ProblemEndpoints : IEndpointGroup
             })
             .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
 
-        // 200 once per hour, then 429 with error.code g:rate_limit_exceeded and Retry-After.
+        // 200 once per hour, then 429 with error.code g:rate_limited and Retry-After.
         problems.MapGet("/rate-limited", () => Results.Ok()).RequireRateLimiting(RateLimitPolicy);
     }
 }

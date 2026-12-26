@@ -2,11 +2,12 @@
 
 namespace Headless.Primitives;
 
-/// <summary>An <see cref="UnauthorizedError"/> thrown instead of returned: the caller is not signed in. Answers HTTP 401.</summary>
+/// <summary>A <see cref="RateLimitedError"/> thrown instead of returned: the caller used up a rate or attempt budget. Answers
+/// HTTP 429 with <c>Retry-After</c>.</summary>
 /// <param name="error">The error to throw.</param>
 /// <param name="message">The text for the logs, or <see langword="null"/> for the code and message of <paramref name="error"/>.</param>
 /// <param name="innerException">The exception that caused this failure, if any.</param>
 /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
 [PublicAPI]
-public class UnauthorizedException(UnauthorizedError error, string? message = null, Exception? innerException = null)
+public class RateLimitedException(RateLimitedError error, string? message = null, Exception? innerException = null)
     : ErrorException(error, message, innerException);
