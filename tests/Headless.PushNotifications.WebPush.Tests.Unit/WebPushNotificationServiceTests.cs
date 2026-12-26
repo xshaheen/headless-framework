@@ -379,7 +379,7 @@ public sealed class WebPushNotificationServiceTests : TestBase
         // Exercise success, 404, 410, 400, retried 500, and retried transport exception with endpoint/key in message.
         for (var i = 0; i < 6; i++)
         {
-            await service.SendToDeviceAsync(subscription.Json, request, AbortToken);
+            _ = await service.SendToDeviceAsync(subscription.Json, request, AbortToken);
         }
 
         // Confirm logs were actually produced (so the negative assertion is not vacuous).

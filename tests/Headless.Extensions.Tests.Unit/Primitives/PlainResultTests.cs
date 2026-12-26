@@ -163,7 +163,7 @@ public sealed class PlainResultTests
         Action[] uses =
         [
             () => JsonSerializer.Serialize(Result.Success),
-            () => JsonSerializer.Deserialize<Result>("{}"),
+            () => _ = JsonSerializer.Deserialize<Result>("{}"),
             () => JsonSerializer.Serialize(Result.Success, typeof(Result), context),
             () => JsonSerializer.Serialize(new PlainResultEnvelope(_Missing), typeof(PlainResultEnvelope), context),
         ];

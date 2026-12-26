@@ -26,8 +26,8 @@ public sealed class SetupDevPushNotificationsTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await provider.GetRequiredService<IPushNotificationService>().SendToDeviceAsync("a", _Request, AbortToken);
-        await provider
+        _ = await provider.GetRequiredService<IPushNotificationService>().SendToDeviceAsync("a", _Request, AbortToken);
+        _ = await provider
             .GetRequiredService<IPushNotificationServiceProvider>()
             .GetService("ios")
             .SendToDeviceAsync("b", _Request, AbortToken);

@@ -1,0 +1,6 @@
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|--------------------
+HF3001  | Headless.Analyzers | Error | Result ignored
+HF3002  | Headless.Analyzers | Error | Email, SMS, or push send outcome ignored

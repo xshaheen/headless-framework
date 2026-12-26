@@ -2,7 +2,8 @@
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises how scripts/project-graph.py selects projects for a change to a build file that project files <Import>:
 # it selects the importers and their dependents, not every project. Also exercises a file that a Directory.Build file
-# hands to every project below it as an item, such as a banned-API list or the test runner's configuration.
+# hands to every project below it as an item, such as a banned-API list or the test runner's configuration, and the
+# analyzers the root Directory.Build.targets hands to every project that reaches Headless.Checks.
 # The project files below hold MSBuild properties such as $(MSBuildThisFileDirectory), which the shell must not expand.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -48,6 +49,13 @@ printf '<Project>\n%s\n</Project>\n' \
 printf '<Project>\n%s\n</Project>\n' \
   '  <ItemGroup><Content Include="$(MSBuildThisFileDirectory)runner.json" /></ItemGroup>' > tests/Directory.Build.props
 write_project tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj ''
+write_project src/Headless.Analyzers/Headless.Analyzers.csproj ''
+write_project src/Headless.Checks/Headless.Checks.csproj \
+  '  <ItemGroup><ProjectReference Include="..\Headless.Analyzers\Headless.Analyzers.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" PrivateAssets="all" /></ItemGroup>'
+write_project src/Headless.Mail/Headless.Mail.csproj \
+  '  <ItemGroup><ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" /></ItemGroup>'
+write_project demo/Mail.Demo/Mail.Demo.csproj \
+  '  <ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 git add -A
 git commit -qm 'Base'
 
@@ -110,3 +118,11 @@ sys.exit(not (
 ))
 PY
 echo 'PASS: proof key covers what a shared build file links'
+
+printf 'class Rule;\n' > src/Headless.Analyzers/Rule.cs
+git add -A
+git commit -qm 'Rule'
+affected_by() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected --base HEAD --files-from - --list affected | tr '\n' ' '; }
+[ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
+  || fail "a changed rule should select every project that reaches Headless.Checks and no other: $(affected_by src/Headless.Analyzers/Rule.cs)"
+echo 'PASS: changed rule selects every project that reaches Headless.Checks'

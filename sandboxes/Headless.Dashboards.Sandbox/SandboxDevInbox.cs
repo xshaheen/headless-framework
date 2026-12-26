@@ -104,7 +104,7 @@ public static class SandboxDevInbox
 
         if (string.Equals(name, "dev-inbox-send", StringComparison.Ordinal))
         {
-            await emails.SendAsync(
+            _ = await emails.SendAsync(
                 _Email("Your order has shipped", text: "Order 9601 is on its way."),
                 cancellationToken
             );
@@ -133,7 +133,7 @@ public static class SandboxDevInbox
 
     private static async Task _SendEmailsAsync(IEmailSender emails, CancellationToken cancellationToken)
     {
-        await emails.SendAsync(
+        _ = await emails.SendAsync(
             _Email(
                 "Welcome to Headless",
                 html: """
@@ -178,7 +178,7 @@ public static class SandboxDevInbox
             ),
             cancellationToken
         );
-        await emails.SendAsync(
+        _ = await emails.SendAsync(
             _Email(
                 "Your scanned receipt",
                 text: "The scan of your receipt is attached.",
@@ -198,7 +198,7 @@ public static class SandboxDevInbox
         try
         {
             // No body: the development sender captures it as failed, then refuses the send.
-            await emails.SendAsync(_Email("Password reset", text: null), cancellationToken);
+            _ = await emails.SendAsync(_Email("Password reset", text: null), cancellationToken);
         }
         catch (InvalidOperationException)
         {
@@ -210,11 +210,11 @@ public static class SandboxDevInbox
     {
         var sms = services.GetRequiredService<ISmsSender>();
         var destination = new SmsRequestDestination(20, "1000000001");
-        await sms.SendAsync(
+        _ = await sms.SendAsync(
             new() { Destination = destination, Text = "Your Headless code is 482913." },
             cancellationToken
         );
-        await sms.SendAsync(
+        _ = await sms.SendAsync(
             new()
             {
                 Destination = destination,
@@ -223,13 +223,13 @@ public static class SandboxDevInbox
             },
             cancellationToken
         );
-        await services
+        _ = await services
             .GetRequiredKeyedService<ISmsSender>(FailingSmsSender)
             .SendAsync(
                 new() { Destination = destination, Text = "Your order 9602 is ready for pickup." },
                 cancellationToken
             );
-        await services
+        _ = await services
             .GetRequiredService<IBulkSmsSender>()
             .SendBulkAsync(
                 new()
@@ -243,7 +243,7 @@ public static class SandboxDevInbox
 
     private static async Task _SendPushesAsync(IPushNotificationService push, CancellationToken cancellationToken)
     {
-        await push.SendToDeviceAsync(
+        _ = await push.SendToDeviceAsync(
             "device-token-ada-iphone",
             new()
             {
@@ -253,7 +253,7 @@ public static class SandboxDevInbox
             },
             cancellationToken
         );
-        await push.SendToDeviceAsync(
+        _ = await push.SendToDeviceAsync(
             "device-token-ada-iphone",
             new()
             {
@@ -263,7 +263,7 @@ public static class SandboxDevInbox
             },
             cancellationToken
         );
-        await push.SendToDeviceAsync(
+        _ = await push.SendToDeviceAsync(
             "device-token-ada-pixel",
             new() { Data = new Dictionary<string, string>(StringComparer.Ordinal) { ["sync"] = "inbox" } },
             cancellationToken

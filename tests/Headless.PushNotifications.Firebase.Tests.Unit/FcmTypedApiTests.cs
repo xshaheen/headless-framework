@@ -416,7 +416,7 @@ public sealed class FcmTypedApiTests : TestBase
 
         // when
         IPushNotificationService service = _rig.CreateService();
-        await service.SendToDeviceAsync("fid-1", request, AbortToken);
+        _ = await service.SendToDeviceAsync("fid-1", request, AbortToken);
 
         // then
         var sent = _rig.Http.Requests.Should().ContainSingle().Subject.Body["message"]!.AsObject();

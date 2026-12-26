@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    NuGet adds analyzers/ only to a project that references the package directly, because a package's dependencies are
+    packed with exclude="Build,Analyzers". It imports buildTransitive/ once in every project that reaches the package,
+    so the assemblies are added here and packed outside analyzers/, or a direct reference would load them twice.
+  -->
+  <ItemGroup>
+    <Analyzer Include="$(MSBuildThisFileDirectory)..\tools\roslyn\*.dll" />
+  </ItemGroup>
+</Project>
