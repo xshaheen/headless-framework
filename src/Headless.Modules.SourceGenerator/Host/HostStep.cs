@@ -1,0 +1,209 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Immutable;
+using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Headless.Modules.SourceGenerator.Host;
+
+/// <summary>
+/// Checks what a host and all its references declare together, in the build of the host. It runs in an executable that is
+/// no test project and that puts modules together; a library is one part of a host that this build cannot see.
+/// </summary>
+/// <remarks>
+/// The references are read again on every edit, because any edit gives a new compilation. The read is equal between edits,
+/// so everything after it stays cached. No finding has a location, because its cause is in a compiled reference.
+/// </remarks>
+internal static class HostStep
+{
+    /// <summary>The checks, in the order they report. A new check is one entry here.</summary>
+    internal static ImmutableArray<HostCheck> Checks { get; } =
+    [new OwnerCheck(), new ForgottenModuleCheck(), new UnhandledRequestCheck(), new FactFormatCheck()];
+
+    private static readonly ImmutableHashSet<string> _FactKinds =
+    [
+        with(StringComparer.Ordinal),
+        HostFactKinds.ModuleAdded,
+        .. Checks.SelectMany(check => check.FactKinds),
+    ];
+
+    /// <summary>Tracking names of the pipeline steps; tests assert these stay cached on unrelated edits.</summary>
+    internal static class TrackingNames
+    {
+        public const string HostReferences = nameof(HostReferences);
+        public const string HostExemptions = nameof(HostExemptions);
+        public const string HostReport = nameof(HostReport);
+        public const string HostDiagnostics = nameof(HostDiagnostics);
+    }
+
+    /// <param name="context">The generator's context.</param>
+    /// <param name="isActive">Whether the project runs the generator at all.</param>
+    /// <param name="own">What the project states about itself.</param>
+    public static void Register(
+        IncrementalGeneratorInitializationContext context,
+        IncrementalValueProvider<bool> isActive,
+        IncrementalValueProvider<HostProject> own
+    )
+    {
+        var isTestProject = context.AnalyzerConfigOptionsProvider.Select(
+            static (options, _) => HostOptions.IsTestProject(options.GlobalOptions)
+        );
+        var canBeHost = context
+            .CompilationProvider.Select(
+                static (compilation, _) =>
+                    compilation.Options.OutputKind
+                        is OutputKind.ConsoleApplication
+                            or OutputKind.WindowsApplication
+                            or OutputKind.WindowsRuntimeApplication
+            )
+            .Combine(isTestProject)
+            .Combine(isActive)
+            .Select(static (source, _) => source.Left.Left && !source.Left.Right && source.Right);
+
+        var references = context
+            .CompilationProvider.Combine(canBeHost)
+            .Select(
+                static (source, cancellationToken) =>
+                    source.Right
+                        ? HostProjectReader.Read(source.Left, _FactKinds, cancellationToken)
+                        : EquatableArray<HostProject>.Empty
+            )
+            .WithTrackingName(TrackingNames.HostReferences);
+
+        var located = context
+            .SyntaxProvider.ForAttributeWithMetadataName(
+                HostExemption.AttributeMetadataName,
+                static (node, _) => node is CompilationUnitSyntax,
+                HostExemption.Parse
+            )
+            .SelectMany(static (exemptions, _) => exemptions)
+            .Collect()
+            .Combine(isActive)
+            .Select(static (source, _) => source.Right ? source.Left.ToEquatableArray() : [])
+            .WithTrackingName(TrackingNames.HostExemptions);
+
+        // Its own step, so an edit that only moves an exemption checks nothing again.
+        var exemptions = located.Select(
+            static (exemptions, _) => exemptions.Select(located => located.Exemption).ToEquatableArray()
+        );
+
+        var report = own.Combine(references)
+            .Combine(exemptions)
+            .Combine(canBeHost)
+            .Select(
+                static (source, _) =>
+                    _Check(source.Left.Left.Left, source.Left.Left.Right, source.Left.Right, source.Right)
+            )
+            .WithTrackingName(TrackingNames.HostReport);
+
+        context.RegisterDiagnosticsOutput(
+            report
+                .Combine(located)
+                .Select(
+                    static (source, _) =>
+                        source.Left.Findings.Concat(_Locate(source.Left.Mistakes, source.Right)).ToEquatableArray()
+                )
+                .WithTrackingName(TrackingNames.HostDiagnostics)
+        );
+    }
+
+    private static HostReport _Check(
+        HostProject own,
+        EquatableArray<HostProject> references,
+        EquatableArray<HostExemption> exemptions,
+        bool canBeHost
+    )
+    {
+        var host = canBeHost ? new HostModel(own, references) : null;
+
+        if (host is not { IsHost: true })
+        {
+            return exemptions.Count == 0
+                ? HostReport.Empty
+                : HostReport.Empty with
+                {
+                    Mistakes = exemptions
+                        .Select(exemption => new ExemptionMistake(
+                            exemption,
+                            "the host checks do not run in this project, which adds no module, is a library, or is a test project; delete the line"
+                        ))
+                        .ToEquatableArray(),
+                };
+        }
+
+        var findings = new List<DiagnosticInfo>();
+        var used = new HashSet<HostExemption>();
+
+        foreach (var check in Checks)
+        {
+            foreach (var finding in check.Run(host))
+            {
+                var exempted = exemptions.Where(exemption => exemption.Covers(check.Rule.Id, finding.Subject)).ToList();
+
+                if (exempted.Count == 0)
+                {
+                    findings.Add(
+                        new DiagnosticInfo(
+                            check.Rule,
+                            Location: null,
+                            finding.Arguments.Append(finding.Subject.ExemptionFrom(check.Rule.Id)).ToEquatableArray()
+                        )
+                    );
+                }
+
+                used.UnionWith(exempted);
+            }
+        }
+
+        return new HostReport(
+            findings.ToEquatableArray(),
+            exemptions
+                .Select(exemption =>
+                    _ProblemOf(exemption, used.Contains(exemption), host) is { } problem
+                        ? new ExemptionMistake(exemption, problem)
+                        : null
+                )
+                .OfType<ExemptionMistake>()
+                .ToEquatableArray()
+        );
+    }
+
+    private static string? _ProblemOf(HostExemption exemption, bool isUsed, HostModel host)
+    {
+        if (!Checks.Any(check => string.Equals(check.Rule.Id, exemption.Check, StringComparison.Ordinal)))
+        {
+            return $"no host check has that ID, only {string.Join(", ", Checks.Select(check => check.Rule.Id))}; correct the ID or delete the line";
+        }
+
+        if (!exemption.HasReason)
+        {
+            return "its reason is empty; say why the finding is deliberate, or delete the line";
+        }
+
+        // A check says less when it cannot read every reference, so an unused exemption may be needed in the next build.
+        return isUsed || host.UnreadableProjects.Length > 0
+            ? null
+            : "the check reports nothing of that name; delete the line, or it hides the next mistake there";
+    }
+
+    private static IEnumerable<DiagnosticInfo> _Locate(
+        EquatableArray<ExemptionMistake> mistakes,
+        EquatableArray<LocatedExemption> located
+    ) =>
+        mistakes
+            .Distinct()
+            .SelectMany(
+                mistake => located.Where(exemption => exemption.Exemption == mistake.Exemption),
+                static (mistake, exemption) =>
+                    new DiagnosticInfo(
+                        HostDiagnosticDescriptors.MistakenExemption,
+                        exemption.Location,
+                        new EquatableArray<string>([
+                            mistake.Exemption.Subject.Name,
+                            mistake.Exemption.Check,
+                            mistake.Problem,
+                        ])
+                    )
+            );
+}

@@ -16,6 +16,11 @@ HA016   | Headless.Modules.SourceGenerator | Error | Struct as a domain event or
 HA017   | Headless.Modules.SourceGenerator | Error | Domain event handler of an abstract class, an interface, or object, which never runs
 HA018   | Headless.Modules.SourceGenerator | Warning | Class that a role class needs is not registered, and is not safe to register as scoped
 HA019   | Headless.Modules.SourceGenerator | Warning | Request validator or definition provider that the module cannot register
+HA020   | Headless.Modules.SourceGenerator | Error | Two projects of the host own one job, consumer, queue message, or request
+HA021   | Headless.Modules.SourceGenerator | Error | Module of the host or of a reference that nobody adds
+HA022   | Headless.Modules.SourceGenerator | Error | Request that a project of the host sends and no project handles
+HA023   | Headless.Modules.SourceGenerator | Warning | Reference whose facts have a format this build does not read
+HA024   | Headless.Modules.SourceGenerator | Warning | Host check exemption that exempts nothing, names an unknown check, or has no reason
 HE001   | Headless.Modules.SourceGenerator | Error | Abstract type or interface as an endpoint group, with nothing derived from it
 HE002   | Headless.Modules.SourceGenerator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.SourceGenerator | Error | Endpoint group is inaccessible to generated code

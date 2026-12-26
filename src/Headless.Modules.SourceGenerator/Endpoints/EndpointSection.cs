@@ -94,7 +94,7 @@ internal sealed class EndpointSection : ModuleSection
             return _Report(
                 DiagnosticDescriptors.BorrowedEndpointGroupMap,
                 group,
-                _Display(group.MapOwner),
+                TypeNameText.Display(group.MapOwner),
                 "so the Map method that hides it never runs"
             );
         }
@@ -105,7 +105,7 @@ internal sealed class EndpointSection : ModuleSection
             : _Report(
                 DiagnosticDescriptors.BorrowedEndpointGroupMap,
                 group,
-                _Display(group.MapOwner),
+                TypeNameText.Display(group.MapOwner),
                 "which another group already maps"
             );
     }
@@ -114,9 +114,7 @@ internal sealed class EndpointSection : ModuleSection
         DiagnosticDescriptor descriptor,
         EndpointGroup group,
         params string[] details
-    ) => new(descriptor, group.Location, details.Prepend(_Display(group.TypeName)).ToEquatableArray());
-
-    private static string _Display(string typeName) => typeName.Replace("global::", "");
+    ) => new(descriptor, group.Location, details.Prepend(TypeNameText.Display(group.TypeName)).ToEquatableArray());
 
     private static string _Write(string assemblyName, List<string> groups)
     {

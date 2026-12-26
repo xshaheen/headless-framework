@@ -16,7 +16,7 @@ A consumer is a class that implements `IConsume<T>` for each message it handles,
 - **What the identity keys.** On the Bus lane it is the broker subscription name (see [Bus subscription names](transports.md#bus-subscription-names)), so processes that register one identity compete for each message wherever the module runs. It also keys the consumer's inbox rows, circuit breaker, metrics, `Tune`, configuration, and `ConsumeOnly`. A consumer is keyed by lane, identity, message name, and contract version, so one identity covers every message its class handles.
 - **Renaming.** The identity is independent of the CLR type name, so you can rename or move the class freely. Renaming the identity starts a new consumer with empty inbox history. Changing a contract version is not a way to reset deduplication.
 - **Both lanes for one message.** A Bus consumer and a Queue consumer of the same message have independent subscriptions, inbox rows, middleware, circuits, and retry state. Every built-in dual-lane transport keeps the two lanes' topology apart. Kafka is Queue-only: a Bus consumer on Kafka fails startup, and a Bus publish fails when attempted.
-- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../diagnostics.md#hm004)) within an assembly and fails startup across assemblies. A batch consumer counts as the message's Queue consumer.
+- **Second Queue consumer.** A second Queue consumer for one message fails the build ([HM004](../diagnostics.md#hm004)) within an assembly, and the build of the host ([HA020](../diagnostics.md#ha020)) across assemblies. A batch consumer counts as the message's Queue consumer.
 
 ```csharp
 using Headless.Hosting;

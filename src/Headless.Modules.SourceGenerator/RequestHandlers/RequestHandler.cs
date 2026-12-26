@@ -10,6 +10,7 @@ namespace Headless.Modules.SourceGenerator.RequestHandlers;
 /// <param name="RequestTypeName">The request's fully qualified name.</param>
 /// <param name="ResponseTypeName">The response's fully qualified name, or <see langword="null"/> for a request that returns nothing.</param>
 /// <param name="Culprit">The type that <paramref name="Kind"/> is about: the class itself, its request, its response, or a type argument of these.</param>
+/// <param name="IsRequestAccessible">Whether generated code can name the request, whatever the class is.</param>
 /// <param name="Bases">The generic definitions of its generic base classes, which need no handler of their own.</param>
 /// <param name="Location">
 /// Where the class is declared. Every handler can be the second one for its request, so every model holds it. Moving code
@@ -21,6 +22,7 @@ internal sealed record RequestHandler(
     string? ResponseTypeName,
     RequestHandlerKind Kind,
     string Culprit,
+    bool IsRequestAccessible,
     EquatableArray<string> Bases,
     LocationInfo? Location
 ) : RoleModel
@@ -45,6 +47,9 @@ internal sealed record RequestHandler(
             response is null ? null : RoleTypeNames.Of(response),
             kind,
             RoleTypeNames.Of(culprit),
+            kind is not RequestHandlerKind.Generic
+                && GeneratedCodeAccessibility.IsAccessible(request)
+                && !UnresolvedDependency.HasErrorType(request),
             RoleTypeNames.GenericBasesOf(type).ToEquatableArray(),
             LocationInfo.From(candidate.Location)
         );

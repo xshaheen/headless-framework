@@ -23,6 +23,6 @@ public sealed class ModuleFactAttribute(string kind, Type subject) : Attribute
     /// <summary>The durable name of the declaration, when it has one that a rename of the type must not change.</summary>
     public string? Identity { get; init; }
 
-    /// <summary>The type the declaration is about, such as the request of a request handler.</summary>
+    /// <summary>The type the declaration is about, such as the closed interface that a request handler implements.</summary>
     public Type? Related { get; init; }
 }

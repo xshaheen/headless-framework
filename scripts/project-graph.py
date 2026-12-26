@@ -85,7 +85,7 @@ class Project:
     shared_inputs: set[str] = field(default_factory=set)
     # Explicit <EnableConfigurationSchema>true|false</EnableConfigurationSchema> override in the project file.
     enable_configuration_schema: bool | None = None
-    # <GenerateHeadlessAppModule>, with any value but false: the project runs the module generator.
+    # <GenerateHeadlessAppModule>, with any value: the project runs the module generator.
     generate_app_module: bool = False
 
     @property
@@ -152,7 +152,7 @@ def load_graph() -> dict[str, Project]:
                     project.enable_configuration_schema = False
                 continue
             if tag == "GenerateHeadlessAppModule" and element.text:
-                project.generate_app_module = element.text.strip().lower() not in ("", "false")
+                project.generate_app_module = bool(element.text.strip())
                 continue
             if tag != "ProjectReference":
                 continue

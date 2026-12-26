@@ -11,8 +11,8 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA019` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Mediator`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
-| `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
+| `HA001`–`HA024` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Domain`, `Headless.Hosting`, `Headless.Mediator`, `FluentValidation`, `Microsoft.Extensions.DependencyInjection` |
+| `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Hosting`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
@@ -20,9 +20,9 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
 
-The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments.
+The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file.
 
-`Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
+`Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`. HA020 to HA023 are about compiled references and have no place in your source, so a section such as `[*.cs]` does not reach them: write their line in a [global analyzer config](https://learn.microsoft.com/dotnet/fundamentals/code-analysis/configuration-files#global-analyzerconfig), a `.globalconfig` file.
 
 A source generator leaves the declaration it rejects out of the code it writes. `#pragma warning disable`, `NoWarn`, and `.editorconfig` hide the message and do not bring the declaration back, so suppressing a generator error turns a failed build into a missing registration.
 
@@ -103,7 +103,7 @@ public sealed class CancelOrderHandler(IOrderStore store) : IRequestHandler<Canc
 
 ## HA003
 
-**Error.** Two classes of one project handle the same request with the same response type. Only one of them can be registered. The same two classes in two different projects are not reported here: the second registration throws when the application starts.
+**Error.** Two classes of one project handle the same request with the same response type. Only one of them can be registered. Two classes in two different projects are [HA020](#ha020), in the build of the host that adds both.
 
 **Wrong**
 
@@ -560,6 +560,321 @@ public static class OrderSetup
 ```
 
 **Suppress:** fair when another validator or provider creates the class, such as a base set of rules that one validator includes, or when another project registers it. It is also fair in a test project whose tests create their own validators and providers. A test project that needs no module can turn it off with `<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`.
+
+## HA020
+
+**Error.** Two projects of this host both declare a job, a message consumer, or a request handler with one identity, and the host runs the modules of both. A job is also owned by its argument type, a queue message by its one consumer, and a request by its one handler. The application would refuse to start. [HF005](#hf005), [HF011](#hf011), [HM002](#hm002), [HM004](#hm004), and [HA003](#ha003) report the same mistake inside one project.
+
+**Wrong**
+
+Two teams chose the same identity.
+
+```csharp
+// Orders.Application/CleanUpOrders.cs
+using Headless.Jobs;
+
+namespace Orders.Application;
+
+[Job("shop.clean-up")]
+public sealed class CleanUpOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Billing.Application/CleanUpInvoices.cs
+using Headless.Jobs;
+
+namespace Billing.Application;
+
+[Job("shop.clean-up")]
+public sealed class CleanUpInvoices : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Billing.Application.AppModule>();
+```
+
+**Right**
+
+Give each one an identity of its own, or delete one. The message names both classes and their projects.
+
+The rule compares what modules declare. A handler that you register by hand beside the one of a module fails at startup instead.
+
+```csharp
+// Orders.Application/CleanUpOrders.cs
+using Headless.Jobs;
+
+namespace Orders.Application;
+
+[Job("orders.clean-up")]
+public sealed class CleanUpOrders : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Billing.Application/CleanUpInvoices.cs
+using Headless.Jobs;
+
+namespace Billing.Application;
+
+[Job("billing.clean-up")]
+public sealed class CleanUpInvoices : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Billing.Application.AppModule>();
+```
+
+**Suppress:** fair when the host adds one module or the other and never both, such as in the two branches of an `if`: the rule reads that a module is added and not under which condition. Exempt that one identity with the `HostCheckExemption` line in the message, not the rule. See [host checks](core.md#host-checks).
+
+## HA021
+
+**Error.** The host references a project that has a [generated module](core.md#generated-module), and no project adds that module. Its endpoints are not mapped, its jobs and consumers never run, and its handlers are missing. Nothing else would report it: the application starts. The rule also covers the host's own module.
+
+**Wrong**
+
+```csharp
+// Orders.Application/CancelOrder.cs
+namespace Orders.Application;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Billing.Application/PayInvoice.cs
+namespace Billing.Application;
+
+public sealed record PayInvoice(Guid Id) : IRequest;
+
+public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
+{
+    public ValueTask Handle(PayInvoice request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Right**
+
+Add the module, in the host or in a project that the host calls. The message names the line.
+
+The rule can be wrong where the host does not reference every project it runs, such as with `DisableTransitiveProjectReferences`: an `AddModule` in such a project is out of its sight. Reference that project in the host.
+
+```csharp
+// Orders.Application/CancelOrder.cs
+namespace Orders.Application;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Billing.Application/PayInvoice.cs
+namespace Billing.Application;
+
+public sealed record PayInvoice(Guid Id) : IRequest;
+
+public sealed class PayInvoiceHandler : IRequestHandler<PayInvoice>
+{
+    public ValueTask Handle(PayInvoice request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+builder.Services.AddModule<Billing.Application.AppModule>();
+```
+
+An `internal` module can be added by its own project only. Call `services.AddModule<AppModule>()` in a setup method of that project, and call that method in the host.
+
+**Suppress:** fair when this host leaves the feature out on purpose, such as a worker that runs the jobs and maps no endpoints. Exempt that one module, so the next forgotten one still fails the build:
+
+```csharp
+[assembly: HostCheckExemption("HA021", typeof(Billing.Application.AppModule), "The billing host runs it.")]
+```
+
+## HA022
+
+**Error.** A project of this host sends a request through `ISender`, a controller base method, or `MapPostRequest` and its siblings, and no project that the host references handles it. The send throws when it runs.
+
+**Wrong**
+
+```csharp
+// Orders.Contracts/CancelOrder.cs
+namespace Orders.Contracts;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+```
+
+```csharp
+// Orders.Application/ExpireOrders.cs
+using Orders.Contracts;
+
+namespace Orders.Application;
+
+public sealed record ExpireOrder(Guid Id) : IRequest;
+
+public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
+{
+    public ValueTask Handle(ExpireOrder request, CancellationToken cancellationToken) =>
+        sender.Send(new CancelOrder(request.Id), cancellationToken);
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Right**
+
+Write the handler, or reference the project that has it and add its module.
+
+```csharp
+// Orders.Contracts/CancelOrder.cs
+namespace Orders.Contracts;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+```
+
+```csharp
+// Orders.Application/ExpireOrders.cs
+using Orders.Contracts;
+
+namespace Orders.Application;
+
+public sealed record ExpireOrder(Guid Id) : IRequest;
+
+public sealed class ExpireOrderHandler(ISender sender) : IRequestHandler<ExpireOrder>
+{
+    public ValueTask Handle(ExpireOrder request, CancellationToken cancellationToken) =>
+        sender.Send(new CancelOrder(request.Id), cancellationToken);
+}
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+A handler counts wherever it is: in a module, in `AddRequestHandler<...>()`, in a registration of `IRequestHandler<CancelOrder>`, or in a project that sets `GenerateHeadlessAppModule` to `false`. A handler of a module that nobody adds counts too: [HA021](#ha021) names that mistake, and an exemption from HA021 covers the module's requests with it.
+
+The rule is silent about a request it cannot name, such as one that is sent as an `IRequest` parameter. It reads the request and not the response type, so a request with two response types counts as handled when one of them is. A `typeof(IRequestHandler<>)` or `typeof(IRequestHandler<,>)` anywhere in the solution turns the rule off for the whole host, because an open registration can handle any request.
+
+The rule can be wrong where the host does not reference every project it runs, such as with `DisableTransitiveProjectReferences`: a handler in such a project is out of its sight. Reference that project in the host.
+
+**Suppress:** fair when this host never runs the code that sends the request, or when a plugin loaded at run time handles it. Exempt that one request with the `HostCheckExemption` line in the message. See [host checks](core.md#host-checks).
+
+## HA023
+
+**Warning.** A referenced project was built with a version of the Headless packages that states its facts in a format this build cannot read. The host cannot see what that project declares, adds, or handles. So HA020 leaves it out, and HA021 and HA022 report nothing at all, because the missing line may be there.
+
+No source code causes this rule. The message says which side is behind:
+
+- **An older format:** update the Headless packages of the named project and build it again. For a package you do not own, install a newer version of it.
+- **A newer format:** update the Headless packages of the host to the version the named project has.
+
+Keep every project of a solution on one version of the Headless packages, for example in `Directory.Packages.props`, and the rule never reports.
+
+**Suppress:** fair while you wait for a new version of a package you do not own. Exempt that one project with the `HostCheckExemption` line in the message. HA021 and HA022 stay silent until its facts can be read.
+
+## HA024
+
+**Warning.** A `HostCheckExemption` line excuses nothing: the check reports nothing of that name any more, no host check has that ID, the reason is empty, or the project is one where the [host checks](core.md#host-checks) do not run. A stale line would hide the next mistake about the same name.
+
+**Wrong**
+
+The host adds the module, so there is nothing to exempt.
+
+```csharp
+// Orders.Application/CancelOrder.cs
+namespace Orders.Application;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+[assembly: HostCheckExemption("HA021", typeof(Orders.Application.AppModule), "The orders host runs it.")]
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Right**
+
+Delete the line, or correct its ID, name, or reason.
+
+```csharp
+// Orders.Application/CancelOrder.cs
+namespace Orders.Application;
+
+public sealed record CancelOrder(Guid Id) : IRequest;
+
+public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
+{
+    public ValueTask Handle(CancelOrder request, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+```
+
+```csharp
+// Shop.Api/Program.cs
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+**Suppress:** never. Deleting the line changes nothing else.
 
 ## HE001
 

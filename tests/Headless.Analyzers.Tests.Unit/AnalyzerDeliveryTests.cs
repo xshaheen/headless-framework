@@ -258,6 +258,71 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     }
 
     [Theory]
+    [InlineData("", "", "error HA021")]
+    [InlineData("<IsTestProject>true</IsTestProject>", "", null)]
+    [InlineData("<IsTestingPlatformApplication>true</IsTestingPlatformApplication>", "", null)]
+    [InlineData(
+        "",
+        """[assembly: Headless.Hosting.HostCheckExemption("HA021", typeof(Orders.AppModule), "Another host runs it.")]""",
+        null
+    )]
+    public async Task should_check_in_the_build_of_a_host_what_its_projects_declare(
+        string properties,
+        string exemption,
+        string? error
+    )
+    {
+        // given a project with a job, and a host that adds its own module only
+        const string job = """
+            [Headless.Jobs.Job("PROJECT.sweep")]
+            public sealed class Sweep : Headless.Jobs.IJob
+            {
+                public System.Threading.Tasks.ValueTask ExecuteAsync(
+                    Headless.Jobs.JobContext context,
+                    System.Threading.CancellationToken cancellationToken
+                ) => default;
+            }
+            """;
+        var library = await feed.WriteProjectAsync(
+            "Orders",
+            ["Headless.Jobs.Abstractions"],
+            "namespace Orders;\n" + job.Replace("PROJECT", "orders", StringComparison.Ordinal),
+            AbortToken
+        );
+        var host = await feed.WriteProjectAsync(
+            "Consumer",
+            ["Headless.Jobs.Abstractions"],
+            $$"""
+            using Headless.Hosting;
+            {{exemption}}
+
+            Microsoft.Extensions.DependencyInjection.IServiceCollection services = null!;
+            services.AddModule<Consumer.AppModule>();
+
+            {{job.Replace("PROJECT", "consumer", StringComparison.Ordinal)}}
+            """,
+            AbortToken,
+            $"""<ProjectReference Include="{library}" />""",
+            $"<OutputType>Exe</OutputType>{properties}"
+        );
+
+        // when
+        var build = await _RunDotNetAsync(["build", host, "-nologo"], AbortToken);
+
+        // then
+        if (error is null)
+        {
+            build.ExitCode.Should().Be(0, build.Output.ToString());
+            build.Output.ToString().Should().NotContain("HA0");
+        }
+        else
+        {
+            build.ExitCode.Should().NotBe(0);
+            build.Output.ToString().Should().Contain(error).And.Contain("services.AddModule<Orders.AppModule>()");
+        }
+    }
+
+    [Theory]
     [InlineData(_EmailProject)]
     [InlineData("tests/Headless.Analyzers.Tests.Unit/Headless.Analyzers.Tests.Unit.csproj")]
     public async Task should_give_a_project_of_this_repository_the_analyzer_once(string project)
@@ -294,8 +359,11 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
     [Theory]
     [InlineData("true")]
     [InlineData("internal")]
+    [InlineData("false")] // the build of a host reads what the project adds
     [InlineData("private")] // the generator reports a value that means nothing
-    public async Task should_give_a_project_of_this_repository_the_generator_when_it_asks_for_a_module(string property)
+    public async Task should_give_a_project_of_this_repository_the_generator_when_it_says_which_module_it_wants(
+        string property
+    )
     {
         var analyzers = await _GetAnalyzersAsync(
             RepositoryFiles.FullPath(_EmailProject),

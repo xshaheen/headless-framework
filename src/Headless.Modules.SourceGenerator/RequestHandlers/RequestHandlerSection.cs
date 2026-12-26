@@ -9,8 +9,10 @@ namespace Headless.Modules.SourceGenerator.RequestHandlers;
 /// <summary>Registers every request handler of the project with the mediator.</summary>
 internal sealed class RequestHandlerSection : ModuleSection
 {
+    /// <summary>One fact for each request a class handles. Its related type is the closed handler interface.</summary>
+    public const string FactKind = "request-handler";
+
     private const string _Name = "RequestHandlers";
-    private const string _FactKind = "request-handler";
     private const string _Namespace = "Headless.Mediator";
     private const string _Runtime = "global::Headless.Mediator.SetupMediator";
 
@@ -66,9 +68,9 @@ internal sealed class RequestHandlerSection : ModuleSection
             declaresHandler ? _Write(assemblyName, registered) : null,
             registered
                 .Select(handler => new ModuleFact(
-                    _FactKind,
+                    FactKind,
                     handler.TypeName,
-                    RelatedTypeName: handler.RequestTypeName
+                    RelatedTypeName: $"global::{_Namespace}.IRequestHandler<{handler.RequestTypeName}{(handler.ResponseTypeName is null ? "" : ", " + handler.ResponseTypeName)}>"
                 ))
                 .ToEquatableArray(),
             // A class that handles several requests breaks a rule about itself once.
@@ -86,19 +88,19 @@ internal sealed class RequestHandlerSection : ModuleSection
             RequestHandlerKind.Struct => _Report(
                 DiagnosticDescriptors.StructRequest,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             RequestHandlerKind.Inaccessible => _Report(
                 DiagnosticDescriptors.InaccessibleRequestHandler,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             _ => previous is not null && _SameRequest(previous, handler)
                 ? _Report(
                     DiagnosticDescriptors.DuplicateRequestHandler,
                     handler,
-                    _Display(handler.RequestTypeName),
-                    _Display(previous.TypeName)
+                    TypeNameText.Display(handler.RequestTypeName),
+                    TypeNameText.Display(previous.TypeName)
                 )
                 : null,
         };
@@ -112,9 +114,7 @@ internal sealed class RequestHandlerSection : ModuleSection
         DiagnosticDescriptor descriptor,
         RequestHandler handler,
         params string[] details
-    ) => new(descriptor, handler.Location, details.Prepend(_Display(handler.TypeName)).ToEquatableArray());
-
-    private static string _Display(string typeName) => typeName.Replace("global::", "");
+    ) => new(descriptor, handler.Location, details.Prepend(TypeNameText.Display(handler.TypeName)).ToEquatableArray());
 
     private static string _Write(string assemblyName, List<RequestHandler> handlers)
     {

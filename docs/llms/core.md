@@ -131,14 +131,42 @@ builder.Services.AddModule<Orders.Application.AppModule>();
   | --- | --- |
   | `true`, the default | `public`, so a host adds the module of another project. |
   | `internal` | `internal`. Only the project itself can name it. |
-  | `false` | None, and no rule about what a module registers. |
+  | `false` | None, and no rule about what a module registers. The [host checks](#host-checks) still see what the project adds, sends, and handles. |
 
 - **A library that other teams or applications install sets `internal`** and adds its module in its own setup method. An application imports the library's namespace to call that method. With a public module, a bare `AddModule<AppModule>()` there can bind to the library's module, and the application's own classes are missing with no error. With an internal one it binds to the application's module or does not compile. The setup method calls `services.AddModule<AppModule>()`. Where the host chooses which features run, it records only those: `services.ConfigureJobs(jobs => jobs.AddModule<AppModule>())` records the jobs alone, and `services.ConfigureMessaging(messaging => messaging.AddModule<AppModule>())` the [consumers alone](messaging/consumers.md#optional-consumers).
-- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
+- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools, such as the [host checks](#host-checks). The running application never reads them.
 
-A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you.
+A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find, and [HA007](diagnostics.md#ha007) a value of `GenerateHeadlessAppModule` that means nothing. [HA018](diagnostics.md#ha018) and [HA019](diagnostics.md#ha019) name a class that the module leaves to you. What only the host can see, such as a module that nobody adds, is a [host check](#host-checks).
 
 **Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
+
+### Host checks
+
+The build of the host reads what every referenced project declares, and fails on a mistake that no single project can see:
+
+| Rule | Reports |
+| --- | --- |
+| [HA020](diagnostics.md#ha020), error | One job, message consumer, or request that two projects own. |
+| [HA021](diagnostics.md#ha021), error | A referenced module that nobody adds. |
+| [HA022](diagnostics.md#ha022), error | A request that a project sends and no project handles. |
+| [HA023](diagnostics.md#ha023), warning | A reference whose facts this build cannot read, because its Headless packages have another version. |
+| [HA024](diagnostics.md#ha024), warning | An exemption that excuses nothing. |
+
+- **They run in an executable that puts modules together**, itself or through a project it references, such as an infrastructure project with the `AddModule` calls. A library is never checked, because it is one part of a host it cannot see. Neither is a test project, which adds only what it tests, nor a tool that adds no module.
+- **An `AddModule` counts wherever it is written**: in the host, in a setup method of another project, inside an `if`, or as the type argument of a wrapper of your own, such as `AddFeature<Orders.Application.AppModule>()`. So any generic call with a module as its type argument counts, and so does `AddModule` on the jobs or messaging builder, which adds only that part of the module.
+- **To leave something out on purpose, exempt it by name, with the reason.** The message ends with the line to paste, in any file of the host. The rule stays on for everything else:
+
+  ```csharp
+  using Headless.Hosting;
+
+  [assembly: HostCheckExemption("HA021", typeof(Reports.AppModule), "The reports worker runs it.")]
+  [assembly: HostCheckExemption("HA020", "orders.clean-up", "The host adds one of the two modules, by region.")]
+  ```
+
+  A type takes `typeof`. The identity of a job or a consumer, and a type the host cannot name, takes a string.
+- **They read declarations, not the running application.** A handler that an assembly scan registers, or a module that a plugin loader adds, is out of sight: exempt it.
+
+**Verify:** delete one `AddModule` line and build the host. The build fails with HA021 and names the module.
 
 ### Validators and definition providers
 

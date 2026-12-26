@@ -6,7 +6,7 @@ Guard clause library for argument validation and defensive programming, and the 
 
 Provides a fluent, expressive API for validating method arguments and ensuring preconditions, eliminating boilerplate validation code and standardizing error messages.
 
-It also writes one `AppModule` per project at build time, so `services.AddModule<AppModule>()` registers everything the project declares, such as its endpoint groups, with no assembly scan.
+It also writes one `AppModule` per project at build time, so `services.AddModule<AppModule>()` registers everything the project declares, such as its endpoint groups, with no assembly scan. The build of the host then fails when a referenced module is not added, when two projects own one job or request, or when a request has no handler.
 
 The package carries the framework's build rules too. Every project that reaches this package, directly or through another package, gets them; for example, a send result that nothing reads fails the build.
 

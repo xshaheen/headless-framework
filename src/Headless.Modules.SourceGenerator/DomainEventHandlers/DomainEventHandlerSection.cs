@@ -83,32 +83,30 @@ internal sealed class DomainEventHandlerSection : ModuleSection
             DomainEventHandlerKind.Struct => _Report(
                 DiagnosticDescriptors.StructDomainEvent,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             DomainEventHandlerKind.Inaccessible => _Report(
                 DiagnosticDescriptors.InaccessibleDomainEventHandler,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             DomainEventHandlerKind.AbstractEvent => _Report(
                 DiagnosticDescriptors.AbstractDomainEvent,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             // As the base of other handlers it needs no registration of its own.
             DomainEventHandlerKind.Decorator when !isBase => _Report(
                 DiagnosticDescriptors.DecoratorDomainEventHandler,
                 handler,
-                _Display(handler.Culprit)
+                TypeNameText.Display(handler.Culprit)
             ),
             _ => null,
         };
     }
 
     private static DiagnosticInfo _Report(DiagnosticDescriptor descriptor, DomainEventHandler handler, string detail) =>
-        new(descriptor, handler.Location, new[] { _Display(handler.TypeName), detail }.ToEquatableArray());
-
-    private static string _Display(string typeName) => typeName.Replace("global::", "");
+        new(descriptor, handler.Location, new[] { TypeNameText.Display(handler.TypeName), detail }.ToEquatableArray());
 
     private static ModuleFact _FactOf(DomainEventHandler handler) =>
         handler.Kind is DomainEventHandlerKind.EveryEvent

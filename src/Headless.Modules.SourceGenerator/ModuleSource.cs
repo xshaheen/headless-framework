@@ -89,11 +89,14 @@ internal static class ModuleSource
         return writer;
     }
 
+    /// <summary>The fully qualified name of the module of <paramref name="assemblyName"/>.</summary>
+    public static string TypeNameOf(string assemblyName) => $"global::{NamespaceName.From(assemblyName)}.{ClassName}";
+
     /// <summary>The assembly attributes that tell the host's build what this project declares.</summary>
     public static string WriteFacts(string assemblyName, bool hasModule, EquatableArray<ModuleFact> facts)
     {
         var writer = _OpenFile();
-        var module = hasModule ? $", Module = typeof(global::{NamespaceName.From(assemblyName)}.{ClassName})" : "";
+        var module = hasModule ? $", Module = typeof({TypeNameOf(assemblyName)})" : "";
 
         writer.AppendLine($"[assembly: global::Headless.Hosting.ModuleManifest({FactFormat}{module})]");
 

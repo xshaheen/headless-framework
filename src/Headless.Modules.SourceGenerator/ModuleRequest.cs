@@ -6,10 +6,14 @@ using Microsoft.CodeAnalysis.Diagnostics;
 namespace Headless.Modules.SourceGenerator;
 
 /// <summary>What the project asks for with the MSBuild property <c>GenerateHeadlessAppModule</c>.</summary>
+/// <param name="IsActive">
+/// Whether the generator runs. A project without a module still states what it adds, sends, and handles by hand, because
+/// the build of its host would report wrong errors without that.
+/// </param>
 /// <param name="IsEnabled">Whether the project gets a module, and the rules about what it registers.</param>
 /// <param name="IsInternal">Whether only the project itself can name its module.</param>
 /// <param name="UnknownValue">The value that means nothing, or <see langword="null"/>.</param>
-internal readonly record struct ModuleRequest(bool IsEnabled, bool IsInternal, string? UnknownValue)
+internal readonly record struct ModuleRequest(bool IsActive, bool IsEnabled, bool IsInternal, string? UnknownValue)
 {
     private const string _Property = "build_property.GenerateHeadlessAppModule";
 
@@ -25,11 +29,12 @@ internal readonly record struct ModuleRequest(bool IsEnabled, bool IsInternal, s
 
         return value.ToUpperInvariant() switch
         {
-            "" or "FALSE" => default,
-            "TRUE" => new(IsEnabled: true, IsInternal: false, UnknownValue: null),
-            "INTERNAL" => new(IsEnabled: true, IsInternal: true, UnknownValue: null),
+            "" => default,
+            "FALSE" => new(IsActive: true, IsEnabled: false, IsInternal: false, UnknownValue: null),
+            "TRUE" => new(IsActive: true, IsEnabled: true, IsInternal: false, UnknownValue: null),
+            "INTERNAL" => new(IsActive: true, IsEnabled: true, IsInternal: true, UnknownValue: null),
             // The project still gets its module, so the wrong value is the only error of the build.
-            _ => new(IsEnabled: true, IsInternal: false, value),
+            _ => new(IsActive: true, IsEnabled: true, IsInternal: false, value),
         };
     }
 }

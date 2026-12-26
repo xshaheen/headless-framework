@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Headless.Analyzers;
 using Headless.Generator.Primitives;
@@ -19,7 +20,7 @@ namespace Tests;
 /// Builds the code blocks of one side of a rule's section as a consumer project would, with the generator or
 /// analyzer of the rule's family.
 /// </summary>
-internal static class SnippetCompiler
+internal static partial class SnippetCompiler
 {
     private const string _ImplicitUsings = """
         global using System;
@@ -43,7 +44,9 @@ internal static class SnippetCompiler
 
     /// <summary>
     /// Returns what the build of <paramref name="blocks"/> reports: the diagnostics of the family's generator or
-    /// analyzer, and the compiler's errors. With several C# blocks, each earlier one is a referenced project.
+    /// analyzer, and the compiler's errors. With several C# blocks, each earlier one is a referenced project, which has
+    /// the name that a first line such as <c>// Orders.Application/CancelOrder.cs</c> gives it. A <c>Program.cs</c> makes
+    /// its project an executable.
     /// </summary>
     /// <param name="id">The rule the blocks belong to, which picks the family and its usings.</param>
     /// <param name="blocks">The fenced blocks of one side of the section.</param>
@@ -71,10 +74,13 @@ internal static class SnippetCompiler
 
         for (var i = 0; i < sources.Count - 1; i++)
         {
-            references = references.Add(_EmitReferencedProject(family, $"Referenced{i}", sources[i], references));
+            references = references.Add(
+                _EmitReferencedProject(family, _ProjectOf(sources[i]) ?? $"Referenced{i}", sources[i], references)
+            );
         }
 
-        var compilation = _CreateCompilation(family, "Consumer", sources.Count > 0 ? sources[^1] : null, references);
+        var source = sources.Count > 0 ? sources[^1] : null;
+        var compilation = _CreateCompilation(family, _ProjectOf(source) ?? "Consumer", source, references);
         var diagnostics = new List<Diagnostic>();
 
         if (family.Generator is { } createGenerator)
@@ -125,7 +131,8 @@ internal static class SnippetCompiler
             parseOptions: GeneratorCompilation.ParseOptions,
             optionsProvider: new ConsumerOptionsProvider([], [])
         );
-        driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+        diagnostics.Should().BeEmpty($"only the last project of a section, not {assemblyName}, has the mistake");
 
         using var stream = new MemoryStream();
         var emitted = output.Emit(stream);
@@ -133,6 +140,18 @@ internal static class SnippetCompiler
 
         return MetadataReference.CreateFromImage(stream.ToArray());
     }
+
+    private static string? _ProjectOf(CodeBlock? source) =>
+        source is not null && _FileLine.Match(source.Code) is { Success: true } line
+            ? line.Groups["project"].Value
+            : null;
+
+    [GeneratedRegex(
+        @"^// (?<project>[\w.]+)/(?<file>[\w/]+\.cs)$",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 1000
+    )]
+    private static partial Regex _FileLine { get; }
 
     private static Compilation _CreateCompilation(
         Family family,
@@ -150,6 +169,9 @@ internal static class SnippetCompiler
         }
 
         List<(string Path, string Source)> sources = [("Usings.cs", usings)];
+        var isProgram =
+            source is not null
+            && string.Equals(_FileLine.Match(source.Code).Groups["file"].Value, "Program.cs", StringComparison.Ordinal);
 
         if (source is not null)
         {
@@ -160,7 +182,7 @@ internal static class SnippetCompiler
             .Create(assemblyName, sources, references)
             .WithOptions(
                 new CSharpCompilationOptions(
-                    OutputKind.DynamicallyLinkedLibrary,
+                    isProgram ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
                     nullableContextOptions: NullableContextOptions.Enable
                 )
             );
@@ -229,6 +251,7 @@ internal static class SnippetCompiler
                     "FluentValidation",
                     "Headless.Api",
                     "Headless.Domain",
+                    "Headless.Hosting",
                     "Headless.Mediator",
                     "Headless.Primitives",
                     "Microsoft.AspNetCore.Builder",

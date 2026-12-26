@@ -86,8 +86,8 @@ internal sealed class ValidatorSection : ModuleSection
 
     private static DiagnosticInfo _Report(Validator validator)
     {
-        var type = _Display(validator.TypeName);
-        var validated = _Display(validator.ValidatedTypeName);
+        var type = TypeNameText.Display(validator.TypeName);
+        var validated = TypeNameText.Display(validator.ValidatedTypeName);
 
         return new DiagnosticInfo(
             RegistrationDiagnosticDescriptors.UnregisteredRoleClass,
@@ -101,8 +101,6 @@ internal sealed class ValidatorSection : ModuleSection
             }.ToEquatableArray()
         );
     }
-
-    private static string _Display(string typeName) => typeName.Replace("global::", "");
 
     // The last dot of a generic type sits inside its type arguments, so that one keeps its full name.
     private static string _ShortNameOf(string typeName) =>

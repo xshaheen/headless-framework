@@ -15,40 +15,58 @@ internal static class ModuleFactReader
     public static IEnumerable<string> IdentitiesOf(IAssemblySymbol assembly, string kind) =>
         _ValuesOf<string>(assembly, kind, "Identity");
 
+    /// <summary>Whether <paramref name="attribute"/> heads the facts of an assembly.</summary>
+    public static bool IsManifest(AttributeData attribute) => _Is(attribute, "ModuleManifestAttribute");
+
+    /// <summary>The format of the facts, or <see langword="null"/> when the manifest has another shape.</summary>
+    public static int? FormatOf(AttributeData manifest) =>
+        manifest.ConstructorArguments.Length == 1 ? manifest.ConstructorArguments[0].Value as int? : null;
+
+    /// <summary>What a fact is and its subject, or <see langword="null"/>. Anything else about it may be missing.</summary>
+    public static (string Kind, ITypeSymbol Subject)? FactOf(AttributeData attribute) =>
+        _Is(attribute, "ModuleFactAttribute")
+        && attribute.ConstructorArguments.Length == 2
+        && attribute.ConstructorArguments[0].Value is string kind
+        && attribute.ConstructorArguments[1].Value is ITypeSymbol subject
+            ? (kind, subject)
+            : null;
+
+    /// <summary>The value of a named argument, or <see langword="null"/>.</summary>
+    public static T? ValueOf<T>(AttributeData attribute, string property)
+        where T : class
+    {
+        foreach (var argument in attribute.NamedArguments)
+        {
+            if (string.Equals(argument.Key, property, StringComparison.Ordinal))
+            {
+                return argument.Value.Value as T;
+            }
+        }
+
+        return null;
+    }
+
     // An assembly with no manifest, or with a fact format this build does not know, states none.
     private static IEnumerable<T> _ValuesOf<T>(IAssemblySymbol assembly, string kind, string property)
+        where T : class
     {
         var attributes = assembly.GetAttributes();
 
-        if (!attributes.Any(_IsReadableManifest))
-        {
-            return [];
-        }
-
-        return attributes
-            .Where(attribute =>
-                _Is(attribute, "ModuleFactAttribute")
-                && attribute.ConstructorArguments.Length == 2
-                && string.Equals(attribute.ConstructorArguments[0].Value as string, kind, StringComparison.Ordinal)
-            )
-            .SelectMany(attribute => attribute.NamedArguments)
-            .Where(argument => string.Equals(argument.Key, property, StringComparison.Ordinal))
-            .Select(argument => argument.Value.Value)
-            .OfType<T>();
+        return attributes.Any(attribute => IsManifest(attribute) && FormatOf(attribute) is ModuleSource.FactFormat)
+            ? attributes
+                .Where(attribute => string.Equals(FactOf(attribute)?.Kind, kind, StringComparison.Ordinal))
+                .Select(attribute => ValueOf<T>(attribute, property))
+                .OfType<T>()
+            : [];
     }
-
-    private static bool _IsReadableManifest(AttributeData attribute) =>
-        _Is(attribute, "ModuleManifestAttribute")
-        && attribute.ConstructorArguments.Length == 1
-        && attribute.ConstructorArguments[0].Value is ModuleSource.FactFormat;
 
     // The simple-name check runs first: it rejects nearly every assembly attribute without formatting the name of its
     // class, and a section may run this over every reference on each edit.
     private static bool _Is(AttributeData attribute, string name) =>
         string.Equals(attribute.AttributeClass?.Name, name, StringComparison.Ordinal)
-        && string.Equals(
-            attribute.AttributeClass!.ContainingNamespace.ToDisplayString(),
-            "Headless.Hosting",
-            StringComparison.Ordinal
-        );
+        && attribute.AttributeClass!.ContainingNamespace
+            is {
+                Name: "Hosting",
+                ContainingNamespace: { Name: "Headless", ContainingNamespace.IsGlobalNamespace: true }
+            };
 }

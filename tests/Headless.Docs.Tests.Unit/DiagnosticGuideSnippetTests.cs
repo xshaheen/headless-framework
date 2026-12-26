@@ -10,7 +10,7 @@ namespace Tests;
 public sealed class DiagnosticGuideSnippetTests : TestBase
 {
     /// <summary>Rules that no source code triggers, whose section says so instead of showing code.</summary>
-    private static readonly string[] _NoSource = ["HF1000"];
+    private static readonly string[] _NoSource = ["HA023", "HF1000"];
 
     /// <summary>Rules about a missing package: the assemblies the wrong side builds without.</summary>
     private static readonly Dictionary<string, string[]> _MissingReferences = new(StringComparer.Ordinal)

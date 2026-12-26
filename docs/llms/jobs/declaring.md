@@ -94,11 +94,11 @@ public static class BillingSetup
 - **Order does not matter.** Modules and `ConfigureJobs` calls apply in the order they were added, before or after `AddHeadlessJobs`. Adding one module twice registers its jobs once.
 - **A host with jobs and no `AddHeadlessJobs` does not start.** The error lists the modules and names the call to add. It covers every host that adds such a module or calls `ConfigureJobs`: a worker, a web host, a test host, and a deploy command. A host that must not run jobs still calls `AddHeadlessJobs`, with `options.DisableBackgroundServices()` inside it.
 - **Each host builds its own registry** from the modules it adds and freezes it when the registry is first resolved. Hosts in one process may add different modules and bind different configuration.
-- **Two modules that declare one identity, one argument type, or one job class** fail startup with an error that names both modules. Within one project the build reports the same conflicts as `HF005` and `HF011`.
+- **Two modules that declare one identity, one argument type, or one job class** fail the build of the host as [HA020](../diagnostics.md#ha020), and otherwise startup, with an error that names both modules. Within one project the build reports the same conflicts as `HF005` and `HF011`.
 - **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** leaves the project without a module, so none of its jobs run and no `HF` rule checks them.
 - **No list of job names is generated.** Scheduling code addresses a job by its argument type or its class.
 
-**Verify:** the project compiles with no [`HF` diagnostic](../jobs.md#generator-diagnostics), and `describe` lists its jobs in the `jobs` section. A project whose module is missing surfaces as `JobFunctionNotFoundException` on the first `EnqueueAsync` for its argument type, before anything is persisted.
+**Verify:** the project compiles with no [`HF` diagnostic](../jobs.md#generator-diagnostics), and `describe` lists its jobs in the `jobs` section. A module that no project adds fails the build of the host as [HA021](../diagnostics.md#ha021). In a host that the [host checks](../core.md#host-checks) leave out, such as a test project, it surfaces as `JobFunctionNotFoundException` on the first `EnqueueAsync` for its argument type, before anything is persisted.
 
 ## Tune jobs and filter what a host runs
 

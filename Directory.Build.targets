@@ -21,14 +21,14 @@
     </MSBuild>
     <!--
       A consumer gets a generated AppModule unless its project turns it off. Here a project turns it on, so the packages
-      and test projects that declare no module do not run the generator. Any other value reaches the generator, which
-      reports one that means nothing.
+      and test projects that declare no module do not run the generator. Any value reaches the generator, as it does in a
+      consumer: false still states what the project adds, sends, and handles, and one that means nothing is reported.
     -->
-    <ItemGroup Condition="'$(GenerateHeadlessAppModule)' == '' or '$(GenerateHeadlessAppModule)' == 'false'">
+    <ItemGroup Condition="'$(GenerateHeadlessAppModule)' == ''">
       <Analyzer Remove="@(Analyzer->WithMetadataValue('Filename', 'Headless.Modules.SourceGenerator'))" />
     </ItemGroup>
   </Target>
   <ItemGroup>
-    <CompilerVisibleProperty Include="GenerateHeadlessAppModule" />
+    <CompilerVisibleProperty Include="GenerateHeadlessAppModule;IsTestProject;IsTestingPlatformApplication" />
   </ItemGroup>
 </Project>

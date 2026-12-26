@@ -82,8 +82,12 @@ internal static class GeneratorTestHelper
         IReadOnlyCollection<(string Path, string Source)> sources
     ) => GeneratorCompilation.Create(assemblyName, sources, _References.Value);
 
-    /// <summary>What the compiler hands the generator for <c>GenerateHeadlessAppModule</c>.</summary>
-    public static AnalyzerConfigOptionsProvider Options(string? property) => new PropertyOptionsProvider(property);
+    /// <summary>
+    /// What the compiler hands the generator for <c>GenerateHeadlessAppModule</c> and for the properties in
+    /// <paramref name="isTrue"/>, which the project sets to <see langword="true"/>.
+    /// </summary>
+    public static AnalyzerConfigOptionsProvider Options(string? property, params string[] isTrue) =>
+        new PropertyOptionsProvider(property, isTrue);
 
     /// <summary>The text of one generated file, by its hint name.</summary>
     public static string Source(GeneratorDriver driver, string hintName) =>
@@ -114,21 +118,22 @@ internal static class GeneratorTestHelper
     public static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics) =>
         diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-    private sealed class PropertyOptionsProvider(string? property) : AnalyzerConfigOptionsProvider
+    private sealed class PropertyOptionsProvider(string? property, string[] isTrue) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new PropertyOptions(property);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new PropertyOptions(property, isTrue);
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
     }
 
-    private sealed class PropertyOptions(string? property) : AnalyzerConfigOptions
+    private sealed class PropertyOptions(string? property, string[] isTrue) : AnalyzerConfigOptions
     {
         public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
         {
-            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
-                ? property
+            value =
+                string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal) ? property
+                : isTrue.Any(name => string.Equals(key, "build_property." + name, StringComparison.Ordinal)) ? "true"
                 : null;
 
             return value is not null;

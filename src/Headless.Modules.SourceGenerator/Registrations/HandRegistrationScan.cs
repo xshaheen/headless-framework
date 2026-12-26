@@ -35,7 +35,7 @@ internal static class HandRegistrationScan
     public static bool IsCandidate(SyntaxNode node, CancellationToken _) =>
         node switch
         {
-            InvocationExpressionSyntax call => _MethodOf(call) is { } method
+            InvocationExpressionSyntax call => SyntaxNames.MethodOf(call) is { } method
                 && (
                     _IsLifetimeMethod(call, method.Identifier.ValueText)
                         // Without an argument or a type argument there is nothing to read.
@@ -69,7 +69,7 @@ internal static class HandRegistrationScan
         else
         {
             var call = (InvocationExpressionSyntax)context.Node;
-            var method = _MethodOf(call)!;
+            var method = SyntaxNames.MethodOf(call)!;
             var typeArguments = method is GenericNameSyntax generic ? generic.TypeArgumentList.Arguments : [];
 
             if (_IsLifetimeMethod(call, method.Identifier.ValueText))
@@ -84,15 +84,6 @@ internal static class HandRegistrationScan
 
         return reader.Found.ToEquatableArray();
     }
-
-    private static SimpleNameSyntax? _MethodOf(InvocationExpressionSyntax call) =>
-        call.Expression switch
-        {
-            MemberAccessExpressionSyntax access => access.Name,
-            SimpleNameSyntax name => name,
-            MemberBindingExpressionSyntax binding => binding.Name,
-            _ => null,
-        };
 
     private static bool _IsRegistration(string method) =>
         _Prefixes.Any(prefix => method.StartsWith(prefix, StringComparison.Ordinal))
@@ -114,20 +105,7 @@ internal static class HandRegistrationScan
     }
 
     private static bool _IsServiceDescriptor(ExpressionSyntax expression) =>
-        _LastNameOf(expression) is "ServiceDescriptor";
-
-    private static string? _LastNameOf(ExpressionSyntax expression) =>
-        (
-            expression switch
-            {
-                MemberAccessExpressionSyntax access => access.Name,
-                QualifiedNameSyntax qualified => qualified.Right,
-                AliasQualifiedNameSyntax alias => alias.Name,
-                _ => expression as SimpleNameSyntax,
-            }
-        )
-            ?.Identifier
-            .ValueText;
+        SyntaxNames.LastPartOf(expression) is "ServiceDescriptor";
 
     private static bool _IsTypeOf(ArgumentSyntax argument) => argument.Expression is TypeOfExpressionSyntax;
 
@@ -142,7 +120,7 @@ internal static class HandRegistrationScan
         {
             foreach (var type in _NamedTypes(arguments, typeArguments))
             {
-                _Add(_Bind(type), service: null, HandRegistrationSource.Unknown, isSingleton: false);
+                _Add(SyntaxNames.Bind(model, type), service: null, HandRegistrationSource.Unknown, isSingleton: false);
             }
         }
 
@@ -156,11 +134,11 @@ internal static class HandRegistrationScan
             var isSingleton =
                 (
                     call is not null
-                    && _MethodOf(call)!.Identifier.ValueText.EndsWith("Singleton", StringComparison.Ordinal)
+                    && SyntaxNames.MethodOf(call)!.Identifier.ValueText.EndsWith("Singleton", StringComparison.Ordinal)
                 ) || arguments.Any(argument => _IsLifetime(argument.Expression, "Singleton"));
             var isStatic =
                 call?.Expression is MemberAccessExpressionSyntax access
-                && _Extensions.Contains(_LastNameOf(access.Expression), StringComparer.Ordinal);
+                && _Extensions.Contains(SyntaxNames.LastPartOf(access.Expression), StringComparer.Ordinal);
             // What is neither a type nor a lifetime is an object or a factory.
             var made = arguments
                 .Skip(isStatic ? 1 : 0)
@@ -176,7 +154,7 @@ internal static class HandRegistrationScan
 
             foreach (var syntax in _NamedTypes(arguments, typeArguments))
             {
-                var type = _Bind(syntax);
+                var type = SyntaxNames.Bind(model, syntax);
                 service ??= type;
                 _Add(type, service, source, isSingleton);
             }
@@ -225,20 +203,26 @@ internal static class HandRegistrationScan
                 switch (result)
                 {
                     case ObjectCreationExpressionSyntax creation:
-                        _Add(_Bind(creation.Type), service, HandRegistrationSource.Code, isSingleton);
+                        _Add(SyntaxNames.Bind(model, creation.Type), service, HandRegistrationSource.Code, isSingleton);
                         break;
                     // Pricing pricing = new(clock); elsewhere the call names the type of new(...) itself.
                     case ImplicitObjectCreationExpressionSyntax
                     {
                         Parent: EqualsValueClauseSyntax { Parent.Parent: VariableDeclarationSyntax declaration }
                     }:
-                        _Add(_Bind(declaration.Type), service, HandRegistrationSource.Code, isSingleton);
+                        _Add(
+                            SyntaxNames.Bind(model, declaration.Type),
+                            service,
+                            HandRegistrationSource.Code,
+                            isSingleton
+                        );
                         break;
                     // ActivatorUtilities.CreateInstance<Pricing>(provider)
                     case InvocationExpressionSyntax call
-                        when _MethodOf(call) is GenericNameSyntax { Identifier.ValueText: "CreateInstance" } create:
+                        when SyntaxNames.MethodOf(call)
+                            is GenericNameSyntax { Identifier.ValueText: "CreateInstance" } create:
                         _Add(
-                            _Bind(create.TypeArgumentList.Arguments[0]),
+                            SyntaxNames.Bind(model, create.TypeArgumentList.Arguments[0]),
                             service,
                             HandRegistrationSource.Code,
                             isSingleton
@@ -246,7 +230,10 @@ internal static class HandRegistrationScan
                         break;
                     // provider.GetRequiredService<Pricing>() uses a registration and makes none.
                     case InvocationExpressionSyntax call
-                        when _MethodOf(call)?.Identifier.ValueText.StartsWith("Get", StringComparison.Ordinal) is true:
+                        when SyntaxNames
+                            .MethodOf(call)
+                            ?.Identifier.ValueText.StartsWith("Get", StringComparison.Ordinal)
+                            is true:
                         break;
                     // AddSingleton<IValidator<Order>>(rules) and a factory that returns Create(). Few calls end here, and
                     // only the compiler knows the type.
@@ -300,16 +287,6 @@ internal static class HandRegistrationScan
                     string.Equals(variable.Identifier.ValueText, local, StringComparison.Ordinal)
                 )
                 ?.Initializer?.Value;
-
-        // Binds the name alone, as the type around the call sees it. GetTypeInfo, or a position inside a factory, would bind
-        // the method or the lambda first, for every call.
-        private ITypeSymbol? _Bind(TypeSyntax type)
-        {
-            var body = type.FirstAncestorOrSelf<TypeDeclarationSyntax>()?.OpenBraceToken ?? default;
-            var position = body.Span.IsEmpty || body.SpanStart > type.SpanStart ? type.SpanStart : body.Span.End;
-
-            return model.GetSpeculativeTypeInfo(position, type, SpeculativeBindingOption.BindAsTypeOrNamespace).Type;
-        }
 
         private void _Add(ITypeSymbol? type, ITypeSymbol? service, HandRegistrationSource source, bool isSingleton)
         {

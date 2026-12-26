@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="TwoOwnersTitle" xml:space="preserve">
+    <value>Two projects of the host own one thing</value>
+  </data>
+  <data name="TwoOwnersMessage" xml:space="preserve">
+    <value>The {0} '{1}' has two owners in this host, so the application does not start: {2}; {3}; if the host never adds both modules at once, add {4}</value>
+  </data>
+  <data name="ForgottenModuleTitle" xml:space="preserve">
+    <value>Module that nobody adds</value>
+  </data>
+  <data name="ForgottenModuleMessage" xml:space="preserve">
+    <value>Nobody adds the module '{0}', so nothing that project '{1}' declares runs in this host: {2}; if the host leaves it out on purpose, add {3}</value>
+  </data>
+  <data name="UnhandledRequestTitle" xml:space="preserve">
+    <value>Request that nobody handles</value>
+  </data>
+  <data name="UnhandledRequestMessage" xml:space="preserve">
+    <value>The request '{0}' is sent by {1}, and no project that this host references handles it, so the send throws; write a class that implements IRequestHandler for it, or reference the project that has one and add its module; if the host never sends it, add {2}</value>
+  </data>
+  <data name="UnreadableFactsTitle" xml:space="preserve">
+    <value>Reference with facts in another format</value>
+  </data>
+  <data name="UnreadableFactsMessage" xml:space="preserve">
+    <value>The host checks skip project '{0}', because its generated facts have format {1} and this build reads format {2}; {3}; to accept the gap, add {4}</value>
+  </data>
+  <data name="MistakenExemptionTitle" xml:space="preserve">
+    <value>Host check exemption that says nothing</value>
+  </data>
+  <data name="MistakenExemptionMessage" xml:space="preserve">
+    <value>The exemption of '{0}' from {1} says nothing: {2}</value>
+  </data>
+</root>
