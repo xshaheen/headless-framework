@@ -104,6 +104,7 @@ The build writes one class per project, `<AssemblyName>.AppModule`. It registers
 | --- | --- |
 | `IEndpointGroup` | [Endpoint groups](api/minimal-api.md#endpoint-groups) |
 | `IRequestHandler<TRequest>`, `IRequestHandler<TRequest, TResponse>` | [Mediator](mediator.md#headlessmediator) |
+| `IJob` or `IJob<TArgs>`, with `[Job]` | [Jobs](jobs/declaring.md#register-jobs) |
 
 Add the module of each such project once, before the application is built:
 
@@ -118,7 +119,7 @@ builder.Services.AddModule<Orders.Application.AppModule>();
 - **A project with no such class has no `AppModule`**, so naming it does not compile. Write the class first.
 - **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
 - **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`.
-- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project.
+- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project, and with it every rule about what the module registers.
 - The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
 
 A mistake here shows in the build: [HA001](diagnostics.md#ha001) reports a type that already has the name `AppModule`, and [HA002](diagnostics.md#ha002) a constructor that takes a type the build cannot find.

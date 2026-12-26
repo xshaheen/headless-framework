@@ -2,17 +2,14 @@
 
 using System.Runtime.Loader;
 using Headless.Jobs;
-using Headless.Jobs.SourceGenerator;
 using Headless.Reliability;
 using Headless.Testing.Tests;
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
 /// <summary>Runs the generated invoker, so the constructor it picks and the scope it reads are proven, not only emitted.</summary>
-public sealed class GeneratedInvokerTests : TestBase
+public sealed class JobInvokerTests : TestBase
 {
     private const string _Usings = """
         using System;
@@ -171,17 +168,12 @@ public sealed class GeneratedInvokerTests : TestBase
 
     private static JobFunctionDelegate _GeneratedInvoker(string source, out Type clockType)
     {
-        var compilation = GeneratorTestHelper.CreateCompilation(
+        var compilation = JobGeneratorTestHelper.CreateCompilation(
             "Jobs.SourceGenerator.Tests",
             [("Jobs.SourceGenerator.Tests.cs", source)],
             []
         );
-        CSharpGeneratorDriver
-            .Create(
-                [new JobsIncrementalSourceGenerator().AsSourceGenerator()],
-                parseOptions: GeneratorCompilation.ParseOptions
-            )
-            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _);
+        JobGeneratorTestHelper.Run(compilation, out var output, out _);
 
         using var stream = new MemoryStream();
         var emit = output.Emit(stream);
@@ -192,7 +184,7 @@ public sealed class GeneratedInvokerTests : TestBase
         var assembly = new AssemblyLoadContext(name: null, isCollectible: true).LoadFromStream(stream);
         clockType = assembly.GetType("Demo.LedgerClock", throwOnError: true)!;
 
-        var module = assembly.GetType("Jobs.SourceGenerator.Tests.JobsModule", throwOnError: true)!;
+        var module = assembly.GetType("Jobs.SourceGenerator.Tests.AppModule", throwOnError: true)!;
         var register = module.GetInterfaceMap(typeof(IJobsModule)).TargetMethods.Single();
         var catalog = new JobsCatalogBuilder();
         catalog.AddModule(module, builder => register.Invoke(null, [builder]));

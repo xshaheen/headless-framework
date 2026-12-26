@@ -11,9 +11,9 @@ namespace Headless.Jobs;
 /// never calls <c>AddHeadlessJobs</c> itself.
 /// </summary>
 /// <remarks>
-/// Not generic over the job entity types, unlike <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}"/>, so a module can
-/// contribute without knowing which entity types its host chose. In a host that never calls <c>AddHeadlessJobs</c>,
-/// contributions stay inert.
+/// Not generic over the job entity types, unlike the options of <c>AddHeadlessJobs</c>, so a module can contribute
+/// without knowing which entity types its host chose. A host that has contributions and never calls
+/// <c>AddHeadlessJobs</c> does not start.
 /// </remarks>
 [PublicAPI]
 public sealed class JobsContributionBuilder
@@ -26,10 +26,10 @@ public sealed class JobsContributionBuilder
     }
 
     /// <summary>
-    /// Contributes one assembly's generated job functions and middleware, for example
-    /// <c>AddModule&lt;Billing.JobsModule&gt;()</c>. Contributing a module more than once is harmless.
+    /// Contributes one module's job functions and middleware. Generated code calls it; application code adds the whole
+    /// project with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>. Contributing a module more than once is harmless.
     /// </summary>
-    /// <typeparam name="TModule">The generated <see cref="IJobsModule"/> of the assembly.</typeparam>
+    /// <typeparam name="TModule">The module to contribute.</typeparam>
     /// <returns>This builder, for chaining.</returns>
     public JobsContributionBuilder AddModule<TModule>()
         where TModule : IJobsModule

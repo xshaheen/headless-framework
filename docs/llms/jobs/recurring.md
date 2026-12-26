@@ -25,6 +25,7 @@ The seed has two sources, reconciled as one set:
 - `SeedRecurringJob` on `JobsOptionsBuilder`: one definition per key, so one job can run on several schedules, with different arguments, or in different zones.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Reliability;
 
@@ -37,10 +38,9 @@ public sealed class RegionalReportJob : IJob<ReportRequest>
         ValueTask.CompletedTask;
 }
 
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<MyApp.JobsModule>();
-
     // A job with arguments: TArgs picks the job, and the request is stored with the definition.
     options.SeedRecurringJob(
         "reports.daily-eu",

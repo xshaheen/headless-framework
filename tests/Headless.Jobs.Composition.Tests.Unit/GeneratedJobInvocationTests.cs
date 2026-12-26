@@ -80,7 +80,7 @@ public sealed class GeneratedJobInvocationTests : TestBase
         services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
-            options.AddModule<GeneratedFixture.JobsModule>();
+            options.AddModule<GeneratedFixture.AppModule>();
         });
         return services.BuildServiceProvider();
     }

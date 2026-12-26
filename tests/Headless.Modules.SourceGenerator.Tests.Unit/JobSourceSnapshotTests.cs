@@ -8,7 +8,7 @@ namespace Tests;
 /// Golden snapshots of the complete generated registration source, one per emit branch. They exist so a change to how
 /// the generator builds its output cannot silently change what it emits: any difference shows up as a snapshot diff.
 /// </summary>
-public sealed class GeneratedSourceSnapshotTests
+public sealed class JobSourceSnapshotTests
 {
     [Fact]
     public Task should_emit_a_typed_invoker_for_every_job_shape()
@@ -141,7 +141,7 @@ public sealed class GeneratedSourceSnapshotTests
     [Fact]
     public Task should_emit_assembly_and_class_middleware_registrations()
     {
-        var reference = GeneratorTestHelper.EmitReference(
+        var reference = JobGeneratorTestHelper.EmitReference(
             "Snapshot.Producer",
             """
             using System.Threading;
@@ -219,7 +219,7 @@ public sealed class GeneratedSourceSnapshotTests
     [Fact]
     public void should_emit_no_module_when_no_job_or_middleware_is_declared()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             namespace Demo.Empty;
 
@@ -238,7 +238,7 @@ public sealed class GeneratedSourceSnapshotTests
     [Fact]
     public void should_emit_a_module_the_host_adds_and_no_module_initializer()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -254,28 +254,27 @@ public sealed class GeneratedSourceSnapshotTests
 
             public static class Host
             {
-                public static void Configure(Headless.Jobs.JobsOptionsBuilder<Headless.Jobs.TimeJobEntity, Headless.Jobs.CronJobEntity> jobs) =>
-                    jobs.AddModule<global::Jobs.SourceGenerator.Tests.JobsModule>();
+                public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>
+                    Headless.Hosting.SetupModules.AddModule<global::Jobs.SourceGenerator.Tests.AppModule>(services);
             }
             """,
             out var diagnostics
         );
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        var generated = driver.GetRunResult().GeneratedTrees.Single().ToString();
-        generated.Should().Contain("public sealed class JobsModule : global::Headless.Jobs.IJobsModule");
+        var generated = JobGeneratorTestHelper.JobsSource(driver);
+        generated.Should().Contain("partial class AppModule : global::Headless.Jobs.IJobsModule");
         generated
             .Should()
             .Contain(
                 "static void global::Headless.Jobs.IJobsModule.Register(global::Headless.Jobs.JobsCatalogBuilder catalog)"
             );
         generated.Should().NotContain("ModuleInitializer");
-        generated.Should().NotContain("AppJobs");
     }
 
     private static Task _VerifyGenerated(string source, params MetadataReference[] references)
     {
-        var driver = GeneratorTestHelper.Run(source, out var diagnostics, references);
+        var driver = JobGeneratorTestHelper.Run(source, out var diagnostics, references);
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         return Verify(driver).UseDirectory("Snapshots");

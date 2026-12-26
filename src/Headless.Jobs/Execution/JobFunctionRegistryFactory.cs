@@ -1,121 +1,22 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.ComponentModel;
 using System.Globalization;
-using Headless.Checks;
 using Headless.Reliability;
 using Microsoft.Extensions.Configuration;
 
 namespace Headless.Jobs;
 
-/// <summary>
-/// Collects one host's generated job registrations while its job registry is built. Each generated
-/// <see cref="IJobsModule"/> writes its functions, argument types, descriptors, and middleware here.
-/// </summary>
-/// <remarks>
-/// A builder exists only while one host's registry is being built and is discarded when that registry freezes, so
-/// generated registrations never reach process-wide state. Every entry remembers the module that added it, which lets a
-/// cross-module conflict name both modules.
-/// </remarks>
-[EditorBrowsable(EditorBrowsableState.Never)]
-public sealed class JobsCatalogBuilder
+/// <summary>Turns what one host's modules put in its <see cref="JobsCatalogBuilder"/> into the host's job registry.</summary>
+internal static class JobFunctionRegistryFactory
 {
     /// <summary>The configuration section whose children tune jobs by identity.</summary>
     internal const string TuningConfigurationSection = "Headless:Jobs:Jobs";
-
-    /// <summary>The source of every entry the framework registers itself rather than through a generated module.</summary>
-    internal const string FrameworkSource = "Headless.Jobs";
-
-    private readonly List<(string Source, string Name, JobFunctionRegistration Registration)> _functions = [];
-    private readonly List<(string Source, string Name, (string, Type) RequestType)> _requestTypes = [];
-    private readonly List<(string Source, string Name, JobFunctionDescriptor Descriptor)> _descriptors = [];
-    private readonly List<JobScheduleMiddlewareRegistration> _schedule = [];
-    private readonly List<JobExecuteMiddlewareRegistration> _execute = [];
-    private string _source = FrameworkSource;
-
-    internal JobsCatalogBuilder() { }
-
-    /// <summary>Adds generated job registrations, keyed by job identity.</summary>
-    /// <param name="functions">The registrations to add.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="functions"/> is <see langword="null"/>.</exception>
-    public void AddFunctions(IDictionary<string, JobFunctionRegistration> functions)
-    {
-        Argument.IsNotNull(functions);
-        _functions.AddRange(functions.Select(entry => (_source, entry.Key, entry.Value)));
-    }
-
-    /// <summary>Adds generated argument types, keyed by job identity.</summary>
-    /// <param name="requestTypes">The argument type names and types to add.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="requestTypes"/> is <see langword="null"/>.</exception>
-    public void AddRequestTypes(IDictionary<string, (string, Type)> requestTypes)
-    {
-        Argument.IsNotNull(requestTypes);
-        _requestTypes.AddRange(requestTypes.Select(entry => (_source, entry.Key, entry.Value)));
-    }
-
-    /// <summary>Adds generated descriptors, keyed by job identity.</summary>
-    /// <param name="descriptors">The descriptors to add.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="descriptors"/> is <see langword="null"/>.</exception>
-    public void AddDescriptors(IDictionary<string, JobFunctionDescriptor> descriptors)
-    {
-        Argument.IsNotNull(descriptors);
-        _descriptors.AddRange(descriptors.Select(entry => (_source, entry.Key, entry.Value)));
-    }
-
-    /// <summary>Adds one generated schedule middleware declaration.</summary>
-    /// <param name="identity">The stable middleware identity that breaks priority ties.</param>
-    /// <param name="function">The job identity the middleware is limited to, or <see langword="null"/> for every job.</param>
-    /// <param name="priority">Ordering priority; lower values run first.</param>
-    /// <param name="dispatch">Resolves and invokes the middleware.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="identity"/> or <paramref name="dispatch"/> is <see langword="null"/>.</exception>
-    public void AddScheduleMiddleware(
-        string identity,
-        string? function,
-        int priority,
-        JobScheduleMiddlewareDispatch dispatch
-    )
-    {
-        Argument.IsNotNull(identity);
-        Argument.IsNotNull(dispatch);
-        _schedule.Add(new(identity, function, priority, dispatch));
-    }
-
-    /// <summary>Adds one generated execute middleware declaration.</summary>
-    /// <param name="identity">The stable middleware identity that breaks priority ties.</param>
-    /// <param name="function">The job identity the middleware is limited to, or <see langword="null"/> for every job.</param>
-    /// <param name="priority">Ordering priority; lower values run first.</param>
-    /// <param name="dispatch">Resolves and invokes the middleware.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="identity"/> or <paramref name="dispatch"/> is <see langword="null"/>.</exception>
-    public void AddExecuteMiddleware(
-        string identity,
-        string? function,
-        int priority,
-        JobExecuteMiddlewareDispatch dispatch
-    )
-    {
-        Argument.IsNotNull(identity);
-        Argument.IsNotNull(dispatch);
-        _execute.Add(new(identity, function, priority, dispatch));
-    }
-
-    /// <summary>Runs one module's generated registration, attributing its entries to the module.</summary>
-    internal void AddModule(Type moduleType, Action<JobsCatalogBuilder> register)
-    {
-        _source = moduleType.FullName ?? moduleType.Name;
-        try
-        {
-            register(this);
-        }
-        finally
-        {
-            _source = FrameworkSource;
-        }
-    }
 
     /// <summary>
     /// Freezes the catalog into one host's registry: detects conflicts across modules, applies tuning and then
     /// configuration, resolves every job's failure policy, and resolves the host's run filter.
     /// </summary>
+    /// <param name="catalog">What the host's modules registered.</param>
     /// <param name="tunings">The host's <c>Tune</c> calls, in registration order.</param>
     /// <param name="runOnly">The host's <c>RunOnly</c> entries.</param>
     /// <param name="configuration">The configuration whose <c>Headless:Jobs:Jobs</c> section tunes jobs, if any.</param>
@@ -129,7 +30,8 @@ public sealed class JobsCatalogBuilder
     /// declaration, its tuning, or the host default; or a <c>RunOnly</c> entry matches no
     /// registered job.
     /// </exception>
-    internal JobFunctionRegistry Build(
+    internal static JobFunctionRegistry Build(
+        this JobsCatalogBuilder catalog,
         IEnumerable<JobTuning> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
@@ -137,20 +39,25 @@ public sealed class JobsCatalogBuilder
         TimeSpan? defaultExecutionTimeout = null
     )
     {
-        _ThrowOnConflicts();
+        _ThrowOnConflicts(catalog);
 
         var registry = JobFunctionRegistryBuilder.Build(
-            [.. _functions.Select(x => new KeyValuePair<string, JobFunctionRegistration>(x.Name, x.Registration))],
-            [.. _requestTypes.Select(x => new KeyValuePair<string, (string, Type)>(x.Name, x.RequestType))],
-            [.. _descriptors.Select(x => new KeyValuePair<string, JobFunctionDescriptor>(x.Name, x.Descriptor))],
+            [
+                .. catalog.Functions.Select(x => new KeyValuePair<string, JobFunctionRegistration>(
+                    x.Name,
+                    x.Registration
+                )),
+            ],
+            [.. catalog.RequestTypes.Select(x => new KeyValuePair<string, (string, Type)>(x.Name, x.RequestType))],
+            [.. catalog.Descriptors.Select(x => new KeyValuePair<string, JobFunctionDescriptor>(x.Name, x.Descriptor))],
             configuration
         );
 
         var functions = registry.Functions.ToDictionary(StringComparer.Ordinal);
         var descriptors = registry.Descriptors.ToDictionary(StringComparer.Ordinal);
         var options = new Dictionary<string, JobOptions>(StringComparer.Ordinal);
-        var schedule = new List<JobScheduleMiddlewareRegistration>(_schedule);
-        var execute = new List<JobExecuteMiddlewareRegistration>(_execute);
+        var schedule = new List<JobScheduleMiddlewareRegistration>(catalog.ScheduleMiddleware);
+        var execute = new List<JobExecuteMiddlewareRegistration>(catalog.ExecuteMiddleware);
         var tunedPolicies = new Dictionary<string, FailurePolicyDefinition>(StringComparer.Ordinal);
         var policyOverrides = new List<ConfiguredFailurePolicy>();
         var tunedTimeouts = new Dictionary<string, JobExecutionTimeoutOverride>(StringComparer.Ordinal);
@@ -212,6 +119,7 @@ public sealed class JobsCatalogBuilder
         }
 
         var failurePolicies = _ResolveFailurePolicies(
+            catalog,
             functions,
             tunedPolicies,
             policyOverrides,
@@ -219,6 +127,7 @@ public sealed class JobsCatalogBuilder
             errors
         );
         var executionTimeouts = _ResolveExecutionTimeouts(
+            catalog,
             functions,
             tunedTimeouts,
             configuredTimeouts,
@@ -267,7 +176,8 @@ public sealed class JobsCatalogBuilder
     /// (<see cref="TimeSpan.Zero"/> explicitly turns off the host default), else the host default. Every declared
     /// timeout is validated even when overridden so a broken declaration fails startup on every host.
     /// </summary>
-    private Dictionary<string, TimeSpan?> _ResolveExecutionTimeouts(
+    private static Dictionary<string, TimeSpan?> _ResolveExecutionTimeouts(
+        JobsCatalogBuilder catalog,
         Dictionary<string, JobFunctionRegistration> functions,
         Dictionary<string, JobExecutionTimeoutOverride> tunedTimeouts,
         Dictionary<string, JobExecutionTimeoutOverride> configuredTimeouts,
@@ -278,7 +188,7 @@ public sealed class JobsCatalogBuilder
         var resolved = new Dictionary<string, TimeSpan?>(functions.Count, StringComparer.Ordinal);
         foreach (var (identity, registration) in functions)
         {
-            var declared = _ReadDeclaredExecutionTimeout(identity, registration, errors);
+            var declared = _ReadDeclaredExecutionTimeout(catalog, identity, registration, errors);
 
             var effective =
                 configuredTimeouts.TryGetValue(identity, out var configured) ? configured.Timeout
@@ -292,7 +202,8 @@ public sealed class JobsCatalogBuilder
         return resolved;
     }
 
-    private JobExecutionTimeoutOverride _ReadDeclaredExecutionTimeout(
+    private static JobExecutionTimeoutOverride _ReadDeclaredExecutionTimeout(
+        JobsCatalogBuilder catalog,
         string identity,
         JobFunctionRegistration registration,
         List<string> errors
@@ -315,7 +226,7 @@ public sealed class JobsCatalogBuilder
         )
         {
             errors.Add(
-                $"Execution timeout '{declared}' of job '{identity}' in '{_SourceOf(identity)}' must be TimeSpan.Zero (disabled) or greater than zero and at most {JobContract.MaxExecutionTimeout}."
+                $"Execution timeout '{declared}' of job '{identity}' in '{_SourceOf(catalog, identity)}' must be TimeSpan.Zero (disabled) or greater than zero and at most {JobContract.MaxExecutionTimeout}."
             );
             return default;
         }
@@ -329,7 +240,8 @@ public sealed class JobsCatalogBuilder
     /// fails startup on every host instead of only on hosts that do not tune it. A job with none of the three is an
     /// error even when configuration sets its numbers: configuration adjusts a policy and cannot state one.
     /// </summary>
-    private Dictionary<string, FailurePolicyDefinition> _ResolveFailurePolicies(
+    private static Dictionary<string, FailurePolicyDefinition> _ResolveFailurePolicies(
+        JobsCatalogBuilder catalog,
         Dictionary<string, JobFunctionRegistration> functions,
         Dictionary<string, FailurePolicyDefinition> tunedPolicies,
         List<ConfiguredFailurePolicy> policyOverrides,
@@ -341,7 +253,7 @@ public sealed class JobsCatalogBuilder
         List<string>? undecided = null;
         foreach (var (identity, registration) in functions)
         {
-            var declared = _BuildDeclaredFailurePolicy(identity, registration, errors);
+            var declared = _BuildDeclaredFailurePolicy(catalog, identity, registration, errors);
             var policy = tunedPolicies.GetValueOrDefault(identity) ?? declared ?? defaultFailurePolicy;
 
             if (policy is not null)
@@ -358,7 +270,10 @@ public sealed class JobsCatalogBuilder
         if (undecided is not null)
         {
             undecided.Sort(StringComparer.Ordinal);
-            var jobs = string.Join(", ", undecided.Select(identity => $"'{identity}' in '{_SourceOf(identity)}'"));
+            var jobs = string.Join(
+                ", ",
+                undecided.Select(identity => $"'{identity}' in '{_SourceOf(catalog, identity)}'")
+            );
             errors.Add(
                 $"These jobs have no failure policy: {jobs}. State one with [Job(..., FailurePolicy = typeof(TPolicy))] "
                     + "on the job, with Tune(identity, job => job.FailurePolicy<TPolicy>()) on the host, or for every "
@@ -389,7 +304,8 @@ public sealed class JobsCatalogBuilder
         return resolved;
     }
 
-    private FailurePolicyDefinition? _BuildDeclaredFailurePolicy(
+    private static FailurePolicyDefinition? _BuildDeclaredFailurePolicy(
+        JobsCatalogBuilder catalog,
         string identity,
         JobFunctionRegistration registration,
         List<string> errors
@@ -403,7 +319,9 @@ public sealed class JobsCatalogBuilder
         var policy = factory();
         if (policy is null)
         {
-            errors.Add($"The failure policy factory of job '{identity}' in '{_SourceOf(identity)}' returned null.");
+            errors.Add(
+                $"The failure policy factory of job '{identity}' in '{_SourceOf(catalog, identity)}' returned null."
+            );
             return null;
         }
 
@@ -415,15 +333,15 @@ public sealed class JobsCatalogBuilder
         {
             var type = policy.GetType();
             errors.Add(
-                $"Failure policy {type.FullName ?? type.Name} of job '{identity}' in '{_SourceOf(identity)}' is invalid: {exception.Message}"
+                $"Failure policy {type.FullName ?? type.Name} of job '{identity}' in '{_SourceOf(catalog, identity)}' is invalid: {exception.Message}"
             );
             return null;
         }
     }
 
     // Looked up only to word an error, so the scan stays off the per-job path that succeeds.
-    private string _SourceOf(string identity) =>
-        _functions.First(x => string.Equals(x.Name, identity, StringComparison.Ordinal)).Source;
+    private static string _SourceOf(JobsCatalogBuilder catalog, string identity) =>
+        catalog.Functions.First(x => string.Equals(x.Name, identity, StringComparison.Ordinal)).Source;
 
     private static void _ApplyConfiguration(
         IConfiguration configuration,
@@ -574,16 +492,16 @@ public sealed class JobsCatalogBuilder
         }
     }
 
-    private void _ThrowOnConflicts()
+    private static void _ThrowOnConflicts(JobsCatalogBuilder catalog)
     {
         var conflicts = new List<string>();
 
         // A module lists each identity once, so an identity seen from two sources is a cross-module conflict. The same
         // identity added twice by one source is a hand-written registration error and still fails in the registry build.
         conflicts.AddRange(
-            _functions
-                .Select(x => (x.Source, Key: x.Name))
-                .Concat(_descriptors.Select(x => (x.Source, Key: x.Name)))
+            catalog
+                .Functions.Select(x => (x.Source, Key: x.Name))
+                .Concat(catalog.Descriptors.Select(x => (x.Source, Key: x.Name)))
                 .GroupBy(x => x.Key, StringComparer.Ordinal)
                 .Select(group => (group.Key, Sources: _Sources(group.Select(x => x.Source))))
                 .Where(x => x.Sources.Length > 1)
@@ -592,10 +510,10 @@ public sealed class JobsCatalogBuilder
         );
 
         conflicts.AddRange(
-            _descriptors
-                .Where(x => x.Descriptor.RequestType is not null)
+            catalog
+                .Descriptors.Where(x => x.Descriptor.RequestType is not null)
                 .Select(x => (x.Source, x.Name, Type: x.Descriptor.RequestType!))
-                .Concat(_requestTypes.Select(x => (x.Source, x.Name, Type: x.RequestType.Item2)))
+                .Concat(catalog.RequestTypes.Select(x => (x.Source, x.Name, Type: x.RequestType.Item2)))
                 .GroupBy(x => x.Type)
                 .Select(group =>
                     (
@@ -612,8 +530,8 @@ public sealed class JobsCatalogBuilder
         );
 
         conflicts.AddRange(
-            _functions
-                .Where(x => x.Registration.JobType is not null)
+            catalog
+                .Functions.Where(x => x.Registration.JobType is not null)
                 .GroupBy(x => x.Registration.JobType!)
                 .Select(group => (Type: group.Key, Sources: _Sources(group.Select(x => x.Source))))
                 .Where(x => x.Sources.Length > 1)

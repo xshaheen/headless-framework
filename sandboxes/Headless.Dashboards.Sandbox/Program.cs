@@ -180,9 +180,9 @@ builder.Services.AddHeadlessBlobs(setup =>
     setup.UseFileSystem(options => options.BaseDirectoryPath = sandbox.ClaimCheckDirectoryPath())
 );
 
+builder.Services.AddModule<Headless.Dashboards.Sandbox.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<Headless.Dashboards.Sandbox.JobsModule>();
     // The sandbox jobs fail on purpose, so a failure stays on the board instead of retrying.
     options.DefaultFailurePolicy<NoRetryFailurePolicy>();
     options.ConfigureScheduler(scheduler =>

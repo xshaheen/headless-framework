@@ -1,12 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
-using Headless.Jobs.SourceGenerator.Models;
-using Headless.Jobs.SourceGenerator.Utilities;
-using Headless.Jobs.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 
-namespace Headless.Jobs.SourceGenerator.Building;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
 /// Combines the per-declaration results of one assembly into the emission model and the full diagnostic set. Only
@@ -21,34 +18,43 @@ internal static class JobsRegistrationBuilder
         string assemblyName
     )
     {
-        if (string.Equals(assemblyName, SourceGeneratorConstants.ExcludedAssemblyName, StringComparison.Ordinal))
+        // An assembly that declares nothing adds nothing to the module.
+        if (jobs.IsEmpty && middleware.Count == 0)
         {
             return JobsGenerationResult.Empty;
         }
 
-        // A collision makes every generated lookup ambiguous, so it is reported alone and nothing is emitted.
+        // A collision makes every generated lookup ambiguous, so it is reported alone and no job is registered.
         var collisions = _FindCollisions(jobs);
         if (collisions.Count > 0)
         {
-            return new(Model: null, collisions.ToEquatableArray());
+            return new(
+                new JobsRegistrationModel(
+                    assemblyName,
+                    EquatableArray<JobModel>.Empty,
+                    EquatableArray<MiddlewareRegistrationModel>.Empty
+                ),
+                collisions.ToEquatableArray()
+            );
         }
 
         var diagnostics = new List<DiagnosticInfo>();
         foreach (var job in jobs)
         {
             diagnostics.AddRange(job.Diagnostics);
+            if (job.UnresolvedDependency is { } unresolvedDependency)
+            {
+                diagnostics.Add(unresolvedDependency);
+            }
         }
 
         var jobModels = jobs.Where(job => job.Job is not null).Select(job => job.Job!).ToEquatableArray();
         var registrations = _ResolveMiddleware(jobs, middleware, referencedFunctions, assemblyName, diagnostics);
-        // An assembly that declares nothing gets no module: a public JobsModule type would otherwise appear in every
-        // project that references Jobs.
-        var model =
-            jobModels.Count == 0 && registrations.Count == 0
-                ? null
-                : new JobsRegistrationModel(assemblyName, jobModels, registrations);
 
-        return new(model, diagnostics.Distinct().ToEquatableArray());
+        return new(
+            new JobsRegistrationModel(assemblyName, jobModels, registrations),
+            diagnostics.Distinct().ToEquatableArray()
+        );
     }
 
     /// <summary>

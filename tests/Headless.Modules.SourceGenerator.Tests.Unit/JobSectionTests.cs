@@ -7,7 +7,7 @@ using NCrontab;
 
 namespace Tests;
 
-public sealed class JobsIncrementalSourceGeneratorTests
+public sealed class JobSectionTests
 {
     [Fact]
     public void explicit_contract_metadata_is_stable_across_source_reference_order_and_clr_rename()
@@ -22,30 +22,30 @@ public sealed class JobsIncrementalSourceGeneratorTests
         const string other =
             usings
             + "[Job(\"other.contract\", ContractVersion = \"v3\")] public sealed class Other : IJob { public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default; }";
-        var referenceA = GeneratorTestHelper.EmitReference(
+        var referenceA = JobGeneratorTestHelper.EmitReference(
             "ContractReferenceA",
             "public sealed class ReferenceA { }",
             out var diagnosticsA
         );
-        var referenceB = GeneratorTestHelper.EmitReference(
+        var referenceB = JobGeneratorTestHelper.EmitReference(
             "ContractReferenceB",
             "public sealed class ReferenceB { }",
             out var diagnosticsB
         );
         diagnosticsA.Concat(diagnosticsB).Should().NotContain(x => x.Severity == DiagnosticSeverity.Error);
-        var forward = GeneratorTestHelper.Run(
+        var forward = JobGeneratorTestHelper.Run(
             [("first.cs", first), ("other.cs", other)],
             out var forwardDiagnostics,
             referenceA,
             referenceB
         );
-        var reverse = GeneratorTestHelper.Run(
+        var reverse = JobGeneratorTestHelper.Run(
             [("other.cs", other), ("first.cs", first)],
             out var reverseDiagnostics,
             referenceB,
             referenceA
         );
-        var rename = GeneratorTestHelper.Run(
+        var rename = JobGeneratorTestHelper.Run(
             [("first.cs", renamed), ("other.cs", other)],
             out var renameDiagnostics,
             referenceA,
@@ -57,6 +57,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .Should()
             .NotContain(x => x.Severity == DiagnosticSeverity.Error);
 
+        // From the fact, only the identity: the class it names is where the job lives, which a rename does change.
         static string[] Contracts(GeneratorDriver driver) =>
             [
                 .. driver
@@ -64,8 +65,9 @@ public sealed class JobsIncrementalSourceGeneratorTests
                     .GeneratedTrees.SelectMany(tree => tree.ToString().Split('\n'))
                     .Where(line =>
                         line.Contains("descriptors.Add(", StringComparison.Ordinal)
-                        || line.Contains("JobFunctionDescriptorMetadataAttribute(", StringComparison.Ordinal)
-                    ),
+                        || line.Contains("ModuleFact(\"job\"", StringComparison.Ordinal)
+                    )
+                    .Select(line => line[Math.Max(line.IndexOf("Identity = ", StringComparison.Ordinal), 0)..]),
             ];
         Contracts(forward).Should().Equal(Contracts(reverse));
         Contracts(forward).Should().Equal(Contracts(rename));
@@ -75,12 +77,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_use_the_headless_framework_diagnostic_prefix_for_every_descriptor()
     {
-        var descriptorsType = typeof(Headless.Jobs.SourceGenerator.JobsIncrementalSourceGenerator).Assembly.GetType(
-            "Headless.Jobs.SourceGenerator.Validation.DiagnosticDescriptors"
-        );
-
-        descriptorsType.Should().NotBeNull();
-        var diagnosticIds = descriptorsType!
+        var diagnosticIds = typeof(Headless.Modules.SourceGenerator.Jobs.DiagnosticDescriptors)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
             .Select(field => field.GetValue(null))
             .OfType<DiagnosticDescriptor>()
@@ -100,7 +97,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public Task should_generate_descriptors_for_jobs_with_and_without_arguments()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -145,7 +142,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             {
             }
             """;
-        var driver = GeneratorTestHelper.Run(_Usings + source, out _);
+        var driver = JobGeneratorTestHelper.Run(_Usings + source, out _);
 
         var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
         diagnostic.Id.Should().Be("HF009");
@@ -153,7 +150,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .Location.SourceTree!.ToString()[diagnostic.Location.SourceSpan.Start..diagnostic.Location.SourceSpan.End]
             .Should()
             .Be("Job(\"billing.close-day\")");
-        _GeneratedSource(driver).Should().BeEmpty();
+        _GeneratedSource(driver).Should().NotContain("functions.Add(", "a job that breaks a rule is not registered");
     }
 
     [Fact]
@@ -188,7 +185,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_report_two_jobs_that_take_the_same_argument_type()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             _Usings
                 + """
                 public sealed record InvoiceArgs(int Id);
@@ -214,7 +211,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
         diagnostic.Id.Should().Be("HF011");
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("InvoiceArgs");
-        _GeneratedSource(driver).Should().BeEmpty();
+        _GeneratedSource(driver).Should().NotContain("functions.Add(", "a job that breaks a rule is not registered");
     }
 
     [Fact]
@@ -351,7 +348,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [InlineData("%Jobs:Daily%")]
     public void should_defer_a_configuration_cron_to_startup(string cron)
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             _Usings + _Job("billing.close-day", "CloseDay", $", Cron = \"{cron}\""),
             out var diagnostics
         );
@@ -363,7 +360,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_record_a_valid_time_zone_on_the_registration()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             _Usings + _Job("billing.close-day", "CloseDay", ", Cron = \"0 0 0 * * *\", TimeZone = \"Africa/Cairo\""),
             out var diagnostics
         );
@@ -433,7 +430,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_report_unknown_and_duplicate_middleware_declarations()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -513,8 +510,11 @@ public sealed class JobsIncrementalSourceGeneratorTests
             ),
         };
 
-        var forward = GeneratorTestHelper.Run(sources, out var forwardDiagnostics);
-        var reversed = GeneratorTestHelper.Run(sources.AsEnumerable().Reverse().ToArray(), out var reversedDiagnostics);
+        var forward = JobGeneratorTestHelper.Run(sources, out var forwardDiagnostics);
+        var reversed = JobGeneratorTestHelper.Run(
+            sources.AsEnumerable().Reverse().ToArray(),
+            out var reversedDiagnostics
+        );
 
         forwardDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
         reversedDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
@@ -529,7 +529,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
         generated
             .Should()
             .Contain(
-                "static (context, next, cancellationToken) => context.Services.GetRequiredService<global::Alpha>().InvokeAsync(context, next, cancellationToken)"
+                "static (context, next, cancellationToken) => global::Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<global::Alpha>(context.Services).InvokeAsync(context, next, cancellationToken)"
             );
         generated.Should().NotContain("Assembly.Load");
         generated.Should().NotContain("Expression.Compile");
@@ -541,7 +541,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_preserve_interface_and_closed_generic_middleware_identities()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -583,7 +583,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_enforce_stage_specific_middleware_constraints()
     {
-        GeneratorTestHelper.Run(
+        JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -618,7 +618,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_derive_class_target_and_reject_invalid_class_placement()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -692,7 +692,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_validate_external_function_fallback_from_emitted_descriptor_metadata()
     {
-        var producer = GeneratorTestHelper.EmitReference(
+        var producer = JobGeneratorTestHelper.EmitReference(
             "Producer.Jobs",
             """
             using System.Threading;
@@ -709,7 +709,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
         );
         producerDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -727,11 +727,8 @@ public sealed class JobsIncrementalSourceGeneratorTests
         );
 
         consumerDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        driver
-            .GetRunResult()
-            .Results.Single()
-            .GeneratedSources.Single()
-            .SourceText.ToString()
+        JobGeneratorTestHelper
+            .JobsSource(driver)
             .Should()
             .Contain(
                 "catalog.AddExecuteMiddleware(\"Jobs.SourceGenerator.Tests:ExternalMiddleware\", \"producer.run\", 0"
@@ -741,7 +738,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_reject_assembly_fallback_to_a_local_job()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -774,7 +771,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [Fact]
     public void should_reject_inaccessible_class_local_middleware_without_emitting_broken_code()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             """
             using System.Threading;
             using System.Threading.Tasks;
@@ -837,8 +834,8 @@ public sealed class JobsIncrementalSourceGeneratorTests
             ),
         };
 
-        var forward = GeneratorTestHelper.Run(sources, out _).GetRunResult();
-        var reversed = GeneratorTestHelper.Run(sources.AsEnumerable().Reverse().ToArray(), out _).GetRunResult();
+        var forward = JobGeneratorTestHelper.Run(sources, out _).GetRunResult();
+        var reversed = JobGeneratorTestHelper.Run(sources.AsEnumerable().Reverse().ToArray(), out _).GetRunResult();
         var forwardDuplicate = forward.Diagnostics.Single(diagnostic =>
             string.Equals(diagnostic.Id, "HF015", StringComparison.Ordinal)
         );
@@ -852,7 +849,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()
             .Be(reversedDuplicate.GetMessage(CultureInfo.InvariantCulture));
-        _RegistrationLines(GeneratorTestHelper.Run(sources, out _)).Should().ContainSingle();
+        _RegistrationLines(JobGeneratorTestHelper.Run(sources, out _)).Should().ContainSingle();
     }
 
     [Theory]
@@ -860,7 +857,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
     [InlineData(" ")]
     public void should_reject_empty_external_function_fallback(string function)
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             $$"""
             using System.Threading;
             using System.Threading.Tasks;
@@ -902,15 +899,13 @@ public sealed class JobsIncrementalSourceGeneratorTests
         """;
 
     private static ImmutableArray<Diagnostic> _Diagnostics(string source) =>
-        GeneratorTestHelper.Run(_Usings + source).GetRunResult().Diagnostics;
+        JobGeneratorTestHelper.Run(_Usings + source).GetRunResult().Diagnostics;
 
     // The scheduler parses with NCrontab in seconds-first mode, so the generator's verdict must match it.
     private static bool _RuntimeAccepts(string cron) =>
         CrontabSchedule.TryParse(cron, new CrontabSchedule.ParseOptions { IncludingSeconds = true }) is not null;
 
-    private static string _GeneratedSource(GeneratorDriver driver) =>
-        driver.GetRunResult().Results.Single().GeneratedSources.SingleOrDefault().SourceText?.ToString()
-        ?? string.Empty;
+    private static string _GeneratedSource(GeneratorDriver driver) => JobGeneratorTestHelper.JobsSource(driver);
 
     private static string[] _RegistrationLines(GeneratorDriver driver)
     {

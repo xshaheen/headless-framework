@@ -1,13 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Jobs.SourceGenerator.Models;
-using Headless.Jobs.SourceGenerator.Utilities;
-using Headless.Jobs.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Headless.Jobs.SourceGenerator.Parsing;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
 /// Turns one <c>[Job]</c> class into a <see cref="JobResult"/>. All semantic work for a job happens here, so the
@@ -67,9 +64,9 @@ internal static class JobParser
                 ? null
                 : new JobModel(
                     classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    // Jobs are top-level classes, so the namespace-qualified name keeps the invoker unique within the
-                    // assembly.
-                    HandlerSymbols.ToMemberName("Invoke_", classSymbol.ToDisplayString()),
+                    // Jobs are top-level classes, so the namespace-qualified name keeps the invoker unique among the
+                    // jobs of the assembly, and the prefix keeps it apart from the members of the other sections.
+                    HandlerSymbols.ToMemberName("InvokeJob_", classSymbol.ToDisplayString()),
                     argsTypeName,
                     HandlerSymbols.GetDisposal(compilation, classSymbol),
                     values.Identity!,
@@ -93,7 +90,8 @@ internal static class JobParser
             values.Identity,
             argsTypeName,
             LocationInfo.From(attributeLocation),
-            diagnostics.ToEquatableArray()
+            diagnostics.ToEquatableArray(),
+            UnresolvedDependency.Find(classSymbol, cancellationToken)
         );
     }
 

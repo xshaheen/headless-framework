@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Jobs.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -10,7 +9,7 @@ namespace Tests;
 /// Declarations the generator must turn into code that compiles. Each case produced a compiler error in the generated
 /// file before the generator emitted fully qualified names, escaped literals, and read classes from their symbols.
 /// </summary>
-public sealed class GeneratedSourceCompilationTests
+public sealed class JobSourceCompilationTests
 {
     [Fact]
     public void should_compile_when_a_namespace_segment_matches_the_assembly_name_suffix()
@@ -191,7 +190,7 @@ public sealed class GeneratedSourceCompilationTests
         );
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
-        generated.Split("private static async Task Invoke_Demo_PartialJob(").Should().HaveCount(2);
+        generated.Split("Task InvokeJob_Demo_PartialJob(").Should().HaveCount(2);
     }
 
     [Fact]
@@ -258,8 +257,8 @@ public sealed class GeneratedSourceCompilationTests
     [Fact]
     public void should_compile_a_record_class_job_and_a_job_whose_namespace_declares_its_own_job_context()
     {
-        // The generated file imports the assembly's namespace, so a user type named JobContext must not capture the
-        // invoker's parameter type.
+        // The module lives in the assembly's namespace, so a user type named JobContext must not capture the invoker's
+        // parameter type.
         var (diagnostics, _) = _Generate(
             "Demo",
             """
@@ -292,17 +291,12 @@ public sealed class GeneratedSourceCompilationTests
         IReadOnlyCollection<(string Path, string Source)> sources
     )
     {
-        var compilation = GeneratorTestHelper.CreateCompilation(assemblyName, sources, []);
-        CSharpGeneratorDriver
-            .Create(
-                [new JobsIncrementalSourceGenerator().AsSourceGenerator()],
-                parseOptions: GeneratorCompilation.ParseOptions
-            )
-            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
+        var compilation = JobGeneratorTestHelper.CreateCompilation(assemblyName, sources, []);
+        JobGeneratorTestHelper.Run(compilation, out var output, out var diagnostics);
 
         var generated = string.Concat(
             output.SyntaxTrees.Except(compilation.SyntaxTrees).Select(tree => tree.ToString())
         );
-        return (output.GetDiagnostics().AddRange(generatorDiagnostics), generated);
+        return (diagnostics, generated);
     }
 }

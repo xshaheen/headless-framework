@@ -296,9 +296,11 @@ dotnet add package Headless.Jobs.Dashboard
 
 ```csharp
 using Headless.Dashboard;
+using Headless.Hosting;
 using Headless.Jobs;
 
-builder.Services.AddHeadlessJobs(jobs => jobs.AddModule<MyApp.JobsModule>());
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddHeadlessJobs();
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => { host.ViewPolicy = "JobsViewers"; host.OperatePolicy = "JobsOperators"; })
     .AddJobs());

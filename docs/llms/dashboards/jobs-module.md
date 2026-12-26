@@ -16,9 +16,11 @@ dotnet add package Headless.Jobs.Dashboard
 `AddJobs()` adds the Jobs module (`Headless.Jobs.Dashboard`) under the id `jobs`. It needs `AddHeadlessJobs(...)` in the same host and takes no entity type arguments.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 
-builder.Services.AddHeadlessJobs(jobs => jobs.AddModule<MyApp.JobsModule>());
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddHeadlessJobs();
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => { host.ViewPolicy = "ops.view"; host.OperatePolicy = "ops.operate"; })
     .AddJobs(jobs => jobs.OperatePolicy = "jobs.operate"));
@@ -159,9 +161,11 @@ The Jobs Vue dashboard, its SignalR live-update hub, and its endpoints under `/j
 5. Remove the `SetBasePath`, `SetBackendDomain`, `SetCorsOrigins`, `SetCorsPolicy`, and `ConfigureDashboardJsonOptions` settings: the shell is same-origin, serves every module under its own base path, and owns its JSON. Replace `SignOutHeadlessDashboardAsync("Headless.Jobs.Dashboard")` in the host's sign-out with `SignOutHeadlessDashboardAsync()`, which ends the shell's session.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 
-builder.Services.AddHeadlessJobs(jobs => jobs.AddModule<MyApp.JobsModule>());
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddHeadlessJobs();
 builder.Services.AddHeadlessDashboard(dashboard => dashboard
     .WithHostAuthentication(host => { host.ViewPolicy = "ops.view"; host.OperatePolicy = "ops.operate"; })
     .AddJobs());

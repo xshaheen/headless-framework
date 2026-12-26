@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis;
 
 namespace Tests;
 
-public sealed class CultureEmissionTests
+public sealed class JobCultureEmissionTests
 {
     private const string _Prelude = """
         using System.Threading;
@@ -75,7 +75,7 @@ public sealed class CultureEmissionTests
 
     private static string _Generate(string source)
     {
-        var driver = GeneratorTestHelper.Run(source, out var diagnostics);
+        var driver = JobGeneratorTestHelper.Run(source, out var diagnostics);
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning);
 
         return string.Join('\n', driver.GetRunResult().GeneratedTrees.Select(tree => tree.GetText().ToString()));

@@ -27,6 +27,15 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         "src/Headless.Generator.Primitives.Abstractions/Headless.Generator.Primitives.Abstractions.csproj";
     private const string _SmsProject = "src/Headless.Sms.Abstractions/Headless.Sms.Abstractions.csproj";
 
+    // The jobs contracts and every package they bring.
+    private static readonly string[] _JobsProjects =
+    [
+        "src/Headless.UnitOfWork.Abstractions/Headless.UnitOfWork.Abstractions.csproj",
+        "src/Headless.Reliability.Abstractions/Headless.Reliability.Abstractions.csproj",
+        "src/Headless.Fencing.Abstractions/Headless.Fencing.Abstractions.csproj",
+        "src/Headless.Jobs.Abstractions/Headless.Jobs.Abstractions.csproj",
+    ];
+
     // The configuration this test was built in is the one whose build output exists to pack and resolve.
     private static readonly string _Configuration = typeof(AnalyzerDeliveryTests)
         .Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!
@@ -175,6 +184,47 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         }
     }
 
+    [Fact]
+    public async Task should_build_the_module_of_a_project_with_jobs_that_references_only_the_jobs_abstractions()
+    {
+        // given a recurring job, whose cron expression the generator parses inside the compiler
+        const string source = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Headless.Hosting;
+            using Headless.Jobs;
+
+            [Job("consumer.sweep", Cron = "0 */5 * * * *")]
+            public sealed class Sweep : IJob
+            {
+                public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+            }
+
+            public static class Host
+            {
+                public static void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services) =>
+                    services.AddModule<Consumer.AppModule>();
+
+                public static void Registers<T>() where T : IJobsModule { }
+
+                public static void Prove() => Registers<Consumer.AppModule>();
+            }
+            """;
+        var project = await feed.WriteProjectAsync(
+            "Consumer",
+            ["Headless.Jobs.Abstractions"],
+            source,
+            AbortToken,
+            properties: "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+        );
+
+        // when
+        var build = await _RunDotNetAsync(["build", project, "-nologo"], AbortToken);
+
+        // then
+        build.ExitCode.Should().Be(0, build.Output.ToString());
+    }
+
     [Theory]
     [InlineData(_EmailProject)]
     [InlineData("tests/Headless.Analyzers.Tests.Unit/Headless.Analyzers.Tests.Unit.csproj")]
@@ -305,6 +355,7 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
                 _PrimitivesAbstractionsProject,
                 _PrimitivesProject,
                 _SmsProject,
+                .. _JobsProjects,
             ];
 
             foreach (var project in projects)

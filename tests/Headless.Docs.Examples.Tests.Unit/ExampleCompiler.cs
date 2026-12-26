@@ -5,7 +5,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
-using Headless.Jobs.SourceGenerator;
 using Headless.Messaging.SourceGenerator;
 using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
@@ -17,8 +16,8 @@ using Microsoft.CodeAnalysis.Text;
 namespace Tests;
 
 /// <summary>
-/// Compiles one guide example on its own, against the guide's prelude, with the Messaging, Jobs, and module source
-/// generators running, and returns the diagnostics that make it wrong.
+/// Compiles one guide example on its own, against the guide's prelude, with the Messaging and module source generators
+/// running, and returns the diagnostics that make it wrong.
 /// </summary>
 /// <remarks>
 /// An example may mix using directives, assembly attributes, type declarations, loose class members, and statements
@@ -132,7 +131,6 @@ public static partial class ExampleCompiler
             .Create(
                 [
                     new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
-                    new JobsIncrementalSourceGenerator().AsSourceGenerator(),
                     new AppModuleGenerator().AsSourceGenerator(),
                 ],
                 parseOptions: _ParseOptions,
@@ -294,7 +292,6 @@ public static partial class ExampleCompiler
                 "global::Headless.Messaging.IMessagingModule",
                 "global::Headless.Messaging.MessagingCatalogBuilder catalog"
             ),
-            "JobsModule" => ("global::Headless.Jobs.IJobsModule", "global::Headless.Jobs.JobsCatalogBuilder catalog"),
             _ => (
                 "global::Headless.Hosting.IModule",
                 "global::Microsoft.Extensions.DependencyInjection.IServiceCollection services"
@@ -322,7 +319,7 @@ public static partial class ExampleCompiler
     private static partial Regex _UsingDeclaration { get; }
 
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule|AppModule)\b",
+        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|AppModule)\b",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]

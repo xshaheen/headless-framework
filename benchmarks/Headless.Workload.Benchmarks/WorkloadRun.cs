@@ -241,10 +241,9 @@ internal static class WorkloadRun
             messaging.Message<OrderPlaced>("workload.order-placed", MessageLanes.Queue)
         );
 
+        builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessJobs(jobs =>
         {
-            jobs.AddModule<JobsModule>();
-
             if (isPostgreSql)
             {
                 jobs.UsePostgreSql<WorkloadDbContext>(cluster =>

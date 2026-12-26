@@ -1,29 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Text;
-using Headless.Jobs.SourceGenerator.Building;
-using Headless.Jobs.SourceGenerator.Emitting;
-using Headless.Jobs.SourceGenerator.Models;
-using Headless.Jobs.SourceGenerator.Parsing;
-using Headless.Jobs.SourceGenerator.Utilities;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
 
-namespace Headless.Jobs.SourceGenerator;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
-/// Roslyn incremental source generator that discovers <c>[Job]</c> classes and Jobs middleware attributes, and emits
-/// one registration source file per assembly.
+/// Registers every <c>[Job]</c> class and every Jobs middleware attribute of the project. The module implements
+/// <c>IJobsModule</c>, which the host's job registry reads when it is built.
 /// </summary>
 /// <remarks>
 /// Declarations are found with <c>ForAttributeWithMetadataName</c> and reduced to value-equal models in their
 /// transform, so every later step compares by value and is skipped when an edit does not change what it produces.
-/// Diagnostics travel beside the models as <see cref="DiagnosticInfo"/> and are reported separately, so reporting never
-/// forces source to be re-emitted.
+/// Diagnostics travel beside the models as <see cref="DiagnosticInfo"/>, so reporting never forces source to be written
+/// again.
 /// </remarks>
-[Generator]
-public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
+internal sealed class JobSection : ModuleSection
 {
     /// <summary>Tracking names of the pipeline steps; tests assert these stay cached on unrelated edits.</summary>
     internal static class TrackingNames
@@ -31,17 +23,19 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
         public const string Jobs = nameof(Jobs);
         public const string ScheduleMiddleware = nameof(ScheduleMiddleware);
         public const string ExecuteMiddleware = nameof(ExecuteMiddleware);
-        public const string AssemblyName = nameof(AssemblyName);
         public const string ReferencedFunctions = nameof(ReferencedFunctions);
         public const string GenerationResult = nameof(GenerationResult);
         public const string RegistrationModel = nameof(RegistrationModel);
-        public const string Diagnostics = nameof(Diagnostics);
+        public const string RegistrationSource = nameof(RegistrationSource);
     }
 
-    /// <summary>Registers the incremental pipeline.</summary>
-    public void Initialize(IncrementalGeneratorInitializationContext context)
+    public override string Name => JobsSourceEmitter.SectionName;
+
+    public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context)
     {
-        var jobs = context
+        var generator = context.Generator;
+
+        var jobs = generator
             .SyntaxProvider.ForAttributeWithMetadataName(
                 SourceGeneratorConstants.JobAttributeMetadataName,
                 JobParser.IsCandidate,
@@ -50,7 +44,7 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
             .WhereNotNull()
             .WithTrackingName(TrackingNames.Jobs);
 
-        var scheduleMiddleware = context
+        var scheduleMiddleware = generator
             .SyntaxProvider.ForAttributeWithMetadataName(
                 SourceGeneratorConstants.ScheduleMiddlewareAttributeMetadataName,
                 MiddlewareParser.IsCandidate,
@@ -58,7 +52,7 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
             )
             .WithTrackingName(TrackingNames.ScheduleMiddleware);
 
-        var executeMiddleware = context
+        var executeMiddleware = generator
             .SyntaxProvider.ForAttributeWithMetadataName(
                 SourceGeneratorConstants.ExecuteMiddlewareAttributeMetadataName,
                 MiddlewareParser.IsCandidate,
@@ -71,11 +65,7 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
             .Combine(executeMiddleware.Collect())
             .Select(static (pair, _) => pair.Left.AddRange(pair.Right).ToEquatableArray());
 
-        var assemblyName = context
-            .CompilationProvider.SelectAssemblyName()
-            .WithTrackingName(TrackingNames.AssemblyName);
-
-        // Referenced descriptor metadata is read only when some assembly middleware targets a job by identity, so an
+        // The facts of the references are read only when some assembly middleware targets a job by identity, so an
         // edit in a project without such middleware never walks its references.
         var referencedFunctions = middleware
             .Select(
@@ -86,7 +76,7 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
                         )
                     )
             )
-            .Combine(context.CompilationProvider)
+            .Combine(generator.CompilationProvider)
             .Select(
                 static (pair, cancellationToken) =>
                     pair.Left
@@ -98,7 +88,7 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
         var generation = jobs.Collect()
             .Combine(middleware)
             .Combine(referencedFunctions)
-            .Combine(assemblyName)
+            .Combine(context.AssemblyName)
             .Select(
                 static (source, _) =>
                     JobsRegistrationBuilder.Build(
@@ -110,25 +100,24 @@ public sealed class JobsIncrementalSourceGenerator : IIncrementalGenerator
             )
             .WithTrackingName(TrackingNames.GenerationResult);
 
-        var registrationModel = generation
+        // Its own step, so an edit that only moves a reported job does not write the source again.
+        var registration = generation
             .Select(static (result, _) => result.Model)
-            .WithTrackingName(TrackingNames.RegistrationModel);
+            .WithTrackingName(TrackingNames.RegistrationModel)
+            .Select(static (model, _) => model is null ? null : JobsSourceEmitter.Emit(model))
+            .WithTrackingName(TrackingNames.RegistrationSource);
 
-        context.RegisterSourceOutput(registrationModel, static (productionContext, model) =>
-        {
-            if (model is null)
-            {
-                return;
-            }
-
-            productionContext.AddSource(
-                SourceGeneratorConstants.GeneratedFileName,
-                SourceText.From(JobsSourceEmitter.Emit(model), Encoding.UTF8)
+        return registration
+            .Combine(generation)
+            .Select(
+                static (source, _) =>
+                    new SectionOutput(
+                        source.Left,
+                        source.Right.Model is { } model
+                            ? JobsSourceEmitter.Facts(model)
+                            : EquatableArray<ModuleFact>.Empty,
+                        source.Right.Diagnostics
+                    )
             );
-        });
-
-        context.RegisterDiagnosticsOutput(
-            generation.Select(static (result, _) => result.Diagnostics).WithTrackingName(TrackingNames.Diagnostics)
-        );
     }
 }

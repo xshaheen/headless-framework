@@ -47,9 +47,9 @@ internal static class Program
                 options.DeadRetentionWindow = TimeSpan.FromSeconds(30);
             });
         });
+        builder.Services.AddModule<AppModule>();
         builder.Services.AddHeadlessJobs(options =>
         {
-            options.AddModule<JobsModule>();
             options.ConfigureScheduler(scheduler =>
             {
                 scheduler.LeaseDuration = TimeSpan.FromSeconds(3);

@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Headless.Dashboard;
 using Headless.Fencing;
+using Headless.Jobs;
 using Headless.Notifications;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -75,6 +76,8 @@ internal sealed class NotificationsHost : IAsyncDisposable
 
         if (useRealInMemory)
         {
+            // The notifications sweep is a job, so a host without the Jobs setup does not start.
+            builder.Services.AddHeadlessJobs(static jobs => jobs.DisableBackgroundServices());
             builder.Services.AddHeadlessNotifications(static setup => setup.UseInMemory().UseMessagingDelivery());
         }
         else if (inspector is not null)

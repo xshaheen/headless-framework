@@ -30,9 +30,9 @@ public class JobRunBenchmarks
             .AddSingleton<BenchmarkLedger>()
             .BuildServiceProvider();
 
-        // The invoker the Jobs source generator emitted, read from the generated module the way a host's catalog does.
+        // The invoker the module source generator emitted, read from the generated module the way a host's catalog does.
         var catalog = new JobsCatalogBuilder();
-        catalog.AddModule(typeof(JobsModule), _Register<JobsModule>);
+        catalog.AddModule(typeof(AppModule), _Register<AppModule>);
         var registry = catalog.Build([], [], configuration: null);
         _invoker = registry.Functions[NoOpBenchmarkJob.Identity].Delegate;
 

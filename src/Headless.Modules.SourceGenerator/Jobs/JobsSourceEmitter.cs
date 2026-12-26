@@ -2,50 +2,39 @@
 
 using System.Globalization;
 using System.Text;
-using Headless.Jobs.SourceGenerator.Models;
 using Headless.SourceGenerators;
 
-namespace Headless.Jobs.SourceGenerator.Emitting;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 #pragma warning disable MA0076 // Generated source lines are clearer as interpolated templates.
 
 /// <summary>
-/// Writes the per-assembly registration source from a <see cref="JobsRegistrationModel"/>. This is the generator's
-/// only emit path.
+/// Writes the jobs part of the module from a <see cref="JobsRegistrationModel"/>. This is the section's only emit path.
 /// </summary>
 internal static class JobsSourceEmitter
 {
-    /// <summary>
-    /// The generated module's type name, in the namespace named after the assembly (see <see cref="NamespaceName.From"/>).
-    /// </summary>
-    public const string ModuleClassName = "JobsModule";
+    public const string SectionName = "Jobs";
+
+    private const string _Jobs = "global::Headless.Jobs.";
+    private const string _Module = _Jobs + "IJobsModule";
+    private const string _Catalog = _Jobs + "JobsCatalogBuilder";
+    private const string _Dictionary = "global::System.Collections.Generic.Dictionary<string, ";
+    private const string _Task = "global::System.Threading.Tasks.Task";
+    private const string _DependencyInjection = "global::Microsoft.Extensions.DependencyInjection.";
 
     public static string Emit(JobsRegistrationModel model)
     {
-        var writer = new SourceCodeBuilder();
         var jobs = _OrderedByIdentity(model.Jobs).ToList();
+        var writer = ModuleSource.OpenSection(model.AssemblyName, SectionName, _Module);
 
-        _WriteHeader(writer, model.AssemblyName);
-        foreach (var job in jobs)
-        {
-            writer.AppendLine(
-                $"[assembly: global::Headless.Jobs.JobFunctionDescriptorMetadataAttribute({HandlerSource.Literal(job.Identity)}, {HandlerSource.Literal(job.ContractVersion)})]"
-            );
-        }
-
-        writer.AppendLine($"namespace {NamespaceName.From(model.AssemblyName)}");
-        writer.OpenBracket();
-        // Public so the host assembly can name it in AddModule<T>(); the registration itself is an explicit interface
-        // implementation, reachable only through that call, which runs it once per process.
         writer.AppendLine(
-            "/// <summary>Generated Jobs registration for this assembly. Add it with <c>AddModule&lt;JobsModule&gt;()</c>.</summary>"
+            $"{_Jobs}JobsContributionExtensions.ConfigureJobs(services, static jobs => jobs.AddModule<{ModuleSource.ClassName}>());"
         );
-        writer.AppendLine($"public sealed class {ModuleClassName} : global::Headless.Jobs.IJobsModule");
-        writer.OpenBracket();
+        writer.CloseBracket();
 
+        // The module is one class, so every member name carries the section's own word.
         var members = new List<Action<SourceCodeBuilder>>
         {
-            w => w.AppendLine($"private {ModuleClassName}() {{ }}"),
             w => _WriteRegister(w, model, jobs),
             w => _WriteDescriptorRegistration(w, jobs),
             w => _WriteRequestTypeRegistration(w, jobs),
@@ -55,14 +44,10 @@ internal static class JobsSourceEmitter
             members.Add(w => _WriteInvoker(w, job));
         }
 
-        for (var index = 0; index < members.Count; index++)
+        foreach (var member in members)
         {
-            if (index > 0)
-            {
-                writer.NewLine();
-            }
-
-            members[index](writer);
+            writer.NewLine();
+            member(writer);
         }
 
         writer.CloseBracket();
@@ -71,36 +56,25 @@ internal static class JobsSourceEmitter
         return writer.ToString();
     }
 
-    private static void _WriteHeader(SourceCodeBuilder writer, string assemblyName)
-    {
-        writer.AppendLine("//Jobs readonly auto-generated file.");
-        writer.AppendLine("#pragma warning disable CS1591 // Missing XML comment for publicly visible type or member");
-        writer.NewLine();
-        writer.AppendLine("using System;");
-        writer.AppendLine("using System.Collections.Generic;");
-        writer.AppendLine("using System.Threading;");
-        writer.AppendLine("using System.Threading.Tasks;");
-        writer.AppendLine("using Microsoft.Extensions.DependencyInjection;");
-        writer.AppendLine("using Headless.Jobs;");
-
-        if (!string.IsNullOrEmpty(assemblyName))
-        {
-            writer.AppendLine($"using {NamespaceName.From(assemblyName)};");
-        }
-
-        writer.NewLine();
-    }
+    /// <summary>One fact per registered job, which the build of a referencing project reads.</summary>
+    public static EquatableArray<ModuleFact> Facts(JobsRegistrationModel model) =>
+        _OrderedByIdentity(model.Jobs)
+            .Select(job => new ModuleFact(
+                SourceGeneratorConstants.FactKind,
+                job.TypeName,
+                job.Identity,
+                job.ArgsTypeName
+            ))
+            .ToEquatableArray();
 
     private static void _WriteRegister(SourceCodeBuilder writer, JobsRegistrationModel model, List<JobModel> jobs)
     {
-        writer.AppendLine(
-            "static void global::Headless.Jobs.IJobsModule.Register(global::Headless.Jobs.JobsCatalogBuilder catalog)"
-        );
+        writer.AppendLine($"static void {_Module}.Register({_Catalog} catalog)");
         writer.OpenBracket();
 
         if (jobs.Count > 0)
         {
-            writer.AppendLine($"var functions = new Dictionary<string, JobFunctionRegistration>({jobs.Count});");
+            writer.AppendLine($"var functions = new {_Dictionary}{_Jobs}JobFunctionRegistration>({jobs.Count});");
             foreach (var job in jobs)
             {
                 _WriteJobRegistration(writer, job);
@@ -109,14 +83,14 @@ internal static class JobsSourceEmitter
             writer.AppendLine("catalog.AddFunctions(functions);");
         }
 
-        writer.AppendLine("RegisterRequestTypes(catalog);");
-        writer.AppendLine("RegisterDescriptors(catalog);");
+        writer.AppendLine("RegisterJobRequestTypes(catalog);");
+        writer.AppendLine("RegisterJobDescriptors(catalog);");
         foreach (var entry in model.Middleware)
         {
             var function = entry.Function is null ? "null" : HandlerSource.Literal(entry.Function);
             var registrationMethod = entry.IsSchedule ? "AddScheduleMiddleware" : "AddExecuteMiddleware";
             writer.AppendLine(
-                $"catalog.{registrationMethod}({HandlerSource.Literal(entry.Identity)}, {function}, {entry.Priority}, static (context, next, cancellationToken) => context.Services.GetRequiredService<{entry.TypeName}>().InvokeAsync(context, next, cancellationToken));"
+                $"catalog.{registrationMethod}({HandlerSource.Literal(entry.Identity)}, {function}, {entry.Priority}, static (context, next, cancellationToken) => {_DependencyInjection}ServiceProviderServiceExtensions.GetRequiredService<{entry.TypeName}>(context.Services).InvokeAsync(context, next, cancellationToken));"
             );
         }
 
@@ -130,9 +104,9 @@ internal static class JobsSourceEmitter
         var registration = new StringBuilder()
             .Append("functions.Add(")
             .Append(HandlerSource.Literal(job.Identity))
-            .Append(", new JobFunctionRegistration { CronExpression = ")
+            .Append(", new " + _Jobs + "JobFunctionRegistration { CronExpression = ")
             .Append(HandlerSource.Literal(job.CronExpression ?? string.Empty))
-            .Append(", Priority = (JobPriority)")
+            .Append(", Priority = (" + _Jobs + "JobPriority)")
             .Append(job.Priority.ToString(CultureInfo.InvariantCulture))
             .Append(", Delegate = ")
             .Append(job.InvokerName)
@@ -170,8 +144,8 @@ internal static class JobsSourceEmitter
         {
             registration.Append(
                 timeoutSeconds == 0
-                    ? ", ExecutionTimeout = TimeSpan.Zero"
-                    : $", ExecutionTimeout = TimeSpan.FromSeconds({timeoutSeconds.ToString(CultureInfo.InvariantCulture)})"
+                    ? ", ExecutionTimeout = global::System.TimeSpan.Zero"
+                    : $", ExecutionTimeout = global::System.TimeSpan.FromSeconds({timeoutSeconds.ToString(CultureInfo.InvariantCulture)})"
             );
         }
 
@@ -195,7 +169,7 @@ internal static class JobsSourceEmitter
         if (job.OnMissedRun is { } onMissedRun)
         {
             knobs
-                .Append(", OnMissedRun = (MissedRunPolicy)")
+                .Append(", OnMissedRun = (" + _Jobs + "MissedRunPolicy)")
                 .Append(onMissedRun.ToString(CultureInfo.InvariantCulture));
         }
 
@@ -206,7 +180,9 @@ internal static class JobsSourceEmitter
 
         if (job.OnOverlap is { } onOverlap)
         {
-            knobs.Append(", OnOverlap = (CronOverlapPolicy)").Append(onOverlap.ToString(CultureInfo.InvariantCulture));
+            knobs
+                .Append(", OnOverlap = (" + _Jobs + "CronOverlapPolicy)")
+                .Append(onOverlap.ToString(CultureInfo.InvariantCulture));
         }
 
         return knobs.ToString();
@@ -220,7 +196,7 @@ internal static class JobsSourceEmitter
     private static void _WriteInvoker(SourceCodeBuilder writer, JobModel job)
     {
         writer.AppendLine(
-            $"private static async Task {job.InvokerName}(IServiceProvider serviceProvider, global::Headless.Jobs.JobContext context, CancellationToken cancellationToken)"
+            $"private static async {_Task} {job.InvokerName}(global::System.IServiceProvider serviceProvider, {_Jobs}JobContext context, global::System.Threading.CancellationToken cancellationToken)"
         );
         writer.OpenBracket();
 
@@ -229,22 +205,22 @@ internal static class JobsSourceEmitter
         if (job.HasArgs)
         {
             writer.AppendLine(
-                $"var request = await JobsRequestProvider.GetRequestAsync<{job.ArgsTypeName}>(context, cancellationToken).ConfigureAwait(false);"
+                $"var request = await {_Jobs}JobsRequestProvider.GetRequestAsync<{job.ArgsTypeName}>(context, cancellationToken).ConfigureAwait(false);"
             );
-            contextExpression = $"new global::Headless.Jobs.JobContext<{job.ArgsTypeName}>(context, request)";
-            jobInterface = $"global::Headless.Jobs.IJob<{job.ArgsTypeName}>";
+            contextExpression = $"new {_Jobs}JobContext<{job.ArgsTypeName}>(context, request)";
+            jobInterface = $"{_Jobs}IJob<{job.ArgsTypeName}>";
         }
         else
         {
             contextExpression = "context";
-            jobInterface = "global::Headless.Jobs.IJob";
+            jobInterface = _Jobs + "IJob";
         }
 
         writer.AppendHandlerInstance(
             job.Disposal,
             "job",
-            $"ActivatorUtilities.CreateInstance<{job.TypeName}>(serviceProvider)",
-            "job.ConfigureAwait(false)",
+            $"{_DependencyInjection}ActivatorUtilities.CreateInstance<{job.TypeName}>(serviceProvider)",
+            "global::System.Threading.Tasks.TaskAsyncEnumerableExtensions.ConfigureAwait(job, false)",
             w => _WriteExecute(w, jobInterface, contextExpression)
         );
 
@@ -258,18 +234,18 @@ internal static class JobsSourceEmitter
 
     private static void _WriteDescriptorRegistration(SourceCodeBuilder writer, List<JobModel> jobs)
     {
-        writer.AppendLine("private static void RegisterDescriptors(global::Headless.Jobs.JobsCatalogBuilder catalog)");
+        writer.AppendLine($"private static void RegisterJobDescriptors({_Catalog} catalog)");
         writer.OpenBracket();
 
         if (jobs.Count > 0)
         {
-            writer.AppendLine($"var descriptors = new Dictionary<string, JobFunctionDescriptor>({jobs.Count});");
+            writer.AppendLine($"var descriptors = new {_Dictionary}{_Jobs}JobFunctionDescriptor>({jobs.Count});");
             foreach (var job in jobs)
             {
                 var identity = HandlerSource.Literal(job.Identity);
                 var argsType = job.ArgsTypeName is null ? "null" : $"typeof({job.ArgsTypeName})";
                 writer.AppendLine(
-                    $"descriptors.Add({identity}, new JobFunctionDescriptor({identity}, {argsType}, {HandlerSource.Literal(job.CronExpression ?? string.Empty)}, (JobPriority){job.Priority.ToString(CultureInfo.InvariantCulture)}, {job.MaxConcurrency.ToString(CultureInfo.InvariantCulture)}, {HandlerSource.Literal(job.ContractVersion)}));"
+                    $"descriptors.Add({identity}, new {_Jobs}JobFunctionDescriptor({identity}, {argsType}, {HandlerSource.Literal(job.CronExpression ?? string.Empty)}, ({_Jobs}JobPriority){job.Priority.ToString(CultureInfo.InvariantCulture)}, {job.MaxConcurrency.ToString(CultureInfo.InvariantCulture)}, {HandlerSource.Literal(job.ContractVersion)}));"
                 );
             }
 
@@ -283,12 +259,14 @@ internal static class JobsSourceEmitter
     {
         var typedJobs = jobs.Where(job => job.HasArgs).ToList();
 
-        writer.AppendLine("private static void RegisterRequestTypes(global::Headless.Jobs.JobsCatalogBuilder catalog)");
+        writer.AppendLine($"private static void RegisterJobRequestTypes({_Catalog} catalog)");
         writer.OpenBracket();
 
         if (typedJobs.Count > 0)
         {
-            writer.AppendLine($"var requestTypes = new Dictionary<string, (string, Type)>({typedJobs.Count});");
+            writer.AppendLine(
+                $"var requestTypes = new {_Dictionary}(string, global::System.Type)>({typedJobs.Count});"
+            );
             foreach (var job in typedJobs)
             {
                 var typeName = job.ArgsTypeName;

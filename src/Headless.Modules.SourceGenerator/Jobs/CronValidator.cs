@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-namespace Headless.Jobs.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 internal static class CronValidator
 {

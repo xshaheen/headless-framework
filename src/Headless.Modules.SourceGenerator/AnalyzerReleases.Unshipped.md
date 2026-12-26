@@ -12,3 +12,24 @@ HE001   | Headless.Modules.SourceGenerator | Error | Abstract type or interface 
 HE002   | Headless.Modules.SourceGenerator | Error | Generic endpoint group, with nothing derived from it
 HE003   | Headless.Modules.SourceGenerator | Error | Endpoint group is inaccessible to generated code
 HE005   | Headless.Modules.SourceGenerator | Error | Endpoint group runs the Map method of another type
+HF001   | Headless.Modules.SourceGenerator | Error | Job class should be public or internal
+HF003   | Headless.Modules.SourceGenerator | Error | Invalid cron expression
+HF004   | Headless.Modules.SourceGenerator | Error | Invalid job identity
+HF005   | Headless.Modules.SourceGenerator | Error | Duplicate job identity
+HF007   | Headless.Modules.SourceGenerator | Error | Abstract or generic job class
+HF008   | Headless.Modules.SourceGenerator | Error | Nested job class
+HF009   | Headless.Modules.SourceGenerator | Error | Job class does not implement IJob or IJob<TArgs>
+HF011   | Headless.Modules.SourceGenerator | Error | Duplicate job argument type
+HF012   | Headless.Modules.SourceGenerator | Error | Undefined JobPriority value on [Job]
+HF013   | Headless.Modules.SourceGenerator | Error | Negative maximum concurrency on [Job]
+HF014   | Headless.Modules.SourceGenerator | Error | Unknown Jobs middleware target identity
+HF015   | Headless.Modules.SourceGenerator | Error | Duplicate Jobs middleware declaration
+HF016   | Headless.Modules.SourceGenerator | Error | Class-level Jobs middleware is not on a [Job] class
+HF017   | Headless.Modules.SourceGenerator | Error | Class-level Jobs middleware redundantly specifies Function
+HF018   | Headless.Modules.SourceGenerator | Error | Assembly-level Function targets a job declared in the same assembly
+HF019   | Headless.Modules.SourceGenerator | Error | Middleware type is inaccessible to generated registration code
+HF020   | Headless.Modules.SourceGenerator | Error | Undefined missed-run policy on [Job]
+HF021   | Headless.Modules.SourceGenerator | Error | Non-positive missed-run grace on [Job]
+HF022   | Headless.Modules.SourceGenerator | Error | Undefined overlap policy on [Job]
+HF023   | Headless.Modules.SourceGenerator | Error | Failure policy type cannot be constructed by generated code
+HF024   | Headless.Modules.SourceGenerator | Error | Execution timeout on [Job] is negative or exceeds the maximum duration
