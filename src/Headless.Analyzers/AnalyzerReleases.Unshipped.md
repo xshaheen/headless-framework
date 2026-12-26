@@ -9,3 +9,4 @@ HF3003  | Headless.Analyzers | Error | Unit-of-work block hides its failure
 HF3004  | Headless.Analyzers | Error | Literal cache key or lock resource
 HF3005  | Headless.Analyzers | Error | Key declaration that always throws
 HF3006  | Headless.Analyzers | Error | Typed key declared outside a static readonly field
+HE006   | Headless.Analyzers | Error | Endpoint group mapped by a direct call to its Map method

@@ -85,6 +85,8 @@ class Project:
     shared_inputs: set[str] = field(default_factory=set)
     # Explicit <EnableConfigurationSchema>true|false</EnableConfigurationSchema> override in the project file.
     enable_configuration_schema: bool | None = None
+    # <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>: the project runs the module generator.
+    generate_app_module: bool = False
 
     @property
     def directory(self) -> PurePosixPath:
@@ -149,6 +151,9 @@ def load_graph() -> dict[str, Project]:
                 elif val == "false":
                     project.enable_configuration_schema = False
                 continue
+            if tag == "GenerateHeadlessAppModule" and element.text:
+                project.generate_app_module = element.text.strip().lower() == "true"
+                continue
             if tag != "ProjectReference":
                 continue
             include = element.get("Include")
@@ -187,6 +192,7 @@ PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)
 
 RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
 ANALYZER_CARRIER = "src/Headless.Checks/Headless.Checks.csproj"
+MODULE_GENERATOR = "src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj"
 CONFIGURATION_SCHEMA_TARGETS = "eng/ConfigurationSchema.targets"
 CONFIGURATION_SCHEMA_GENERATOR = "src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj"
 CONFIGURATION_SCHEMA_LINKED_FILES = {
@@ -240,7 +246,7 @@ def _add_implicit_configuration_schema_references(projects: dict[str, Project]) 
 def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
     """Mirror Directory.Build.targets, which hands the analyzers Headless.Checks carries to every project that reaches
     it. No project file names them, so without this a changed rule would select Headless.Checks and none of the projects
-    whose build can now fail."""
+    whose build can now fail. The module generator runs only in a project that sets GenerateHeadlessAppModule."""
     if ANALYZER_CARRIER not in projects:
         return
     carried = projects[ANALYZER_CARRIER].private_analyzer_references
@@ -253,9 +259,11 @@ def _add_implicit_analyzer_references(projects: dict[str, Project]) -> None:
                 reached.add(dependent)
                 pending.append(dependent)
     for key in reached - {ANALYZER_CARRIER}:
-        projects[key].references.update(carried)
-        projects[key].private_analyzer_references.update(carried)
         for analyzer in carried:
+            if analyzer == MODULE_GENERATOR and not projects[key].generate_app_module:
+                continue
+            projects[key].references.add(analyzer)
+            projects[key].private_analyzer_references.add(analyzer)
             projects[analyzer].dependents.add(key)
 
 

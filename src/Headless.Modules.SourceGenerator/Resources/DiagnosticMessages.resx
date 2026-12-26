@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="ModuleNameTakenTitle" xml:space="preserve">
+    <value>Generated module name taken</value>
+  </data>
+  <data name="ModuleNameTakenMessage" xml:space="preserve">
+    <value>The type '{0}' has the name of the module generated for this project, so nothing this project declares can be registered; rename the type, or set the MSBuild property GenerateHeadlessAppModule to false if the project needs no module</value>
+  </data>
+  <data name="UnresolvedDependencyTitle" xml:space="preserve">
+    <value>Constructor dependency not resolved</value>
+  </data>
+  <data name="UnresolvedDependencyMessage" xml:space="preserve">
+    <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build can neither check nor register it; fix the type name, or register it by hand and suppress this warning if another source generator writes it</value>
+  </data>
+  <data name="AbstractEndpointGroupTitle" xml:space="preserve">
+    <value>Abstract endpoint group</value>
+  </data>
+  <data name="AbstractEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is abstract and no class in this project derives from it, so its endpoints are mapped nowhere; make it a concrete class, derive one from it, or suppress HE001 on it if only other projects derive from it</value>
+  </data>
+  <data name="GenericEndpointGroupTitle" xml:space="preserve">
+    <value>Generic endpoint group</value>
+  </data>
+  <data name="GenericEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' is generic or nested in a generic type and no class in this project derives from it, so generated code has no type arguments to map it with; make it non-generic, derive a non-generic group from it, or suppress HE002 on it if only other projects derive from it</value>
+  </data>
+  <data name="InaccessibleEndpointGroupTitle" xml:space="preserve">
+    <value>Inaccessible endpoint group</value>
+  </data>
+  <data name="InaccessibleEndpointGroupMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' cannot be mapped by generated code; make it and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project maps its groups by hand</value>
+  </data>
+  <data name="BorrowedEndpointGroupMapTitle" xml:space="preserve">
+    <value>Endpoint group runs the Map method of another type</value>
+  </data>
+  <data name="BorrowedEndpointGroupMapMessage" xml:space="preserve">
+    <value>The endpoint group '{0}' runs the Map method of '{1}', {2}; add IEndpointGroup to the base list of '{0}' and give it a Map method of its own</value>
+  </data>
+</root>

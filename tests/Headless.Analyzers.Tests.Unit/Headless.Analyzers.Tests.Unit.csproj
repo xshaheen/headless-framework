@@ -45,7 +45,8 @@
       Link="Repository\Headless.Generator.Primitives.Abstractions.csproj"
     />
   </ItemGroup>
-  <ItemGroup Label="Guide whose anchors the diagnostics' help links name">
+  <ItemGroup Label="Guides whose anchors the diagnostics' help links name">
+    <None Include="..\..\docs\llms\api\minimal-api.md" Link="Docs\minimal-api.md" />
     <None Include="..\..\docs\llms\core.md" Link="Docs\core.md" />
   </ItemGroup>
 </Project>

@@ -5,11 +5,12 @@ packages: Checks, Domain
 
 # Core
 
-> Guard clauses, DDD building blocks (entities, aggregates, value objects, auditing), and in-process domain events.
+> Guard clauses, the generated application module, DDD building blocks (entities, aggregates, value objects, auditing), and in-process domain events.
 
 ## Orientation
 
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
+- **Generated module.** The build writes one `AppModule` per project from the classes that declare its features, and `services.AddModule<AppModule>()` registers them all. See [Generated module](#generated-module).
 - **Build rules.** `Headless.Checks` also carries the framework's own analyzers. A project that references any package that depends on it, directly or not, gets them with no setup. See [Build rules](#build-rules).
 - **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To run in-process handlers, register the DI-backed `IDomainEventDispatcher` with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
@@ -18,6 +19,7 @@ packages: Checks, Domain
 ## Agent Rules
 
 - When the build reports `HF3006`, declare the key in a `static readonly` field. Call `FromRuntimeName` only for a name that comes from data, never to get past the error. A `CacheEntry` or `LockKey` has no such call: give the part that varies as its key.
+- Add each project's generated `AppModule` once, with `services.AddModule<Orders.AppModule>()`, instead of registering its classes by hand or scanning assemblies. Never implement `IModule` yourself.
 - When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
@@ -31,7 +33,7 @@ packages: Checks, Domain
 
 ## Headless.Checks
 
-Guard clauses for argument validation and state assertions in application code.
+Guard clauses for argument validation and state assertions in application code, and the generated module that registers what a project declares.
 
 ### Setup
 
@@ -94,6 +96,37 @@ Every `Argument` method captures the argument expression as `paramName` through 
 | `Ensure.NotNull(value)` | `InvalidOperationException`. Returns the value. |
 | `Ensure.NotDisposed(disposed, this)` | `ObjectDisposedException` |
 
+### Generated module
+
+The build writes one class per project, `<AssemblyName>.AppModule`. It registers every class of that project that has one of these roles:
+
+| A class that implements | Guide |
+| --- | --- |
+| `IEndpointGroup` | [Endpoint groups](api/minimal-api.md#endpoint-groups) |
+
+Add the module of each such project once, before the application is built:
+
+```csharp
+using Headless.Hosting;
+
+builder.Services.AddModule<MyApp.AppModule>();
+builder.Services.AddModule<Orders.Application.AppModule>();
+```
+
+- **The call never changes.** The next build adds a new class to the module of its project. Nothing scans assemblies at startup.
+- **A project with no such class has no `AppModule`**, so naming it does not compile. Write the class first.
+- **Adding a module twice registers it once per service collection**, so a library may add its own module in its setup method.
+- **The namespace is the assembly name**, not the root namespace, with characters a namespace cannot hold replaced: `Orders-Api` gives `Orders_Api.AppModule`.
+- **`<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>`** in a project file turns the module off for that project.
+- The `ModuleManifest` and `ModuleFact` attributes the build adds to the assembly are for build tools. The running application never reads them.
+
+| Rule | Reported when | Fix |
+| --- | --- | --- |
+| <a id="ha001"></a>HA001 | The project already has a type named `AppModule` in the module's namespace. An error. | Rename the type, or turn the module off for the project. |
+| <a id="ha002"></a>HA002 | A constructor of a class that the module registers and the container creates takes a type that does not exist yet, because its name is wrong or another source generator writes it. A warning. An endpoint group is never created, so it is not reported. | Correct the name. For a type that another generator writes, register it by hand and suppress the warning on the class. |
+
+**Verify:** build the project, then name `<AssemblyName>.AppModule` in the host. It compiles when the build found at least one class.
+
 ### Build rules
 
 The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project whose references hold none of a rule's types pays nothing for that rule. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
@@ -108,7 +141,7 @@ The package adds analyzers to every C# project that reaches it, through any numb
 | <a id="hf3005"></a>HF3005 | A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is declared in a way its constructor always refuses, which would otherwise appear as a `TypeInitializationException` on first use. The name is a constant that is `null`, empty, or white space; a setting's scope is not a member of `SettingScope`; a cache entry or lock that takes no key has `:` in its name; a key type has no text form and no function formats it; or the function that formats the key is `null`. | Give the key a name with text, or the setting a defined scope. For a cache entry or lock, use another separator (`legacy.seed`), pass a function that formats the key, or remove a `null` one when the key type has a text form. HF3006 is reported for the same declaration only after this is fixed. |
 | <a id="hf3006"></a>HF3006 | A `Permission`, `Setting<T>`, `Feature<T>`, `CacheEntry`, or `LockKey` is created with `new` anywhere but in a `static readonly` field, or with a name that is not a constant. A key inside an array, a property, or a method is reported too. | Declare the key once in a `static readonly` field and use the field. For a permission, setting, or feature name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`. |
 
-All are errors. A project that implements a cache or lock provider and calls the string members itself turns HF3004 off with `dotnet_diagnostic.HF3004.severity = none` in its `.editorconfig`.
+All are errors. A project that implements a cache or lock provider and calls the string members itself turns HF3004 off with `dotnet_diagnostic.HF3004.severity = none` in its `.editorconfig`. The rules about endpoint groups, such as HE006, are in the [Minimal API guide](api/minimal-api.md#build-errors).
 
 To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
 

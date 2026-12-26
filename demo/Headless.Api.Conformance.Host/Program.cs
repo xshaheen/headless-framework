@@ -2,7 +2,9 @@
 
 using ConformanceHost;
 using Headless.Api;
+using Headless.Api.Conformance.Host;
 using Headless.Api.ServiceDefaults;
+using Headless.Hosting;
 using Headless.Idempotency;
 using Mediator;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -29,6 +31,7 @@ builder.Services.AddHeadlessCors(options =>
     options.AllowCredentials = true;
 });
 
+builder.Services.AddModule<AppModule>();
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<NoteStore>();
@@ -74,6 +77,6 @@ app.UseAuthorization();
 app.UseHeadlessHttpIdempotency();
 app.MapHeadlessEndpoints();
 
-app.MapEndpoints<Headless.Api.Conformance.Host.EndpointsModule>();
+app.MapEndpoints();
 
 await app.RunAsync();
