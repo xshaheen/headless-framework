@@ -97,7 +97,7 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
 
         var unmatchedPlan = await explainAsync(
             """
-            WITH doomed AS (
+            WITH doomed AS MATERIALIZED (
                 SELECT ctid
                 FROM headless.job_signal_keys
                 WHERE state = 'Unmatched'
@@ -115,10 +115,11 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
         );
         unmatchedPlan.Should().Contain("ix_job_signal_keys_early_reply_expires_at");
         unmatchedPlan.Should().Contain("Index Cond:");
+        unmatchedPlan.Should().Contain("CTE Scan on doomed", "the limited search must run once");
 
         var tombstonePlan = await explainAsync(
             """
-            WITH doomed AS (
+            WITH doomed AS MATERIALIZED (
                 SELECT ctid
                 FROM headless.job_signal_keys
                 WHERE owner_job_id IS NULL
@@ -136,6 +137,7 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
         );
         tombstonePlan.Should().Contain("ix_job_signal_keys_tombstone_expires_at");
         tombstonePlan.Should().Contain("Index Cond:");
+        tombstonePlan.Should().Contain("CTE Scan on doomed", "the limited search must run once");
     }
 
     [Fact]

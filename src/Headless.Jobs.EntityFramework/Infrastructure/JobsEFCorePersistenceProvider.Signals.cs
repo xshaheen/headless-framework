@@ -3642,11 +3642,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             // Inline the enum state literal and use statement_timestamp() (STABLE) so PostgreSQL uses an Index Cond
             // bound on IX_JobSignalKeys_EarlyReplyExpiresAt instead of scanning future-only rows.
-            // The rows are locked in a WITH query, which runs once. In an IN subquery a nested loop can run the LIMIT
-            // again for each outer row; each run skips what this statement already deleted and takes another row.
+            // The rows are locked in a WITH query, which must run once; MATERIALIZED says so. In an IN subquery a nested
+            // loop can run the LIMIT again for each outer row; each run skips what this statement already deleted and
+            // takes another row.
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             cmd.CommandText = $"""
-                WITH doomed AS (
+                WITH doomed AS MATERIALIZED (
                     SELECT ctid
                     FROM {m.Table}
                     WHERE {m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
@@ -3694,7 +3695,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             cmd.CommandText = $"""
-                WITH doomed AS (
+                WITH doomed AS MATERIALIZED (
                     SELECT ctid
                     FROM {m.Table}
                     WHERE {m.OwnerJobId} IS NULL
