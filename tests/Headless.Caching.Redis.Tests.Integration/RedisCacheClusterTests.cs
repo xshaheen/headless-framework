@@ -58,6 +58,38 @@ public sealed class RedisCacheClusterTests(RedisClusterCacheFixture fixture) : T
         (await peer.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
     }
 
+    // The invalidation markers, the entry, and its generation decide together whether an entry is dead, and only the last
+    // two share a hash slot.
+    [Theory]
+    [InlineData("flush")]
+    [InlineData("clear")]
+    public async Task should_store_another_kind_of_value_on_a_dropped_key_in_any_slot(string operation)
+    {
+        await fixture.FlushAllAsync(AbortToken);
+        var clock = new FakeTimeProvider();
+        using var origin = _CreateCache(clock);
+        using var peer = _CreateCache(clock);
+        const string readSetKey = "reused:}read";
+        const string insertSetKey = "reused:{insert}:set";
+        const string counterValueKey = "reused:{counter:value";
+        const string setValueKey = "reused:{}:value";
+        await origin.SetAddAsync(readSetKey, new[] { "old" }, _Expiration, AbortToken);
+        await origin.SetAddAsync(insertSetKey, new[] { "old" }, _Expiration, AbortToken);
+        await origin.UpsertAsync(counterValueKey, "old", _Expiration, AbortToken);
+        await origin.UpsertAsync(setValueKey, "old", _Expiration, AbortToken);
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        await (operation is "clear" ? origin.ClearAsync(AbortToken) : origin.FlushAsync(AbortToken));
+
+        (await peer.GetAsync<string>(readSetKey, AbortToken)).HasValue.Should().BeFalse();
+        (await peer.TryInsertAsync(insertSetKey, "new", _Expiration, AbortToken)).Should().BeTrue();
+        (await peer.IncrementAsync(counterValueKey, 1L, _Expiration, AbortToken)).Should().Be(1);
+        (await peer.SetAddAsync(setValueKey, new[] { "new" }, _Expiration, AbortToken)).Should().Be(1);
+        (await origin.GetAsync<string>(insertSetKey, AbortToken)).Value.Should().Be("new");
+        (await origin.GetAsync<long>(counterValueKey, AbortToken)).Value.Should().Be(1);
+        (await origin.GetSetAsync<string>(setValueKey, cancellationToken: AbortToken)).Value.Should().Equal("new");
+    }
+
     [Fact]
     public async Task should_flush_native_counters_on_each_same_timestamp_hybrid_flush()
     {

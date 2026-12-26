@@ -347,6 +347,31 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         (await nodeA.GetAllSetMembersAsync<string>(setKey, AbortToken)).Value.Should().Equal("after");
     }
 
+    // The circuit breaker takes every failed L2 read for a Redis outage, so an error on one dropped key would make the
+    // node skip Redis for all keys.
+    [Fact]
+    public async Task should_keep_reading_redis_after_a_read_of_a_dropped_set()
+    {
+        // given
+        await _FlushAsync();
+        var options = new HybridCacheOptions { DistributedCacheCircuitBreakerDuration = TimeSpan.FromMinutes(1) };
+        await using var node = _CreateHybrid("hybrid-dropped:", options);
+        await using var peer = _CreateHybrid("hybrid-dropped:");
+        var setKey = Faker.Random.AlphaNumeric(12);
+        var valueKey = Faker.Random.AlphaNumeric(13);
+        await node.SetAddAsync<string>(setKey, ["before"], TimeSpan.FromMinutes(5), AbortToken);
+        await node.ClearAsync(AbortToken);
+        await peer.UpsertAsync(valueKey, "value", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var dropped = await node.GetAsync<string>(setKey, AbortToken);
+        var value = await node.GetAsync<string>(valueKey, AbortToken);
+
+        // then
+        dropped.HasValue.Should().BeFalse();
+        value.Value.Should().Be("value");
+    }
+
     // Both nodes know about the clear before Redis does, so what they write in between belongs after it.
     [Fact]
     public async Task should_keep_counters_and_sets_that_both_nodes_write_before_the_clear_reaches_redis()

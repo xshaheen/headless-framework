@@ -2,8 +2,6 @@
 
 using System.Reflection;
 using Headless.Caching;
-using Headless.Serializer;
-using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace Tests;
@@ -37,7 +35,7 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         var interleaving = InterleavingDatabase.Create(Fixture.ConnectionMultiplexer.GetDatabase(), key, async () =>
             _ = await store.SetEntryAsync(key, in concurrent, AbortToken)
         );
-        using var expiring = _CreateCache(interleaving, clock);
+        using var expiring = CreateCache(interleaving, clock);
         var expired = original with
         {
             LogicalExpiresAt = now.AddMinutes(-1),
@@ -51,23 +49,6 @@ public sealed class RedisCacheExpiredCasDeleteTests(RedisCacheFixture fixture) :
         // then - the delete compared against the value it would remove, so the newer value survives
         deleted.Should().BeFalse();
         (await writer.GetAsync<string>(key, AbortToken)).Value.Should().Be("concurrent");
-    }
-
-    private RedisCache _CreateCache(IDatabase database, TimeProvider timeProvider)
-    {
-        var options = new RedisCacheOptions
-        {
-            ConnectionMultiplexer = InterleavingMultiplexer.Create(Fixture.ConnectionMultiplexer, database),
-            KeyPrefix = "",
-        };
-
-        return new RedisCache(
-            new SystemJsonSerializer(),
-            timeProvider,
-            options,
-            Fixture.ScriptsLoader,
-            LoggerFactory.CreateLogger<RedisCache>()
-        );
     }
 }
 

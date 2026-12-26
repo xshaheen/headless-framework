@@ -251,8 +251,10 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         // given
         await FlushAsync();
         using var cache = CreateCache();
+        var database = Fixture.ConnectionMultiplexer.GetDatabase();
         var key = Faker.Random.AlphaNumeric(10);
-        await Fixture.ConnectionMultiplexer.GetDatabase().HashSetAsync(key, "field", "value");
+        var newExpiration = TimeSpan.FromMinutes(5);
+        await database.HashSetAsync(key, "field", "value");
 
         if (invalidation is "clear")
         {
@@ -270,6 +272,11 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
             async () => await cache.GetExpirationAsync(key, AbortToken),
             async () => await cache.ExpireAsync(key, AbortToken),
             async () => await cache.GetSetAsync<string>(key, cancellationToken: AbortToken),
+            async () => await cache.GetAsync<string>(key, AbortToken),
+            async () => await cache.TryInsertAsync(key, "new", newExpiration, AbortToken),
+            async () => await cache.TryReplaceAsync(key, "new", newExpiration, AbortToken),
+            async () => await cache.IncrementAsync(key, 1L, newExpiration, AbortToken),
+            async () => await cache.SetAddAsync(key, new[] { "new" }, newExpiration, AbortToken),
         ];
 
         // then
@@ -277,6 +284,8 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         {
             (await call.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
         }
+
+        (await database.HashGetAsync(key, "field")).ToString().Should().Be("value");
     }
 
     [Theory]
