@@ -94,7 +94,10 @@ public sealed record DashboardOperationScopeRequest
     /// <summary>Gets the command's id.</summary>
     public required string CommandId { get; init; }
 
-    /// <summary>Gets the filter in the module's own shape, as its list view sent it.</summary>
+    /// <summary>
+    /// Gets the filter in the module's own shape, as its list view sent it. Refuse one with a field the module does not
+    /// know, with <see cref="ArgumentException"/>: ignoring the field would widen the scope.
+    /// </summary>
     public required JsonElement Filter { get; init; }
 
     /// <summary>

@@ -14,9 +14,12 @@ internal sealed record JobsTimeJobBody
 {
     public string? Function { get; init; }
 
-    /// <summary>The due time. Without an offset it is a wall-clock time in <see cref="TimeZoneId"/>, else the scheduler's zone.</summary>
+    /// <summary>The due time. Without an offset it is a wall-clock time in the step's zone.</summary>
     public DateTime? ScheduledAt { get; init; }
 
+    /// <summary>
+    /// The step's zone. A chain step without one takes its parent's, and a root without one takes the scheduler's.
+    /// </summary>
     public string? TimeZoneId { get; init; }
 
     public JsonElement? Request { get; init; }
@@ -298,6 +301,10 @@ internal sealed record JobsRunScope
 
     /// <summary>The Runs list's search text, so an Operation covers the rows the operator sees and no more.</summary>
     public string? Search { get; init; }
+
+    /// <summary>The fields of the filter that name no property. An Operation refuses a filter that has any.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
 
     public JobRunQuery ToQuery() =>
         new()

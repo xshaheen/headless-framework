@@ -119,6 +119,35 @@ public sealed class OperationTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_a_chunk_that_names_ids_beside_its_token_and_change_nothing()
+    {
+        _store.SeedFailed(10);
+        await using var app = await _StartAsync();
+        using var client = ShellTestHost.Client(app);
+        var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
+        var token = (await _ConfirmAsync(client, cookie)).GetProperty("token").GetString();
+
+        using var response = await PostAsync(
+            client,
+            $"{Base}/{FakeCommandModule.Requeue}/chunks",
+            new
+            {
+                token,
+                confirmed = true,
+                ids = new[] { "run-000001" },
+            },
+            cookie,
+            AbortToken
+        );
+
+        // Ignoring the ids would run the chunk over all ten rows of the token's scope.
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ReadAsync(response, AbortToken)).GetProperty("rules").GetRawText().Should().Be("""{"ids":"invalid"}""");
+        Module(app).Chunks.Should().BeEmpty();
+        _store.All().Should().OnlyContain(static run => run.State == FakeRunState.Failed);
+    }
+
+    [Fact]
     public async Task should_refuse_an_expired_token_at_the_next_chunk()
     {
         _store.SeedFailed(10);

@@ -43,6 +43,9 @@ internal static class CommandEndpoints
     /// </summary>
     public const string ChannelHeader = "X-Headless-Dashboard-Channel";
 
+    // The call reads a filter only to answer that one runs as an Operation.
+    private static readonly string[] _RunFields = ["ids", "filter", "arguments", "reason", "confirmed", "typedCount"];
+
     // The shell's SPA reads these field names and enum values; the host's own JSON options must not change them.
     internal static readonly JsonSerializerOptions JsonOptions = _CreateJsonOptions();
 
@@ -355,7 +358,7 @@ internal static class CommandEndpoints
         }
 
         var (body, bodyErrors) = await CommandCallBody
-            .ReadAsync(context.Request, cancellationToken)
+            .ReadAsync(context.Request, _RunFields, cancellationToken)
             .ConfigureAwait(false);
 
         if (body is null)

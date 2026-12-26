@@ -192,7 +192,7 @@ internal sealed class MessagingModule
         Argument.IsNotNull(request);
 
         // Refused here as well as where the rows live, so a node on an older build never decides it alone.
-        MessagingCommands.ThrowWhenSearchingContent(request.Filter, request.CanReadPayload);
+        MessagingCommands.ThrowWhenFilterRefused(request.CommandId, request.Filter, request.CanReadPayload);
 
         if (
             _forwarding is not null
@@ -216,7 +216,7 @@ internal sealed class MessagingModule
     )
     {
         Argument.IsNotNull(request);
-        MessagingCommands.ThrowWhenSearchingContent(request.Filter, request.CanReadPayload);
+        MessagingCommands.ThrowWhenFilterRefused(request.CommandId, request.Filter, request.CanReadPayload);
 
         if (
             _forwarding is not null

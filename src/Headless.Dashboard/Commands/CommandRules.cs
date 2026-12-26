@@ -52,6 +52,25 @@ internal static class CommandRules
     }
 
     /// <summary>
+    /// Refuses an Operation filter with fields its module does not know. Ignoring one would widen the scope: a filter
+    /// that names <c>function</c> where the module takes <c>functions</c> would cover the rows of every function.
+    /// </summary>
+    /// <param name="unknownFields">The filter's fields that name no property of the module's filter, if any.</param>
+    /// <exception cref="ArgumentException">There is such a field. The message names each one.</exception>
+    public static void ThrowOnUnknownFilterFields(IDictionary<string, JsonElement>? unknownFields)
+    {
+        if (unknownFields is { Count: > 0 })
+        {
+            throw new ArgumentException(
+                "The filter does not take these fields: "
+                    + string.Join(", ", unknownFields.Keys.Select(static name => $"'{name}'"))
+                    + ".",
+                nameof(unknownFields)
+            );
+        }
+    }
+
+    /// <summary>
     /// Checks that a call over <paramref name="rowCount"/> rows carries the confirmation it needs: <c>confirmed</c> for
     /// a confirm dialog, and <c>typedCount</c> equal to the row count for a typed one.
     /// </summary>

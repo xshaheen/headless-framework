@@ -821,6 +821,10 @@ internal sealed record MessagingListScope
     /// <summary>The correlation id every row must carry, as the list's correlation search sent it.</summary>
     public string? CorrelationId { get; init; }
 
+    /// <summary>The fields of the filter that name no property. An Operation refuses a filter that has any.</summary>
+    [JsonExtensionData]
+    public IDictionary<string, JsonElement>? UnknownFields { get; set; }
+
     /// <summary>Gets a value indicating whether the filter carries a content or correlation id search.</summary>
     [JsonIgnore]
     public bool IsSearch => !string.IsNullOrEmpty(Content) || !string.IsNullOrEmpty(CorrelationId);
@@ -865,6 +869,8 @@ internal sealed record MessagingListScope
 [JsonSerializable(typeof(MessagingPingRequest))]
 [JsonSerializable(typeof(MessagingListScope))]
 [JsonSerializable(typeof(MessagingSearchRequest))]
+[JsonSerializable(typeof(object))]
+[JsonSerializable(typeof(JsonElement))]
 internal sealed partial class MessagingDashboardJsonContext : JsonSerializerContext;
 
 /// <summary>Writes a circuit's projection with its nulls, which <see cref="MessagingDashboardJsonContext"/> omits.</summary>
