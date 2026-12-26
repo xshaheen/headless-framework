@@ -365,17 +365,20 @@ dotnet add package Headless.UnitOfWork.Abstractions
 using Headless.UnitOfWork;  // IUnitOfWorkFactory and the unit.Outbox / unit.Jobs accessors
 // using Headless.Messaging; // only when you pass OutboxOptions
 
-public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext db)
+public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext db, TimeProvider time)
 {
     public async Task<OrderId> Handle(PlaceOrder cmd, CancellationToken ct)
     {
+        var order = new Order(cmd.OrderId);
+        var dueAt = time.GetUtcNow().AddMinutes(15);
+
         await using var unit = await factory.BeginAsync(db, ct); // the EF provider's overload
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
-        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct);              // row inside this unit's transaction
-        await unit.Jobs.ScheduleAsync(new ExpireReservation(orderId), dueAt, ct);  // job row inside the same transaction
-        await unit.CompleteAsync(ct);                                              // commit, then dispatch both
-        return orderId;
+        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
+        await unit.Jobs.ScheduleAsync(new ExpireReservation(order.Id), dueAt, ct);  // job row inside the same transaction
+        await unit.CompleteAsync(ct);                                               // commit, then dispatch both
+        return order.Id;
     }
 }
 ```
@@ -585,6 +588,10 @@ await unit.CompleteAsync(ct);
 A replayable block, for a `Serializable` workload that expects `40001`. Each attempt gets its own connection; issue every command on it:
 
 ```csharp
+using System.Data;
+using Headless.UnitOfWork;
+using Npgsql;
+
 await factory.RunAsync(
     dataSource,
     async (unit, connection, ct) =>
@@ -654,6 +661,11 @@ await unit.CompleteAsync(ct);
 A replayable block with a per-call policy (overriding any host default):
 
 ```csharp
+using System.Data;
+using Headless.UnitOfWork;
+using Microsoft.Data.SqlClient;
+using Polly.Retry;
+
 await factory.RunAsync(
     ct => ValueTask.FromResult(new SqlConnection(connectionString)),
     async (unit, connection, ct) =>

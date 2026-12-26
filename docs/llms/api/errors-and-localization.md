@@ -38,6 +38,8 @@ Document tables are read by `HeadlessWireContract` (`Headless.Api`) from zero-re
 - **Localize your own codes through `IErrorDescriptionLocalizer`.** `Normalize`, which every factory and the `ToHttpResult` and `ToActionResult` bridges run, passes each `ErrorDescriptor` in the `error` and `errors` extensions to the localizer. A returned string replaces the description on a copy of the descriptor: code, severity, and params are kept, and the caller's instance is never changed. `null` keeps the original. `AddHeadlessProblemDetails()` registers a no-op default with `TryAddSingleton`, so register yours before or after it. The localizer is a singleton called concurrently, so read the culture per call.
 
 ```csharp
+using Microsoft.Extensions.Localization;
+
 public sealed class AppErrorLocalizer(IStringLocalizer<AppErrors> strings) : IErrorDescriptionLocalizer
 {
     public string? Localize(ErrorDescriptor error)
@@ -61,6 +63,8 @@ Every problem response written through `AddHeadlessProblemDetails()` carries `Va
 Your own endpoints do not vary by language unless you mark them. Mark each endpoint whose success body is localized:
 
 ```csharp
+using Microsoft.AspNetCore.Mvc;
+
 // Minimal API: one endpoint, or every endpoint of a group.
 app.MapGet("/products/{id}", GetProduct).VaryByAcceptLanguage();
 app.MapGroup("/catalog").VaryByAcceptLanguage();
@@ -69,9 +73,12 @@ app.MapGroup("/catalog").VaryByAcceptLanguage();
 app.MapControllers().VaryByAcceptLanguage();
 
 // MVC: one action or one controller (Headless.Api.Mvc).
-[HttpGet("{id}")]
-[VaryByAcceptLanguage]
-public IActionResult GetProduct(int id) => Ok(_products.Find(id));
+public sealed class ProductsController(ProductCatalog products) : ControllerBase
+{
+    [HttpGet("{id}")]
+    [VaryByAcceptLanguage]
+    public IActionResult GetProduct(int id) => Ok(products.Find(id));
+}
 ```
 
 - The convention adds the name before the handler runs, so `UseResponseCaching()` stores one entry per language. It adds it again just before the response sends its headers, so a handler that assigns `Response.Headers.Vary = "Origin"` still sends `Origin, Accept-Language`. That repair reaches the wire only: a server-side cache already read the assigned value, so append to `Vary` in a handler instead of assigning it.
