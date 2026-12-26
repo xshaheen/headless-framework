@@ -1523,37 +1523,35 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    public async Task<DateTimeOffset?> ReleaseWorkflowCompletionAsync(
+    public Task<DateTimeOffset?> ReleaseWorkflowCompletionAsync(
         Guid workflowId,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var jobs = dbContext.Set<TTimeJob>();
+        // Nothing repeats a lost release before the next fallback pass. Starting over is safe: an idle completion row
+        // only gets a later due time, and one claimed in between matches no statement.
+        return ExecuteWriteWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
+            {
+                var jobs = dbContext.Set<TTimeJob>();
 
-        var isSqlite = dbContext.Database.ProviderName is JobsSqlDialects.Sqlite;
-        var sqliteNow = isSqlite
-            ? await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false)
-            : default;
+                var isSqlite = dbContext.Database.ProviderName is JobsSqlDialects.Sqlite;
+                var sqliteNow = isSqlite ? await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false) : default;
 
-        // Re-stamps a ready Idle completion row to the store's now regardless of whether its current due time is in
-        // the past or the future, so a cancelled future workflow completes immediately instead of waiting until its
-        // original start time.
-        var readyQuery = jobs.Where(x =>
-                x.WorkflowId != null
-                && x.WorkflowId == workflowId
-                && x.Function == JobContract.WorkflowCompletionFunction
-                && x.Status == JobStatus.Idle
-            )
-            .WhereWorkflowCompletionReady(jobs);
+                // Re-stamps a ready Idle completion row to the store's now regardless of whether its current due time is
+                // in the past or the future, so a cancelled future workflow completes immediately instead of waiting
+                // until its original start time.
+                var readyQuery = jobs.Where(x =>
+                        x.WorkflowId != null
+                        && x.WorkflowId == workflowId
+                        && x.Function == JobContract.WorkflowCompletionFunction
+                        && x.Status == JobStatus.Idle
+                    )
+                    .WhereWorkflowCompletionReady(jobs);
 
-        var updated = isSqlite
-            ? await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        readyQuery.ExecuteUpdateAsync(
+                var updated = isSqlite
+                    ? await readyQuery
+                        .ExecuteUpdateAsync(
                             setters =>
                                 setters
                                     .SetChangedAt()
@@ -1561,14 +1559,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.UpdatedAt, _ => sqliteNow),
                             ct
-                        ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-            : await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        readyQuery.ExecuteUpdateAsync(
+                        )
+                        .ConfigureAwait(false)
+                    : await readyQuery
+                        .ExecuteUpdateAsync(
                             setters =>
                                 setters
                                     .SetChangedAt()
@@ -1576,30 +1570,26 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                             ct
-                        ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-        if (updated == 0)
-        {
-            return null;
-        }
-
-        return await dbContext
-            .RunStatementAsync(
-                ct =>
-                    jobs.AsNoTracking()
-                        .Where(x =>
-                            x.WorkflowId != null
-                            && x.WorkflowId == workflowId
-                            && x.Function == JobContract.WorkflowCompletionFunction
                         )
-                        .Select(x => x.ScheduledAt)
-                        .FirstOrDefaultAsync(ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                        .ConfigureAwait(false);
+
+                if (updated == 0)
+                {
+                    return null;
+                }
+
+                return await jobs.AsNoTracking()
+                    .Where(x =>
+                        x.WorkflowId != null
+                        && x.WorkflowId == workflowId
+                        && x.Function == JobContract.WorkflowCompletionFunction
+                    )
+                    .Select(x => x.ScheduledAt)
+                    .FirstOrDefaultAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     private async Task<bool> _SettleCompletionRowInTxAsync(
