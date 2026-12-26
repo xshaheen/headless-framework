@@ -1480,7 +1480,7 @@ public sealed class DispatcherTests : TestBase
             var act = async () => await dispatcher.StartAsync(cts.Token);
 
             await act.Should()
-                .ThrowAsync<InvalidOperationException>()
+                .ThrowAsync<ProcessorStoppingException>()
                 .WithMessage("Dispatcher shutdown is still in progress.");
 
             release.TrySetResult();

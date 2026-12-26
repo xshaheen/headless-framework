@@ -219,6 +219,13 @@ internal sealed partial class ConsumerRegister(
                 }
             }
         }
+        // A shutdown does not wait for a start still opening its clients, so it can dispose the sources that start reads
+        // next. That is the stop cutting the start off, not a start failure.
+        catch (ObjectDisposedException e)
+            when ((LifecycleState)Volatile.Read(ref _state) is LifecycleState.Disposing or LifecycleState.Disposed)
+        {
+            throw new ProcessorStoppingException("Consumer register was shut down while it was starting.", e);
+        }
         catch
         {
             // Host cancellation can race this failure path with DisposeAsync. Only the startup

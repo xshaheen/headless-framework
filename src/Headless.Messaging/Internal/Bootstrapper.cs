@@ -239,9 +239,27 @@ internal sealed class Bootstrapper(
                     _QuiesceLateStartedProcessor(item);
                 }
             }
-            catch (OperationCanceledException)
+            // A canceled start must not replace an earlier processor's failure, which still has to fail the host.
+            catch (OperationCanceledException) when (failures is null)
             {
                 throw;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            // A stop quiesces the processors before it cancels this token, so a start can pass the check above and
+            // still be refused. A canceled token alone also shuts the consumer register down, with no stop begun.
+            // Either way this is a cancellation and not a start failure.
+            catch (ProcessorStoppingException ex)
+                when (_IsShutdownStarted() || cancellationToken.IsCancellationRequested)
+            {
+                if (failures is null)
+                {
+                    throw new OperationCanceledException("Messaging was stopped while it was starting.", ex);
+                }
+
+                break;
             }
             catch (Exception ex)
             {

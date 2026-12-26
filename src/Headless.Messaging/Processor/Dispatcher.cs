@@ -900,7 +900,7 @@ internal sealed class Dispatcher
             // cleanup clear and dispose the fresh generation's tasks/CTS/scheduler when it resumes.
             if (_eventualCleanupTask is { IsCompleted: false })
             {
-                throw new InvalidOperationException("Dispatcher shutdown is still in progress.");
+                throw new ProcessorStoppingException("Dispatcher shutdown is still in progress.");
             }
 
             if (
@@ -909,7 +909,7 @@ internal sealed class Dispatcher
                 || _schedulerTask is { IsCompleted: false }
             )
             {
-                throw new InvalidOperationException("Dispatcher shutdown is still in progress.");
+                throw new ProcessorStoppingException("Dispatcher shutdown is still in progress.");
             }
 
             _tasksCts?.Dispose();

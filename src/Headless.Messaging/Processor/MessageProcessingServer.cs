@@ -39,12 +39,12 @@ internal sealed class MessageProcessingServer(
         {
             if (_eventualCleanupTask is { IsCompleted: false })
             {
-                throw new InvalidOperationException("Message processor shutdown is still in progress.");
+                throw new ProcessorStoppingException("Message processor shutdown is still in progress.");
             }
 
             if (_quiesceTask is not null && _eventualCleanupTask is null)
             {
-                throw new InvalidOperationException("Message processor shutdown is still in progress.");
+                throw new ProcessorStoppingException("Message processor shutdown is still in progress.");
             }
 
             _eventualCleanupTask = null;
