@@ -461,7 +461,8 @@ internal sealed class TabularImportPipeline(
 
         if (acquisition.Status == TabularConfirmLeaseStatus.AlreadyTerminal)
         {
-            return acquisition.StoredRun!.Run;
+            // A worker that stopped between completing the run and deleting its blob leaves the blob to the redelivery.
+            return await _DeleteCompletedBlobAsync(key, acquisition.StoredRun!.Run, options).ConfigureAwait(false);
         }
 
         if (acquisition.Status == TabularConfirmLeaseStatus.Held)
@@ -509,15 +510,12 @@ internal sealed class TabularImportPipeline(
                 )
                 .ConfigureAwait(false);
 
-            var blobDeleted = false;
-            if (options.DeleteStagedBlobOnComplete)
-            {
-                blobDeleted = await _TryDeleteBlobBestEffortAsync(blobStorage, run.StagedBlob).ConfigureAwait(false);
-            }
-
-            return await store
-                .CompleteConfirmAsync(key, leaseGeneration, blobDeleted, cancellationToken)
+            var completed = await store
+                .CompleteConfirmAsync(key, leaseGeneration, cancellationToken)
                 .ConfigureAwait(false);
+
+            // Only after the run is completed: a retry of a failed completion opens the blob again.
+            return await _DeleteCompletedBlobAsync(key, completed, options).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -537,7 +535,20 @@ internal sealed class TabularImportPipeline(
         }
         catch (TabularException ex)
         {
-            await _TryFailSafelyAsync(key, leaseGeneration, ex.Code, ex.Message).ConfigureAwait(false);
+            try
+            {
+                await store
+                    .FailConfirmAsync(key, leaseGeneration, ex.Code, ex.Message, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch
+            {
+                // The run is still confirming, so the caller must see a failure that it retries, not the coded one that
+                // says the run is settled.
+                TabularLog.ConfirmChunkFailed(logger, key.ImportId, ex);
+                throw;
+            }
+
             throw;
         }
         catch (Exception ex)
@@ -555,22 +566,33 @@ internal sealed class TabularImportPipeline(
         return store.CancelAsync(key, cancellationToken);
     }
 
-    private async ValueTask _TryFailSafelyAsync(
+    /// <summary>
+    /// Deletes the staged blob of a completed run when the options ask for it. The import has already succeeded, so a
+    /// failure is only logged.
+    /// </summary>
+    private async ValueTask<TabularImportRun> _DeleteCompletedBlobAsync(
         TabularImportRunKey key,
-        long leaseGeneration,
-        string code,
-        string message
+        TabularImportRun run,
+        TabularImportsOptions options
     )
     {
+        if (!options.DeleteStagedBlobOnComplete || run.Status != TabularImportStatus.Completed || run.BlobDeleted)
+        {
+            return run;
+        }
+
         try
         {
-            await store
-                .FailConfirmAsync(key, leaseGeneration, code, message, CancellationToken.None)
+            await _ResolveBlobStorage(options)
+                .DeleteAsync(run.StagedBlob, CancellationToken.None)
                 .ConfigureAwait(false);
+            await store.MarkBlobDeletedAsync(key, CancellationToken.None).ConfigureAwait(false);
+            return run with { BlobDeleted = true };
         }
         catch (Exception ex)
         {
-            TabularLog.FailedToRecordTerminalFailure(logger, key.ImportId, ex);
+            TabularLog.FailedToDeleteCompletedBlob(logger, key.ImportId, ex);
+            return run;
         }
     }
 
@@ -633,9 +655,9 @@ internal static partial class TabularLog
     [LoggerMessage(
         EventId = 8102,
         Level = LogLevel.Warning,
-        Message = "Failed to record terminal failure state for tabular import '{ImportId}'."
+        Message = "Failed to delete the staged blob of completed tabular import '{ImportId}'."
     )]
-    public static partial void FailedToRecordTerminalFailure(ILogger logger, string importId, Exception exception);
+    public static partial void FailedToDeleteCompletedBlob(ILogger logger, string importId, Exception exception);
 
     [LoggerMessage(
         EventId = 8103,

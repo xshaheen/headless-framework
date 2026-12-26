@@ -576,7 +576,6 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -604,7 +603,6 @@ internal sealed class InMemoryTabularImportStore(TimeProvider timeProvider) : IT
                     Status = TabularImportStatus.Completed,
                     CompletedAt = now,
                     UpdatedAt = now,
-                    BlobDeleted = markBlobDeleted || entry.Run.BlobDeleted,
                 };
             }
 

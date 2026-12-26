@@ -189,13 +189,13 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 | `SweepInterval` | 15 minutes | In-process sweep cadence (suppressed when `UseJobsConfirm()` is enabled; set `null` to disable) |
 | `SweepBatchSize` | 100 | Maximum expired runs processed per sweep pass |
 | `BlobStoreName` | `null` | Optional named `IBlobStorage` key |
-| `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob once confirmation completes |
+| `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob after the run is `Completed`. A failed delete is logged, and the run stays `Completed` with `BlobDeleted` false |
 
 ### Import job retries
 
 `UseJobsConfirm()` adds two jobs. Both declare their own failure policy, so they need no `DefaultFailurePolicy`.
 
-- **`tabular.import-confirm`** makes up to 5 delayed retries, from 30 seconds capped at 15 minutes, and resumes after the last committed row. A lease another host holds (`g:tabular_import_lease_conflict`) and a handler this host does not register (`g:tabular_import_handler_not_found`) retry too. Any other `TabularException` fails the job at once, because the run is already `Failed`. The retries span about 15 minutes, so when you raise `ConfirmLeaseDuration` past that, replace the policy with `Tune("tabular.import-confirm", job => job.FailurePolicy(...))`.
+- **`tabular.import-confirm`** makes up to 5 delayed retries, from 30 seconds capped at 15 minutes, and resumes after the last committed row. A lease another host holds (`g:tabular_import_lease_conflict`) and a handler this host does not register (`g:tabular_import_handler_not_found`) retry too. Any other `TabularException` fails the job at once, because the run is already `Failed`. When the store cannot record that failure, `ExecuteConfirmAsync` throws the store's exception instead of the coded one, the run stays `Confirming`, and the job retries. The retries span about 15 minutes, so when you raise `ConfirmLeaseDuration` past that, replace the policy with `Tune("tabular.import-confirm", job => job.FailurePolicy(...))`.
 - **`tabular.import-sweep`** does not retry. The next occurrence, 15 minutes later, sweeps the same rows.
 
 ### Error catalogs

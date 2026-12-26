@@ -956,7 +956,6 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
     public ValueTask<TabularImportRun> CompleteConfirmAsync(
         TabularImportRunKey key,
         long leaseGeneration,
-        bool markBlobDeleted,
         CancellationToken cancellationToken = default
     )
     {
@@ -966,12 +965,9 @@ internal sealed class RelationalTabularImportStore : ITabularImportStore
             {
                 var fencedRow = new FencedRow<TabularImportRunKey>(_leases.Name, key, leaseGeneration);
                 var completed = TabularImportRunTable.StatusLiteral(TabularImportStatus.Completed);
-                var blobDeletedSql = markBlobDeleted
-                    ? $", {_t.BlobDeleted} = {_dialect.BooleanLiteral(value: true)}"
-                    : string.Empty;
 
                 var write = new FencedRowWrite(
-                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}{blobDeletedSql}"
+                    Set: $"{_t.Status} = {completed}, {_t.CompletedAt} = {SqlDialectTokens.Now}, {_t.UpdatedAt} = {SqlDialectTokens.Now}"
                 );
 
                 var status = await FencedRows
