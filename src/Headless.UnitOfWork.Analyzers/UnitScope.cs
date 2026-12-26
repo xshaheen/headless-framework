@@ -234,7 +234,7 @@ internal static class UnitScope
         CancellationToken cancellationToken
     )
     {
-        foreach (var identifier in EnclosingScope(declaration).DescendantNodes().OfType<IdentifierNameSyntax>())
+        foreach (var identifier in _EnclosingScope(declaration).DescendantNodes().OfType<IdentifierNameSyntax>())
         {
             if (
                 identifier.Parent is ArgumentSyntax argument
@@ -257,7 +257,7 @@ internal static class UnitScope
     /// The member that bounds a local's uses: the enclosing method, property, or other member, or the whole file for
     /// top-level statements, whose locals span every global statement.
     /// </summary>
-    public static SyntaxNode EnclosingScope(SyntaxNode node) =>
+    private static SyntaxNode _EnclosingScope(SyntaxNode node) =>
         node.Ancestors().FirstOrDefault(ancestor => ancestor is MemberDeclarationSyntax and not GlobalStatementSyntax)
         ?? node.SyntaxTree.GetRoot();
 

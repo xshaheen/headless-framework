@@ -11,7 +11,7 @@ packages:
 
 The receiver you call decides enlistment. No option, function policy, or host default forces a job onto a unit of work.
 
-- **Enlisted receivers** live on the unit: `unit.Jobs` (an `IJobScheduler`), `unit.TimeJobs<T>()` (an `ITimeJobManager<T>`), and `unit.CronJobs<T>()` (an `ICronJobManager<T>`). `Headless.Jobs.Abstractions` adds them to `IUnitOfWork`. Every write through them lands in the unit's transaction, and dispatch, scheduler wake, and dashboard notifications run after the commit.
+- **Enlisted receivers** live on the unit: `unit.Jobs` (`UnitOfWorkJobs`), `unit.TimeJobs<T>()` (`UnitOfWorkTimeJobs<T>`), and `unit.CronJobs<T>()` (`UnitOfWorkCronJobs<T>`). `Headless.Jobs.Abstractions` adds them to `IUnitOfWork`. They have the scheduler's and managers' members that join a transaction and no others, and they implement none of the injected interfaces, so a method that takes `UnitOfWorkJobs` always enlists. Every write through them lands in the unit's transaction, and dispatch, scheduler wake, and dashboard notifications run after the commit.
 - **Autonomous receivers** are the injected `IJobScheduler`, `ITimeJobManager<T>`, and `ICronJobManager<T>`. They are singletons that write in the store's own transaction with immediate side effects, and they never inspect an open unit.
 - **Callees.** There is no ambient lookup. Hand a callee the unit, or let it read the unit from the `DbContext` it was begun on with `db.UnitOfWork()`.
 
@@ -46,14 +46,14 @@ await factory.RunAsync(
 
 **Wiring.** `UsePostgreSql<TContext>` and `UseSqlServer<TContext>` register the EF Core unit-of-work provider for you. On the advanced `UseEntityFramework` path, register it with `services.AddEntityFrameworkUnitOfWork()`. Cluster membership (`Headless.Coordination`) and enlistment (`Headless.UnitOfWork`) stay separate subsystems.
 
-**Analyzer.** With `Headless.UnitOfWork.Analyzers` referenced, [HF2002](../diagnostics.md#hf2002) reports an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` call made while a unit is in scope, and its code fix moves the call onto `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`.
+**Analyzer.** With `Headless.UnitOfWork.Analyzers` referenced, [HF2002](../diagnostics.md#hf2002) reports an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` call made while a unit is in scope, and its code fix moves the call onto `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. [HF2008](../diagnostics.md#hf2008) reports a cancel, pause, resume, requeue, workflow repair, update, or delete, which has no transactional form.
 
 **Verify:** in an integration test, schedule through `unit.Jobs`, throw before the unit commits, and assert the job row is absent. Commit the same block and assert the row exists.
 
 ### What enlists and what does not
 
 - **Adds and signals enlist.** `EnqueueAsync`, `ScheduleAsync`, `ScheduleAfterAsync`, `ScheduleRecurringAsync`, chains, workflows (including wait key reservations), `SignalAsync`, keyed schedule and replace, and `CancelKeyedAsync` enlist through `unit.Jobs`. Workflows with waits and `unit.Jobs.SignalAsync` run inside a savepoint so a signal-key collision rolls back only the Jobs write and leaves the caller's PostgreSQL transaction usable. A recurring definition written through `unit.Jobs` commits or rolls back with its schedule position.
-- **Other changes do not enlist.** Update, delete, `CancelAsync(jobId)`, pause, resume, and requeue through `unit.Jobs` each run on their own connection and transaction and commit at once, so rolling back the unit does not undo them. On SQL Server without `READ_COMMITTED_SNAPSHOT`, such a call on a row the same unit inserted and has not committed blocks behind the unit's own lock until the command times out. Make those changes after the unit commits.
+- **Other changes have no transactional form.** `CancelAsync(jobId)`, `CancelWorkflowAsync`, workflow repair, pause, resume, requeue, and the managers' update and delete are not on `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. On the injected scheduler and managers they run on their own connection and commit at once, so rolling back the unit does not undo them. On SQL Server without `READ_COMMITTED_SNAPSHOT`, such a call on a row the same unit inserted and has not committed blocks behind the unit's own lock until the command times out. Call them after the block.
 - **Keyed results are provisional.** A keyed result returned inside a unit has `IsProvisional = true` until the outer commit.
 - **Run-now and delayed due times anchor at the write,** not the commit ([scheduling.md](scheduling.md#due-times-follow-the-store-clock)).
 

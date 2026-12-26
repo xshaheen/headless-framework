@@ -74,6 +74,7 @@
     <ProjectReference Include="..\..\src\Headless.RateLimiting.Dashboard\Headless.RateLimiting.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.Dashboard\Headless.Sequences.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sequences.PostgreSql\Headless.Sequences.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Settings.Abstractions\Headless.Settings.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.PostgreSql\Headless.Sql.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sql.SqlServer\Headless.Sql.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />

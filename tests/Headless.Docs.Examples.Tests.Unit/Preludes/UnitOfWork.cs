@@ -6,7 +6,9 @@
 
 global using Headless.UnitOfWork;
 using Headless.Caching;
+using Headless.Jobs;
 using Headless.Primitives;
+using Headless.Settings;
 using Microsoft.EntityFrameworkCore;
 
 namespace DocsPrelude
@@ -18,11 +20,13 @@ namespace DocsPrelude
         protected global::Npgsql.NpgsqlConnection connection = null!;
         protected global::Npgsql.NpgsqlDataSource dataSource = null!;
         protected ICache cache = null!;
+        protected IJobScheduler scheduler = null!;
         protected StockService stock = null!;
         protected string key = "";
         protected Order order = null!;
         protected OrderId orderId = null!;
         protected Guid accountId;
+        protected Guid previousReminderId;
         protected decimal amount;
         protected DateTimeOffset dueAt;
 
@@ -43,6 +47,11 @@ namespace DocsPrelude
         public DbSet<Account> Accounts => Set<Account>();
 
         public DbSet<Payment> Payments => Set<Payment>();
+    }
+
+    public static class BillingSettings
+    {
+        public static readonly Setting<int> GracePeriodDays = new("Billing.GracePeriodDays", SettingScope.Tenant);
     }
 
     public sealed record OrderId(Guid Value);

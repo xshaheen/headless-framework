@@ -17,7 +17,9 @@ public sealed class UnitScopeTests : TestBase
         using System.Data.Common;
         using System.Threading;
         using System.Threading.Tasks;
+        using Headless.Jobs;
         using Headless.Messaging;
+        using Headless.Settings;
         using Headless.UnitOfWork;
         using Microsoft.EntityFrameworkCore;
 
@@ -39,6 +41,46 @@ public sealed class UnitScopeTests : TestBase
         );
 
         _ShouldReport(diagnostics, "unit");
+    }
+
+    /// <summary>Every way application code can hold a unit, now that no public member opens one by hand.</summary>
+    [Theory]
+    [InlineData("Task Handle(CancellationToken ct) => factory.RunAsync(async (unit, token) => { CALL }, ct);")]
+    [InlineData(
+        "Task Handle(DbContext db, CancellationToken token) => factory.RunAsync(db, async (unit, _) => { CALL }, cancellationToken: token);"
+    )]
+    [InlineData("async Task Handle(IUnitOfWork unit, CancellationToken token) { CALL }")]
+    [InlineData(
+        "async Task Handle(DbContext db, Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx, CancellationToken token) { await using var unit = factory.Enlist(db, tx); CALL }"
+    )]
+    [InlineData(
+        "async Task Handle(ConsumeContext<OrderPlaced> context, CancellationToken token) { var unit = context.GetRequiredUnitOfWork(); CALL }"
+    )]
+    [InlineData(
+        "async Task Handle(ConsumeContext<OrderPlaced> context, CancellationToken token) { if (context.UnitOfWork is { } unit) { CALL } }"
+    )]
+    public async Task should_report_a_manager_write_and_a_job_operation_wherever_code_holds_a_unit(string handler)
+    {
+        const string calls = """
+            await settings.SetForTenantAndCommitAsync(Limit, 5, "t1", token);
+            await scheduler.CancelAsync(Guid.Empty, token);
+            """;
+
+        var diagnostics = await _AnalyzeAsync(
+            $$"""
+            public sealed class Handler(ISettingManager settings, IJobScheduler scheduler, IUnitOfWorkFactory factory)
+            {
+                private static readonly Setting<int> Limit = new("Orders.Limit", SettingScope.Tenant);
+
+                public {{handler.Replace("CALL", calls, StringComparison.Ordinal)}}
+            }
+            """
+        );
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().BeEquivalentTo("HF2010", "HF2008");
+        diagnostics
+            .Should()
+            .AllSatisfy(diagnostic => diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'unit'"));
     }
 
     [Fact]

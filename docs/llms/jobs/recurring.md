@@ -164,7 +164,7 @@ public sealed class InvoiceRunJob(IBus bus) : IJob
 
 ## Pause and resume
 
-`PauseCronAsync(cronJobId, ct)` and `ResumeCronAsync(cronJobId, ct)` on `IJobScheduler` control one durable definition by id.
+`PauseCronAsync(cronJobId, ct)` and `ResumeCronAsync(cronJobId, ct)` on `IJobScheduler` control one durable definition by id. Each commits at once and has no transactional form, so call it after a unit's block, not inside it.
 
 ```csharp
 public static async Task<bool> PauseThenResumeAsync(IJobScheduler scheduler, Guid recurringId, CancellationToken ct)

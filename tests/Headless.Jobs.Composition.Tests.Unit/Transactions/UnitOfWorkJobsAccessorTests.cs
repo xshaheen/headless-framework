@@ -34,11 +34,10 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
                     timeJobs.Should().NotBeSameAs(provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>());
                     cronJobs.Should().NotBeSameAs(provider.GetRequiredService<ICronJobManager<CronJobEntity>>());
 
-                    // and — bound once per unit: repeated reads hand back the same receivers, and one facade backs all three.
+                    // and — bound once per unit: repeated reads hand back the same receivers.
                     unitOfWork.Jobs.Should().BeSameAs(scheduler);
                     unitOfWork.TimeJobs<TimeJobEntity>().Should().BeSameAs(timeJobs);
                     unitOfWork.CronJobs<CronJobEntity>().Should().BeSameAs(cronJobs);
-                    timeJobs.Should().BeSameAs(cronJobs);
                     return Task.CompletedTask;
                 },
                 AbortToken

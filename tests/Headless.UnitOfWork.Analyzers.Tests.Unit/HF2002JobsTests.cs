@@ -228,114 +228,15 @@ public sealed class HF2002JobsTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_a_local_reassigned_from_an_injected_scheduler()
+    public async Task should_not_report_a_unit_receiver_passed_to_a_method()
     {
+        // The unit's receiver has its own type, so the analyzer needs no trace back to the accessor.
         var diagnostics = await _AnalyzeAsync(
             """
-            public sealed class Handler(IJobScheduler scheduler, IUnitOfWorkFactory factory)
+            public sealed class Handler
             {
-                public Task Handle(DbContext db, CancellationToken ct) =>
-                    factory.RunAsync(db, async (unit, token) =>
-                    {
-                        var jobs = unit.Jobs;
-                        jobs = scheduler;
-                        await jobs.EnqueueAsync(new ReindexOrder(1), token);
-                    }, cancellationToken: ct);
-            }
-            """
-        );
-
-        _ShouldReport(diagnostics, "unit.Jobs");
-    }
-
-    [Fact]
-    public async Task should_report_a_local_passed_by_ref_or_out_after_its_accessor_initializer()
-    {
-        var diagnostics = await _AnalyzeAsync(
-            """
-            public sealed class Handler(IJobScheduler scheduler, IUnitOfWorkFactory factory)
-            {
-                public Task ByRef(DbContext db, CancellationToken ct) =>
-                    factory.RunAsync(db, async (unit, token) =>
-                    {
-                        var jobs = unit.Jobs;
-                        Swap(ref jobs);
-                        await jobs.EnqueueAsync(new ReindexOrder(1), token);
-                    }, cancellationToken: ct);
-
-                public Task ByOut(DbContext db, CancellationToken ct) =>
-                    factory.RunAsync(db, async (unit, token) =>
-                    {
-                        var jobs = unit.Jobs;
-                        Replace(out jobs);
-                        await jobs.EnqueueAsync(new ReindexOrder(2), token);
-                    }, cancellationToken: ct);
-
-                private void Swap(ref IJobScheduler jobs) => jobs = scheduler;
-
-                private void Replace(out IJobScheduler jobs) => jobs = scheduler;
-            }
-            """
-        );
-
-        diagnostics.Should().HaveCount(2);
-        diagnostics.Should().AllSatisfy(diagnostic => diagnostic.Id.Should().Be("HF2002"));
-    }
-
-    [Fact]
-    public async Task should_report_a_top_level_local_reassigned_in_a_later_statement()
-    {
-        var diagnostics = await AnalyzerHarness.AnalyzeAsync(
-            """
-            using System.Threading.Tasks;
-            using Headless.Jobs;
-            using Headless.UnitOfWork;
-
-            IJobScheduler scheduler = null!;
-            IUnitOfWorkFactory factory = null!;
-
-            await using var unit = factory.Enlist(null!);
-            var jobs = unit.Jobs;
-            jobs = scheduler;
-            await jobs.EnqueueAsync(new ReindexOrder(1));
-
-            public sealed record ReindexOrder(int Id);
-            """,
-            AbortToken,
-            outputKind: Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
-        );
-
-        _ShouldReport(diagnostics, "unit.Jobs");
-    }
-
-    [Fact]
-    public async Task should_not_report_members_that_never_enlist()
-    {
-        var diagnostics = await _AnalyzeAsync(
-            """
-            public sealed class Handler(
-                IJobScheduler scheduler,
-                ITimeJobManager<ReportJob> timeJobs,
-                ICronJobManager<NightlyJob> cronJobs,
-                IUnitOfWorkFactory factory
-            )
-            {
-                public Task Handle(DbContext db, Guid id, CancellationToken ct) =>
-                    factory.RunAsync(db, async (unit, token) =>
-                    {
-                        await scheduler.CancelAsync(id, token);
-                        await scheduler.PauseCronAsync(id, token);
-                        await scheduler.ResumeCronAsync(id, token);
-                        await scheduler.RequeueAsync(id, token);
-                        await timeJobs.UpdateAsync(new ReportJob(), token);
-                        await timeJobs.DeleteAsync(id, token);
-                        await timeJobs.UpdateBatchAsync([], token);
-                        await timeJobs.DeleteBatchAsync([], token);
-                        await cronJobs.UpdateAsync(new NightlyJob(), token);
-                        await cronJobs.DeleteAsync(id, token);
-                        await cronJobs.UpdateBatchAsync([], token);
-                        await cronJobs.DeleteBatchAsync([], token);
-                    }, cancellationToken: ct);
+                public Task Handle(IUnitOfWork unit, UnitOfWorkJobs jobs, UnitOfWorkTimeJobs<ReportJob> timeJobs) =>
+                    Task.WhenAll(jobs.EnqueueAsync(new ReindexOrder(1)), timeJobs.AddAsync(new ReportJob()));
             }
             """
         );

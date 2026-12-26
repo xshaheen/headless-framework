@@ -28,7 +28,7 @@
     <value>This call commits on its own while unit of work '{0}' is in scope; call it through '{1}' so the job is scheduled with the unit</value>
   </data>
   <data name="JobsReceiverDescription" xml:space="preserve">
-    <value>IJobScheduler, ITimeJobManager, and ICronJobManager from dependency injection write outside any transaction, so a job can exist for work that rolled back, or be missing for work that committed. The unit's Jobs accessors write the job inside the unit's transaction. Cancel, pause, resume, requeue, update, and delete never enlist and are not reported.</value>
+    <value>IJobScheduler, ITimeJobManager, and ICronJobManager from dependency injection write outside any transaction, so a job can exist for work that rolled back, or be missing for work that committed. The unit's Jobs accessors write the job inside the unit's transaction.</value>
   </data>
   <data name="TransactionLocksReceiverTitle" xml:space="preserve">
     <value>Distributed lock taken independently of the unit of work</value>
@@ -65,5 +65,23 @@
   </data>
   <data name="TrackedContextDescription" xml:space="preserve">
     <value>RunAsync throws InvalidOperationException when it begins its own unit of work on a DbContext that tracks an entity, because a replay of the block cannot repeat a change or a read made outside it. An earlier write, save, tracking query, or RunAsync block in the same method leaves entities tracked, and so does the previous round of a loop. Move the work into the block, read with AsNoTracking, or clear the change tracker between two blocks. A block that joins a live unit may run on tracked entities.</value>
+  </data>
+  <data name="ManagerWriteTitle" xml:space="preserve">
+    <value>Permission, setting, or feature written outside the unit of work's transaction</value>
+  </data>
+  <data name="ManagerWriteMessage" xml:space="preserve">
+    <value>This call commits on its own while unit of work '{0}' is in scope; call '{1}' so the change commits with the unit</value>
+  </data>
+  <data name="ManagerWriteDescription" xml:space="preserve">
+    <value>A write whose name ends in AndCommitAsync on IPermissionManager, ISettingManager, or IFeatureManager commits before it returns, so the change stays when the unit rolls back. The unit's Permissions, Settings, and Features writers have the same write without AndCommit in its name, which commits or rolls back with the unit. Keep the call that commits alone only for a change that must stay even if the unit rolls back.</value>
+  </data>
+  <data name="JobsWithoutTwinTitle" xml:space="preserve">
+    <value>Job operation commits on its own inside a unit of work</value>
+  </data>
+  <data name="JobsWithoutTwinMessage" xml:space="preserve">
+    <value>'{1}' has no transactional form and commits on its own while unit of work '{0}' is in scope; move the call after the unit's block</value>
+  </data>
+  <data name="JobsWithoutTwinDescription" xml:space="preserve">
+    <value>Cancel, pause, resume, requeue, workflow repair, update, and delete of a job commit at once on their own connection. They stay when the unit rolls back, and they can wait on a row the unit has not committed until the command times out. No enlisted counterpart exists, so make the call after the unit commits. No code fix is offered.</value>
   </data>
 </root>

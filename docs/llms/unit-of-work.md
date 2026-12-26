@@ -30,17 +30,44 @@ Pick a provider by what owns the transaction:
 The receiver at the call site decides whether a write enlists:
 
 - **Messaging:** `IBus` and `IQueue` are autonomous singletons. A publish through them writes a standalone durable row that survives the caller's rollback. To write the message inside the transaction, publish through the unit: `unit.Outbox.PublishAsync(...)` or `unit.Outbox.EnqueueAsync(...)`, an accessor that `Headless.Messaging.Abstractions` adds to `IUnitOfWork`. It always enlists, and it throws before any effect when the configured storage cannot join the unit. See [messaging.md § Delivery Modes](messaging/publishing.md#delivery-modes).
-- **Jobs:** the injected `IJobScheduler`, `ITimeJobManager<>`, and `ICronJobManager<>` are autonomous singletons. A schedule through them writes outside any transaction, and the poller picks it up. To schedule inside the transaction, use `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`, accessors that `Headless.Jobs.Abstractions` adds to `IUnitOfWork`. They always enlist, and they throw when the unit carries no live relational resource for the job store. No option or policy overrides the receiver. See [Guarantee Matrix](#guarantee-matrix).
+- **Jobs:** the injected `IJobScheduler`, `ITimeJobManager<>`, and `ICronJobManager<>` are autonomous singletons. A schedule through them writes outside any transaction, and the poller picks it up. To schedule inside the transaction, use `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`, accessors that `Headless.Jobs.Abstractions` adds to `IUnitOfWork`. They have only operations that enlist, and they throw when the unit carries no live relational resource for the job store. No option or policy overrides the receiver. See [Guarantee Matrix](#guarantee-matrix).
+- **Permissions, settings, and features:** a write on the injected `IPermissionManager`, `ISettingManager`, or `IFeatureManager` commits before it returns and ends in `AndCommitAsync`. The same write inside the transaction is on `unit.Permissions`, `unit.Settings`, or `unit.Features`, without `AndCommit` in its name. See [Names of writes that commit alone](#names-of-writes-that-commit-alone).
 - **Distributed locks:** `IDistributedLock` and `IDistributedReadWriteLock` hand out leases that never enlist, so the lease lives and dies independently of your transaction or `TransactionScope`. For a lock that ends with the transaction, call `unit.TransactionLocks.AcquireAsync(resource, acquireTimeout?)`, `TryAcquireAsync(resource, acquireTimeout?)`, `AcquireSharedAsync(resource, acquireTimeout?)`, or `TryAcquireSharedAsync(resource, acquireTimeout?)`, an accessor that `Headless.DistributedLocks.Abstractions` adds and the PostgreSQL and SQL Server lock providers implement. Concurrent shared holders coexist while exclusive and shared acquires on the same resource contend. Both return a `TransactionLockHandle`. `TryAcquire*` returns `null` on contention. `Acquire*` throws `LockAcquisitionTimeoutException` when its wait (30 seconds by default) elapses. `AcquireAllAsync` and `TryAcquireAllAsync` take either `IEnumerable<string>` (exclusive) or `IEnumerable<DistributedReadWriteLockRequest>` (mixed shared and exclusive, with `Write` winning over `Read`), and `AcquireAllSharedAsync` / `TryAcquireAllSharedAsync` take a uniform shared set, all sorted ordinally by resource name with one wait budget, all or nothing, so two units that lock overlapping sets cannot deadlock. Each form has a synchronous twin (`Acquire`, `TryAcquire`, `AcquireShared`, `TryAcquireShared`, `AcquireAll`, `TryAcquireAll`, `AcquireAllShared`, `TryAcquireAllShared`) for a `SavingChanges` interceptor, which reads the unit with `db.UnitOfWork()`. The accessor throws, before any command, for a unit with no relational resource, a transaction from another provider, or a unit that is no longer active. A host using Redis or InMemory for `IDistributedLock` (or no lease provider at all) enables `unit.TransactionLocks` by calling `services.AddHeadlessPostgreSqlTransactionLocks()` or `services.AddHeadlessSqlServerTransactionLocks()`; without a relational lock provider or standalone registration, the accessor throws. See [distributed-locks.md § Locks inside a unit of work](distributed-locks.md#locks-inside-a-unit-of-work).
 
 See [Choosing a Provider](#choosing-a-provider) for the selection table.
+
+### Names of writes that commit alone
+
+A call shows whether it joins the transaction:
+
+- A write on `unit.…` joins the unit. It commits or rolls back with the block.
+- A permission, setting, or feature manager write that ends in `AndCommitAsync` commits before it returns, even inside a unit. Drop `AndCommit` and call it on the unit to join: `settings.SetForTenantAndCommitAsync(...)` becomes `unit.Settings.SetForTenantAsync(...)`.
+- Job cancel, pause, resume, requeue, workflow repair, update, and delete have no transactional form, so `unit.Jobs`, `unit.TimeJobs<T>()`, and `unit.CronJobs<T>()` do not have them. Call them on the injected scheduler or manager after the block.
+
+```csharp
+await factory.RunAsync(
+    db,
+    async (unit, ct) =>
+    {
+        db.Set<Order>().Add(order);
+        await db.SaveChangesAsync(ct);
+        await unit.Settings.SetForTenantAsync(BillingSettings.GracePeriodDays, 30, tenantId, ct);
+    },
+    cancellationToken: cancellationToken
+);
+
+// Commits at once, so it runs after the block.
+await scheduler.CancelAsync(previousReminderId, cancellationToken);
+```
+
+**Verify:** throw at the end of the block. The setting keeps its old value.
 
 ## Agent Rules
 
 - Inject `IUnitOfWorkFactory` anywhere. It is a singleton with no scope-bound state, so a hosted service or another singleton depends on it directly, with no `IServiceScopeFactory`. `IBus`, `IQueue`, `IJobScheduler`, and the Jobs managers are also singletons, and all of them are autonomous.
 - To enlist a write, call it on the handle: `unit.Outbox.PublishAsync(...)`, `unit.Jobs.ScheduleAsync(...)`, `unit.TimeJobs<T>().AddAsync(...)`. The injected publishers and schedulers never enlist, whatever scope they came from. Read the accessors at each call site; each binds once per unit. An accessor read on a unit that already completed, failed, or rolled back throws, and a binding kept past that point throws on its next use, before anything is stored.
 - Do not use a `TransactionScope` to commit a framework call with your own writes. An injected service that stores in a relational database, and a PostgreSQL or SQL Server lock, works on its own connection outside your scope. When your scope rolls back, what the call wrote stays. The call also does not see what your scope has not committed. Use the unit's accessor instead. Two services differ. A write through the injected settings, features, or permissions services on EF Core storage throws `InvalidOperationException` inside a scope. `IAuditLog<TContext>` follows [the transaction on its context](audit-log.md#transaction-enrollment-on-raw-storage).
-- To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules HF2001 to HF2005 report the call and name the enlisted receiver, and a code fix rewrites the one-to-one calls. HF2006 reports a `RunAsync(db, …)` that would begin on a context the same method already left tracking entities. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
+- To catch an injected call made while you hold a unit, reference `Headless.UnitOfWork.Analyzers`. Its rules report the call and name the enlisted receiver, or say that the operation has none and must move after the unit, and a code fix rewrites the one-to-one calls. HF2006 reports a `RunAsync(db, …)` that would begin on a context the same method already left tracking entities. See [Headless.UnitOfWork.Analyzers](#headlessunitofworkanalyzers).
 - To reach the unit in a callee, take the `IUnitOfWork` as a parameter, read it from the `DbContext` or `DbConnection` it was begun on (`db.UnitOfWork()`, `connection.UnitOfWork()`), call `context.GetRequiredUnitOfWork()` in a transactional consumer (it throws when the attempt runs outside an inbox transaction), or wrap the work in `RunAsync(db, …)` or `RunAsync(connection, …)` to join. Do not call `Enlist` in a callee to "get one": on a context or connection that already carries a live unit, `Enlist` throws and names the join.
 - To fail a block, return a failed `Result` or `Result<T>`, or throw. Both roll back everything the block wrote. See [Return an error from a block](#return-an-error-from-a-block).
 - To keep a write and still answer with an error (a failed attempt, a payment outcome, a recovery point), return the outcome as a plain value, let the block commit, and turn it into an error after `RunAsync` returns. A block that writes the row and then returns the error loses the row.
@@ -281,7 +308,7 @@ The first-party features and the setup call that registers each:
 | Accessor | Package | Registered by | See |
 |---|---|---|---|
 | `unit.Outbox` | `Headless.Messaging.Abstractions` | `AddHeadlessMessaging` | [messaging.md § Delivery Modes](messaging/publishing.md#delivery-modes) |
-| `unit.Jobs`, `unit.TimeJobs<T>()`, `unit.CronJobs<T>()` | `Headless.Jobs.Abstractions` | `AddHeadlessJobs` | [Guarantee Matrix](#guarantee-matrix) |
+| `unit.Jobs`, `unit.TimeJobs<T>()`, `unit.CronJobs<T>()` | `Headless.Jobs.Abstractions` | `AddHeadlessJobs` | [Guarantee Matrix](#guarantee-matrix). Only the operations that join the unit. |
 | `unit.TransactionLocks` | `Headless.DistributedLocks.Abstractions` | `AddHeadlessPostgreSqlTransactionLocks`, `AddHeadlessSqlServerTransactionLocks`, or `UsePostgreSql` / `UseSqlServer` on `AddHeadlessDistributedLocks` | [distributed-locks.md § Locks inside a unit of work](distributed-locks.md#locks-inside-a-unit-of-work) |
 | `unit.Sequences` | `Headless.Sequences.Abstractions` | `AddHeadlessSequences` | |
 | `unit.Leases` | `Headless.Fencing.Abstractions` | `AddHeadlessFencing` | |
@@ -301,7 +328,7 @@ All accessors are in the `Headless.UnitOfWork` namespace.
 
 ### The Jobs guarantee matrix
 
-A Jobs write enlists when, and only when, it goes through `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. No per-call option, per-function policy, or host default changes that, as with Messaging (`IBus` and `IQueue` versus `unit.Outbox`).
+A Jobs write enlists when, and only when, it goes through `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. Those receivers have no operation that commits on its own. No per-call option, per-function policy, or host default changes that, as with Messaging (`IBus` and `IQueue` versus `unit.Outbox`).
 
 #### Guarantee Matrix
 
@@ -821,7 +848,7 @@ dotnet add package Headless.Sql.Sqlite
 
 ## Headless.UnitOfWork.Analyzers
 
-Roslyn analyzers that report a write made through an autonomous service while a unit of work is in scope, and name the enlisted receiver on that unit. A code fix rewrites the call where the enlisted call is one-to-one. One more rule, [HF2006](diagnostics.md#hf2006), reports a unit of work that begins on a context that may already track entities, which throws at run time.
+Roslyn analyzers that report a write made through an autonomous service while a unit of work is in scope, and name the enlisted receiver on that unit. For an operation with no enlisted form, they ask you to move the call after the unit. A code fix rewrites the call where the enlisted call is one-to-one. One more rule, [HF2006](diagnostics.md#hf2006), reports a unit of work that begins on a context that may already track entities, which throws at run time.
 
 ### Setup
 
@@ -835,7 +862,7 @@ The package is a development dependency: it adds analyzers to the project that r
 
 ### When a unit is in scope
 
-HF2001 to HF2005 report a call only when an `IUnitOfWork` local or parameter is visible at the call:
+Every rule except HF2006 reports a call only when an `IUnitOfWork` local or parameter is visible at the call:
 
 - The unit is a lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or the handle `factory.Enlist(db, transaction)` returns. A unit captured from an enclosing method or lambda counts at any depth.
 - The unit is declared before the call and definitely assigned there.
@@ -848,7 +875,6 @@ HF2001 to HF2005 report a call only when an `IUnitOfWork` local or parameter is 
 
 ### Known limits
 
-- An enlisted Jobs receiver that reaches the call through a parameter, or through a local assigned more than once, is reported, because the analyzer cannot trace it back to `unit.Jobs`. Suppress that call with a reason.
 - A unit completed in one branch and rolled back in the other (`if (ok) await unit.CompleteAsync(); else await unit.RollbackAsync();`) still counts after the `if`. Do not apply the fix there; suppress the call with a reason.
 - A unit declared as a `foreach` iteration variable is not counted, so calls in the loop body are not reported.
 - A local function declared before the unit cannot capture it, so a call inside it is not reported even when the function runs later.
@@ -872,4 +898,4 @@ Keep a deliberate autonomous call with an inline reason, for example `#pragma wa
 
 ### Diagnostics
 
-The analyzers report `HF2001`–`HF2006` in category `Headless.UnitOfWork.Analyzers`, at `info` severity by default. `HF2001`–`HF2005` flag an autonomous call made while a unit of work is in scope, and `HF2006` flags a unit that begins on a context that may already track entities. [Headless diagnostics](diagnostics.md#hf2001) explains each one with the fix and when to suppress it.
+The analyzers report `HF2001`–`HF2006`, `HF2008`, and `HF2010` in category `Headless.UnitOfWork.Analyzers`, at `info` severity by default. `HF2006` flags a unit that begins on a context that may already track entities, and each other rule flags a call that commits alone while a unit of work is in scope. [Headless diagnostics](diagnostics.md#hf2001) explains each one with the fix and when to suppress it.

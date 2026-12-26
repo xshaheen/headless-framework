@@ -100,6 +100,30 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor ManagerWrite = new(
+        "HF2010",
+        _Resource("ManagerWriteTitle"),
+        _Resource("ManagerWriteMessage"),
+        _Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        description: _Resource("ManagerWriteDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2010",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor JobsWithoutTwin = new(
+        "HF2008",
+        _Resource("JobsWithoutTwinTitle"),
+        _Resource("JobsWithoutTwinMessage"),
+        _Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true,
+        description: _Resource("JobsWithoutTwinDescription"),
+        helpLinkUri: _HelpLinkBase + "hf2008",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string name) =>
         new(name, _Resources, typeof(DiagnosticDescriptors));
 }
