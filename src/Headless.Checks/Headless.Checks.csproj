@@ -38,11 +38,13 @@
       PrivateAssets="all"
     />
   </ItemGroup>
+  <!-- Private="false" keeps the files of the tool out of the output of every project that references this one. -->
   <ItemGroup Label="The tool that Headless.AppMap.targets runs in the build of a host">
     <ProjectReference
       Include="..\Headless.AppMap.Generator\Headless.AppMap.Generator.csproj"
       HeadlessAppMapTool="true"
       ReferenceOutputAssembly="false"
+      Private="false"
       PrivateAssets="all"
     />
   </ItemGroup>

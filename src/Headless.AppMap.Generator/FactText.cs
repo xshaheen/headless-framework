@@ -85,14 +85,20 @@ internal static class FactText
         return words.ToString();
     }
 
-    // A name with a line break must not become two lines.
+    // A name with a line break must not become two lines, and a reviewer must see a character that has no shape.
     private static string _Quote(string text)
     {
         var quoted = new StringBuilder("\"");
 
         foreach (var letter in text)
         {
-            if (char.IsControl(letter))
+            if (
+                char.GetUnicodeCategory(letter)
+                is UnicodeCategory.Control
+                    or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator
+                    or UnicodeCategory.ParagraphSeparator
+            )
             {
                 quoted.Append(CultureInfo.InvariantCulture, $"\\u{(int)letter:x4}");
             }

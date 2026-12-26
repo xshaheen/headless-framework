@@ -5,8 +5,9 @@
 
     Properties:
       UpdateAppMap         Default false. -p:UpdateAppMap=true creates or rewrites the file of each host in the build.
-      HeadlessAppMapPath   Default AppMap.txt beside the project. A host whose target frameworks declare different things
-                           sets another file for one of them.
+      HeadlessAppMapPath   Default AppMap.txt beside the project. A host whose target frameworks or configurations
+                           declare different things sets another file for one of them, and so does the second of two
+                           projects in one folder.
   -->
   <PropertyGroup>
     <HeadlessAppMapPath Condition="'$(HeadlessAppMapPath)' == ''">AppMap.txt</HeadlessAppMapPath>
@@ -37,6 +38,7 @@
       <_HeadlessAppMapArgument Include="output=$([MSBuild]::Escape('$(_HeadlessAppMapFolder)'))AppMap.txt" />
       <_HeadlessAppMapArgument Include="project=$([MSBuild]::Escape('$(MSBuildProjectFullPath)'))" />
       <_HeadlessAppMapArgument Include="framework=$(_HeadlessAppMapFramework)" />
+      <_HeadlessAppMapArgument Include="configuration=$([MSBuild]::Escape('$(Configuration)'))" />
       <_HeadlessAppMapArgument Include="application=$(_HeadlessAppMapIsApplication)" />
       <_HeadlessAppMapArgument Include="@(_HeadlessAppMapReference->'reference=%(FullPath)')" />
       <FileWrites Include="$(_HeadlessAppMapFolder)AppMap.txt;$(_HeadlessAppMapArguments);$(_HeadlessAppMapStamp)" />
@@ -61,11 +63,16 @@
       <_HeadlessAppMapDotNet>$(DOTNET_HOST_PATH)</_HeadlessAppMapDotNet>
       <_HeadlessAppMapDotNet Condition="'$(_HeadlessAppMapDotNet)' == ''">dotnet</_HeadlessAppMapDotNet>
       <_HeadlessAppMapUpdate Condition="'$(UpdateAppMap)' == 'true'">--update</_HeadlessAppMapUpdate>
+      <_HeadlessAppMapCommand>"$HEADLESS_APP_MAP_DOTNET" exec "$HEADLESS_APP_MAP_TOOL" "$HEADLESS_APP_MAP_ARGUMENTS"</_HeadlessAppMapCommand>
+      <_HeadlessAppMapCommand Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+        >"%25HEADLESS_APP_MAP_DOTNET%25" exec "%25HEADLESS_APP_MAP_TOOL%25" "%25HEADLESS_APP_MAP_ARGUMENTS%25"</_HeadlessAppMapCommand>
     </PropertyGroup>
+    <!-- A shell replaces $NAME or %NAME% in a path it reads, and leaves alone what is in a variable. -->
     <Exec
-      Command="&quot;$(_HeadlessAppMapDotNet)&quot; exec &quot;$(HeadlessAppMapTool)&quot; &quot;$(_HeadlessAppMapArguments)&quot; $(_HeadlessAppMapUpdate)"
+      Command="$(_HeadlessAppMapCommand) $(_HeadlessAppMapUpdate)"
       ConsoleToMSBuild="true"
       EchoOff="true"
+      EnvironmentVariables="HEADLESS_APP_MAP_DOTNET=$([MSBuild]::Escape('$(_HeadlessAppMapDotNet)'));HEADLESS_APP_MAP_TOOL=$([MSBuild]::Escape('$(HeadlessAppMapTool)'));HEADLESS_APP_MAP_ARGUMENTS=$([MSBuild]::Escape('$(_HeadlessAppMapArguments)'))"
       IgnoreExitCode="true"
       IgnoreStandardErrorWarningFormat="true"
       StandardErrorImportance="low"

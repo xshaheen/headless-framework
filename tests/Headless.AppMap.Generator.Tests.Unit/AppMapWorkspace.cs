@@ -66,7 +66,12 @@ internal sealed class AppMapWorkspace : IDisposable
     }
 
     /// <summary>Runs the tool. The text is what the build shows as its error.</summary>
-    public (int ExitCode, string Text) Run(bool isUpdate = false, bool isApplication = true, string framework = "")
+    public (int ExitCode, string Text) Run(
+        bool isUpdate = false,
+        bool isApplication = true,
+        string framework = "",
+        string configuration = "Debug"
+    )
     {
         var arguments = Path.Combine(_folder, $"{Guid.NewGuid():N}.rsp");
         File.WriteAllLines(
@@ -77,6 +82,7 @@ internal sealed class AppMapWorkspace : IDisposable
                 $"output={OutputPath}",
                 "project=/src/Shop/Shop.Host.csproj",
                 $"framework={framework}",
+                $"configuration={configuration}",
                 $"application={isApplication}",
                 .. _references.Select(path => $"reference={path}"),
             ]

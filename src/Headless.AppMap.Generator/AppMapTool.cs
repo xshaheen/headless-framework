@@ -31,7 +31,11 @@ internal static class AppMapTool
         catch (Exception exception)
 #pragma warning restore CA1031
         {
-            output.WriteLine($"The app map failed: {exception}");
+            // The stack helps only with a defect of this tool.
+            var reason = exception is IOException or UnauthorizedAccessException or InvalidDataException
+                ? exception.Message
+                : exception.ToString();
+            output.WriteLine($"The app map failed: {reason}");
 
             return _Failure;
         }
@@ -121,8 +125,18 @@ internal static class AppMapTool
             output.WriteLine("Only the order, the spacing, or a comment differs.");
         }
 
+        var configuration = options.Configuration is "" or "Debug" ? "" : $" -c {options.Configuration}";
+
         output.WriteLine(
-            $"If you meant this change, run 'dotnet build \"{options.Project}\" -p:UpdateAppMap=true' and commit {name}."
+            $"If you meant this change, run 'dotnet build \"{options.Project}\"{configuration} -p:UpdateAppMap=true' and commit {name}."
         );
+
+        // The frameworks share one file, so an update cannot fix a difference between them.
+        if (options.Framework.Length > 0)
+        {
+            output.WriteLine(
+                $"If {options.Framework} declares something else than the other frameworks on purpose, set HeadlessAppMapPath in the project file to give it a file of its own."
+            );
+        }
     }
 }

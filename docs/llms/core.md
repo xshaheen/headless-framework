@@ -190,17 +190,19 @@ dotnet build src/Shop.Api/Shop.Api.csproj -p:UpdateAppMap=true
 ```
 
 - **Every later build compares the file with the code** and fails when they differ. The error lists the lines and the command that updates the file. Commit the file with the change that caused it.
-- **A project without the file is not checked**, and its build does no extra work. A build that changed no declaration does not run the check again.
+- **A project without the file is not checked**, and its build does no extra work. A build that changed nothing does not run the check again.
 - **Never edit the file by hand.** It holds no path, time, or line number, and the order of its lines is fixed, so it changes only when a declaration does. Line endings do not count.
 - **Only a host has a map**: an executable that puts modules together, by the rule of the [host checks](#host-checks). In a library, a test project, or a tool, the file fails the build, because nothing would keep it up to date.
 - **It lists what the code declares, not what runs.** A module that is added inside an `if` is in the map. What the host registers after its configuration is read is in the [host manifest](utilities.md#host-manifest).
-- **A host with several target frameworks has one file**, and each framework must match it. When they declare different things on purpose, give one of them its own file in the project file:
+- **A host has one file for all its target frameworks and configurations**, and each build must match it. When one of them declares something else on purpose, such as a module inside `#if DEBUG`, an update for one breaks the other. Give one of them its own file in the project file:
 
   ```xml
   <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0-windows'">
     <HeadlessAppMapPath>AppMap.windows.txt</HeadlessAppMapPath>
   </PropertyGroup>
   ```
+
+  Two project files in one folder need the same property, because both look for `AppMap.txt` there.
 
 - **After an update of the Headless packages the file may change**, because a package can state more about a declaration or add its own. Update the file in the same pull request.
 

@@ -5,7 +5,8 @@ using Headless.Testing.Tests;
 namespace Tests;
 
 /// <summary>
-/// Proves what a developer sees of the app map, in hosts that restore the packages. Every path holds a space.
+/// Proves what a developer sees of the app map, in hosts that restore the packages. Every path holds a space and the
+/// name of a shell variable.
 /// </summary>
 [Collection<PackageFeedCollection>]
 public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : TestBase
@@ -86,6 +87,32 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         await _PassAsync(host);
     }
 
+    // A trimmed or native publish needs packs that this feed without a network does not have. Both run the same step.
+    [Fact]
+    public async Task should_check_the_map_in_a_publish_and_name_the_command_for_its_configuration()
+    {
+        // given a host that declares one more module in the configuration that a publish has
+        var host = await _WriteHostAsync("Shop Host", await _WriteOrdersAsync());
+        await _WriteSourceAsync(host, _HostSource + _ExtraModule("!DEBUG"));
+        await _PassAsync(host, _Update);
+
+        // when
+        var (exitCode, output) = await _RunAsync("publish", host, []);
+
+        // then
+        exitCode.Should().NotBe(0, output);
+        output
+            .Should()
+            .Contain("+ Shop Host: adds module: Extra")
+            .And.Contain($"dotnet build \"{host}\" -c Release -p:UpdateAppMap=true");
+
+        // when the developer runs it, then the map stays out of what is published
+        await _PassAsync(host, "-c", "Release", _Update);
+        (exitCode, output) = await _RunAsync("publish", host, []);
+        exitCode.Should().Be(0, output);
+        Directory.EnumerateFiles(_InFolderOf(host, "bin/Release/net11.0/publish"), "*AppMap*").Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_compare_one_map_with_every_framework_of_a_host()
     {
@@ -99,22 +126,10 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
             <EnableWindowsTargeting>true</EnableWindowsTargeting>
             <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
             <DefineConstants Condition="'$(Extra)' == '$(TargetFramework)'">$(DefineConstants);EXTRA</DefineConstants>
+            <HeadlessAppMapPath Condition="'$(Own)' == '$(TargetFramework)'">AppMap.own.txt</HeadlessAppMapPath>
             """
         );
-        await _WriteSourceAsync(
-            host,
-            $$"""
-            {{_HostSource}}
-            #if EXTRA
-            services.AddModule<Extra>();
-
-            public sealed class Extra : IModule
-            {
-                public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
-            }
-            #endif
-            """
-        );
+        await _WriteSourceAsync(host, _HostSource + _ExtraModule("EXTRA"));
 
         // when both write it at once, then both accept it
         await _PassAsync(host, _Update);
@@ -128,7 +143,15 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
             .Should()
             .Contain("the projects it references declare for net11.0-windows.")
             .And.Contain("+ Shop Host: adds module: Extra")
+            .And.Contain("set HeadlessAppMapPath in the project file")
             .And.NotContain("declare for net11.0.");
+
+        // when that framework has its own file, then each keeps to its own
+        string[] own = ["-p:Extra=net11.0-windows", "-p:Own=net11.0-windows"];
+        await _PassAsync(host, [.. own, _Update]);
+        await _PassAsync(host, own);
+        (await File.ReadAllTextAsync(_InFolderOf(host, "AppMap.own.txt"), AbortToken)).Should().Contain("Extra");
+        (await File.ReadAllTextAsync(_InFolderOf(host, "AppMap.txt"), AbortToken)).Should().NotContain("Extra");
     }
 
     [Fact]
@@ -210,12 +233,27 @@ public sealed class AppMapBuildTests(AnalyzerDeliveryTests.PackageFeed feed) : T
         return output;
     }
 
-    private async Task<(int ExitCode, string Output)> _BuildAsync(string project, string[] options)
-    {
-        var build = await AnalyzerDeliveryTests.RunDotNetAsync(["build", project, "-nologo", .. options], AbortToken);
+    private Task<(int ExitCode, string Output)> _BuildAsync(string project, string[] options) =>
+        _RunAsync("build", project, options);
 
-        return (build.ExitCode, build.Output.ToString());
+    private async Task<(int ExitCode, string Output)> _RunAsync(string verb, string project, string[] options)
+    {
+        var run = await AnalyzerDeliveryTests.RunDotNetAsync([verb, project, "-nologo", .. options], AbortToken);
+
+        return (run.ExitCode, run.Output.ToString());
     }
+
+    private static string _ExtraModule(string condition) => $$"""
+
+        #if {{condition}}
+        services.AddModule<Extra>();
+
+        public sealed class Extra : IModule
+        {
+            public static void Register(Microsoft.Extensions.DependencyInjection.IServiceCollection services) { }
+        }
+        #endif
+        """;
 
     private static string _Job(string name, string identity) => $$"""
 

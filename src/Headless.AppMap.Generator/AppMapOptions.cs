@@ -24,6 +24,9 @@ internal sealed record AppMapOptions
     /// <summary>The target framework, when the project has several. Otherwise empty.</summary>
     public required string Framework { get; init; }
 
+    /// <summary>The configuration of the build. A publish has another one than a build.</summary>
+    public required string Configuration { get; init; }
+
     /// <summary>Whether the project is an executable and no test project.</summary>
     public required bool IsApplication { get; init; }
 
@@ -42,6 +45,7 @@ internal sealed record AppMapOptions
             Output = one("output"),
             Project = one("project"),
             Framework = one("framework"),
+            Configuration = one("configuration"),
             IsApplication = string.Equals(one("application"), "true", StringComparison.OrdinalIgnoreCase),
         };
 

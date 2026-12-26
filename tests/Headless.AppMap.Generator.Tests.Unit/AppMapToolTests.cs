@@ -325,14 +325,41 @@ public sealed class AppMapToolTests : TestBase
     }
 
     [Fact]
-    public void should_name_the_framework_of_a_host_that_has_several()
+    public void should_name_the_framework_of_a_host_that_has_several_and_the_way_to_give_it_its_own_file()
     {
         _app.Host("Shop.Host", _Host);
         File.WriteAllText(_app.MapPath, "");
 
         _app.Run(framework: "net11.0")
             .Text.Should()
-            .StartWith("AppMap.txt is not what Shop.Host.csproj and the projects it references declare for net11.0.\n");
+            .StartWith("AppMap.txt is not what Shop.Host.csproj and the projects it references declare for net11.0.\n")
+            .And.EndWith("set HeadlessAppMapPath in the project file to give it a file of its own.\n");
+    }
+
+    [Theory]
+    [InlineData("Release", "\" -c Release -p:UpdateAppMap=true'")]
+    [InlineData("Debug", "\" -p:UpdateAppMap=true'")]
+    [InlineData("", "\" -p:UpdateAppMap=true'")]
+    public void should_name_the_command_for_the_configuration_that_failed(string configuration, string command)
+    {
+        _app.Host("Shop.Host", _Host);
+        File.WriteAllText(_app.MapPath, "");
+
+        _app.Run(configuration: configuration).Text.Should().Contain(command).And.NotContain("HeadlessAppMapPath");
+    }
+
+    [Fact]
+    public void should_show_a_character_in_a_name_that_nobody_can_see()
+    {
+        _app.Host(
+            "Shop.Host",
+            "[assembly: ModuleFact(\"job\", typeof(Orders), Identity = \"a\\n\\u2028\\u2029\\u202eb\")]\n" + _Host
+        );
+
+        _app.Run(isUpdate: true).Should().Be((0, ""));
+
+        _app.Map.Should().Contain("""  job "a\u000a\u2028\u2029\u202eb": Orders""");
+        _app.Run().Should().Be((0, ""));
     }
 
     [Fact]
@@ -428,7 +455,7 @@ public sealed class AppMapToolTests : TestBase
         var (exitCode, text) = _app.Run();
 
         exitCode.Should().NotBe(0);
-        text.Should().StartWith("The app map failed: ").And.Contain("missing.dll");
+        text.Should().StartWith("The app map failed: ").And.Contain("missing.dll").And.NotContain("   at ");
     }
 
     private string _WriteNative()

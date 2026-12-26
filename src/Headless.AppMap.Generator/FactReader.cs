@@ -157,9 +157,16 @@ internal static class FactReader
     {
         private static readonly TypeName _SystemType = TypeName.Parse("System.Type");
 
+        // The default refuses a type with more than 20 parts, which protects a server. Here the compiler wrote the name.
+        private static readonly TypeNameParseOptions _AnyLength = new() { MaxNodes = int.MaxValue };
+
         public static AttributeTypes Instance { get; } = new();
 
-        public TypeName? GetTypeFromSerializedName(string? name) => TypeName.TryParse(name, out var type) ? type : null;
+        // A name that is skipped here is a change that the map does not show, so it stops the tool.
+        public TypeName? GetTypeFromSerializedName(string? name) =>
+            name is null ? null
+            : TypeName.TryParse(name, out var type, _AnyLength) ? type
+            : throw new InvalidDataException($"A fact names the type '{name}', which is no type name.");
 
         public TypeName? GetSystemType() => _SystemType;
 

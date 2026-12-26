@@ -435,7 +435,11 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         // Never published, so a restore that reached another source could not satisfy it.
         private const string _Version = "0.0.1-delivery";
 
-        private readonly string _root = Path.Combine(Path.GetTempPath(), $"headless-analyzers-{Guid.NewGuid():N}");
+        // A shell would replace the name of a variable in a path that a build step does not protect.
+        private readonly string _root = Path.Combine(
+            Path.GetTempPath(),
+            $"headless-analyzers-$HOME-{Guid.NewGuid():N}"
+        );
         private int _projects;
 
         private string Feed => Path.Combine(_root, "feed");

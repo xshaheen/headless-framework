@@ -4,6 +4,7 @@ using System.Reflection.Metadata;
 using Headless.AppMap.Generator;
 using Headless.Modules.SourceGenerator;
 using Headless.Modules.SourceGenerator.Host;
+using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 
 namespace Tests;
@@ -11,7 +12,7 @@ namespace Tests;
 /// <summary>
 /// The host checks read facts with the compiler, and the app map reads them from the file. Both must see the same.
 /// </summary>
-public sealed class AppMapAgreementTests
+public sealed class AppMapAgreementTests : TestBase
 {
     private static readonly ImmutableHashSet<string> _Kinds =
     [
@@ -73,6 +74,7 @@ public sealed class AppMapAgreementTests
                 [assembly: ModuleFact("module-added", typeof(Written.AppModule))]
                 [assembly: ModuleFact("service", typeof(Written.Open<>.Row<,>), Identity = "a", Related = typeof(nint?[]))]
                 [assembly: ModuleFact("service", typeof(Written.Open<uint>.Row<long, object>[][,]))]
+                [assembly: ModuleFact("service", typeof(((int, int, int, int, int, int), (int, int, int, int, int, int), (int, int, int, int, int, int), string)))]
                 [assembly: ModuleFact("service", null!)]
                 [assembly: ModuleFact("job", typeof(string), Identity = null, Related = null)]
                 namespace Written { public class AppModule; public class Open<T> { public class Row<TKey, TValue>; } }
@@ -86,7 +88,7 @@ public sealed class AppMapAgreementTests
         var host = HostTestProjects.Compile("Host", "return;", references, OutputKind.ConsoleApplication);
 
         // when
-        var checks = HostProjectReader.Read(host, _Kinds, TestContext.Current.CancellationToken);
+        var checks = HostProjectReader.Read(host, _Kinds, AbortToken);
         var map = references
             .Select(_ReadFile)
             .OfType<DeclaringProject>()
