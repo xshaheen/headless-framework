@@ -32,6 +32,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
     private const string _Setting = "App.Theme";
     private static readonly Setting<string?> _SettingKey = new(_Setting, SettingScope.User);
     private const string _OtherSetting = "App.Locale";
+    private static readonly Setting<string?> _OtherSettingKey = Setting.FromRuntimeName<string?>(_OtherSetting);
     private static readonly string[] _Group = [_Setting, _OtherSetting];
 
     private readonly IBus _bus = Substitute.For<IBus>();
@@ -99,6 +100,71 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // then
         (await _StoredAsync(host, SettingValueProviderNames.Global, null)).Should().BeEmpty();
         (await _GlobalAsync(host.Services.GetRequiredService<ISettingManager>())).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit(
+        bool entityFramework
+    )
+    {
+        // given scopes with a stored value for the writes that remove one
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<ISettingManager>());
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when
+        await fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async (unit, cancellationToken) =>
+            {
+                await _WriteScopesAsync(unit.Settings, cancellationToken);
+
+                // then nothing is announced while the unit is open
+                _bus.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
+
+        // and the commit stores every write and announces each one
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(8);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<ISettingManager>());
+        var before = await _ReadScopesAsync(host);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the block throws after its last write
+        var act = async () =>
+            await fixture.RunUnitOfWorkAsync(
+                host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async (unit, cancellationToken) =>
+                {
+                    await _WriteScopesAsync(unit.Settings, cancellationToken);
+                    throw new TimeoutException("The block failed.");
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        (await _ReadScopesAsync(host)).Should().Equal(before).And.HaveCount(3);
+        _bus.ReceivedCalls().Should().BeEmpty();
     }
 
     [Fact]
@@ -691,6 +757,69 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         );
     }
 
+    /// <summary>What <see cref="_WriteScopesAsync"/> leaves over <see cref="_SeedScopesAsync"/>, in reading order.</summary>
+    private static readonly string[] _ScopesAfterWrites =
+    [
+        " App.Theme=dark",
+        "tenant-set App.Theme=blue",
+        "tenant-set-all App.Locale=ar",
+        "tenant-set-all App.Theme=red",
+        "user-set App.Theme=blue",
+        "user-set-all App.Locale=ar",
+        "user-set-all App.Theme=red",
+    ];
+
+    private static async Task _SeedScopesAsync(ISettingManager manager)
+    {
+        await manager.SetGlobalAndCommitAsync(_OtherSettingKey, "en", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_SettingKey, "light", "tenant-unset", AbortToken);
+        await manager.SetForUserAndCommitAsync(_SettingKey, "light", "user-unset", AbortToken);
+    }
+
+    /// <summary>Calls each write that names its scope once, every one on a scope of its own.</summary>
+    private static async Task _WriteScopesAsync(UnitOfWorkSettings settings, CancellationToken cancellationToken)
+    {
+        await settings.SetAllGlobalAsync(
+            new Dictionary<string, string?>(StringComparer.Ordinal) { [_Setting] = "dark" },
+            cancellationToken
+        );
+        await settings.UnsetGlobalAsync(_OtherSettingKey, cancellationToken);
+
+        await settings.SetForTenantAsync(_SettingKey, "blue", "tenant-set", cancellationToken);
+        await settings.SetAllForTenantAsync(_Values(("red", "ar")), "tenant-set-all", cancellationToken);
+        await settings.UnsetForTenantAsync(_SettingKey, "tenant-unset", cancellationToken);
+
+        await settings.SetForUserAsync(_SettingKey, "blue", "user-set", cancellationToken);
+        await settings.SetAllForUserAsync(_Values(("red", "ar")), "user-set-all", cancellationToken);
+        await settings.UnsetForUserAsync(_SettingKey, "user-unset", cancellationToken);
+    }
+
+    private static async Task<List<string>> _ReadScopesAsync(IHost host)
+    {
+        (string Provider, string? Key)[] scopes =
+        [
+            (SettingValueProviderNames.Global, null),
+            (SettingValueProviderNames.Tenant, "tenant-set"),
+            (SettingValueProviderNames.Tenant, "tenant-set-all"),
+            (SettingValueProviderNames.Tenant, "tenant-unset"),
+            (SettingValueProviderNames.User, "user-set"),
+            (SettingValueProviderNames.User, "user-set-all"),
+            (SettingValueProviderNames.User, "user-unset"),
+        ];
+        var repository = host.Services.GetRequiredService<ISettingValueRecordRepository>();
+        List<string> rows = [];
+
+        foreach (var (provider, key) in scopes)
+        {
+            var records = await repository.GetListAsync(provider, key, AbortToken);
+            rows.AddRange(
+                records.OrderBy(x => x.Name, StringComparer.Ordinal).Select(x => $"{key} {x.Name}={x.Value}")
+            );
+        }
+
+        return rows;
+    }
+
     private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)
     {
         return fixture.EnlistUnitOfWork(
@@ -842,7 +971,7 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         public void Define(ISettingDefinitionContext context)
         {
             context.Add(_SettingKey, null);
-            context.Add(Setting.FromRuntimeName<string?>(_OtherSetting), null);
+            context.Add(_OtherSettingKey, null);
         }
     }
 }

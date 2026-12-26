@@ -364,8 +364,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_grant_and_revoke_single_feature_with_cancellation_token()
     {
         // when
-        await _featureManager.GrantAndCommitAsync(_A, FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAndCommitAsync(_B, FeatureValueProviderNames.Edition, "e1", AbortToken);
+        await _featureManager.GrantToTenantAndCommitAsync(_A, "t1", AbortToken);
+        await _featureManager.RevokeFromEditionAndCommitAsync(_B, "e1", AbortToken);
 
         // then
         await _featureManager
@@ -390,13 +390,8 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     public async Task should_grant_and_revoke_batch_of_features_folding_duplicates()
     {
         // when
-        await _featureManager.GrantAndCommitAsync([_A, _B, _A], FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await _featureManager.RevokeAndCommitAsync(
-            [_F1, _F2, _F1],
-            FeatureValueProviderNames.Edition,
-            "e1",
-            AbortToken
-        );
+        await _featureManager.GrantToTenantAndCommitAsync([_A, _B, _A], "t1", AbortToken);
+        await _featureManager.RevokeFromEditionAndCommitAsync([_F1, _F2, _F1], "e1", AbortToken);
 
         // then
         await _featureManager
@@ -426,11 +421,11 @@ public sealed class FeatureManagerExtensionsTests : TestBase
     {
         // when / then
         var nullGrant = () =>
-            _featureManager.GrantAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
-        var nullGrantElement = () => _featureManager.GrantAndCommitAsync([_A, null!], "Tenant", "t1", AbortToken);
+            _featureManager.GrantToTenantAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "t1", AbortToken);
+        var nullGrantElement = () => _featureManager.GrantToTenantAndCommitAsync([_A, null!], "t1", AbortToken);
         var nullRevoke = () =>
-            _featureManager.RevokeAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "Tenant", "t1", AbortToken);
-        var nullRevokeElement = () => _featureManager.RevokeAndCommitAsync([_A, null!], "Tenant", "t1", AbortToken);
+            _featureManager.RevokeFromTenantAndCommitAsync((IReadOnlyCollection<Feature<bool>>)null!, "t1", AbortToken);
+        var nullRevokeElement = () => _featureManager.RevokeFromTenantAndCommitAsync([_A, null!], "t1", AbortToken);
 
         await nullGrant.Should().ThrowAsync<ArgumentNullException>();
         await nullGrantElement.Should().ThrowAsync<ArgumentNullException>();

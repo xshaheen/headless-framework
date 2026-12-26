@@ -432,14 +432,14 @@ internal sealed class FeatureManager(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
-        string version,
+        string expectedVersion,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNullOrEmpty(values);
-        Argument.IsNotNullOrWhiteSpace(version);
+        Argument.IsNotNullOrWhiteSpace(expectedVersion);
 
-        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, version, cancellationToken);
+        return _SetCoreAsync(unitOfWork: null, values, providerName, providerKey, expectedVersion, cancellationToken);
     }
 
     /// <summary>Returns the definition of <paramref name="name"/> when it may be written through the provider.</summary>

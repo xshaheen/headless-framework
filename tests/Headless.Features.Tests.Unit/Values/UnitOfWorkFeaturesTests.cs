@@ -8,6 +8,16 @@ namespace Tests.Values;
 
 public sealed class UnitOfWorkFeaturesTests : TestBase
 {
+    private static readonly Feature<string?> _Seats = new("Seats");
+    private static readonly Feature<bool> _Api = new("Api");
+    private static readonly Feature<bool> _Sso = new("Sso");
+
+    private static readonly (string Provider, string Key)[] _Scopes =
+    [
+        (FeatureValueProviderNames.Tenant, "t1"),
+        (FeatureValueProviderNames.Edition, "pro"),
+    ];
+
     private readonly IUnitOfWorkFeatures _feature = Substitute.For<IUnitOfWorkFeatures>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
 
@@ -100,6 +110,100 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
     }
 
     [Fact]
+    public async Task should_write_clear_and_delete_for_a_tenant_and_an_edition()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkFeatures>().Returns(_feature);
+        var features = _unit.Features;
+        var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Seats"] = "7", ["Api"] = null };
+
+        // when
+        await features.UnsetForTenantAsync(_Seats, "t1", AbortToken);
+        await features.SetAllForTenantAsync(batch, "t1", AbortToken);
+        await features.GrantToTenantAsync(_Api, "t1", AbortToken);
+        await features.GrantToTenantAsync([_Api, _Sso, _Api], "t1", AbortToken);
+        await features.RevokeFromTenantAsync(_Api, "t1", AbortToken);
+        await features.RevokeFromTenantAsync([_Api, _Sso, _Api], "t1", AbortToken);
+        await features.DeleteForTenantAsync("t1", AbortToken);
+        await features.UnsetForEditionAsync(_Seats, "pro", AbortToken);
+        await features.SetAllForEditionAsync(batch, "pro", AbortToken);
+        await features.GrantToEditionAsync(_Api, "pro", AbortToken);
+        await features.GrantToEditionAsync([_Api, _Sso, _Api], "pro", AbortToken);
+        await features.RevokeFromEditionAsync(_Api, "pro", AbortToken);
+        await features.RevokeFromEditionAsync([_Api, _Sso, _Api], "pro", AbortToken);
+        await features.DeleteForEditionAsync("pro", AbortToken);
+
+        // then
+        foreach (var (provider, key) in _Scopes)
+        {
+            await _feature.Received(1).SetAsync(_unit, _Stored(("Seats", null)), provider, key, AbortToken);
+            await _feature.Received(1).SetAsync(_unit, batch, provider, key, AbortToken);
+            await _feature.Received(1).SetAsync(_unit, _Stored(("Api", "true")), provider, key, AbortToken);
+            await _feature
+                .Received(1)
+                .SetAsync(_unit, _Stored(("Api", "true"), ("Sso", "true")), provider, key, AbortToken);
+            await _feature.Received(1).SetAsync(_unit, _Stored(("Api", "false")), provider, key, AbortToken);
+            await _feature
+                .Received(1)
+                .SetAsync(_unit, _Stored(("Api", "false"), ("Sso", "false")), provider, key, AbortToken);
+            await _feature.Received(1).DeleteAsync(_unit, provider, key, AbortToken);
+        }
+    }
+
+    [Fact]
+    public async Task should_refuse_a_null_tenant_or_edition_id()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkFeatures>().Returns(_feature);
+        var features = _unit.Features;
+        var batch = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Seats"] = "7" };
+        Func<Task>[] writes =
+        [
+            () => features.SetForTenantAsync(_Seats, "5", null!, AbortToken),
+            () => features.UnsetForTenantAsync(_Seats, null!, AbortToken),
+            () => features.SetAllForTenantAsync(batch, null!, AbortToken),
+            () => features.GrantToTenantAsync(_Api, null!, AbortToken),
+            () => features.GrantToTenantAsync([_Api], null!, AbortToken),
+            () => features.RevokeFromTenantAsync(_Api, null!, AbortToken),
+            () => features.RevokeFromTenantAsync([_Api], null!, AbortToken),
+            () => features.DeleteForTenantAsync(null!, AbortToken),
+            () => features.SetForEditionAsync(_Seats, "5", null!, AbortToken),
+            () => features.UnsetForEditionAsync(_Seats, null!, AbortToken),
+            () => features.SetAllForEditionAsync(batch, null!, AbortToken),
+            () => features.GrantToEditionAsync(_Api, null!, AbortToken),
+            () => features.GrantToEditionAsync([_Api], null!, AbortToken),
+            () => features.RevokeFromEditionAsync(_Api, null!, AbortToken),
+            () => features.RevokeFromEditionAsync([_Api], null!, AbortToken),
+            () => features.DeleteForEditionAsync(null!, AbortToken),
+        ];
+
+        // when & then
+        foreach (var write in writes)
+        {
+            await write.Should().ThrowAsync<ArgumentNullException>();
+        }
+
+        _feature.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_refuse_a_null_feature_in_a_batch()
+    {
+        // given
+        _unit.GetFeature<IUnitOfWorkFeatures>().Returns(_feature);
+        var features = _unit.Features;
+
+        // when
+        var grant = () => features.GrantToTenantAsync([_Api, null!], "t1", AbortToken);
+        var revoke = () =>
+            features.RevokeFromEditionAsync((IReadOnlyCollection<Feature<bool>>)null!, "pro", AbortToken);
+
+        // then
+        await grant.Should().ThrowAsync<ArgumentNullException>();
+        await revoke.Should().ThrowAsync<ArgumentNullException>();
+    }
+
+    [Fact]
     public void should_name_the_registration_when_features_are_not_registered()
     {
         // given
@@ -116,6 +220,13 @@ public sealed class UnitOfWorkFeaturesTests : TestBase
     {
         return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>
             x.Count == 1 && x.ContainsKey(name) && x[name] == value
+        );
+    }
+
+    private static IReadOnlyDictionary<string, string?> _Stored(params (string Name, string? Value)[] values)
+    {
+        return Arg.Is<IReadOnlyDictionary<string, string?>>(x =>
+            x.Count == values.Length && values.All(v => x.ContainsKey(v.Name) && x[v.Name] == v.Value)
         );
     }
 }

@@ -104,6 +104,71 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _TenantAsync(host.Services.GetRequiredService<IFeatureManager>())).Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_commit_every_scoped_write_with_the_unit_and_announce_only_after_the_commit(
+        bool entityFramework
+    )
+    {
+        // given scopes with a stored value for the writes that remove one
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<IFeatureManager>());
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when
+        await fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async (unit, cancellationToken) =>
+            {
+                await _WriteScopesAsync(unit.Features, cancellationToken);
+
+                // then nothing is announced while the unit is open
+                _bus.ReceivedCalls().Should().BeEmpty();
+            },
+            AbortToken
+        );
+
+        // and the commit stores every write and announces each one
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(16);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
+    {
+        // given
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await _SeedScopesAsync(host.Services.GetRequiredService<IFeatureManager>());
+        var before = await _ReadScopesAsync(host);
+        _bus.ClearReceivedCalls();
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+
+        // when the block throws after its last write
+        var act = async () =>
+            await fixture.RunUnitOfWorkAsync(
+                host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async (unit, cancellationToken) =>
+                {
+                    await _WriteScopesAsync(unit.Features, cancellationToken);
+                    throw new TimeoutException("The block failed.");
+                },
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowExactlyAsync<TimeoutException>();
+        (await _ReadScopesAsync(host)).Should().Equal(before).And.HaveCount(4);
+        _bus.ReceivedCalls().Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_store_a_value_equal_to_the_inherited_one()
     {
@@ -689,6 +754,94 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             "t1",
             cancellationToken: AbortToken
         );
+    }
+
+    private static readonly string[] _ScopeWrites =
+    [
+        "set",
+        "set-all",
+        "grant",
+        "grant-all",
+        "revoke",
+        "revoke-all",
+        "unset",
+        "delete",
+    ];
+
+    /// <summary>What <see cref="_WriteScopesAsync"/> leaves over <see cref="_SeedScopesAsync"/>, in reading order.</summary>
+    private static readonly string[] _ScopesAfterWrites =
+    [
+        "tenant-set Reports.Seats=5",
+        "tenant-set-all Reports.Exports=7",
+        "tenant-set-all Reports.Seats=6",
+        "tenant-grant Reports.Seats=true",
+        "tenant-grant-all Reports.Exports=true",
+        "tenant-grant-all Reports.Seats=true",
+        "tenant-revoke Reports.Seats=false",
+        "tenant-revoke-all Reports.Exports=false",
+        "tenant-revoke-all Reports.Seats=false",
+        "edition-set Reports.Seats=5",
+        "edition-set-all Reports.Exports=7",
+        "edition-set-all Reports.Seats=6",
+        "edition-grant Reports.Seats=true",
+        "edition-grant-all Reports.Exports=true",
+        "edition-grant-all Reports.Seats=true",
+        "edition-revoke Reports.Seats=false",
+        "edition-revoke-all Reports.Exports=false",
+        "edition-revoke-all Reports.Seats=false",
+    ];
+
+    private static async Task _SeedScopesAsync(IFeatureManager manager)
+    {
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "1", "tenant-unset", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "1", "tenant-delete", AbortToken);
+        await manager.SetForEditionAndCommitAsync(_FeatureKey, "1", "edition-unset", AbortToken);
+        await manager.SetForEditionAndCommitAsync(_FeatureKey, "1", "edition-delete", AbortToken);
+    }
+
+    /// <summary>Calls each write that names its scope once, every one on a scope of its own.</summary>
+    private static async Task _WriteScopesAsync(UnitOfWorkFeatures features, CancellationToken cancellationToken)
+    {
+        var on = Feature.FromRuntimeName<bool>(_Feature);
+        var other = Feature.FromRuntimeName<bool>(_OtherFeature);
+
+        await features.SetForTenantAsync(_FeatureKey, "5", "tenant-set", cancellationToken);
+        await features.SetAllForTenantAsync(_Values(("6", "7")), "tenant-set-all", cancellationToken);
+        await features.GrantToTenantAsync(on, "tenant-grant", cancellationToken);
+        await features.GrantToTenantAsync([on, other], "tenant-grant-all", cancellationToken);
+        await features.RevokeFromTenantAsync(on, "tenant-revoke", cancellationToken);
+        await features.RevokeFromTenantAsync([on, other], "tenant-revoke-all", cancellationToken);
+        await features.UnsetForTenantAsync(_FeatureKey, "tenant-unset", cancellationToken);
+        await features.DeleteForTenantAsync("tenant-delete", cancellationToken);
+
+        await features.SetForEditionAsync(_FeatureKey, "5", "edition-set", cancellationToken);
+        await features.SetAllForEditionAsync(_Values(("6", "7")), "edition-set-all", cancellationToken);
+        await features.GrantToEditionAsync(on, "edition-grant", cancellationToken);
+        await features.GrantToEditionAsync([on, other], "edition-grant-all", cancellationToken);
+        await features.RevokeFromEditionAsync(on, "edition-revoke", cancellationToken);
+        await features.RevokeFromEditionAsync([on, other], "edition-revoke-all", cancellationToken);
+        await features.UnsetForEditionAsync(_FeatureKey, "edition-unset", cancellationToken);
+        await features.DeleteForEditionAsync("edition-delete", cancellationToken);
+    }
+
+    private static async Task<List<string>> _ReadScopesAsync(IHost host)
+    {
+        var repository = host.Services.GetRequiredService<IFeatureValueRecordRepository>();
+        List<string> rows = [];
+
+        foreach (var providerName in new[] { FeatureValueProviderNames.Tenant, FeatureValueProviderNames.Edition })
+        {
+            foreach (var write in _ScopeWrites)
+            {
+                var key = $"{providerName.ToLowerInvariant()}-{write}";
+                var records = await repository.GetListAsync(providerName, key, AbortToken);
+                rows.AddRange(
+                    records.OrderBy(x => x.Name, StringComparer.Ordinal).Select(x => $"{key} {x.Name}={x.Value}")
+                );
+            }
+        }
+
+        return rows;
     }
 
     private IUnitOfWork _Enlist(IHost host, DbConnection connection, DbTransaction transaction)

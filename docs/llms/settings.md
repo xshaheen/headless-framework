@@ -235,7 +235,7 @@ public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedM
 
 ### Writing settings inside a unit of work
 
-`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It offers `SetAsync` (one key or a dictionary batch), `SetGlobalAsync`, `SetForTenantAsync`, `SetForUserAsync`, `UnsetAsync`, `SetVersionedAsync`, and `DeleteAsync(providerName, providerKey)`. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
+`unit.Settings` writes settings inside a unit of work. `Headless.Settings.Abstractions` adds it to `IUnitOfWork` (namespace `Headless.UnitOfWork`). It has each manager write under the same name without `AndCommit`: `SetAsync` (one key or a dictionary batch), `UnsetAsync`, `SetVersionedAsync`, `DeleteAsync(providerName, providerKey)`, `SetGlobalAsync`, `UnsetGlobalAsync`, `SetAllGlobalAsync`, and `SetForTenantAsync`, `UnsetForTenantAsync`, `SetAllForTenantAsync` with the same three for `User`. A null tenant or user ID throws `ArgumentNullException`; it never means the current one. Each call runs on the unit's connection and transaction, so the value commits or rolls back with the caller's other writes:
 
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>

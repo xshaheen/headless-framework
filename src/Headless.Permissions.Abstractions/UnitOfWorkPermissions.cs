@@ -45,14 +45,7 @@ public sealed class UnitOfWorkPermissions
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.SetAsync(
-            _unitOfWork,
-            Argument.IsNotNull(permission).Name,
-            providerName,
-            providerKey,
-            isGranted,
-            cancellationToken
-        );
+        return _permissions.SetAsync(_unitOfWork, permission, providerName, providerKey, isGranted, cancellationToken);
     }
 
     /// <summary>Grants or explicitly denies several permissions inside the bound unit's transaction.</summary>
@@ -73,14 +66,7 @@ public sealed class UnitOfWorkPermissions
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.SetAsync(
-            _unitOfWork,
-            [.. Argument.HasNoNulls(permissions).Select(x => x.Name)],
-            providerName,
-            providerKey,
-            isGranted,
-            cancellationToken
-        );
+        return _permissions.SetAsync(_unitOfWork, permissions, providerName, providerKey, isGranted, cancellationToken);
     }
 
     /// <summary>
@@ -139,13 +125,7 @@ public sealed class UnitOfWorkPermissions
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.UnsetAsync(
-            _unitOfWork,
-            Argument.IsNotNull(permission).Name,
-            providerName,
-            providerKey,
-            cancellationToken
-        );
+        return _permissions.UnsetAsync(_unitOfWork, permission, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>
@@ -159,13 +139,7 @@ public sealed class UnitOfWorkPermissions
         CancellationToken cancellationToken = default
     )
     {
-        return _permissions.UnsetAsync(
-            _unitOfWork,
-            [.. Argument.HasNoNulls(permissions).Select(x => x.Name)],
-            providerName,
-            providerKey,
-            cancellationToken
-        );
+        return _permissions.UnsetAsync(_unitOfWork, permissions, providerName, providerKey, cancellationToken);
     }
 
     /// <summary>Deletes every grant and denial of one provider subject inside the bound unit's transaction.</summary>
@@ -228,9 +202,29 @@ public sealed class UnitOfWorkPermissions
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
     public Task GrantToUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(userId);
+
         return SetAsync(permission, PermissionGrantProviderNames.User, userId, isGranted: true, cancellationToken);
+    }
+
+    /// <summary>Grants several permissions to a user inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task GrantToUserAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(userId);
+
+        return SetAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: true, cancellationToken);
     }
 
     /// <summary>Writes an explicit denial of a permission for a user inside the bound unit's transaction.</summary>
@@ -238,9 +232,29 @@ public sealed class UnitOfWorkPermissions
     /// <param name="userId">The user id.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
     public Task RevokeFromUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(userId);
+
         return SetAsync(permission, PermissionGrantProviderNames.User, userId, isGranted: false, cancellationToken);
+    }
+
+    /// <summary>Writes an explicit denial of several permissions for a user inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task RevokeFromUserAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(userId);
+
+        return SetAsync(permissions, PermissionGrantProviderNames.User, userId, isGranted: false, cancellationToken);
     }
 
     /// <summary>Grants a permission to a role inside the bound unit's transaction.</summary>
@@ -248,9 +262,29 @@ public sealed class UnitOfWorkPermissions
     /// <param name="roleName">The role name.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
     public Task GrantToRoleAsync(Permission permission, string roleName, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(roleName);
+
         return SetAsync(permission, PermissionGrantProviderNames.Role, roleName, isGranted: true, cancellationToken);
+    }
+
+    /// <summary>Grants several permissions to a role inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="roleName">The role name.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
+    public Task GrantToRoleAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(roleName);
+
+        return SetAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: true, cancellationToken);
     }
 
     /// <summary>Writes an explicit denial of a permission for a role inside the bound unit's transaction.</summary>
@@ -258,24 +292,92 @@ public sealed class UnitOfWorkPermissions
     /// <param name="roleName">The role name.</param>
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
     public Task RevokeFromRoleAsync(
         Permission permission,
         string roleName,
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(roleName);
+
         return SetAsync(permission, PermissionGrantProviderNames.Role, roleName, isGranted: false, cancellationToken);
     }
 
+    /// <summary>Writes an explicit denial of several permissions for a role inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="roleName">The role name.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
+    public Task RevokeFromRoleAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(roleName);
+
+        return SetAsync(permissions, PermissionGrantProviderNames.Role, roleName, isGranted: false, cancellationToken);
+    }
+
     /// <summary>Removes a user's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
+    /// <param name="permission">The permission.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
     public Task UnsetForUserAsync(Permission permission, string userId, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(userId);
+
         return UnsetAsync(permission, PermissionGrantProviderNames.User, userId, cancellationToken);
     }
 
+    /// <summary>Removes a user's explicit grants or denials for several permissions inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="userId">The user id.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="userId" /> is <see langword="null" />.</exception>
+    public Task UnsetForUserAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string userId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(userId);
+
+        return UnsetAsync(permissions, PermissionGrantProviderNames.User, userId, cancellationToken);
+    }
+
     /// <summary>Removes a role's explicit grant or denial for a permission inside the bound unit's transaction.</summary>
+    /// <param name="permission">The permission.</param>
+    /// <param name="roleName">The role name.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permission" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
     public Task UnsetForRoleAsync(Permission permission, string roleName, CancellationToken cancellationToken = default)
     {
+        Argument.IsNotNull(roleName);
+
         return UnsetAsync(permission, PermissionGrantProviderNames.Role, roleName, cancellationToken);
+    }
+
+    /// <summary>Removes a role's explicit grants or denials for several permissions inside the bound unit's transaction.</summary>
+    /// <param name="permissions">The permissions.</param>
+    /// <param name="roleName">The role name.</param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>A task that completes when the write ran inside the unit's transaction.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="permissions" /> or <paramref name="roleName" /> is <see langword="null" />.</exception>
+    public Task UnsetForRoleAsync(
+        IReadOnlyCollection<Permission> permissions,
+        string roleName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(roleName);
+
+        return UnsetAsync(permissions, PermissionGrantProviderNames.Role, roleName, cancellationToken);
     }
 }

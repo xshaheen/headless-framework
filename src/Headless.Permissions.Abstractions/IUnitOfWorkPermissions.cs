@@ -14,7 +14,8 @@ namespace Headless.Permissions;
 /// and the call refuses, before any write, a unit that is no longer active, carries no live relational transaction,
 /// or targets another database than the configured storage. The grant cache is cleared and
 /// <see cref="PermissionGrantChangedMessage" /> is published only after the unit commits; a rolled-back unit does
-/// neither. Application code reaches it through <c>unit.Permissions</c> rather than directly.
+/// neither. Application code reaches it through <c>unit.Permissions</c> rather than directly. Each member takes what the
+/// <see cref="IPermissionManager" /> write of that name takes, plus the unit.
 /// </remarks>
 [PublicAPI]
 [EditorBrowsable(EditorBrowsableState.Never)]
@@ -22,7 +23,7 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
 {
     /// <summary>Grants or explicitly denies one permission inside <paramref name="unitOfWork" />'s transaction.</summary>
     /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
-    /// <param name="permissionName">The permission name.</param>
+    /// <param name="permission">The permission.</param>
     /// <param name="providerName">The grant provider name, for example <c>"User"</c> or <c>"Role"</c>.</param>
     /// <param name="providerKey">The provider-specific subject key.</param>
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write an explicit denial.</param>
@@ -34,7 +35,7 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task SetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -43,7 +44,7 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
 
     /// <summary>Grants or explicitly denies several permissions inside <paramref name="unitOfWork" />'s transaction.</summary>
     /// <param name="unitOfWork">The unit whose transaction holds the write.</param>
-    /// <param name="permissionNames">The permission names.</param>
+    /// <param name="permissions">The permissions.</param>
     /// <param name="providerName">The grant provider name, for example <c>"User"</c> or <c>"Role"</c>.</param>
     /// <param name="providerKey">The provider-specific subject key.</param>
     /// <param name="isGranted"><see langword="true" /> to grant; <see langword="false" /> to write explicit denials.</param>
@@ -55,7 +56,7 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task SetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -101,8 +102,8 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
 
     /// <summary>
     /// Removes the grant or explicit denial recorded for one permission on one provider subject inside
-    /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state. A name that is no
-    /// longer defined is accepted, so the grant of a retired permission can be removed; a name with no grant does nothing.
+    /// <paramref name="unitOfWork" />'s transaction, returning it to its undefined (inherited) state. A permission that is
+    /// no longer defined is accepted, so the grant of a retired one can be removed; one with no grant does nothing.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> is <see langword="null" />.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">
@@ -113,18 +114,18 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        string permissionName,
+        Permission permission,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default
     );
 
     /// <summary>
-    /// Removes the grants or explicit denials recorded for <paramref name="permissionNames" /> on one provider subject
+    /// Removes the grants or explicit denials recorded for <paramref name="permissions" /> on one provider subject
     /// inside <paramref name="unitOfWork" />'s transaction, returning only those permissions to their undefined
-    /// (inherited) state while leaving other grants intact. Names that are no longer defined are accepted.
+    /// (inherited) state while leaving other grants intact. Permissions that are no longer defined are accepted.
     /// </summary>
-    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="permissionNames" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="unitOfWork" /> or <paramref name="permissions" /> is <see langword="null" />.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">
     /// No grant provider with that name is registered, or a defined permission is disabled or does not allow the
     /// provider.
@@ -133,7 +134,7 @@ public interface IUnitOfWorkPermissions : IUnitOfWorkFeature
     /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     Task UnsetAsync(
         IUnitOfWork unitOfWork,
-        IReadOnlyCollection<string> permissionNames,
+        IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default

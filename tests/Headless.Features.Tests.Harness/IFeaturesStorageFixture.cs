@@ -85,6 +85,14 @@ public interface IFeaturesStorageFixture
     /// </summary>
     IEnumerable<string> CountValueWritesSql(string schema, string counterTable);
 
+    /// <summary>Runs <paramref name="work"/> as one owned raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, CancellationToken, Task> work,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Enlists a caller-committed <paramref name="transaction"/> as an observed unit of work.</summary>
     IUnitOfWork EnlistUnitOfWork(IUnitOfWorkFactory factory, DbConnection connection, DbTransaction transaction);
 }
