@@ -22,4 +22,14 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <ItemGroup Label="What the probes reference, built with this project because a probe builds without its dependencies">
+    <ProjectReference
+      Include="..\..\src\Headless.Messaging.Bus.Abstractions\Headless.Messaging.Bus.Abstractions.csproj"
+      ReferenceOutputAssembly="false"
+    />
+    <ProjectReference
+      Include="..\..\src\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj"
+      ReferenceOutputAssembly="false"
+    />
+  </ItemGroup>
 </Project>

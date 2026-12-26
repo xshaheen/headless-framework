@@ -63,6 +63,9 @@ public sealed class PackageReferenceFenceTests : TestBase
                 "-v:q",
                 "-nologo",
                 "/clp:ErrorsOnly",
+                // The properties below would recompile the referenced projects into the output folders that every other
+                // suite reads at the same time, and delete their documentation files.
+                "--no-dependencies",
                 "-p:NuGetAudit=false",
                 "-p:RunAnalyzers=false",
                 "-p:MinVerSkip=true",
