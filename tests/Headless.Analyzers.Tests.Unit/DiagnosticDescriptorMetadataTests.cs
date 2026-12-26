@@ -64,7 +64,7 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         var descriptor = _Descriptors().Single(item => string.Equals(item.Id, id, StringComparison.Ordinal));
         var anchor = id.ToLowerInvariant();
         // The rules about endpoint groups are in the guide that explains the groups.
-        var guidePath = id is "HE006" ? "docs/llms/api/minimal-api.md" : "docs/llms/core.md";
+        var guidePath = id is "HE006" or "HE007" ? "docs/llms/api/minimal-api.md" : "docs/llms/core.md";
 
         LocalizableString[] texts = [descriptor.Title, descriptor.MessageFormat, descriptor.Description];
         texts.Should().AllBeOfType<LocalizableResourceString>();
