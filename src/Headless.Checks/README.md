@@ -1,6 +1,6 @@
 # Headless.Checks
 
-Guard clause library for argument validation and defensive programming.
+Guard clause library for argument validation and defensive programming, and the carrier of the framework's build rules.
 
 ## Why use this package
 

@@ -288,7 +288,7 @@ Foundational building blocks shared across the framework — domain primitives, 
 | [Headless.Hashing.Abstractions](src/Headless.Hashing.Abstractions/README.md) | Secret-hashing contracts and options |
 | [Headless.Hashing](src/Headless.Hashing/README.md) | Secret hashing (PBKDF2) services |
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Argon2id secret hashing, the default `ISecretHasher` algorithm |
-| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses and argument validation |
+| [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses, argument validation, and the build rules every Headless project gets |
 | [Headless.Domain](src/Headless.Domain/README.md) | Domain entities and events, and the `IDomainEventDispatcher` that runs in-process handlers |
 | [Headless.Mediator](src/Headless.Mediator/README.md) | Mediator pipeline behaviors (FluentValidation, request/response logging) |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | Tenant-context contracts plus the optional tenant catalog's store SPI and models |
