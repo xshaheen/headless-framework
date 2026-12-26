@@ -12,10 +12,10 @@ namespace Microsoft.AspNetCore.Authorization;
 /// </summary>
 /// <remarks>
 /// A policy built this way adds no authenticated-user requirement, so anonymous callers are gated too. As with any
-/// <c>RequireAuthorization(...)</c> call, though, the endpoint then carries authorization data of its own and the
-/// fallback policy no longer applies to it. To keep the fallback policy in force, add the attribute as metadata
-/// instead: <c>.WithMetadata(new RequiresFeatureAttribute("Reports"))</c>, or put <see cref="RequiresFeatureAttribute"/>
-/// on the handler.
+/// <c>RequireAuthorization</c> call that takes a policy, though, the app's default and fallback policies no longer apply
+/// to the endpoint. To keep them in force, add the attribute as metadata instead:
+/// <c>.WithMetadata(new RequiresFeatureAttribute("Reports"))</c>, or put <see cref="RequiresFeatureAttribute"/> on the
+/// handler.
 /// </remarks>
 [PublicAPI]
 public static class HeadlessFeaturesAuthorizationPolicyBuilderExtensions
