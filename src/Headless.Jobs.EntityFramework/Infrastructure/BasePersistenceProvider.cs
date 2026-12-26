@@ -2472,80 +2472,65 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    public async Task<DateTimeOffset?> ReleaseCompletedJoinAsync(
-        Guid fanOutId,
-        CancellationToken cancellationToken = default
-    )
+    public Task<DateTimeOffset?> ReleaseCompletedJoinAsync(Guid fanOutId, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var jobs = dbContext.Set<TTimeJob>();
-        var join = _TimedChildReconcileCandidates(jobs)
-            .Where(x => x.ParentId == fanOutId && x.JoinPolicy != null)
-            .WhereClaimableUnderParentTerminalGate(jobs)
-            .WhereJoinGroupComplete(jobs);
-
-        // One statement, so the group check and the re-stamp see the same rows. DateTime.UtcNow translates to the
-        // database clock.
-        var joinNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        await dbContext
-            .RunStatementAsync(
-                ct =>
-                    join.Where(x => x.ScheduledAt <= DateTime.UtcNow)
-                        .ExecuteUpdateAsync(
-                            setters =>
-                                setters
-                                    .SetChangedAt()
-                                    .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
-                                    .SetProperty(
-                                        x => x.EligibleAt,
-                                        x => x.WorkflowId != null ? x.EligibleAt ?? joinNow : x.EligibleAt
-                                    )
-                                    .EndLease(RowLeaseState.Revoked)
-                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            ct
-                        ),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        var futureJoin = await dbContext
-            .RunStatementAsync(
-                ct =>
-                    join.AsNoTracking()
-                        .Where(x => x.WorkflowId != null && x.EligibleAt == null && x.ScheduledAt != null)
-                        .Select(x => new { x.Id, x.ScheduledAt })
-                        .FirstOrDefaultAsync(ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (futureJoin is { ScheduledAt: { } futureJoinDue })
-        {
-            var eligibleAt = futureJoinDue;
-            if (eligibleAt < joinNow)
+        // Nothing repeats a lost release before the next fallback pass. Starting over is safe: an idle join gets a later
+        // due time and keeps the instant it became eligible, and a join claimed in between matches no statement.
+        return ExecuteWriteWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
             {
-                eligibleAt = joinNow;
-            }
+                var jobs = dbContext.Set<TTimeJob>();
+                var join = _TimedChildReconcileCandidates(jobs)
+                    .Where(x => x.ParentId == fanOutId && x.JoinPolicy != null)
+                    .WhereClaimableUnderParentTerminalGate(jobs)
+                    .WhereJoinGroupComplete(jobs);
 
-            await dbContext
-                .RunStatementAsync(
-                    ct =>
-                        jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
-                            .WhereClaimableUnderParentTerminalGate(jobs)
-                            .WhereJoinGroupComplete(jobs)
-                            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
+                // One statement, so the group check and the re-stamp see the same rows. DateTime.UtcNow translates to
+                // the database clock.
+                var joinNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                await join.Where(x => x.ScheduledAt <= DateTime.UtcNow)
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.ScheduledAt, _ => DateTime.UtcNow)
+                                .SetProperty(
+                                    x => x.EligibleAt,
+                                    x => x.WorkflowId != null ? x.EligibleAt ?? joinNow : x.EligibleAt
+                                )
+                                .EndLease(RowLeaseState.Revoked)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        ct
+                    )
+                    .ConfigureAwait(false);
 
-        return await dbContext
-            .RunStatementAsync(
-                ct => join.AsNoTracking().Select(x => x.ScheduledAt).FirstOrDefaultAsync(ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+                var futureJoin = await join.AsNoTracking()
+                    .Where(x => x.WorkflowId != null && x.EligibleAt == null && x.ScheduledAt != null)
+                    .Select(x => new { x.Id, x.ScheduledAt })
+                    .FirstOrDefaultAsync(ct)
+                    .ConfigureAwait(false);
+                if (futureJoin is { ScheduledAt: { } futureJoinDue })
+                {
+                    var eligibleAt = futureJoinDue;
+                    if (eligibleAt < joinNow)
+                    {
+                        eligibleAt = joinNow;
+                    }
+
+                    await jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                        .WhereClaimableUnderParentTerminalGate(jobs)
+                        .WhereJoinGroupComplete(jobs)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), ct)
+                        .ConfigureAwait(false);
+                }
+
+                return await join.AsNoTracking()
+                    .Select(x => x.ScheduledAt)
+                    .FirstOrDefaultAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     public async Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default)
@@ -2863,7 +2848,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             cancellationToken
         );
 
-    // One autocommit statement leaves nothing behind when it loses a deadlock, so a fresh context can send it again.
+    // One autocommit statement leaves nothing behind when it loses a deadlock, so a fresh context can send it again. A
+    // write of several statements starts over from its first, so each of them must be safe to repeat after it committed.
     // Inside a caller's transaction the deadlock ended that whole transaction, so the error reaches the caller.
     protected Task<TResult> ExecuteWriteWithDeadlockRetryAsync<TResult>(
         Func<TDbContext, CancellationToken, Task<TResult>> write,

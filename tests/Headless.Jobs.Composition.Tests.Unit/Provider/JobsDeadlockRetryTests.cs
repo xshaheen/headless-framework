@@ -568,6 +568,95 @@ public sealed class JobsDeadlockRetryTests : TestBase
         attempts.Should().BeGreaterThan(1, "the whole pass runs again after the deadlock");
     }
 
+    // The number is the statement that loses, so the reads after a committed release are covered as well.
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    [InlineData(true, 3)]
+    [InlineData(false, 3)]
+    [InlineData(false, 4)]
+    public async Task should_retry_join_release_when_a_statement_loses_a_deadlock(bool isDue, int statement)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var join = await harness.SeedReadyJoinAsync(
+            isDue ? FixedInstants.LongPast : FixedInstants.FarFuture,
+            AbortToken
+        );
+        var sent = 0;
+        harness.OnReaderExecuting = harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref sent) == statement)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var dueAt = await harness.Store.ReleaseCompletedJoinAsync(join.ParentId!.Value, AbortToken).Bounded();
+
+        sent.Should().BeGreaterThan(statement, "the release runs again after the deadlock");
+        dueAt.Should().BeAfter(FixedInstants.LongPast);
+        var stored = await harness.ReadTimeJobAsync(join.Id, AbortToken);
+        stored.ScheduledAt.Should().Be(dueAt);
+        stored.EligibleAt.Should().Be(isDue ? _Now : FixedInstants.FarFuture);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task should_retry_workflow_completion_release_when_a_statement_loses_a_deadlock(int statement)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var completion = await harness.SeedReadyCompletionAsync(AbortToken);
+        var sent = 0;
+        harness.OnReaderExecuting = harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref sent) == statement)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var dueAt = await harness
+            .Store.ReleaseWorkflowCompletionAsync(completion.WorkflowId!.Value, AbortToken)
+            .Bounded();
+
+        sent.Should().BeGreaterThan(statement, "the release runs again after the deadlock");
+        dueAt.Should().Be(_Now, "a release brings a ready completion forward to the store's now");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_touch_a_row_that_another_node_claimed_between_release_attempts(bool completion)
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var waiting = completion
+            ? await harness.SeedReadyCompletionAsync(AbortToken)
+            : await harness.SeedReadyJoinAsync(FixedInstants.LongPast, AbortToken);
+        var writes = 0;
+        harness.OnNonQueryExecuting = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+        var openings = 0;
+        harness.OnConnectionOpeningAsync = ct =>
+            Interlocked.Increment(ref openings) == 2
+                ? harness.ExecuteSqlAsync("UPDATE TimeJobs SET Status = 'InProgress' WHERE Status = 'Idle'", ct)
+                : Task.CompletedTask;
+
+        var dueAt = await (
+            completion
+                ? harness.Store.ReleaseWorkflowCompletionAsync(waiting.WorkflowId!.Value, AbortToken)
+                : harness.Store.ReleaseCompletedJoinAsync(waiting.ParentId!.Value, AbortToken)
+        ).Bounded();
+
+        dueAt.Should().BeNull("the claimed row needs no wake");
+        (await harness.ReadTimeJobAsync(waiting.Id, AbortToken)).ScheduledAt.Should().Be(waiting.ScheduledAt);
+    }
+
     [Fact]
     public async Task should_not_retry_time_job_requeue_inside_ambient_transaction_scope()
     {
@@ -1057,6 +1146,62 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 [id, now.UtcDateTime, expiresAt, owner],
                 ct
             );
+        }
+
+        public Task<TimeJobEntity> SeedReadyJoinAsync(DateTimeOffset scheduledAt, CancellationToken ct) =>
+            _SeedAfterItsStepAsync(
+                (workflowId, stepId) =>
+                    new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = "unit-join",
+                        WorkflowId = workflowId,
+                        ParentId = stepId,
+                        RunCondition = RunCondition.OnSuccess,
+                        JoinPolicy = JoinPolicy.AllSucceeded,
+                        ScheduledAt = scheduledAt,
+                    },
+                ct
+            );
+
+        public Task<TimeJobEntity> SeedReadyCompletionAsync(CancellationToken ct) =>
+            _SeedAfterItsStepAsync(
+                (workflowId, _) =>
+                    new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = JobContract.WorkflowCompletionFunction,
+                        WorkflowId = workflowId,
+                        ScheduledAt = FixedInstants.FarFuture,
+                    },
+                ct
+            );
+
+        // The workflow's only step has succeeded, so nothing holds the waiting row back.
+        private async Task<TimeJobEntity> _SeedAfterItsStepAsync(
+            Func<Guid, Guid, TimeJobEntity> createWaiting,
+            CancellationToken ct
+        )
+        {
+            var step = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "unit-step",
+                Status = JobStatus.Succeeded,
+                WorkflowId = Guid.NewGuid(),
+            };
+            var waiting = createWaiting(step.WorkflowId.Value, step.Id);
+            await using var ctx = new JobsDbContext(_options);
+            ctx.AddRange(step, waiting);
+            await ctx.SaveChangesAsync(ct);
+
+            return waiting;
+        }
+
+        public async Task<TimeJobEntity> ReadTimeJobAsync(Guid id, CancellationToken ct)
+        {
+            await using var ctx = new JobsDbContext(_options);
+            return await ctx.Set<TimeJobEntity>().AsNoTracking().SingleAsync(x => x.Id == id, ct);
         }
 
         public async Task SeedRunningCronOccurrenceAsync(
