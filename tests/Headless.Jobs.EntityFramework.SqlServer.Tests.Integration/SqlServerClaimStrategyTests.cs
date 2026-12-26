@@ -187,7 +187,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
-    public async Task custom_schema_table_and_column_mappings_are_used_by_native_claims()
+    public async Task custom_schema_table_and_column_mappings_are_used_by_native_claims_and_peeks()
     {
         var ct = AbortToken;
         await fixture.ResetDatabaseAsync(ct);
@@ -261,6 +261,37 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             stored.Function.Should().Be("previous-mapped-cron");
             stored.ContractVersion.Should().Be("mapped-v1");
             stored.Request.Should().Equal(7, 8);
+
+            var upcomingJob = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "mapped",
+                ScheduledAt = FixedInstants.FarFuture,
+            };
+            await persistence.AddTimeJobsAsync([upcomingJob], ct);
+            var peekedJobs = await persistence.GetEarliestTimeJobsAsync(ct);
+            peekedJobs.Jobs.Should().ContainSingle().Which.Id.Should().Be(upcomingJob.Id);
+
+            var upcomingOccurrenceId = Guid.NewGuid();
+            await using (var db = await factory.CreateDbContextAsync(ct))
+            {
+                db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
+                    .Add(
+                        new CronJobOccurrenceEntity<CronJobEntity>
+                        {
+                            Id = upcomingOccurrenceId,
+                            CronJobId = cronId,
+                            Function = "mapped-cron",
+                            ContractVersion = "mapped-v2",
+                            ScheduledAt = FixedInstants.FarFuture.AddHours(1),
+                        }
+                    );
+                await db.SaveChangesAsync(ct);
+            }
+
+            var peekedOccurrence = await persistence.GetEarliestAvailableCronOccurrenceAsync([], ct);
+            peekedOccurrence.Should().NotBeNull();
+            peekedOccurrence.Id.Should().Be(upcomingOccurrenceId);
         }
         finally
         {
@@ -929,7 +960,8 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.ToTable("native_time_jobs", "mapped_jobs");
             entity.Property(x => x.Id).HasColumnName("job_id");
             entity.Property(x => x.Status).HasColumnName("job_status");
-            entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("owner_key");
+            // Differs from the name EF Core reads a raw query's lease under (Lease_Holder) in case alone.
+            entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("lease_holder");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("lease_until");
             entity.Property(x => x.OnNodeDeath).HasColumnName("death_policy");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_on");
@@ -950,6 +982,7 @@ internal sealed class SqlServerMappedJobsDbContext(DbContextOptions<SqlServerMap
             entity.Property(x => x.ScheduledAt).HasColumnName("occurrence_time");
             entity.Property(x => x.CronJobId).HasColumnName("cron_key");
             entity.ComplexProperty(x => x.Lease).Property(x => x.ExpiresAt).HasColumnName("occurrence_lease");
+            entity.ComplexProperty(x => x.Lease).Property(x => x.Holder).HasColumnName("lease_holder");
             entity.Property(x => x.OnNodeDeath).HasColumnName("occurrence_policy");
             entity.Property(x => x.ElapsedMilliseconds).HasColumnName("elapsed_ms");
             entity.Property(x => x.RetryCount).HasColumnName("retry_count");

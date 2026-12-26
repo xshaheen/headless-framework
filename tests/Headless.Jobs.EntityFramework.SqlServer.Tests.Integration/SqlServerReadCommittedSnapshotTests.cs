@@ -69,6 +69,10 @@ public sealed class SqlServerReadCommittedSnapshotWorkflowDeadlineConformanceTes
 ) : JobsWorkflowDeadlineConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
 [Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotPeekTests(SqlServerReadCommittedSnapshotFixture fixture)
+    : SqlServerPeekTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture, readsLastCommittedRow: true);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotExecutionTimeoutConformanceTests(
     SqlServerReadCommittedSnapshotFixture fixture
 ) : JobsExecutionTimeoutConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);

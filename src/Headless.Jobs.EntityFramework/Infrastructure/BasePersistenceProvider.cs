@@ -834,11 +834,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .ConfigureAwait(false)
             : [];
 
-        var peekable = dbContext.Set<TTimeJob>().AsNoTracking();
+        var peekable = JobsSqlDialects.SkippingLocked<TTimeJob>(dbContext);
         if (saturated.Length != 0)
         {
             peekable = peekable.Where(x => !saturated.Contains(x.Function));
         }
+
+        // The start of a job rewrites its (Status, ScheduledAt) index entry after it locks the row. A check of the other jobs
+        // in a group that reads that index takes the two locks in the opposite order and deadlocks with the start, so both
+        // checks find the group through an index no start touches. They do not skip a locked row: a skipped member would
+        // make an unfinished group look complete.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var branches = JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.JoinIdIndex);
+        var members = JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.WorkflowIdIndex);
 
         // Rows older than one second belong to the fallback sweep, whose bound is ScheduledAt <= db now - 1s. The
         // window starts at the earlier of that bound on the database clock (DateTime.UtcNow is provider-translated) and
@@ -868,8 +876,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // A timed descendant surfaces here as its own candidate (excluded from the in-tree walk); the
             // parent gate keeps it out of the peek until its parent reached its matching terminal state.
             .WhereClaimableUnderParentTerminalGate(dbContext.Set<TTimeJob>())
-            .WhereJoinGroupComplete(dbContext.Set<TTimeJob>())
-            .WhereWorkflowCompletionReady(dbContext.Set<TTimeJob>());
+            .WhereJoinGroupComplete(branches)
+            .WhereWorkflowCompletionReady(members);
 
         // Find the earliest job within our window. The store instant rides along on the same statement — no extra round
         // trip, matching GetEarliestCronDispatchCandidatesAsync — because the caller derives its sleep from the
@@ -923,9 +931,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // Pinned to the parent index, so the reload waits for no job outside these trees. It does not skip a locked row: a
+        // descendant left out would be missing from the tree its root runs.
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
         await MappingExtensions
             .AttachNonTimedDescendantsAsync(
-                dbContext.Set<TTimeJob>().AsNoTracking(),
+                JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.ParentIdIndex),
                 roots,
                 MaxChainDepth,
                 cancellationToken
@@ -6600,9 +6611,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 var now = TimeProvider.GetUtcNow();
                 var mainSchedulerThreshold = now.AddSeconds(-1);
 
-                var occurrence = await dbContext
-                    .Set<CronJobOccurrenceEntity<TCronJob>>()
-                    .AsNoTracking()
+                var occurrence = await JobsSqlDialects
+                    .SkippingLocked<CronJobOccurrenceEntity<TCronJob>>(dbContext)
                     // An empty id set searches every definition, per the interface contract and the in-memory provider.
                     // The scheduler relies on that: it no longer enumerates all definitions to build this filter, so
                     // passing the full id set would reintroduce exactly the load-everything read the projection path

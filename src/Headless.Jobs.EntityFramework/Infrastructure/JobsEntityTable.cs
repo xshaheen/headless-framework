@@ -46,6 +46,15 @@ internal sealed class JobsEntityTable
     /// <summary>The delimited primary-key index, or <see langword="null"/> when the key has no name in the store.</summary>
     public string? KeyIndex { get; }
 
+    /// <summary>The select list of a raw query over this table that EF Core reads as the entity.</summary>
+    /// <remarks>
+    /// EF Core looks for a complex property's column under the property's path in a raw query (<c>Lease_State</c>) even
+    /// when the model names the column (<c>LeaseState</c>), so <c>SELECT *</c> leaves out the lease, and the missing names
+    /// follow the <c>*</c>. When an app renamed a column to one of them in another case (<c>lease_state</c>), that would
+    /// select the name twice, which SQL Server refuses, so the list then names each column once instead.
+    /// </remarks>
+    public string RawQueryColumns => field ??= _BuildRawQueryColumns();
+
     /// <summary>The table <typeparamref name="TEntity"/> maps to.</summary>
     /// <exception cref="InvalidOperationException">The model does not map the entity to a table.</exception>
     public static JobsEntityTable For<TEntity>(DbContext context)
@@ -166,6 +175,35 @@ internal sealed class JobsEntityTable
         }
 
         return null;
+    }
+
+    private string _BuildRawQueryColumns()
+    {
+        var columns = _entity
+            .GetDefaultMappings()
+            .SelectMany(static mapping => mapping.Table.Columns)
+            .Distinct()
+            .Select(column =>
+            {
+                var stored = column.PropertyMappings is [var mapping, ..]
+                    ? mapping.Property.GetColumnName(_store)
+                    : null;
+
+                return (Queried: column.Name, Stored: stored ?? column.Name);
+            })
+            .ToArray();
+
+        var renamed = columns
+            .Where(static x => !string.Equals(x.Queried, x.Stored, StringComparison.Ordinal))
+            .ToArray();
+        var storedNames = columns.Select(static x => x.Stored).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return renamed.Any(x => storedNames.Contains(x.Queried))
+            ? string.Join(", ", columns.Select(select))
+            : string.Join(", ", renamed.Select(select).Prepend("*"));
+
+        string select((string Queried, string Stored) column) =>
+            $"{_sql.DelimitIdentifier(column.Stored)} AS {_sql.DelimitIdentifier(column.Queried)}";
     }
 
     private static bool _Covers(IIndex index, ReadOnlySpan<string> propertyNames)

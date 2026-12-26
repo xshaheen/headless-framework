@@ -558,8 +558,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
         var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
-        // READPAST skips only the workflows an open transaction holds. A scan of the jobs would still wait for its job rows.
-        var byWorkflow = JobsSqlDialects.SqlServerSeekHint(tj.WorkflowIdIndex);
+        // READPAST skips a workflow, and a completion row, that an open transaction holds, and the seek keeps the lookup off
+        // the other jobs' rows. The completion this peek's scheduler has just claimed locks its row and then the workflow's
+        // deadline index entry, which the peek holds during the lookup, so a lookup that waits deadlocks with it.
+        var skipLocked = JobsSqlDialects.SqlServerSkipLockedHint();
+        var byWorkflow = JobsSqlDialects.SqlServerSkipLockedHint(tj.WorkflowIdIndex);
         var connection = JobsLeaseRows.Connection(dbContext);
         var openedHere = connection.State != ConnectionState.Open;
         if (openedHere)
@@ -579,7 +582,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DECLARE @backedOffDue datetimeoffset(7) = NULL;
 
                 SELECT TOP (1) @readyDue = wf.{wf.DeadlineAt}
-                FROM {wf.Table} AS wf WITH (READPAST)
+                FROM {wf.Table} AS wf {skipLocked}
                 INNER LOOP JOIN {tj.Table} AS t {byWorkflow}
                     ON t.{tj.WorkflowId} = wf.{wf.Id}
                    AND t.{tj.Function} = @completionFunction
@@ -602,7 +605,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     )
                     FROM (
                         SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ScheduledAt} AS scheduled_at
-                        FROM {wf.Table} AS wf2 WITH (READPAST)
+                        FROM {wf.Table} AS wf2 {skipLocked}
                         INNER LOOP JOIN {tj.Table} AS t2 {byWorkflow}
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
                            AND t2.{tj.Function} = @completionFunction
