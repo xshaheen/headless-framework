@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace Tests.Dispatch;
@@ -68,6 +69,34 @@ public sealed class MediatorRequestValidationTests : TestBase
             var problem = await response.Content.ReadFromJsonAsync<JsonElement>(AbortToken);
             problem.GetProperty("errors").TryGetProperty("name", out _).Should().BeTrue();
         }
+    }
+
+    [Fact]
+    public async Task should_create_the_validators_of_a_mediator_request_only_for_the_send()
+    {
+        // given a validator the container creates each time something asks for it
+        var created = 0;
+        var validator = new RenameItemValidator();
+        await using var app = await _StartAsync(
+            validator,
+            endpoints => endpoints.MapPostRequest<RenameItem, string>("/items").Validate<RenameItem>(),
+            services =>
+                services.Replace(
+                    ServiceDescriptor.Transient<IValidator<RenameItem>>(_ =>
+                    {
+                        Interlocked.Increment(ref created);
+
+                        return validator;
+                    })
+                )
+        );
+
+        // when
+        using var response = await app.GetTestClient().PostAsJsonAsync("/items", new RenameItem("Lamp"), AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        created.Should().Be(1);
     }
 
     [Fact]

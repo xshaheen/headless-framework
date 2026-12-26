@@ -52,6 +52,27 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
             return await next(context).ConfigureAwait(false);
         }
 
+        var requestType = typeof(TRequest);
+
+        // Manual scan instead of OfType().FirstOrDefault(predicate): avoids two iterator allocations
+        // and a closure on every validated request. Exact-type match (not subtype) is intentional.
+        TRequest? request = default;
+
+        foreach (var argument in context.Arguments)
+        {
+            if (argument is TRequest candidate && candidate.GetType() == requestType)
+            {
+                request = candidate;
+                break;
+            }
+        }
+
+        // Sending the request creates and runs its validators, so none is created for it here.
+        if (_IsSentRequest && request is not null)
+        {
+            return await next(context).ConfigureAwait(false);
+        }
+
         var validators = context.HttpContext.RequestServices.GetService<IEnumerable<IValidator<TRequest>>>();
 
         if (validators is null)
@@ -68,21 +89,6 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
             return await next(context).ConfigureAwait(false);
         }
 
-        var requestType = typeof(TRequest);
-
-        // Manual scan instead of OfType().FirstOrDefault(predicate): avoids two iterator allocations
-        // and a closure on every validated request. Exact-type match (not subtype) is intentional.
-        TRequest? request = default;
-
-        foreach (var argument in context.Arguments)
-        {
-            if (argument is TRequest candidate && candidate.GetType() == requestType)
-            {
-                request = candidate;
-                break;
-            }
-        }
-
         if (request is null)
         {
             var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
@@ -91,11 +97,6 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 
             // The body is not at fault here, so the generic bad-request detail would contradict the error.
             return TypedResults.Problem(creator.BadRequest(detail: error.Message, error: error));
-        }
-
-        if (_IsSentRequest)
-        {
-            return await next(context).ConfigureAwait(false);
         }
 
         var failures = await ArgumentValidation
