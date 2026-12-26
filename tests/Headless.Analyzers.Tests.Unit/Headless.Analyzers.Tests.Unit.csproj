@@ -14,6 +14,7 @@
     <ProjectReference Include="..\Headless.SourceGenerators.Tests.Harness\Headless.SourceGenerators.Tests.Harness.csproj" />
   </ItemGroup>
   <ItemGroup Label="Types the test sources compile against, so the rules match real metadata names">
+    <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
     <ProjectReference Include="..\..\src\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\..\src\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
@@ -27,6 +28,12 @@
   </ItemGroup>
   <ItemGroup Label="Gives this repository's projects the analyzers; AnalyzerDeliveryTests proves it">
     <None Include="..\..\Directory.Build.targets" Link="Repository\Directory.Build.targets" />
+  </ItemGroup>
+  <ItemGroup Label="A dependency of Headless.Primitives that AnalyzerDeliveryTests packs">
+    <None
+      Include="..\..\src\Headless.Generator.Primitives.Abstractions\Headless.Generator.Primitives.Abstractions.csproj"
+      Link="Repository\Headless.Generator.Primitives.Abstractions.csproj"
+    />
   </ItemGroup>
   <ItemGroup Label="Guide whose anchors the diagnostics' help links name">
     <None Include="..\..\docs\llms\core.md" Link="Docs\core.md" />
