@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Api;
 
 /// <summary>
-/// Extensions to convert a <see cref="Result{T}"/> to a Minimal API <see cref="IResult"/> response. The endpoint picks the
+/// Extensions to convert a <see cref="Result"/> or a <see cref="Result{T}"/> to a Minimal API <see cref="IResult"/> response. The endpoint picks the
 /// success status: 200 or 204, 201, or 202. Errors are mapped to HTTP status codes as follows:
 /// <list type="bullet">
 ///   <item><see cref="NotFoundError"/> → 404 Not Found</item>
@@ -34,8 +34,20 @@ namespace Headless.Api;
 public static class ResultExtensions
 {
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an HTTP response: 200 OK with the value on success, 204 No Content for
-    /// <see cref="Success"/>, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result"/> to an HTTP response: 204 No Content on success, or the appropriate
+    /// problem-details response on failure.
+    /// </summary>
+    /// <param name="result">The result to convert.</param>
+    /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
+    /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
+    public static ApiHttpResult ToHttpResult(this Result result)
+    {
+        return result.TryGetError(out var error) ? new ApiHttpResult(error) : ApiHttpResult.NoContent;
+    }
+
+    /// <summary>
+    /// Converts a <see cref="Result{T}"/> to an HTTP response: 200 OK with the value on success, or the
+    /// appropriate problem-details response on failure.
     /// </summary>
     /// <typeparam name="T">The success value type.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -70,9 +82,8 @@ public static class ResultExtensions
     }
 
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an HTTP response: 202 Accepted on success, with the value unless it is
-    /// <see cref="Success"/>, or the appropriate problem-details response on failure. Use it when the work continues after
-    /// the response.
+    /// Converts a <see cref="Result{T}"/> to an HTTP response: 202 Accepted with the value on success, or the
+    /// appropriate problem-details response on failure. Use it when the work continues after the response.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -87,8 +98,8 @@ public static class ResultExtensions
     }
 
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an HTTP response: 202 Accepted with a <c>Location</c> field on success, with
-    /// the value unless it is <see cref="Success"/>, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result{T}"/> to an HTTP response: 202 Accepted with the value and a <c>Location</c> field
+    /// on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -107,21 +118,35 @@ public static class ResultExtensions
     }
 
     /// <summary>
-    /// Converts a <c>Result&lt;Success&gt;</c> to an HTTP response: 202 Accepted without a body and with a
-    /// <c>Location</c> field on success, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result"/> to an HTTP response: 202 Accepted without a body on success, or the appropriate
+    /// problem-details response on failure. Use it when the work continues after the response.
+    /// </summary>
+    /// <param name="result">The result to convert.</param>
+    /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
+    /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
+    public static ApiAcceptedHttpResult ToAcceptedHttpResult(this Result result)
+    {
+        return result.TryGetError(out var error)
+            ? new ApiAcceptedHttpResult(error)
+            : new ApiAcceptedHttpResult(location: null);
+    }
+
+    /// <summary>
+    /// Converts a <see cref="Result"/> to an HTTP response: 202 Accepted without a body and with a <c>Location</c> field
+    /// on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <param name="result">The result to convert.</param>
     /// <param name="location">The status monitor's URI; written only on success.</param>
     /// <returns>An OpenAPI-aware HTTP result representing the response.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="location"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedHttpResult<Success> ToAcceptedHttpResult(this Result<Success> result, string location)
+    public static ApiAcceptedHttpResult ToAcceptedHttpResult(this Result result, string location)
     {
         Argument.IsNotNull(location);
 
-        return result.TryGetValue(out var value, out var error)
-            ? new ApiAcceptedHttpResult<Success>(value, location)
-            : new ApiAcceptedHttpResult<Success>(error);
+        return result.TryGetError(out var error)
+            ? new ApiAcceptedHttpResult(error)
+            : new ApiAcceptedHttpResult(location);
     }
 
     /// <summary>

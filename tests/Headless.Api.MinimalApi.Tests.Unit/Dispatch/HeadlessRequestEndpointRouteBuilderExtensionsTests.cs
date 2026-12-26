@@ -139,7 +139,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
     {
         // given
         await using var services = _CreateServices();
-        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns((Result<Success>)Result.Success);
+        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),
@@ -231,7 +231,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
             .Returns(call =>
                 (Result<ItemView>)new ItemView(call.Arg<FindItemQuery>().Id, call.Arg<FindItemQuery>().Lang ?? "")
             );
-        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns((Result<Success>)Result.Success);
+        _sender.Send(Arg.Any<CheckItemQuery>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
 
         // GET valued query
         var getEndpoints = new TestEndpointRouteBuilder(services);
@@ -280,9 +280,7 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
         _sender
             .Send(Arg.Any<MutateItemCommand>(), Arg.Any<CancellationToken>())
             .Returns((Result<ItemView>)new ItemView("a1", "Pen"));
-        _sender
-            .Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>())
-            .Returns((Result<Success>)Result.Success);
+        _sender.Send(Arg.Any<ArchiveItemCommand>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
 
         // Created POST command
         var createdEndpoints = new TestEndpointRouteBuilder(services);
@@ -345,13 +343,13 @@ public sealed class HeadlessRequestEndpointRouteBuilderExtensionsTests : TestBas
 
     public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
-    public sealed record ArchiveItem(string Id) : IRequest<Result<Success>>;
+    public sealed record ArchiveItem(string Id) : IRequest<Result>;
 
     public sealed record FindItemQuery(string Id, string? Lang) : IQuery<Result<ItemView>>;
 
-    public sealed record CheckItemQuery(string Id) : IQuery<Result<Success>>;
+    public sealed record CheckItemQuery(string Id) : IQuery<Result>;
 
     public sealed record MutateItemCommand(string Id, string Name) : ICommand<Result<ItemView>>;
 
-    public sealed record ArchiveItemCommand(string Id) : ICommand<Result<Success>>;
+    public sealed record ArchiveItemCommand(string Id) : ICommand<Result>;
 }

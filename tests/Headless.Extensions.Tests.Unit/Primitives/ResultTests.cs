@@ -61,17 +61,6 @@ public sealed class ResultTests
     }
 
     [Fact]
-    public void should_succeed_without_a_value()
-    {
-        static Result<Success> cancel(bool allowed) => allowed ? Result.Success : Error.Forbidden("Not yours.");
-
-        cancel(allowed: true).IsSuccess.Should().BeTrue();
-        cancel(allowed: true).Should().Be((Result<Success>)Result.Success);
-        cancel(allowed: false).TryGetError(out var error).Should().BeTrue();
-        error.Should().BeOfType<ForbiddenError>();
-    }
-
-    [Fact]
     public void should_fail_from_generic_code_that_does_not_know_the_value_type()
     {
         static TResponse deny<TResponse>()
@@ -116,14 +105,12 @@ public sealed class ResultTests
         (_Find(id: 1) != _Find(id: 2)).Should().BeTrue();
         (_Find(id: 7) == _Find(id: 7)).Should().BeTrue();
         _Find(id: 7).GetHashCode().Should().Be(_Find(id: 7).GetHashCode());
-        ((Result<Success>)Result.Success).Should().NotBe(default(Result<Success>));
     }
 
     [Fact]
     public void should_describe_the_outcome()
     {
         ((Result<int>)5).ToString().Should().Be("5");
-        ((Result<Success>)Result.Success).ToString().Should().Be("Success");
         _Find(id: 7).ToString().Should().Be("notfound:order: Order with key '7' was not found.");
         default(Result<int>).ToString().Should().Be("(unassigned result)");
     }

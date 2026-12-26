@@ -47,7 +47,7 @@ An exception that no rule matches is retryable. Rules accumulate, and a repeated
 
 #### Expected failures
 
-A handler that throws an `Error`, or calls `GetValueOrThrow()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only a `ServiceUnavailableError` and a `TooManyRequestsError` can succeed later, so end the rest at once:
+A handler that throws an `Error`, or calls `GetValueOrThrow()` or `ThrowIfFailed()` on a failed result, throws an exception that implements `IHasError` ([thrown errors](extensions.md#thrown-errors)). Only a `ServiceUnavailableError` and a `TooManyRequestsError` can succeed later, so end the rest at once:
 
 ```csharp
 policy

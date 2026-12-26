@@ -52,7 +52,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new ArchiveItem("a1");
-        sender.Send(request, AbortToken).Returns((Result<Success>)Result.Success);
+        sender.Send(request, AbortToken).Returns(Result.Success);
 
         // when
         var result = await sender.DispatchAsync(request, AbortToken);
@@ -103,7 +103,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new ArchiveItem("a1");
-        sender.Send(request, AbortToken).Returns((Result<Success>)Result.Success);
+        sender.Send(request, AbortToken).Returns(Result.Success);
 
         // when
         var bare = await sender.DispatchAcceptedAsync(request, AbortToken);
@@ -253,7 +253,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var create = new CreateItemCommand("Pen");
         var archive = new ArchiveItemCommand("a1");
         sender.Send(create, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
-        sender.Send(archive, AbortToken).Returns((Result<Success>)Result.Success);
+        sender.Send(archive, AbortToken).Returns(Result.Success);
 
         // when
         var ok = await sender.DispatchAsync(create, AbortToken);
@@ -311,7 +311,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var get = new GetItemQuery("a1");
         var check = new CheckItemQuery("a1");
         sender.Send(get, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
-        sender.Send(check, AbortToken).Returns((Result<Success>)Result.Success);
+        sender.Send(check, AbortToken).Returns(Result.Success);
 
         // when
         var ok = await sender.DispatchAsync(get, AbortToken);
@@ -335,13 +335,13 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
 
     public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
-    public sealed record ArchiveItem(string Id) : IRequest<Result<Success>>;
+    public sealed record ArchiveItem(string Id) : IRequest<Result>;
 
     public sealed record CreateItemCommand(string Name) : ICommand<Result<ItemView>>;
 
-    public sealed record ArchiveItemCommand(string Id) : ICommand<Result<Success>>;
+    public sealed record ArchiveItemCommand(string Id) : ICommand<Result>;
 
     public sealed record GetItemQuery(string Id) : IQuery<Result<ItemView>>;
 
-    public sealed record CheckItemQuery(string Id) : IQuery<Result<Success>>;
+    public sealed record CheckItemQuery(string Id) : IQuery<Result>;
 }

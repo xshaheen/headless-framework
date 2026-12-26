@@ -155,6 +155,32 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData("minimal/success", HttpStatusCode.NoContent, null)]
+    [InlineData("mvc/success", HttpStatusCode.NoContent, null)]
+    [InlineData("minimal/accepted/success", HttpStatusCode.Accepted, "/orders/7")]
+    [InlineData("mvc/accepted/success", HttpStatusCode.Accepted, "/orders/7")]
+    public async Task should_answer_a_result_with_no_value_without_a_body(
+        string route,
+        HttpStatusCode expectedStatus,
+        string? expectedLocation
+    )
+    {
+        // given
+        await using var app = await _CreateParityAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // when
+        using var response = await client.GetAsync($"/parity/{route}", AbortToken);
+
+        // then
+        response.StatusCode.Should().Be(expectedStatus);
+        var location = response.Headers.Location?.OriginalString;
+        location.Should().Be(expectedLocation);
+        response.Content.Headers.ContentType.Should().BeNull();
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().BeEmpty();
+    }
+
     private async Task<JsonNode> _NormalizedJsonAsync(HttpResponseMessage response)
     {
         var raw = await response.Content.ReadAsStringAsync(AbortToken);
@@ -186,9 +212,12 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         app.UseExceptionHandler();
         app.MapControllers();
         app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
+        app.MapGet("/parity/minimal/accepted/{kind}", (string kind) =>
+            ResultParityController.BuildResult(kind).ToAcceptedHttpResult("/orders/7")
+        );
         app.MapGet("/parity/unwrap/{kind}", (string kind) =>
         {
-            ResultParityController.BuildResult(kind).GetValueOrThrow();
+            ResultParityController.BuildResult(kind).ThrowIfFailed();
         });
 
         await app.StartAsync(AbortToken);
@@ -275,11 +304,16 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 public sealed class ResultParityController(IProblemDetailsCreator creator) : ControllerBase
 {
     [HttpGet("{kind}")]
-    public ApiActionResult<Success> Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
+    public ApiActionResult Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
 
-    internal static Result<Success> BuildResult(string kind) =>
+    [HttpGet("accepted/{kind}")]
+    public ApiAcceptedActionResult GetAccepted(string kind) =>
+        BuildResult(kind).ToAcceptedActionResult(this, creator, "/orders/7");
+
+    internal static Result BuildResult(string kind) =>
         kind switch
         {
+            "success" => Result.Success,
             "not_found" => Error.NotFound("Order", 7),
             "validation" => ValidationError.FromFields(("email", "Email is required.")),
             "conflict" => Error.Conflict("order:closed", "The order is closed."),
