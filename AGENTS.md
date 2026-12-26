@@ -138,6 +138,7 @@ Read the section that matches the task before you act. A section named without a
 | Run the integration target, or read its coverage job | "Integration suites" |
 | Read a proof summary, or cite a reused one | "The proof" and "Proof reuse" |
 | Resolve an analyzer finding, or run `quality-fix` | "Analyzer findings" |
+| Answer an escaped mistake | [The order](docs/authoring/AUTHORING.md#when-a-mistake-escapes) |
 | Take a test-discipline opt-out, or change its baseline | "Test discipline" |
 | Explain a coverage miss | "Coverage floors" |
 | Fix a restore or lock-file failure | "Restore and lock files" |
@@ -151,7 +152,7 @@ Read the section that matches the task before you act. A section named without a
 
 Each fact lives on one surface; the others link to it. Before you write or restructure a guide, a topic file, or a package README, or edit `README.ar.md`, read [docs/authoring/AUTHORING.md](docs/authoring/AUTHORING.md). Two rules apply to every `docs/llms` edit: write for an agent in a consumer app, which has the installed packages but none of this repository's source, and never rename a `## Headless.<Package>` heading, because package READMEs link to it.
 
-Keep this file under 25 KB (25,600 bytes): Codex loads at most 32 KB of the root and nested `AGENTS.md` files together and drops the rest. `make check-docs` fails past that size, and on any broken link or anchor. Put detail that only some tasks need in `docs/contributing/`, and link it from the table of the task that needs it.
+Keep this file under 25,600 bytes: Codex loads at most 32 KB of the root and nested `AGENTS.md` files together and drops the rest. `make check-docs` fails past that size, and on any broken link or anchor. Put detail only some tasks need in `docs/contributing/`, and link it from the table of that task.
 
 ### Keep `docs/llms` current
 

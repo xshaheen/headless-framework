@@ -28,12 +28,9 @@ public sealed class InMemoryTransportDevelopmentOnlyRuleTests : TestBase
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures
-            .OfType<DevelopmentOnlyRuleException>()
-            .Should()
-            .ContainSingle()
-            .Which.RuleIds.Should()
-            .BeEquivalentTo("Messaging.InMemoryTransport", "Messaging.InMemoryStorage");
+        var failure = failures.OfType<DevelopmentOnlyRuleException>().Should().ContainSingle().Which;
+        failure.RuleIds.Should().BeEquivalentTo("Messaging.InMemoryTransport", "Messaging.InMemoryStorage");
+        failure.Message.Should().Contain("Use a real broker instead.");
     }
 
     [Fact]

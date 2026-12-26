@@ -9,6 +9,7 @@ Each fact lives on one surface; the others link to it.
 | Surface | Reader | Owns |
 | --- | --- | --- |
 | `docs/llms/index.md` | A coding agent in a consumer app | Routing for the whole Headless family, and framework-wide invariants |
+| `docs/llms/card.md` | The same agent, building its first feature | One feature across the usual parts, with code copied from the demo, and the rules every feature needs |
 | `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
 | `docs/llms/diagnostics.md` | The same agent, holding a build error | Every Headless build diagnostic: meaning, wrong code, right code, suppression |
 | `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
@@ -44,6 +45,22 @@ A sentence that answers none of them goes, or moves to [AGENTS.md](../../AGENTS.
 - **Split a guide past about 140 KB** into an entry file and topic files under `docs/llms/<domain>/`, each named by the task it serves. The entry keeps Orientation, Agent Rules, decision tables, the default setup with its Verify step, and a `## Topics` table whose **Read when** column names the task that triggers each file. A rule every task in the domain needs stays in the entry. Link into a topic from outside the domain by path and anchor; the index links to the entry only.
 - **Keep the index a router.** One row per domain guide, routed by task, framework-wide invariants only. Domain rules stay in their guide, however important.
 - **Keep one agent guide for the family.** The index also routes to the build SDK, web, and template docs, each owned by its own repository: link to them and never copy their rules here. The block that applications paste has three byte-identical copies, in `README.md`, `README.ar.md`, and `site/index.html`; change them together. An application keeps the block it pasted, so a moved `docs/llms/index.md` breaks it silently.
+
+## The feature card
+
+[`docs/llms/card.md`](../llms/card.md) is what an agent reads first and whole, so it holds only the common path. `make check-docs` checks two things:
+
+- **Every code block is a copy.** A block after `<!-- snippet: <path>#<region> -->` equals that `#region` of the file, without its indentation. Change the demo (`demo/Headless.Feature.Demo*`, `tests/Headless.Feature.Demo.Tests.Integration`), then copy the region into the card. A block that differs fails and names both places. A block after `<!-- packages: <project file> -->` lists what that project references, one name on each line.
+- **It stays under 45,000 bytes.** That is 15,000 tokens at 3 bytes for each token, a bound that English and C# stay under with any current tokenizer. To add a rule, cut another, or put it in the guide of its domain.
+
+## When a mistake escapes
+
+When an application makes a mistake that no check caught, answer it in this order:
+
+1. **Add a check.** Write a diagnostic, or a start error when the build cannot see the mistake, whose message names the fix. Add a test that reads the message, and a section in the diagnostics guide. When the message comes from the start or the first use, add a row under [Wiring mistakes](../llms/diagnostics.md#wiring-mistakes) instead of the section.
+2. **Write prose only when no check can catch it.** Give it a row under Wiring mistakes that says why nothing catches it, and put a rule in the card or the guide only when most features meet it.
+
+A check that reports correct code is worse than none, because the reader learns to suppress it. Count its wrong reports over the demos, sandboxes, and tools of this repository before you ship it.
 
 ## Diagnostic sections
 

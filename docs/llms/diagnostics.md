@@ -26,6 +26,41 @@ The snippets also assume implicit usings. The first line of a `json` block names
 
 A source generator leaves the declaration it rejects out of the code it writes. `#pragma warning disable`, `NoWarn`, and `.editorconfig` hide the message and do not bring the declaration back, so suppressing a generator error turns a failed build into a missing registration.
 
+## Wiring mistakes
+
+These are 22 mistakes that applications made in their registration code, their pipeline, and their setup. Every one compiled when it was made. The **Caught** column says what finds it today:
+
+- **No longer possible:** the framework registers or orders the part itself.
+- **Build**, **start**, or **first use:** a diagnostic, a host that refuses to start, or a first call that throws. The message names the fix.
+- **Nothing:** a correct program can look the same, so a check would report it too. Look for these by hand when you review a host.
+
+Of the 22, 3 are no longer possible, the build catches 3, 5 stop the start, 1 throws at first use, and 10 are caught by nothing. The build also catches a module that nobody adds: [HA021](#ha021).
+
+| # | Mistake | Caught | Do this |
+| --- | --- | --- | --- |
+| 1 | A setting value provider is added before `AddHeadlessSettings`, and lands at the wrong place in the chain | No longer possible | Name its neighbor with `AddSettingValueProviderBelow`. The order of the two calls does not matter. |
+| 2 | The application registers its authorization result handler after `AddHeadless`, and the 403 loses its reason | No longer possible | Register the handler anywhere. |
+| 3 | Response caching runs before CORS, or compression runs inside idempotency | Build: [HE008](#he008), for two calls on one builder in one method. A cache before CORS counts only when `UseCors` has a policy. An order that is right for some host is not reported | Call `UseHeadless()` first, and add the rest in the [standard order](api.md#standard-middleware-order). |
+| 4 | A connection string is read while the services are registered, so a test or an environment cannot replace it | Nothing: a value that decides what to register has to be read this early | Read it inside the options callback, as [the card](card.md#the-host) does. |
+| 5 | `new Uri(value)` in registration code throws before the options validator runs | Nothing names the setting: the start fails with the message of .NET. The same call is right for an address that is fixed in the code | Bind the value to an options class with a validator, and build the `Uri` where it is used. |
+| 6 | A hand-written bootstrap logger stays detached, so the failures of the start are lost | Nothing: an application may keep a logger of its own | Use [`HeadlessBootstrapLogger`](logging.md) with `AddHeadlessLogging()`. |
+| 7 | A permission grant has a provider key that is longer than its column | First use: the write throws an `ArgumentException` that names the option to raise, before the database sees the row. The key comes from data, so no earlier check can know it | Set `PermissionGrantsProviderKeyMaxLength` to your longest key. Settings and features have the same limit and the same check. |
+| 8 | A required child has no filter for its soft-deleted parent, so a query of the child still returns it | Nothing: EF Core logs a warning when it builds the model. A correct model can look the same, such as a role link without a tenant filter, because sign-in reads it before the tenant is known | Give the child the matching query filter, or make `PossibleIncorrectRequiredNavigationWithQueryFilterInteractionWarning` throw with `ConfigureWarnings`. |
+| 9 | A hand-written CORS policy does not expose `Location`, `Retry-After`, or `Idempotent-Replayed` | Nothing: a policy may leave them out on purpose | Use [`AddHeadlessCors`](api/cors.md#cors), or pass `HeadlessCorsOptions.FrameworkExposedHeaders`. |
+| 10 | A validator of a command has its message as English text in `WithMessage`, so it has no translation | Build: the warning [HRESX101](#hresx101), when the catalogs of the project have two or more languages, and the rule has no `WithErrorCode`. In one language the text is a normal choice | Give the rule an error of the catalog with `WithError(() => OrderErrors.X())`. |
+| 11 | The same, in the shared rules of a catalog or a lookup | Build, as in 10, when the rules are in a project with a catalog. Nothing in a project without one: the build cannot know that its callers translate | The same as in 10. |
+| 12 | A validator misses a rule across two fields, or the maximum length of a column | Nothing: a rule that is missing says nothing, and the limit may hold for another reason. `EndpointAssertions` finds a request without any validator | Write one rule for each column limit, from the same constant that the mapping uses. |
+| 13 | A dashboard has no sign-in outside development | Start: `AddHeadlessDashboard` throws and names every way to sign in | Pick one of the [dashboard](dashboards.md) sign-in modes. |
+| 14 | A hand-written authorization policy provider is registered as transient, and its cache is lost on every request | Nothing: a provider without a cache is right as transient | Write none. `AddHeadlessPermissions` registers one. |
+| 15 | A singleton keeps the `Host` header of the first request, and builds every later address from it | Nothing: the class only sees a string, and a host with one address is right | Read the public address from options. |
+| 16 | A global filter that does nothing, or a second health check of one database, runs on every request or probe | Nothing: both are legal | Mark the endpoint instead of adding a global filter, and turn off the check of the client package. |
+| 17 | The readiness check of a store that only the worker uses holds back the API | Nothing: another host may be right to wait for the same store | [Remove the check](utilities.md#health-checks) with `RemoveHealthChecks`, or register the store only in the worker. |
+| 18 | An entity raises a domain event in a host that has no dispatcher | Start, for the stores of permissions, settings, and features in a host that defines any: their rows raise events, so the message names `AddDomainEvents()`. First use, for an application's own events: the save throws the same advice before it writes | Call `.AddDomainEvents()` on `AddHeadlessDbContext`, as [the card](card.md#the-host) does. The module of a project with a domain event handler registers the dispatcher too. |
+| 19 | An exception handler needs problem details that nobody registered | No longer possible | Call `AddHeadless()`, which registers them. |
+| 20 | A test removes the hosted services that also create the tables | Start: a missing table stops it, and the message names `resources provision` | Use [`HeadlessTestServer`](testing.md), which runs the deploy steps itself. |
+| 21 | A missing setting makes a deployed host fall back to the in-memory cache, locks, and transport | Start, for the locks and the transport: a [development-only rule](utilities.md#development-only-rules) stops the host. Nothing for a cache alone, which is a normal choice for one process | Throw when the setting is missing. Never fall back. |
+| 22 | A blank broker address makes a deployed host fall back to in-memory messaging | Start, by the same rule | The same as in 21. |
+
 ## HA001
 
 **Error.** The project already has a type named `AppModule` in the namespace of the [generated module](core.md#generated-module), which is the assembly name. The build writes no module, so nothing the project declares is registered. The rule is reported only when the project has a class the module would register.

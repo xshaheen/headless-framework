@@ -19,11 +19,12 @@ The rest of this file covers the framework.
 
 ## How to use these docs
 
-1. Read the exact `Headless.*` packages and versions from the application's project files and `Directory.Packages.props`.
-2. Find the task in the [task router](#task-router) and read the linked guide's Orientation and Agent Rules before you pick a provider or write setup code.
-3. If the guide has a **Topics** table, read only the topic files whose "Read when" row matches the task.
-4. Finish each setup recipe with its **Verify** step. The wiring is done when that check passes, not when the code compiles.
-5. Check public names against the installed package. A guide read from GitHub describes `main`, which can be ahead of the version the application references. [`Headless.Docs`](utilities.md#headlessdocs) puts the guides of the installed version on disk.
+1. To build a feature, read [Build a feature](card.md) first and whole. It holds the code of one feature with an endpoint, a permission, a command, a setting, a cache entry, a job, a domain event, and a message, and the rules that make it correct. Read on here only for what it leaves out.
+2. Read the exact `Headless.*` packages and versions from the application's project files and `Directory.Packages.props`.
+3. Find the task in the [task router](#task-router) and read the linked guide's Orientation and Agent Rules before you pick a provider or write setup code.
+4. If the guide has a **Topics** table, read only the topic files whose "Read when" row matches the task.
+5. Finish each setup recipe with its **Verify** step. The wiring is done when that check passes, not when the code compiles.
+6. Check public names against the installed package. A guide read from GitHub describes `main`, which can be ahead of the version the application references. [`Headless.Docs`](utilities.md#headlessdocs) puts the guides of the installed version on disk.
 
 Package READMEs only route to these guides; they are not API reference.
 

@@ -1633,7 +1633,7 @@ check-layering: ## Check package dependency direction under src/ (Abstractions a
 	@$(GRAPH) layering
 
 .PHONY: check-docs
-check-docs: ## Fail when AGENTS.md outgrows what Codex loads, or a Markdown link, anchor, or named section does not resolve; exit 3 naming the file and line.
+check-docs: ## Fail when AGENTS.md outgrows what Codex loads, a Markdown link, anchor, or named section does not resolve, or the feature card differs from the demo; exit 3 naming the file and line.
 	@$(PYTHON) -I scripts/check-docs.py
 
 .PHONY: test-discipline

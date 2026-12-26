@@ -35,6 +35,7 @@
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.PostgreSql\Headless.DistributedLocks.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.Redis\Headless.DistributedLocks.Redis.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.SqlServer\Headless.DistributedLocks.SqlServer.csproj" />
+    <ProjectReference Include="..\..\src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.PostgreSql\Headless.Fencing.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
     <ProjectReference Include="..\..\src\Headless.DevInbox.Dashboard\Headless.DevInbox.Dashboard.csproj" />
@@ -131,6 +132,9 @@
       Link="Docs\caching\%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <!-- DeployedHostTests compares the card's table of deployed providers with the calls in its own source. -->
+    <None Include="..\..\docs\llms\card.md" Link="Docs\card.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="DeployedHostTests.cs" Link="Docs\DeployedHostTests.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Remove="Preludes\**" />
     <None Include="Preludes\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
