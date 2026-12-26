@@ -10,7 +10,7 @@ namespace Headless.Primitives;
 /// block returned a failure.
 /// </summary>
 /// <remarks>
-/// Test a value with <c>value is IResultOutcome outcome &amp;&amp; outcome.TryGetError(out var error)</c>. A failure
+/// Generic code tests a value with <see cref="ResultOutcome.TryGetError{T}"/>, which does not box the struct. A failure
 /// inside a tuple, a record, an MVC action result, or one of ASP.NET Core's own HTTP results, <c>Results&lt;...&gt;</c>
 /// included, is not seen.
 /// </remarks>

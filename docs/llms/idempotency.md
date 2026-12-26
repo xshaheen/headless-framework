@@ -126,9 +126,11 @@ return await factory.RunAsync(db, async (unit, ct) =>
 {
     var receipt = await ChargeAsync(unit, ct);
     await unit.Idempotency.SetRecoveryPointAsync(admission, "done", receipt, ReceiptJsonContext.Default.Receipt, "orders.receipt/v1", ct);
-    return receipt;
+    return receipt; // a value: a declined charge is a receipt with that status, so its point commits too
 }, cancellationToken: ct);
 ```
+
+**Never record a point and then return a failed `Result` from the same block.** The failed result rolls the unit back, the recovery point and a completion with it, so the next attempt repeats the step, for example a second charge. Put the declined outcome in the value the block returns, and turn it into an error after `RunAsync` returns. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
 
 ### Tagging and scrubbing settled results
 
@@ -636,16 +638,17 @@ app.MapPost("/disbursements", async (HttpContext http, IUnitOfWorkFactory factor
 {
     var idem = http.GetHttpIdempotencyContext()!; // set by the middleware once the request is admitted
 
-    return await factory.RunAsync(
+    await factory.RunAsync(
         db,
         async (unit, innerCt) =>
         {
             await unit.Idempotency.FenceAsync(idem.Admission, innerCt); // throws StaleAdmissionException past takeover
             // ... business writes ...
-            return Results.Ok();
         },
         cancellationToken: ct
     );
+
+    return Results.Ok(); // after the block: the unit does not see an error inside an ASP.NET Core result
 });
 ```
 

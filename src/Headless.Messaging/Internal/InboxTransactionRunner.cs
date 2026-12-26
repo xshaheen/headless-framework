@@ -225,7 +225,7 @@ internal abstract class InboxTransactionRunner(
 
     /// <summary>
     /// One attempt: begin, enlist, run the handler, write the rows inside the transaction, commit, and settle an
-    /// ambiguous commit with the probe the row writes return.
+    /// ambiguous commit with the probe the row writes return. A unit marked rollback-only faults the attempt instead.
     /// </summary>
     private async Task<ExceptionDispatchInfo?> _RunAttemptAsync(
         Guid storageId,
@@ -250,11 +250,28 @@ internal abstract class InboxTransactionRunner(
             handlerEntered = true;
             await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
 
+            // The runner commits the transaction itself, so it checks the mark that a failed joined block (a command the
+            // consumer called) left on the unit. It checks before the flush: the block's entities are still tracked, and
+            // a constraint they break would turn a business answer into a fault that is retried. Nothing is written for
+            // the rows yet, so the failure transition that follows finds them as the reservation left them.
+            _ThrowIfRollbackOnly(unitOfWork);
+
             // Once the handler returned, its work must commit: shutdown cancels the consume token when it starts, so
             // a commit bound to it would roll back a finished handler and the next host would run it again. The
             // completion stays fenced on the attempt's lease, so a lost lease still refuses it, and the
             // non-transactional tier's success write is uncancellable for the same reason.
-            await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await attempt.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception flushException) when (unitOfWork.RollbackOnlyError is not null)
+            {
+                logger.InboxFlushFaultedAfterRollbackOnly(flushException, storageId);
+            }
+
+            // The flush raises domain events, and a handler can run a command that fails too.
+            _ThrowIfRollbackOnly(unitOfWork);
+
             var probe = await settle(attempt.Transaction).ConfigureAwait(false);
 
             try
@@ -316,6 +333,14 @@ internal abstract class InboxTransactionRunner(
         catch (Exception ex) when (unitOfWork.State == UnitOfWorkState.Completed)
         {
             logger.InboxPostCommitDrainFaulted(ex, storageId);
+        }
+    }
+
+    private static void _ThrowIfRollbackOnly(IUnitOfWork unitOfWork)
+    {
+        if (unitOfWork.RollbackOnlyError is { } joinedError)
+        {
+            throw new UnitOfWorkRollbackOnlyException(joinedError);
         }
     }
 

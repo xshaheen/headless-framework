@@ -315,7 +315,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             {
                 // The transaction rolls back when it is disposed below; tell the unit so participants observe a
                 // rollback (not an abandon), and read the retry marker before the unit reaches its terminal state.
-                retryPrevented = unitOfWork.IsRetryPrevented || CommandTimeoutFaults.IsDriverTimeout(fault);
+                retryPrevented = _MustNotReplay(unitOfWork, fault);
                 await _RollBackQuietlyAsync(unitOfWork).ConfigureAwait(false);
 
                 throw;
@@ -366,7 +366,7 @@ internal sealed class HeadlessSaveChangesPipeline(
             }
             catch (Exception fault) when (!state.SaveContext.CommitStarted)
             {
-                retryPrevented = unitOfWork.IsRetryPrevented || CommandTimeoutFaults.IsDriverTimeout(fault);
+                retryPrevented = _MustNotReplay(unitOfWork, fault);
                 _RunBlocking(() => _RollBackQuietlyAsync(unitOfWork));
 
                 throw;
@@ -429,7 +429,7 @@ internal sealed class HeadlessSaveChangesPipeline(
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         await dispatcher.DispatchAsync(occurrence, state.CancellationToken).ConfigureAwait(false);
-                        _EndReplayAfterHandler(unitOfWork, commitTransaction);
+                        _SettleAfterHandler(unitOfWork, commitTransaction);
                     }
 
                     state.SaveContext.DomainEventCursor++;
@@ -500,6 +500,7 @@ internal sealed class HeadlessSaveChangesPipeline(
 
             if (commitTransaction)
             {
+                _ThrowIfRollbackOnly(unitOfWork);
                 var providerTransaction = transaction.GetDbTransaction();
 
                 if (!sqlSucceededSinceLastUserCode)
@@ -606,7 +607,7 @@ internal sealed class HeadlessSaveChangesPipeline(
                     if (_MarkHandledOccurrence(state.SaveContext, occurrence))
                     {
                         _RunBlocking(() => dispatcher.DispatchAsync(occurrence));
-                        _EndReplayAfterHandler(unitOfWork, commitTransaction);
+                        _SettleAfterHandler(unitOfWork, commitTransaction);
                     }
 
                     state.SaveContext.DomainEventCursor++;
@@ -659,6 +660,7 @@ internal sealed class HeadlessSaveChangesPipeline(
 
             if (commitTransaction)
             {
+                _ThrowIfRollbackOnly(unitOfWork);
                 var providerTransaction = transaction.GetDbTransaction();
 
                 if (!sqlSucceededSinceLastUserCode)
@@ -738,12 +740,41 @@ internal sealed class HeadlessSaveChangesPipeline(
     /// it again, while the aggregate still commits. The pipeline cannot see what a handler wrote, so any handler that
     /// returned ends replay. A handler that throws has not returned, so a transient fault inside it still replays and
     /// re-runs it. A caller-owned save is replayed by the caller's block, which re-runs the handlers.
+    /// <para>
+    /// A handler that left the unit rollback-only ends the save here. The joined block's entities are still tracked, so
+    /// going on would write them, and a constraint they break would hide the block's error; it would also run the
+    /// remaining handlers on a unit that cannot commit.
+    /// </para>
     /// </summary>
-    private static void _EndReplayAfterHandler(IUnitOfWork? unitOfWork, bool commitTransaction)
+    private static void _SettleAfterHandler(IUnitOfWork? unitOfWork, bool commitTransaction)
     {
         if (commitTransaction)
         {
             unitOfWork?.PreventRetry(_HandlerReturnedReason);
+            _ThrowIfRollbackOnly(unitOfWork);
+        }
+    }
+
+    // A failed joined block is the save's answer, not a fault to retry; a timed-out command would only hold the caller
+    // for that long again.
+    private static bool _MustNotReplay(IUnitOfWork unitOfWork, Exception fault)
+    {
+        return unitOfWork.IsRetryPrevented
+            || fault is UnitOfWorkRollbackOnlyException
+            || CommandTimeoutFaults.IsDriverTimeout(fault);
+    }
+
+    /// <summary>
+    /// Refuses the pipeline's own commit when a block that joined the save's unit, most likely through a domain-event
+    /// handler, returned a failed result. The pipeline commits the transaction itself, so the unit's
+    /// <see cref="IUnitOfWork.CompleteAsync"/> would report the failure only after the commit. A save inside a
+    /// caller-owned transaction leaves the check to the owner of that transaction.
+    /// </summary>
+    private static void _ThrowIfRollbackOnly(IUnitOfWork? unitOfWork)
+    {
+        if (unitOfWork?.RollbackOnlyError is { } error)
+        {
+            throw new UnitOfWorkRollbackOnlyException(error);
         }
     }
 

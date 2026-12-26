@@ -10,6 +10,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Jobs.Managers;
 using Headless.Jobs.Provider;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -2009,6 +2010,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 
         public bool IsRetryPrevented => inner.IsRetryPrevented;
 
+        public Error? RollbackOnlyError => inner.RollbackOnlyError;
+
         public IDisposable OnCompleted(Func<ValueTask> work)
         {
             OnCommitCount++;
@@ -2038,6 +2041,8 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             where TFeature : class, IUnitOfWorkFeature => inner.GetFeature<TFeature>();
 
         public void PreventRetry() => inner.PreventRetry();
+
+        public void MarkRollbackOnly(Error error) => inner.MarkRollbackOnly(error);
 
         public ValueTask CompleteAsync(CancellationToken cancellationToken = default) =>
             inner.CompleteAsync(cancellationToken);

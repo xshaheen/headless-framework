@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
@@ -121,7 +122,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
         var attempts = 0;
 
         var act = () =>
-            run.ExecuteAsync(
+            run.ExecuteAsync<int>(
                 async (unit, ct) =>
                 {
                     attempts++;
@@ -268,6 +269,25 @@ public sealed class UnitOfWorkRunnerTests : TestBase
             );
 
         await act.Should().ThrowAsync<TransientFaultException>();
+        logger.Entries.Should().ContainSingle(entry => entry.EventId.Id == 10 && entry.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task should_log_a_rollback_fault_and_return_the_failed_result()
+    {
+        var logger = new CapturingLogger<UnitOfWorkFactory>();
+        var run = new Run(logger) { RollbackFault = new InvalidOperationException("rollback down") };
+        var refused = new ConflictError("test:refused", "The block refused.");
+
+        var result = await run.ExecuteAsync(
+            (_, _) => Task.FromResult(Result.Failure(refused)),
+            new ReplayOnceStrategy(),
+            AbortToken
+        );
+
+        result.TryGetError(out var error).Should().BeTrue();
+        error.Should().BeSameAs(refused);
+        run.Resources.Should().ContainSingle().Which.CommitCalls.Should().Be(0);
         logger.Entries.Should().ContainSingle(entry => entry.EventId.Id == 10 && entry.Level == LogLevel.Warning);
     }
 
@@ -502,8 +522,8 @@ public sealed class UnitOfWorkRunnerTests : TestBase
 
         public Exception? RollbackFault { get; init; }
 
-        public Task<int> ExecuteAsync(
-            Func<IUnitOfWork, CancellationToken, Task<int>> operation,
+        public Task<TResult> ExecuteAsync<TResult>(
+            Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
             IUnitOfWorkExecutionStrategy strategy,
             CancellationToken cancellationToken
         )

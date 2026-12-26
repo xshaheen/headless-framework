@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork.Internal;
 
 namespace Headless.UnitOfWork;
@@ -23,6 +24,8 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
     public bool IsRetryPrevented => unit.IsRetryPrevented;
 
     public string? RetryPreventedReason => unit.RetryPreventedReason;
+
+    public Error? RollbackOnlyError => unit.RollbackOnlyError;
 
     public IDisposable OnCompleted(Func<ValueTask> work)
     {
@@ -69,6 +72,13 @@ internal sealed class UnitOfWorkHandle(Internal.UnitOfWork unit, UnitOfWorkFacto
         Argument.IsNotNullOrWhiteSpace(reason);
 
         unit.PreventRetry(reason);
+    }
+
+    public void MarkRollbackOnly(Error error)
+    {
+        _ThrowIfDisposed();
+
+        unit.MarkRollbackOnly(error);
     }
 
     public async ValueTask CompleteAsync(CancellationToken cancellationToken = default)

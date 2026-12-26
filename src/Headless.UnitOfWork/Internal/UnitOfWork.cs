@@ -2,6 +2,7 @@
 
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -26,6 +27,7 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
     private int _state;
     private int _retryPrevented;
     private string? _retryPreventedReason;
+    private Error? _rollbackOnlyError;
 
     /// <summary>The lifecycle state published by the claim and, for completion, the outcome.</summary>
     internal UnitOfWorkState State => (UnitOfWorkState)Volatile.Read(ref _state);
@@ -58,6 +60,32 @@ internal sealed partial class UnitOfWork(IUnitOfWorkResource? resource, ILogger?
         }
 
         Interlocked.Exchange(ref _retryPrevented, 1);
+    }
+
+    /// <summary>The error of the first <see cref="MarkRollbackOnly" /> call, or <see langword="null" />.</summary>
+    internal Error? RollbackOnlyError => Volatile.Read(ref _rollbackOnlyError);
+
+    /// <summary>
+    /// Marks the unit rollback-only; the first error is kept and the mark never resets. Takes the lock of the terminal
+    /// claim, so a completion either sees the mark or claimed the unit first, and the late mark throws.
+    /// </summary>
+    internal void MarkRollbackOnly(Error error)
+    {
+        Argument.IsNotNull(error);
+
+        lock (_gate)
+        {
+            var state = State;
+
+            if (state != UnitOfWorkState.Active)
+            {
+                throw new InvalidOperationException(
+                    $"The unit of work is {state}; it can be marked rollback-only only while it is Active."
+                );
+            }
+
+            _rollbackOnlyError ??= error;
+        }
     }
 
     /// <summary>Registers a completion callback.</summary>

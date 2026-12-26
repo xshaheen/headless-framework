@@ -1,5 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+using Headless.UnitOfWork;
+
 namespace Headless.Messaging.Retry;
 
 /// <summary>
@@ -16,6 +19,11 @@ internal static class RetryExceptionClassifier
     /// <see cref="SubscriberExecutionFailedException"/> before it reaches the classifier. Unwrapping
     /// the wrapper exactly once mirrors <c>ISubscribeExecutor._PersistFailedStateAsync</c>'s
     /// circuit-breaker reporting path so the classifier observes the same effective exception type.
+    /// <para>
+    /// A <see cref="UnitOfWorkRollbackOnlyException"/> says that a command the consumer called answered with an error the
+    /// consumer did not handle. A business answer is the same on every attempt, so it is permanent, unless the error
+    /// itself says the condition passes: a dependency that is unavailable, or a rate limit.
+    /// </para>
     /// </remarks>
     public static bool IsPermanent(Exception exception)
     {
@@ -23,7 +31,8 @@ internal static class RetryExceptionClassifier
             is SubscriberNotFoundException
                 or ArgumentNullException
                 or ArgumentException
-                or NotSupportedException;
+                or NotSupportedException
+                or UnitOfWorkRollbackOnlyException { Error: not (UnavailableError or RateLimitedError) };
     }
 
     /// <summary>

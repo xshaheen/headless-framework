@@ -3,6 +3,7 @@
 using System.Data.Common;
 using Headless.EntityFramework.Testing;
 using Headless.Jobs;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -106,6 +107,43 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                 JobsKeyedPolicyScenarios.AssertPolicy(current!, replacementPolicy);
                 current!.IntentFingerprint.Should().Be(original!.IntentFingerprint);
             }
+        });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual Task a_returned_error_discards_business_rows_and_enlisted_jobs(bool joined) =>
+        _WithHostAsync(async host =>
+        {
+            var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+            Error refused = new ConflictError("test:refused", "The block refused.");
+            await using var context = await _ContextAsync(host);
+
+            var result = await factory.RunAsync<Result>(
+                context,
+                async (unit, ct) =>
+                {
+                    await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
+                        context.Database.GetDbConnection(),
+                        context.Database.CurrentTransaction!.GetDbTransaction(),
+                        ct
+                    );
+                    (await _ScheduleAsync(unit.Jobs, new JobKey("refused"), "first", ct))
+                        .IsProvisional.Should()
+                        .BeTrue();
+                    await unit.Jobs.EnqueueAsync(new CoordinatedFacadeRequest(Guid.Empty, "refused"), ct);
+
+                    // Either the block that wrote returns the error, or the block it joined does.
+                    return joined
+                        ? await factory.RunAsync<Result>(context, (_, _) => Task.FromResult<Result>(refused), ct)
+                        : refused;
+                },
+                AbortToken
+            );
+
+            result.TryGetError(out var error).Should().BeTrue();
+            error.Should().BeSameAs(refused);
+            await _AssertRowCountsAsync(probeRows: 0, timeJobs: 0);
         });
 
     [Fact]

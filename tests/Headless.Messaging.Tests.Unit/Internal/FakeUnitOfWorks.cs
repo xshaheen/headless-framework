@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
 using Headless.UnitOfWork;
 
 namespace Tests.Internal;
@@ -46,6 +47,8 @@ internal sealed class FakeUnitOfWork : IUnitOfWork
     public IUnitOfWorkResource? Resource { get; init; }
 
     public bool IsRetryPrevented { get; private set; }
+
+    public Error? RollbackOnlyError { get; private set; }
 
     public IDisposable OnCompleted(Func<ValueTask> work)
     {
@@ -94,6 +97,8 @@ internal sealed class FakeUnitOfWork : IUnitOfWork
         where TFeature : class, IUnitOfWorkFeature => null;
 
     public void PreventRetry() => IsRetryPrevented = true;
+
+    public void MarkRollbackOnly(Error error) => RollbackOnlyError ??= error;
 
     public async ValueTask CompleteAsync(CancellationToken cancellationToken = default)
     {
