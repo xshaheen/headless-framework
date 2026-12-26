@@ -18,6 +18,12 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
     /// <summary>Statements between the block and the call, which can carry the block's result into another local.</summary>
     private readonly List<StatementSyntax> _between = [];
 
+    /// <summary>
+    /// The variables that hold all the block returned. One that holds a part, such as an error, can say the opposite: not
+    /// null means that the block failed.
+    /// </summary>
+    private readonly HashSet<ISymbol> _whole = [with(SymbolEqualityComparer.Default)];
+
     public bool Follows(InvocationExpressionSyntax call)
     {
         // The argument of the call runs before the call, as in queue.EnqueueAsync(await factory.RunAsync(...)).
@@ -40,7 +46,7 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
             }
 
             // The block can sit in the header of a statement whose body holds the call.
-            if (_HeaderOf(ancestor, current) is { } header)
+            if (ControlFlow.HeaderOf(ancestor, current) is { } header)
             {
                 _AddCondition(ancestor, current);
 
@@ -75,8 +81,7 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         {
             if (_BlockIn(statement) is { } block)
             {
-                // if (!(await factory.RunAsync(...)).IsSuccess) { return; } guards the call as well as holding the block.
-                _AddGuard(statement);
+                _AddHolder(statement, block);
                 return (block, statement);
             }
 
@@ -87,22 +92,43 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         return null;
     }
 
+    /// <summary>
+    /// Keeps the conditions inside the statement that holds the block, as in <c>using (scope) { var result = await
+    /// factory.RunAsync(…); if (result.IsSuccess) return; }</c>.
+    /// </summary>
+    private void _AddHolder(StatementSyntax holder, InvocationExpressionSyntax block)
+    {
+        // if (!(await factory.RunAsync(...)).IsSuccess) { return; } guards the call as well as holding the block.
+        if (holder is IfStatementSyntax or SwitchStatementSyntax)
+        {
+            _AddGuard(holder);
+            return;
+        }
+
+        var lists = block.Ancestors().TakeWhile(ancestor => holder.Span.Contains(ancestor.Span)).ToList();
+
+        // Later statements first, the order in which the walk back from the call meets them.
+        for (var index = lists.Count - 1; index >= 0; index--)
+        {
+            if (lists[index] is DoStatementSyntax loop)
+            {
+                _conditions.Add((loop.Condition, Holds: false));
+            }
+
+            foreach (
+                var statement in (ControlFlow.StatementsOf(lists[index]) ?? [])
+                    .Where(candidate => candidate.SpanStart > block.SpanStart)
+                    .Reverse()
+            )
+            {
+                _AddGuard(statement, insideHolder: true);
+                _between.Add(statement);
+            }
+        }
+    }
+
     private InvocationExpressionSyntax? _BlockIn(SyntaxNode node) =>
         ControlFlow.CallsThatRan(node).FirstOrDefault(call => blocks.IsBlock(model, call, cancellationToken));
-
-    /// <summary>What a statement or an expression evaluates before the part of it that holds the call.</summary>
-    private static ExpressionSyntax? _HeaderOf(SyntaxNode node, SyntaxNode part) =>
-        node switch
-        {
-            IfStatementSyntax branch when part != branch.Condition => branch.Condition,
-            SwitchStatementSyntax @switch when part != @switch.Expression => @switch.Expression,
-            SwitchExpressionSyntax @switch when part != @switch.GoverningExpression => @switch.GoverningExpression,
-            ConditionalExpressionSyntax conditional when part != conditional.Condition => conditional.Condition,
-            CommonForEachStatementSyntax loop when part != loop.Expression => loop.Expression,
-            WhileStatementSyntax loop when part != loop.Condition => loop.Condition,
-            BinaryExpressionSyntax binary when part == binary.Right => binary.Left,
-            _ => null,
-        };
 
     private void _AddCondition(SyntaxNode node, SyntaxNode part)
     {
@@ -133,24 +159,72 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         }
     }
 
-    /// <summary>A statement that leaves the function on one branch puts the call on the other one.</summary>
-    private void _AddGuard(StatementSyntax statement)
+    /// <summary>
+    /// A statement that leaves on one branch puts the call on the other one. Inside the statement that holds the block, a
+    /// break or a continue can lead to the call as well as away from it, so its condition says nothing certain.
+    /// </summary>
+    private void _AddGuard(StatementSyntax statement, bool insideHolder = false)
     {
-        switch (statement)
+        if (statement is BlockSyntax list)
         {
-            case IfStatementSyntax branch when ControlFlow.Exits(branch.Statement):
-                _conditions.Add((branch.Condition, Holds: false));
-                break;
-            case IfStatementSyntax { Else: { } @else } branch when ControlFlow.Exits(@else.Statement):
-                _conditions.Add((branch.Condition, Holds: true));
-                break;
-            case SwitchStatementSyntax @switch
-                when @switch
-                    .DescendantNodes(node => !ControlFlow.IsFunction(node))
-                    .Any(node => node is ReturnStatementSyntax or ThrowStatementSyntax):
-                _conditions.Add((@switch.Expression, Holds: true));
-                break;
+            foreach (var inner in list.Statements)
+            {
+                _AddGuard(inner, insideHolder);
+            }
+
+            return;
         }
+
+        if (statement is IfStatementSyntax branch)
+        {
+            if (_Leaves(branch.Statement, insideHolder))
+            {
+                _conditions.Add((branch.Condition, Holds: false));
+            }
+            else if (branch.Else is { } other && _Leaves(other.Statement, insideHolder))
+            {
+                _conditions.Add((branch.Condition, Holds: true));
+            }
+            else if (ControlFlow.CanLeave(branch))
+            {
+                _AddUncertain(branch.Condition);
+                _AddGuard(branch.Statement, insideHolder);
+
+                if (branch.Else is { } @else)
+                {
+                    _AddGuard(@else.Statement, insideHolder);
+                }
+            }
+
+            return;
+        }
+
+        foreach (var jump in ControlFlow.JumpsIn(statement))
+        {
+            foreach (var ancestor in jump.Ancestors().TakeWhile(ancestor => statement.Span.Contains(ancestor.Span)))
+            {
+                if (ControlFlow.HeaderOf(ancestor, jump) is { } condition)
+                {
+                    _AddUncertain(condition);
+                }
+            }
+        }
+    }
+
+    private static bool _Leaves(StatementSyntax statement, bool insideHolder) =>
+        ControlFlow.Exits(statement)
+        && !(
+            insideHolder
+            && ControlFlow
+                .JumpsIn(statement)
+                .Any(jump => jump is BreakStatementSyntax or ContinueStatementSyntax or GotoStatementSyntax)
+        );
+
+    /// <summary>Keeps a condition that can have come out either way, which matters only when it reads the result.</summary>
+    private void _AddUncertain(ExpressionSyntax condition)
+    {
+        _conditions.Add((condition, Holds: true));
+        _conditions.Add((condition, Holds: false));
     }
 
     private bool _ReadsAsSuccess(InvocationExpressionSyntax block, SyntaxNode holder)
@@ -168,7 +242,7 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
     }
 
     /// <summary>
-    /// Every local that carries what the block returned or wrote: one its statement declares or assigns, one it assigns
+    /// Every variable that carries what the block returned or wrote: one its statement declares or assigns, one it assigns
     /// from inside, and one a later statement derives from any of those.
     /// </summary>
     private HashSet<ISymbol> _ResultsOf(InvocationExpressionSyntax block, SyntaxNode holder)
@@ -176,14 +250,15 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         var results = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
         // The body of the statement that holds the block, if it has one, is not part of how the result is kept.
-        _AddWrittenLocals(holder is IfStatementSyntax branch ? branch.Condition : holder, results);
-        _AddWrittenLocals(block, results);
+        _AddWritten(holder is IfStatementSyntax branch ? branch.Condition : holder, results);
+        _AddWritten(block, results);
+        _AddWhole(holder, block);
 
         for (var index = _between.Count - 1; index >= 0; index--)
         {
             if (_Reads(_between[index], results))
             {
-                _AddWrittenLocals(_between[index], results);
+                _AddWritten(_between[index], results);
             }
         }
 
@@ -191,33 +266,71 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         {
             if (_Reads(condition, results))
             {
-                _AddWrittenLocals(condition, results);
+                _AddWritten(condition, results);
             }
         }
 
         return results;
     }
 
-    private void _AddWrittenLocals(SyntaxNode node, HashSet<ISymbol> results)
+    private void _AddWhole(SyntaxNode holder, InvocationExpressionSyntax block)
+    {
+        foreach (var ancestor in block.Ancestors().TakeWhile(ancestor => holder.Span.Contains(ancestor.Span)))
+        {
+            switch (ancestor)
+            {
+                case VariableDeclaratorSyntax { Initializer.Value: var value } when _IsOutcome(value, block):
+                    _AddVariable(model.GetDeclaredSymbol(ancestor, cancellationToken), _whole);
+                    return;
+                case AssignmentExpressionSyntax
+                {
+                    Left: IdentifierNameSyntax or MemberAccessExpressionSyntax
+                } assignment when _IsOutcome(assignment.Right, block):
+                    _AddTarget(assignment.Left, _whole);
+                    return;
+            }
+        }
+    }
+
+    private void _AddWritten(SyntaxNode node, HashSet<ISymbol> results)
     {
         foreach (var descendant in node.DescendantNodesAndSelf())
         {
-            var symbol = descendant switch
+            switch (descendant)
             {
-                VariableDeclaratorSyntax or SingleVariableDesignationSyntax => model.GetDeclaredSymbol(
-                    descendant,
-                    cancellationToken
-                ),
-                AssignmentExpressionSyntax { Left: IdentifierNameSyntax target } => model
-                    .GetSymbolInfo(target, cancellationToken)
-                    .Symbol,
-                _ => null,
-            };
-
-            if (symbol is ILocalSymbol)
-            {
-                results.Add(symbol);
+                case VariableDeclaratorSyntax or SingleVariableDesignationSyntax:
+                    _AddVariable(model.GetDeclaredSymbol(descendant, cancellationToken), results);
+                    break;
+                case AssignmentExpressionSyntax assignment:
+                    _AddTarget(assignment.Left, results);
+                    break;
+                case ArgumentSyntax argument when !argument.RefKindKeyword.IsKind(SyntaxKind.None):
+                    _AddTarget(argument.Expression, results);
+                    break;
             }
+        }
+    }
+
+    private void _AddTarget(ExpressionSyntax target, HashSet<ISymbol> results)
+    {
+        if (target is TupleExpressionSyntax tuple)
+        {
+            foreach (var element in tuple.Arguments)
+            {
+                _AddTarget(element.Expression, results);
+            }
+        }
+        else if (target is IdentifierNameSyntax or MemberAccessExpressionSyntax)
+        {
+            _AddVariable(model.GetSymbolInfo(target, cancellationToken).Symbol, results);
+        }
+    }
+
+    private static void _AddVariable(ISymbol? symbol, HashSet<ISymbol> results)
+    {
+        if (symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol or IPropertySymbol)
+        {
+            results.Add(symbol);
         }
     }
 
@@ -262,7 +375,7 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
             return Meaning.Unrelated;
         }
 
-        return _SaysSuccess(condition, block, results) switch
+        return _SaysSuccess(condition, block) switch
         {
             null => Meaning.Unknown,
             { } success => success == holds ? Meaning.Success : Meaning.Failure,
@@ -288,29 +401,14 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
     /// Whether a true <paramref name="condition"/> means the block succeeded, from the members of <c>Result</c> and from
     /// a null check, because a block that found nothing returns null. <see langword="null"/> when it could mean either.
     /// </summary>
-    private bool? _SaysSuccess(
-        ExpressionSyntax condition,
-        InvocationExpressionSyntax block,
-        HashSet<ISymbol> results
-    ) =>
+    private bool? _SaysSuccess(ExpressionSyntax condition, InvocationExpressionSyntax block) =>
         condition switch
         {
-            MemberAccessExpressionSyntax access when _IsOutcome(access.Expression, block, results) => _MeaningOf(
-                access.Name
-            ),
+            MemberAccessExpressionSyntax access when _IsOutcome(access.Expression, block) => _MeaningOf(access.Name),
             InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax access }
-                when _IsOutcome(access.Expression, block, results) => _MeaningOf(access.Name),
-            IsPatternExpressionSyntax pattern when _IsOutcome(pattern.Expression, block, results) =>
-                pattern.Pattern switch
-                {
-                    ConstantPatternSyntax constant when _IsNull(constant.Expression) => false,
-                    UnaryPatternSyntax { Pattern: ConstantPatternSyntax constant } when _IsNull(constant.Expression) =>
-                        true,
-                    RecursivePatternSyntax { PropertyPatternClause.Subpatterns.Count: 0 } => true,
-                    _ => null,
-                },
-            BinaryExpressionSyntax comparison
-                when _IsNull(comparison.Right) && _IsOutcome(comparison.Left, block, results) =>
+                when _IsOutcome(access.Expression, block) => _MeaningOf(access.Name),
+            IsPatternExpressionSyntax pattern when _IsOutcome(pattern.Expression, block) => _MeaningOf(pattern.Pattern),
+            BinaryExpressionSyntax comparison when _IsNull(comparison.Right) && _IsOutcome(comparison.Left, block) =>
                 comparison.Kind() switch
                 {
                     SyntaxKind.EqualsExpression => false,
@@ -320,17 +418,19 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
             _ => null,
         };
 
-    private bool _IsOutcome(ExpressionSyntax expression, InvocationExpressionSyntax block, HashSet<ISymbol> results) =>
+    /// <summary>Whether the expression is all the block returned: the block itself, or a variable that holds its result.</summary>
+    private bool _IsOutcome(ExpressionSyntax expression, InvocationExpressionSyntax block) =>
         expression switch
         {
-            ParenthesizedExpressionSyntax parenthesized => _IsOutcome(parenthesized.Expression, block, results),
-            AwaitExpressionSyntax awaited => _IsOutcome(awaited.Expression, block, results),
+            ParenthesizedExpressionSyntax parenthesized => _IsOutcome(parenthesized.Expression, block),
+            AwaitExpressionSyntax awaited => _IsOutcome(awaited.Expression, block),
             InvocationExpressionSyntax call when call == block => true,
             InvocationExpressionSyntax
             {
                 Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "ConfigureAwait" } access,
-            } => _IsOutcome(access.Expression, block, results),
-            _ => _IsResult(expression, results),
+            } => _IsOutcome(access.Expression, block),
+            MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } member => _IsResult(member.Name, _whole),
+            _ => _IsResult(expression, _whole),
         };
 
     private static bool? _MeaningOf(SimpleNameSyntax member) =>
@@ -338,6 +438,24 @@ internal sealed class PathAfterBlock(SemanticModel model, UnitOfWorkBlock blocks
         {
             "IsSuccess" or "TryGetValue" => true,
             "IsFailure" or "TryGetError" => false,
+            _ => null,
+        };
+
+    private static bool? _MeaningOf(PatternSyntax pattern) =>
+        pattern switch
+        {
+            ParenthesizedPatternSyntax parenthesized => _MeaningOf(parenthesized.Pattern),
+            UnaryPatternSyntax negation => !_MeaningOf(negation.Pattern),
+            ConstantPatternSyntax constant when _IsNull(constant.Expression) => false,
+            RecursivePatternSyntax { PropertyPatternClause.Subpatterns.Count: 0 } => true,
+            RecursivePatternSyntax { PropertyPatternClause.Subpatterns: { Count: 1 } members }
+                when members[0] is { NameColon.Name: var member, Pattern: ConstantPatternSyntax value } =>
+                value.Expression.Kind() switch
+                {
+                    SyntaxKind.TrueLiteralExpression => _MeaningOf(member),
+                    SyntaxKind.FalseLiteralExpression => !_MeaningOf(member),
+                    _ => null,
+                },
             _ => null,
         };
 

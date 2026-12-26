@@ -23,7 +23,8 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
     private const string _HttpClient = "System.Net.Http.HttpClient";
     private const string _HttpMessageInvoker = "System.Net.Http.HttpMessageInvoker";
     private const string _HttpMethod = "System.Net.Http.HttpMethod";
-    private const string _HttpSend = "SendAsync";
+    private const string _HttpSend = "Send";
+    private const string _HttpSendAsync = "SendAsync";
 
     /// <summary>The types that send, by metadata name, with the members that do. The tests check both against the real types.</summary>
     internal static ImmutableArray<(string Type, ImmutableHashSet<string> Members)> Senders { get; } =
@@ -53,13 +54,20 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
                 "PatchAsJsonAsync",
                 "DeleteFromJsonAsync",
                 _HttpSend,
+                _HttpSendAsync,
             ]
         ),
-        (_HttpMessageInvoker, [_HttpSend]),
+        (_HttpMessageInvoker, [_HttpSend, _HttpSendAsync]),
     ];
 
     /// <summary>The HTTP methods that write. A request with any other method, or one built out of sight, is not reported.</summary>
-    private static readonly ImmutableHashSet<string> _HttpWrites = ["Post", "Put", "Patch", "Delete"];
+    private static readonly ImmutableHashSet<string> _HttpWrites = ImmutableHashSet.Create(
+        StringComparer.OrdinalIgnoreCase,
+        "Post",
+        "Put",
+        "Patch",
+        "Delete"
+    );
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [DiagnosticDescriptors.SendInsideBlock];
@@ -119,9 +127,7 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
             || !members.Contains(method.Name)
             || Mocks.IsSetupOrCheck(invocation)
             || _EnclosingUnit(model, call, blocks, context.CancellationToken) is not { } unit
-            || (
-                string.Equals(method.Name, _HttpSend, StringComparison.Ordinal) && _IsHttp(type) && !_Writes(invocation)
-            )
+            || (method.Name is _HttpSend or _HttpSendAsync && _IsHttp(type) && !_Writes(invocation))
         )
         {
             return;
@@ -160,6 +166,16 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
                 return null;
             }
 
+            if (ancestor is LocalFunctionStatementSyntax local)
+            {
+                if (!UnitScope.ReferencesTo(model, local, cancellationToken).Any(_IsCalled))
+                {
+                    return null;
+                }
+
+                continue;
+            }
+
             if (ancestor is not AnonymousFunctionExpressionSyntax lambda)
             {
                 continue;
@@ -183,10 +199,12 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
         return null;
     }
 
+    private static bool _IsCalled(IdentifierNameSyntax reference) => reference.Parent is InvocationExpressionSyntax;
+
     /// <summary>
-    /// Whether a lambda in the block goes to a call that gives something back, as in <c>Task.WhenAll(users.Select(user =&gt;
-    /// …))</c> or <c>retry.ExecuteAsync(() =&gt; …)</c>. One that is stored, or given to a call that returns nothing, such
-    /// as <c>afterCommit.Add(() =&gt; …)</c>, can run after the block.
+    /// Whether a lambda in the block goes to a call that gives back a task or a sequence, as in <c>Task.WhenAll(users.Select(user =&gt;
+    /// …))</c> or <c>retry.ExecuteAsync(() =&gt; …)</c>. One that is stored, or given to any other call, such as
+    /// <c>afterCommit.Add(() =&gt; …)</c>, can run after the block.
     /// </summary>
     private static bool _IsRunByItsReceiver(
         SemanticModel model,
@@ -194,7 +212,20 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
         CancellationToken cancellationToken
     ) =>
         UnitOfWorkBlock.TargetOf(lambda) is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call }
-        && model.GetSymbolInfo(call, cancellationToken).Symbol is IMethodSymbol { ReturnsVoid: false };
+        && model.GetSymbolInfo(call, cancellationToken).Symbol is IMethodSymbol { ReturnType: var returned }
+        && (_IsTask(returned) || _IsSequence(returned) || returned.AllInterfaces.Any(_IsSequence));
+
+    private static bool _IsTask(ITypeSymbol type) =>
+        type.Name is "Task" or "ValueTask"
+        && string.Equals(
+            type.ContainingNamespace?.ToDisplayString(),
+            "System.Threading.Tasks",
+            StringComparison.Ordinal
+        );
+
+    private static bool _IsSequence(ITypeSymbol type) =>
+        type.OriginalDefinition.SpecialType is SpecialType.System_Collections_Generic_IEnumerable_T
+        || type.OriginalDefinition.ToDisplayString() is "System.Collections.Generic.IAsyncEnumerable<T>";
 
     private static bool _PreventsRetry(
         SemanticModel model,
@@ -232,11 +263,47 @@ public sealed class SendInsideBlockAnalyzer : DiagnosticAnalyzer
         }
 
         return request is IObjectCreationOperation creation
-            && creation.Arguments.Any(argument =>
-                argument.Value is IPropertyReferenceOperation { Property: var method }
-                && string.Equals(method.ContainingType.ToDisplayString(), _HttpMethod, StringComparison.Ordinal)
-                && _HttpWrites.Contains(method.Name)
+            && (
+                creation.Arguments.Any(argument => _IsWriteMethod(argument.Value))
+                || creation.Initializer?.Initializers.Any(member =>
+                    member is ISimpleAssignmentOperation assignment && _IsWriteMethod(assignment.Value)
+                )
+                    is true
             );
+    }
+
+    /// <summary>Whether the value is <c>HttpMethod.Post</c>, <c>new HttpMethod("POST")</c>, or <c>HttpMethod.Parse("POST")</c>.</summary>
+    private static bool _IsWriteMethod(IOperation value)
+    {
+        while (value is IConversionOperation conversion)
+        {
+            value = conversion.Operand;
+        }
+
+        if (!string.Equals(value.Type?.ToDisplayString(), _HttpMethod, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return value switch
+        {
+            IPropertyReferenceOperation { Property.Name: var name } => _HttpWrites.Contains(name),
+            IObjectCreationOperation { Arguments: { Length: 1 } arguments } => _IsWriteName(arguments[0].Value),
+            IInvocationOperation { TargetMethod.Name: "Parse", Arguments: { Length: 1 } arguments } => _IsWriteName(
+                arguments[0].Value
+            ),
+            _ => false,
+        };
+    }
+
+    private static bool _IsWriteName(IOperation value)
+    {
+        while (value is IConversionOperation conversion)
+        {
+            value = conversion.Operand;
+        }
+
+        return value.ConstantValue is { HasValue: true, Value: string name } && _HttpWrites.Contains(name);
     }
 
     private static IOperation? _InitializerOf(ILocalSymbol local, IInvocationOperation use)

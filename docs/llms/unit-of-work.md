@@ -950,17 +950,18 @@ HF2001–HF2005, HF2008, and HF2010 report a call only when the code at the call
 - An `IUnitOfWork` lambda or method parameter (the `RunAsync(db, (unit, ct) => …)` block), or a local such as `var unit = db.UnitOfWork()`, `connection.UnitOfWork()`, `context.GetRequiredUnitOfWork()` or `context.UnitOfWork` in a consumer, or the handle `factory.Enlist(db, transaction)` returns. A unit captured from an enclosing method or lambda counts at any depth.
 - The unit is declared before the call and definitely assigned there.
 - The compiler's nullable flow state for the unit at the call is not-null. `db.UnitOfWork()`, `connection.UnitOfWork()`, and `context.UnitOfWork` return `IUnitOfWork?`, so the call counts only after a check such as `if (unit is null) return;`, `?? throw`, or `is { } unit`. `context.GetRequiredUnitOfWork()` returns `IUnitOfWork` and needs none. Where nullable analysis is off, the unit counts.
-- A consumer that keeps no unit in a local counts where it shows that it has one: after a null check of `context.UnitOfWork`, or anywhere in a method that calls `context.GetRequiredUnitOfWork()` on the same path.
-- Inside a callback passed to `OnCompleted` or `OnFailed` (a lambda, or a local function passed as a method group), a unit declared outside the callback does not count: the callback runs after the transaction ends, where the autonomous call is correct and the enlisted receiver refuses the write.
+- A consumer that keeps no unit in a local counts where it shows that it has one: after a null check of `context.UnitOfWork`, or where `context.GetRequiredUnitOfWork()` always runs before or after the call. A call on a branch that returns first does not count.
+- Inside a callback passed to `OnCompleted` or `OnFailed` (a lambda, or a local function that is passed as a method group or called from the lambda), a unit declared outside the callback does not count: the callback runs after the transaction ends, where the autonomous call is correct and the enlisted receiver refuses the write.
 - Inside a `static` lambda or local function, an outer unit does not count.
 - After a statement that always runs before the call and completes, rolls back, or disposes the unit, the unit does not count. An `if` with an `else`, a `switch` with a `default`, and a `try` count when each branch ends the unit or leaves the method. A rollback inside an early-exit branch (`if (!valid) { await unit.RollbackAsync(); return; }`) leaves the unit live on the path that reaches the call, so the call is still reported.
+- In the `catch` or `finally` of a `try` block that ends the unit, the unit does not count, because it may have ended.
 - Fields, properties, and primary-constructor parameters are not units in scope.
 - A local that NSubstitute, Moq, or FakeItEasy made, such as `Substitute.For<IUnitOfWork>()`, does not count. No rule reports a call that sets up or verifies a mock, such as `queue.Received(1).EnqueueAsync(...)`.
 - When several units are eligible, the message names the one declared last.
 
 ### Known limits
 
-- **A consumer that never mentions its unit is not reported.** `IConsume<T>` does not say whether a delivery has a unit: the host's inbox guarantee, the message storage, and every-instance delivery decide it. Call `context.GetRequiredUnitOfWork()` in a consumer that depends on the unit. It throws where there is none, and the rules then cover the whole method.
+- **A consumer that never mentions its unit is not reported.** `IConsume<T>` does not say whether a delivery has a unit: the host's inbox guarantee, the message storage, and every-instance delivery decide it. Call `context.GetRequiredUnitOfWork()` first in a consumer that depends on the unit. It throws where there is none, and the rules then cover the rest of the method.
 - A unit declared as a `foreach` iteration variable is not counted, so calls in the loop body are not reported.
 - A local function declared before the unit cannot capture it, so a call inside it is not reported even when the function runs later.
 - HF2007 and HF2009 see the block and the method around it, not a method they call.

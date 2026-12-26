@@ -51,6 +51,23 @@ public sealed class HF2007SendInsideBlockTests : TestBase
         "using var request = new HttpRequestMessage(HttpMethod.Delete, \"/charges/1\"); await http.SendAsync(request, token);",
         "SendAsync"
     )]
+    [InlineData(
+        "await http.SendAsync(new HttpRequestMessage { Method = HttpMethod.Post, RequestUri = new Uri(\"https://x\") }, token);",
+        "SendAsync"
+    )]
+    [InlineData(
+        "var request2 = new HttpRequestMessage { Method = HttpMethod.Put }; await http.SendAsync(request2, token);",
+        "SendAsync"
+    )]
+    [InlineData(
+        "await http.SendAsync(new HttpRequestMessage(new HttpMethod(\"POST\"), \"/charges\"), token);",
+        "SendAsync"
+    )]
+    [InlineData(
+        "await http.SendAsync(new HttpRequestMessage(HttpMethod.Parse(\"patch\"), \"/charges\"), token);",
+        "SendAsync"
+    )]
+    [InlineData("http.Send(new HttpRequestMessage(HttpMethod.Post, \"/charges\"), token); await Task.Yield();", "Send")]
     [InlineData("if (token.CanBeCanceled) { await emails.SendAsync(mail, token); }", "SendAsync")]
     [InlineData("await Task.WhenAll(new[] { 1, 2 }.Select(_ => emails.SendAsync(mail, token).AsTask()));", "SendAsync")]
     [InlineData("await Notify(); async Task Notify() => await emails.SendAsync(mail, token);", "SendAsync")]
@@ -84,13 +101,21 @@ public sealed class HF2007SendInsideBlockTests : TestBase
     // Reads.
     [InlineData("await http.GetAsync(\"/rates\", token);")]
     [InlineData("await http.SendAsync(new HttpRequestMessage(HttpMethod.Get, \"/rates\"), token);")]
+    [InlineData("await http.SendAsync(new HttpRequestMessage { Method = HttpMethod.Get }, token);")]
+    [InlineData("await http.SendAsync(new HttpRequestMessage(new HttpMethod(\"GET\"), \"/rates\"), token);")]
     // A request built out of sight could be either.
     [InlineData("await http.SendAsync(request, token);")]
     // After the transaction, when the unit runs its callbacks.
     [InlineData("unit.OnCompleted(async () => { await emails.SendAsync(mail); });")]
     [InlineData("unit.OnFailed(async failure => { await emails.SendAsync(mail); });")]
     [InlineData("unit.OnCompleted(Notify); async ValueTask Notify() => await emails.SendAsync(mail);")]
+    [InlineData("unit.OnCompleted(() => Notify(1)); async ValueTask Notify(int id) => await emails.SendAsync(mail);")]
     // Kept for later, so nothing says it runs in the block.
+    [InlineData("async Task Unused() => await emails.SendAsync(mail, token);")]
+    [InlineData(
+        "Func<Task> send = Notify; GC.KeepAlive(send); async Task Notify() => await emails.SendAsync(mail, token);"
+    )]
+    [InlineData("using var kept = Register(() => emails.SendAsync(mail, token).AsTask());")]
     [InlineData("later.Add(() => emails.SendAsync(mail, token).AsTask());")]
     [InlineData("Func<Task> send = () => emails.SendAsync(mail, token).AsTask(); GC.KeepAlive(send);")]
     // The block said that it must not run again, or has already rolled back.
@@ -135,6 +160,8 @@ public sealed class HF2007SendInsideBlockTests : TestBase
                     HttpClient http
                 )
                 {
+                    private static IDisposable Register(Func<Task> work) => throw new InvalidOperationException();
+
                     private static Task Around(Func<Task> work) => work();
 
                     public async Task Handle(

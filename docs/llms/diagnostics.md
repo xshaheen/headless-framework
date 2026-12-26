@@ -1949,7 +1949,7 @@ public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
 
 **Error.** An email, SMS, or push send, or an HTTP write, runs inside a block that owns a transaction. The block can roll back, and it [runs again](unit-of-work.md#replay-per-runasync-overload) after a transient fault when a retry is configured. The send can then go out for work that rolled back, or go out twice.
 
-Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.SendAsync` is reported only when the call, or the local it sends, is built with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in a block that calls `unit.PreventRetry(...)`, or in `RunAsync(operation)` with no database, which has no transaction. The rule sees the block itself and no method the block calls. There is no code fix.
+Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.Send` and `SendAsync` are reported only when the call, or the local it sends, builds the request with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in a block that calls `unit.PreventRetry(...)`, or in `RunAsync(operation)` with no database, which has no transaction. The rule sees the block itself and no method the block calls. There is no code fix.
 
 **Wrong**
 
@@ -2084,6 +2084,8 @@ public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
         );
 }
 ```
+
+When the message needs data that only exists after the block, enqueue a job inside the block that carries the ID, and get the data in its handler.
 
 **Suppress:** fair when losing the message or the job is acceptable, or another process creates it again. Also suppress it on a host whose unit uses a different database from the message or job storage. Write that reason: `#pragma warning disable HF2009 // <why>`.
 

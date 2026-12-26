@@ -225,8 +225,8 @@ internal static class UnitScope
             .Nullability.FlowState;
 
     /// <summary>
-    /// Whether a statement on the same path as the call asks <paramref name="context"/> for its required unit, before the
-    /// call or after it.
+    /// Whether the method asks <paramref name="context"/> for its required unit on every path through the call: in a
+    /// statement that always runs before the call, or in one that always runs after it.
     /// </summary>
     private static bool _RequiresUnit(
         SemanticModel model,
@@ -235,31 +235,82 @@ internal static class UnitScope
         CancellationToken cancellationToken
     )
     {
-        foreach (var ancestor in call.AncestorsAndSelf())
+        SyntaxNode current = call;
+        var continues = true;
+
+        foreach (var ancestor in call.Ancestors())
         {
-            if (ControlFlow.IsMember(ancestor))
+            // A local function can be called from anywhere, so the statements around it prove nothing about its body.
+            if (ControlFlow.IsMember(ancestor) || ancestor is LocalFunctionStatementSyntax)
             {
                 return false;
             }
 
-            var asked = (ControlFlow.StatementsOf(ancestor) ?? []).Any(statement =>
-                ControlFlow
-                    .CallsThatRan(statement)
-                    .Any(candidate =>
-                        candidate.Expression
-                            is MemberAccessExpressionSyntax { Name.Identifier.ValueText: _RequiredUnitMember } access
-                        && _IsReferenceTo(model, access.Expression, context, cancellationToken)
-                    )
-            );
-
-            if (asked)
+            if (ControlFlow.HeaderOf(ancestor, current) is { } header)
             {
-                return true;
+                // A branch that depends on the unit can be the one without a unit. Flow analysis has already said so.
+                if (_Reads(header, context, _ContextUnitMember))
+                {
+                    return false;
+                }
+
+                if (Asks(header))
+                {
+                    return true;
+                }
             }
+
+            foreach (var statement in ControlFlow.StatementsOf(ancestor) ?? [])
+            {
+                var isAfter = statement.SpanStart > current.SpanStart;
+                var holdsCall = statement.Span.Contains(call.Span);
+
+                if (isAfter && !continues)
+                {
+                    break;
+                }
+
+                // Only the statement the call belongs to directly runs as a whole with the call.
+                if ((!holdsCall || _IsOwnStatement(statement, call)) && Asks(statement))
+                {
+                    return true;
+                }
+
+                if ((isAfter || holdsCall) && ControlFlow.CanLeave(statement))
+                {
+                    continues = false;
+                }
+            }
+
+            // A lambda returns to the code that called it, and the method goes on.
+            continues |= ControlFlow.IsFunction(ancestor);
+            current = ancestor;
         }
 
         return false;
+
+        bool Asks(SyntaxNode node) =>
+            ControlFlow
+                .CallsThatRan(node)
+                .Any(candidate =>
+                    candidate.Expression
+                        is MemberAccessExpressionSyntax { Name.Identifier.ValueText: _RequiredUnitMember } access
+                    && _IsReferenceTo(model, access.Expression, context, cancellationToken)
+                );
     }
+
+    private static bool _IsOwnStatement(StatementSyntax statement, InvocationExpressionSyntax call) =>
+        call.Ancestors().OfType<StatementSyntax>().FirstOrDefault() == statement;
+
+    private static bool _Reads(ExpressionSyntax expression, ISymbol context, string member) =>
+        expression
+            .DescendantNodesAndSelf()
+            .OfType<MemberAccessExpressionSyntax>()
+            .Any(access =>
+                string.Equals(access.Name.Identifier.ValueText, member, StringComparison.Ordinal)
+                && access.Expression is IdentifierNameSyntax identifier
+                && string.Equals(identifier.Identifier.ValueText, context.Name, StringComparison.Ordinal)
+            );
 
     /// <summary>
     /// Whether a function between the call and the unit's declaration hides the unit: a static lambda or local function
@@ -333,18 +384,53 @@ internal static class UnitScope
                 );
         }
 
-        // A local function registered as a method group, such as unit.OnCompleted(NotifyAsync), is a callback too.
+        // A local function is one too when it is registered as a method group, as in unit.OnCompleted(NotifyAsync), or
+        // called from a registered lambda, as in unit.OnCompleted(() => NotifyAsync(id)).
         return function is LocalFunctionStatementSyntax localFunction
-            && model.GetDeclaredSymbol(localFunction, cancellationToken) is { } localSymbol
-            && _IsRegisteredByName(
-                model,
-                localFunction,
-                localFunction.Identifier.ValueText,
-                localSymbol,
-                unitOfWorkType,
-                cancellationToken
-            );
+            && ReferencesTo(model, localFunction, cancellationToken)
+                .Any(reference =>
+                    (
+                        reference.Parent is ArgumentSyntax argument
+                        && IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken)
+                    )
+                    || reference
+                        .Ancestors()
+                        .TakeWhile(ancestor => !ControlFlow.IsMember(ancestor))
+                        .Any(ancestor =>
+                            ancestor is AnonymousFunctionExpressionSyntax
+                            && IsCompletionCallback(model, ancestor, unitOfWorkType, cancellationToken)
+                        )
+                );
     }
+
+    /// <summary>Every use of a local function outside its own body.</summary>
+    public static IEnumerable<IdentifierNameSyntax> ReferencesTo(
+        SemanticModel model,
+        LocalFunctionStatementSyntax function,
+        CancellationToken cancellationToken
+    ) =>
+        model.GetDeclaredSymbol(function, cancellationToken) is { } symbol
+            ? _NamesBoundTo(model, function, function.Identifier.ValueText, symbol, cancellationToken)
+                .Where(name => !function.Span.Contains(name.Span))
+            : [];
+
+    private static IEnumerable<IdentifierNameSyntax> _NamesBoundTo(
+        SemanticModel model,
+        SyntaxNode declaration,
+        string name,
+        ISymbol symbol,
+        CancellationToken cancellationToken
+    ) =>
+        _EnclosingScope(declaration)
+            .DescendantNodes()
+            .OfType<IdentifierNameSyntax>()
+            .Where(identifier =>
+                string.Equals(identifier.Identifier.ValueText, name, StringComparison.Ordinal)
+                && SymbolEqualityComparer.Default.Equals(
+                    model.GetSymbolInfo(identifier, cancellationToken).Symbol,
+                    symbol
+                )
+            );
 
     /// <summary>Whether a name bound to <paramref name="symbol"/> is passed to <c>OnCompleted</c> or <c>OnFailed</c>.</summary>
     private static bool _IsRegisteredByName(
@@ -354,26 +440,12 @@ internal static class UnitScope
         ISymbol symbol,
         INamedTypeSymbol unitOfWorkType,
         CancellationToken cancellationToken
-    )
-    {
-        foreach (var identifier in _EnclosingScope(declaration).DescendantNodes().OfType<IdentifierNameSyntax>())
-        {
-            if (
+    ) =>
+        _NamesBoundTo(model, declaration, name, symbol, cancellationToken)
+            .Any(identifier =>
                 identifier.Parent is ArgumentSyntax argument
-                && string.Equals(identifier.Identifier.ValueText, name, StringComparison.Ordinal)
-                && SymbolEqualityComparer.Default.Equals(
-                    model.GetSymbolInfo(identifier, cancellationToken).Symbol,
-                    symbol
-                )
                 && IsCallbackRegistration(model, argument, unitOfWorkType, cancellationToken)
-            )
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+            );
 
     /// <summary>
     /// The member that bounds a local's uses: the enclosing method, property, or other member, or the whole file for
@@ -456,6 +528,16 @@ internal static class UnitScope
                 return false;
             }
 
+            // The try block may have ended the unit before it failed, and no one can tell.
+            if (
+                ancestor is CatchClauseSyntax or FinallyClauseSyntax
+                && ancestor.Parent is TryStatementSyntax attempt
+                && _Ends(attempt.Block, isUnit)
+            )
+            {
+                return true;
+            }
+
             foreach (var statement in ControlFlow.StatementsOf(ancestor) ?? [])
             {
                 if (statement.SpanStart >= current.SpanStart)
@@ -516,14 +598,14 @@ internal static class UnitScope
 
         foreach (var statement in statements)
         {
+            if (_BreaksOf(statement).Any(leave => !_EndsBefore(leave, isUnit)))
+            {
+                return false;
+            }
+
             if (_Ends(statement, isUnit))
             {
                 return true;
-            }
-
-            if (_BreaksSwitch(statement))
-            {
-                return false;
             }
 
             if (ControlFlow.Exits(statement))
@@ -538,20 +620,15 @@ internal static class UnitScope
     private static bool _IsDefault(SwitchSectionSyntax section) =>
         section.Labels.Any(label => label.IsKind(SyntaxKind.DefaultSwitchLabel));
 
-    private static bool _BreaksSwitch(StatementSyntax statement) =>
-        statement
-            .DescendantNodesAndSelf(node =>
-                !ControlFlow.IsFunction(node)
-                && node
-                    is not (
-                        SwitchStatementSyntax
-                        or WhileStatementSyntax
-                        or DoStatementSyntax
-                        or ForStatementSyntax
-                        or CommonForEachStatementSyntax
-                    )
-            )
-            .Any(node => node is BreakStatementSyntax);
+    /// <summary>The statements that leave the switch from inside <paramref name="statement"/>.</summary>
+    private static IEnumerable<StatementSyntax> _BreaksOf(StatementSyntax statement) =>
+        ControlFlow.JumpsIn(statement).Where(jump => jump is BreakStatementSyntax);
+
+    private static bool _EndsBefore(StatementSyntax leave, Func<ExpressionSyntax, bool> isUnit) =>
+        (leave.Parent is null ? null : ControlFlow.StatementsOf(leave.Parent))
+            ?.TakeWhile(statement => statement != leave)
+            .Any(statement => _Ends(statement, isUnit))
+            is true;
 
     private static bool _Ends(ExpressionSyntax expression, Func<ExpressionSyntax, bool> isUnit) =>
         expression switch
