@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
 using Headless.UnitOfWork.Internal;
@@ -49,24 +50,56 @@ internal sealed partial class UnitOfWorkFactory(
     internal IUnitOfWorkExecutionStrategy DefaultReplayStrategy => _defaultReplayStrategy.Value;
 
     /// <inheritdoc />
-    public ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken = default)
+    public Task RunAsync(
+        Func<IUnitOfWork, CancellationToken, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(operation);
+
+        return RunAsync(
+            async (unit, ct) =>
+            {
+                await operation(unit, ct).ConfigureAwait(false);
+
+                return true;
+            },
+            cancellationToken
+        );
+    }
+
+    /// <inheritdoc />
+    public Task<TResult> RunAsync<TResult>(
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(operation);
+
+        return UnitOfWorkRunner.RunAsync(
+            // No resource carries a binding a second call could find, so the unit is always this call's own.
+            static _ =>
+                ValueTask.FromResult<IUnitOfWork?>(null),
+            BeginAsync,
+            operation,
+            UnitOfWorkScopeOption.JoinIfActive,
+            IsolationLevel.ReadCommitted,
+            hasReplayPolicy: false,
+            NoReplayUnitOfWorkExecutionStrategy.Instance,
+            Logger,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Opens a resource-less unit the caller ends by hand. Framework code and tests that hold a unit open across
+    /// calls use it; applications run a block through <c>RunAsync</c>.
+    /// </summary>
+    internal ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken = default)
     {
 #pragma warning disable CA2000 // The handle is the value being handed out; the caller completes or disposes it.
         return ValueTask.FromResult<IUnitOfWork>(_Open(resource: null));
 #pragma warning restore CA2000
-    }
-
-    /// <inheritdoc />
-    public async ValueTask<IUnitOfWork> BeginAsync(
-        Func<CancellationToken, ValueTask<IUnitOfWorkResource>> beginResource,
-        CancellationToken cancellationToken
-    )
-    {
-        Argument.IsNotNull(beginResource);
-
-        var resource = await beginResource(cancellationToken).ConfigureAwait(false);
-
-        return _Open(resource);
     }
 
     /// <inheritdoc />

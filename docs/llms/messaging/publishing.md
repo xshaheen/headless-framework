@@ -35,7 +35,7 @@ No per-call value, per-type policy, or host default moves a publish from one rec
 Use `unit.Outbox` when the message must commit or roll back with the application's own writes:
 
 1. Install `Headless.Messaging.Storage.PostgreSql.EntityFramework` or `Headless.Messaging.Storage.SqlServer.EntityFramework`, and select `setup.UsePostgreSqlEntityFramework<TContext>()` or `setup.UseSqlServerEntityFramework<TContext>()`. The raw `UsePostgreSql(...)` and `UseSqlServer(...)` storages join a raw-ADO unit of work the same way.
-2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or a manual `BeginAsync` / `CompleteAsync` pair. Only a consumer under the `Transactional` inbox guarantee already has one: `context.GetRequiredUnitOfWork()` (see [Publish from a consumer](storage.md#publish-from-a-consumer)).
+2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or the `RunAsync` overload of your provider. Only a consumer under the `Transactional` inbox guarantee already has one: `context.GetRequiredUnitOfWork()` (see [Publish from a consumer](storage.md#publish-from-a-consumer)).
 3. Publish through that unit: `unit.Outbox.PublishAsync(...)` (Bus) or `unit.Outbox.EnqueueAsync(...)` (Queue).
 
 An `IBus.PublishAsync` inside the same block still writes a standalone row that survives a rollback. A `HeadlessDbContext` save pipeline enlists its own unit around each `SaveChangesAsync()` for domain and integration events; a plain `DbContext` gets no such wrapping. The outbox is an atomicity guarantee for the write, not exactly-once delivery: delivery stays at-least-once, so consumers deduplicate by business key or message id.
@@ -47,7 +47,7 @@ An `IBus.PublishAsync` inside the same block still writes a standalone row that 
 ### Which units a storage can join
 
 - **Relational storages** join only a unit whose live transaction is on the same database, judged by the same database-identity check the Jobs store uses (see [unit-of-work.md § Database identity](../unit-of-work.md#database-identity-and-several-databases)).
-- **In-memory storage** joins any active unit, including a resource-less one from `IUnitOfWorkFactory.BeginAsync()` (test hosts). The row waits on the unit and is stored only after the unit commits; a rollback publishes nothing.
+- **In-memory storage** joins any active unit, including a resource-less one from `IUnitOfWorkFactory.RunAsync(operation, ct)` (test hosts). The row waits on the unit and is stored only after the unit commits; a rollback publishes nothing.
 - **Additional outboxes.** `unit.Outbox` writes to the outbox whose database matches the unit; see [storage.md § Additional outboxes](storage.md#additional-outboxes).
 - **A refused enlistment throws** `Publishing 'OrderPlaced' cannot join the active unit of work ({Mismatch}): {detail}. {advice}`, for example when the unit exposes no relational resource for the messaging database, is on another database, has a completed transaction, or belongs to another provider. Only `unit.Outbox` can throw it: `IBus` and `IQueue` hand the storage no unit.
 - **There is no startup gate for enlistment.** `IUnitOfWorkFactory` is always registered: `AddHeadlessMessaging`, `AddHeadlessJobs`, `AddHeadlessDbContextServices`, and the `Headless.UnitOfWork.*` setups all call the idempotent `AddUnitOfWork()`.

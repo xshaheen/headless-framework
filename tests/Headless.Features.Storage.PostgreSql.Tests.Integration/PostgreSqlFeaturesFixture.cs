@@ -118,6 +118,16 @@ public sealed class PostgreSqlFeaturesFixture
         return new NpgsqlConnection(connectionString);
     }
 
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((NpgsqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

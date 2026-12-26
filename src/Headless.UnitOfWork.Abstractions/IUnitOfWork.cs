@@ -5,9 +5,8 @@ using Headless.Primitives;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// Owner-side handle for one unit of work, returned by
-/// <see cref="IUnitOfWorkFactory.BeginAsync(CancellationToken)" /> and
-/// <see cref="IUnitOfWorkFactory.Enlist(IUnitOfWorkResource)" />. Dispose without
+/// Owner-side handle for one unit of work, which a <c>RunAsync</c> block receives and
+/// <see cref="IUnitOfWorkFactory.Enlist(IUnitOfWorkResource)" /> returns. Dispose without
 /// <see cref="CompleteAsync" /> is an implicit rollback.
 /// </summary>
 /// <remarks>

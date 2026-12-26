@@ -19,25 +19,30 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
         services.AddLogging();
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await using var unitOfWork = await provider
+        await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                (unitOfWork, _) =>
+                {
+                    // when
+                    var scheduler = unitOfWork.Jobs;
+                    var timeJobs = unitOfWork.TimeJobs<TimeJobEntity>();
+                    var cronJobs = unitOfWork.CronJobs<CronJobEntity>();
 
-        // when
-        var scheduler = unitOfWork.Jobs;
-        var timeJobs = unitOfWork.TimeJobs<TimeJobEntity>();
-        var cronJobs = unitOfWork.CronJobs<CronJobEntity>();
+                    // then — bound facades, distinct from the injected autonomous singletons.
+                    scheduler.Should().NotBeSameAs(provider.GetRequiredService<IJobScheduler>());
+                    timeJobs.Should().NotBeSameAs(provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>());
+                    cronJobs.Should().NotBeSameAs(provider.GetRequiredService<ICronJobManager<CronJobEntity>>());
 
-        // then — bound facades, distinct from the injected autonomous singletons.
-        scheduler.Should().NotBeSameAs(provider.GetRequiredService<IJobScheduler>());
-        timeJobs.Should().NotBeSameAs(provider.GetRequiredService<ITimeJobManager<TimeJobEntity>>());
-        cronJobs.Should().NotBeSameAs(provider.GetRequiredService<ICronJobManager<CronJobEntity>>());
-
-        // and — bound once per unit: repeated reads hand back the same receivers, and one facade backs all three.
-        unitOfWork.Jobs.Should().BeSameAs(scheduler);
-        unitOfWork.TimeJobs<TimeJobEntity>().Should().BeSameAs(timeJobs);
-        unitOfWork.CronJobs<CronJobEntity>().Should().BeSameAs(cronJobs);
-        timeJobs.Should().BeSameAs(cronJobs);
+                    // and — bound once per unit: repeated reads hand back the same receivers, and one facade backs all three.
+                    unitOfWork.Jobs.Should().BeSameAs(scheduler);
+                    unitOfWork.TimeJobs<TimeJobEntity>().Should().BeSameAs(timeJobs);
+                    unitOfWork.CronJobs<CronJobEntity>().Should().BeSameAs(cronJobs);
+                    timeJobs.Should().BeSameAs(cronJobs);
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -50,8 +55,7 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
         var unitOfWork = await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-        await unitOfWork.CompleteAsync(AbortToken);
+            .RunAsync((unit, _) => Task.FromResult(unit), AbortToken);
 
         // when
         var act = () => unitOfWork.Jobs;
@@ -67,15 +71,20 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
         var services = new ServiceCollection();
         services.AddUnitOfWork();
         await using var provider = services.BuildServiceProvider();
-        await using var unitOfWork = await provider
+        await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                (unitOfWork, _) =>
+                {
+                    // when
+                    var act = () => unitOfWork.Jobs;
 
-        // when
-        var act = () => unitOfWork.Jobs;
-
-        // then
-        act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessJobs*");
+                    // then
+                    act.Should().Throw<InvalidOperationException>().WithMessage("*AddHeadlessJobs*");
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -87,25 +96,32 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
         services.AddLogging();
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await using var unitOfWork = await provider
+        await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-        var job = new TimeJobEntity
-        {
-            Id = Guid.NewGuid(),
-            Function = "accessor-test",
-            Description = "accessor-test",
-            Request = [],
-            ScheduledAt = _NotDueAt,
-        };
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    var job = new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = "accessor-test",
+                        Description = "accessor-test",
+                        Request = [],
+                        ScheduledAt = _NotDueAt,
+                    };
 
-        // when
-        var act = () => unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, AbortToken);
+                    // when
+                    var act = () => unitOfWork.TimeJobs<TimeJobEntity>().AddAsync(job, AbortToken);
 
-        // then
-        await act.Should()
-            .ThrowAsync<InvalidOperationException>()
-            .WithMessage("*requires the unit of work to carry a live relational resource*injected scheduler*");
+                    // then
+                    await act.Should()
+                        .ThrowAsync<InvalidOperationException>()
+                        .WithMessage(
+                            "*requires the unit of work to carry a live relational resource*injected scheduler*"
+                        );
+                },
+                AbortToken
+            );
     }
 
     [Fact]
@@ -117,22 +133,29 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
         services.AddLogging();
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await using var unitOfWork = await provider
+        await provider
             .GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                (unitOfWork, _) =>
+                {
+                    var timeJobs = () => unitOfWork.TimeJobs<OtherTimeJob>();
+                    var cronJobs = () => unitOfWork.CronJobs<OtherCronJob>();
 
-        var timeJobs = () => unitOfWork.TimeJobs<OtherTimeJob>();
-        var cronJobs = () => unitOfWork.CronJobs<OtherCronJob>();
-
-        timeJobs
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage($"*time-job entity '{nameof(TimeJobEntity)}', not '{nameof(OtherTimeJob)}'*");
-        cronJobs
-            .Should()
-            .Throw<InvalidOperationException>()
-            .WithMessage($"*cron-job entity '{nameof(CronJobEntity)}', not '{nameof(OtherCronJob)}'*");
-        unitOfWork.State.Should().Be(UnitOfWorkState.Active, "a refused accessor leaves the unit as it was");
+                    timeJobs
+                        .Should()
+                        .Throw<InvalidOperationException>()
+                        .WithMessage($"*time-job entity '{nameof(TimeJobEntity)}', not '{nameof(OtherTimeJob)}'*");
+                    cronJobs
+                        .Should()
+                        .Throw<InvalidOperationException>()
+                        .WithMessage($"*cron-job entity '{nameof(CronJobEntity)}', not '{nameof(OtherCronJob)}'*");
+                    unitOfWork
+                        .State.Should()
+                        .Be(UnitOfWorkState.Active, "a refused accessor leaves the unit as it was");
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
     }
 
     private sealed class OtherTimeJob : TimeJobEntity<OtherTimeJob>;

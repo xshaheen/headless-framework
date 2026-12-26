@@ -27,8 +27,8 @@ namespace Headless.EntityFramework;
 /// entities before message-collection sees the final state.
 /// </para>
 /// <para>
-/// Unit of work: the unit bound to the context by <c>IUnitOfWorkFactory.BeginAsync(db)</c> /
-/// <c>Enlist(db, tx)</c> / <c>RunAsync(db, …)</c> is the one a caller-owned save enlists in; a pipeline-owned
+/// Unit of work: the unit bound to the context by <c>IUnitOfWorkFactory.RunAsync(db, …)</c> or
+/// <c>Enlist(db, tx)</c> is the one a caller-owned save enlists in; a pipeline-owned
 /// save enlists its own transaction and binds that unit to the context for the save's duration. A context built
 /// over the connection of a sibling context that carries a unit adopts that unit before the save, so its save is
 /// a caller-owned save inside the sibling's transaction. The unit

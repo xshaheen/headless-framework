@@ -89,13 +89,17 @@ public sealed class TabularImportChunkTests : TestBase
     {
         var act = () => _ImportAsync("A\n", async (chunk, factory, cancellationToken) =>
             {
-                await using var unit = await factory.BeginAsync(cancellationToken);
-                await (
-                    throughUnitReceiver
-                        ? unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
-                        : chunk.CommitCheckpointAsync(unit, cancellationToken)
+                await factory.RunAsync(
+                    async (unit, _) =>
+                    {
+                        await (
+                            throughUnitReceiver
+                                ? unit.Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                                : chunk.CommitCheckpointAsync(unit, cancellationToken)
+                        );
+                    },
+                    cancellationToken
                 );
-                await unit.CompleteAsync(cancellationToken);
 
                 if (clearFirst)
                 {
@@ -115,19 +119,20 @@ public sealed class TabularImportChunkTests : TestBase
         {
             for (var attempt = 1; attempt <= 2; attempt++)
             {
-                await using var unit = await factory.BeginAsync(cancellationToken);
-                chunk.ClearReports();
-                chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
-                await chunk.CommitCheckpointAsync(unit, cancellationToken);
+                await factory.RunAsync(
+                    async (unit, ct) =>
+                    {
+                        chunk.ClearReports();
+                        chunk.Report(attempt, TabularRowOutcome.Invalid, "item:refused");
+                        await chunk.CommitCheckpointAsync(unit, ct);
 
-                if (attempt == 1)
-                {
-                    await unit.RollbackAsync();
-                }
-                else
-                {
-                    await unit.CompleteAsync(cancellationToken);
-                }
+                        if (attempt == 1)
+                        {
+                            await unit.RollbackAsync();
+                        }
+                    },
+                    cancellationToken
+                );
             }
         });
 

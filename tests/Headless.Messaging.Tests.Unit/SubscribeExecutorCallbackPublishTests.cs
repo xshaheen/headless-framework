@@ -61,10 +61,7 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             CancellationToken cancellationToken
         )
         {
-            await using var unitOfWork = await unitOfWorkFactory.BeginAsync(
-                _ => ValueTask.FromResult<IUnitOfWorkResource>(new NonRelationalResource()),
-                cancellationToken
-            );
+            await using var unitOfWork = unitOfWorkFactory.Enlist(new NonRelationalResource());
 
             await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
             HandlerCompleted = true;

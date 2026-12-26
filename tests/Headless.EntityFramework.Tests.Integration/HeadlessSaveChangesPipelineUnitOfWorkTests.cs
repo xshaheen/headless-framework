@@ -231,7 +231,9 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
         var act = async () => await _SaveAsync(db, sync, AbortToken);
 
         // then — fails with the remedy before the domain-event drain and before the outbox dispatch.
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IUnitOfWorkFactory.RunAsync(db, …)*"
+        );
         evidence.HandlerCalls.Should().Be(0, "the guard runs before any domain-event dispatch");
         evidence.OutboxCalls.Should().Be(0, "the guard runs before any outbox dispatch");
         await transaction.RollbackAsync(AbortToken);
@@ -250,20 +252,26 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PipelineTestDbContext>();
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
-        await using var root = await factory.BeginAsync(cancellationToken: AbortToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
-        db.Probes.Add(_ProbeWithEvents("resource-less"));
+        await factory.RunAsync(
+            async (root, _) =>
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(AbortToken);
+                db.Probes.Add(_ProbeWithEvents("resource-less"));
 
-        // when
-        var act = async () => await _SaveAsync(db, sync, AbortToken);
+                // when
+                var act = async () => await _SaveAsync(db, sync, AbortToken);
 
-        // then — refused without side effects; the root itself is untouched and still completes.
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
-        evidence.HandlerCalls.Should().Be(0);
-        evidence.OutboxCalls.Should().Be(0);
-        root.State.Should().Be(UnitOfWorkState.Active);
-        await transaction.RollbackAsync(AbortToken);
-        await root.CompleteAsync(AbortToken);
+                // then — refused without side effects; the root itself is untouched and still completes.
+                (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+                    "*IUnitOfWorkFactory.RunAsync(db, …)*"
+                );
+                evidence.HandlerCalls.Should().Be(0);
+                evidence.OutboxCalls.Should().Be(0);
+                root.State.Should().Be(UnitOfWorkState.Active);
+                await transaction.RollbackAsync(AbortToken);
+            },
+            AbortToken
+        );
         (await _CountProbesAsync(provider)).Should().Be(0);
     }
 
@@ -387,26 +395,35 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         await using var db = await contextFactory.CreateDbContextAsync(AbortToken);
 
-        await using var unitOfWork = await factory.BeginAsync(db, AbortToken);
-        db.Probes.Add(_ProbeWithEvents("factory"));
+        await factory.RunAsync(
+            db,
+            async (unitOfWork, _) =>
+            {
+                db.Probes.Add(_ProbeWithEvents("factory"));
 
-        // when
-        await _SaveAsync(db, sync, AbortToken);
+                // when
+                await _SaveAsync(db, sync, AbortToken);
 
-        // then — the handler and the dispatcher saw the caller's unit; it stays the caller's to finish.
-        evidence.HandlerUnit.Should().BeSameAs(unitOfWork, "the handler reads the unit bound to its context");
-        evidence.OutboxUnit.Should().BeSameAs(unitOfWork);
-        db.UnitOfWork().Should().BeSameAs(unitOfWork);
+                // then — the handler and the dispatcher saw the block's unit; the save leaves it open.
+                evidence.HandlerUnit.Should().BeSameAs(unitOfWork, "the handler reads the unit bound to its context");
+                evidence.OutboxUnit.Should().BeSameAs(unitOfWork);
+                db.UnitOfWork().Should().BeSameAs(unitOfWork);
+
+                if (!complete)
+                {
+                    await unitOfWork.RollbackAsync();
+                }
+            },
+            AbortToken
+        );
 
         if (complete)
         {
-            await unitOfWork.CompleteAsync(AbortToken);
             evidence.Completed.Should().Be(1);
             (await _CountProbesAsync(provider)).Should().Be(1);
         }
         else
         {
-            await unitOfWork.RollbackAsync();
             evidence.Failed.Should().Equal(UnitOfWorkFailureReason.RolledBack);
             evidence.Completed.Should().Be(0);
             (await _CountProbesAsync(provider)).Should().Be(0);
@@ -440,15 +457,20 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
                 .GetRequiredService<IDbContextFactory<PipelineTestDbContext>>()
                 .CreateDbContextAsync(AbortToken)
             : scope.ServiceProvider.GetRequiredService<PipelineTestDbContext>();
-        var unitOfWork = viaFactory ? await factory.BeginAsync(db, AbortToken) : null;
-        db.Probes.Add(_ProbeWithEvents("outer"));
+        async Task addAndSaveAsync(CancellationToken cancellationToken)
+        {
+            db.Probes.Add(_ProbeWithEvents("outer"));
+            await _SaveAsync(db, sync, cancellationToken);
+        }
 
         // when
-        await _SaveAsync(db, sync, AbortToken);
-
-        if (unitOfWork is not null)
+        if (viaFactory)
         {
-            await unitOfWork.CompleteAsync(AbortToken);
+            await factory.RunAsync(db, (_, ct) => addAndSaveAsync(ct), AbortToken);
+        }
+        else
+        {
+            await addAndSaveAsync(AbortToken);
         }
 
         // then — the nested save re-entered the pipeline on the same unit without error; both rows are durable.

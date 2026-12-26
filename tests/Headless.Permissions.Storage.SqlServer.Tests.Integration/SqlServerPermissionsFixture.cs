@@ -156,6 +156,16 @@ public sealed class SqlServerPermissionsFixture
         return new SqlConnection(connectionString);
     }
 
+    public Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync((SqlConnection)connection, (unit, _) => operation(unit), cancellationToken);
+    }
+
     public ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

@@ -549,29 +549,32 @@ public sealed class SubscribeExecutorReplyTests : TestBase
         )
         {
             TenantAtStart = currentTenant?.Id;
-            await using var unitOfWork = await unitOfWorkFactory.BeginAsync(cancellationToken);
+            await unitOfWorkFactory.RunAsync(
+                async (unitOfWork, ct) =>
+                {
+                    await handler(unitOfWork, ct);
+                    RepliesBeforeCommit = replies.Sent.Count;
 
-            await handler(unitOfWork, cancellationToken);
-            RepliesBeforeCommit = replies.Sent.Count;
-
-            switch (commit)
-            {
-                case InboxCommit.Commit:
-                    await unitOfWork.CompleteAsync(cancellationToken);
-                    return;
-                case InboxCommit.Rollback:
-                    await unitOfWork.RollbackAsync();
-                    throw new UncommittedInboxCommitException(
-                        message.StorageId,
-                        new InvalidOperationException("rolled back")
-                    );
-                default:
-                    throw new IndeterminateInboxCommitException(
-                        message.StorageId,
-                        new TimeoutException("commit"),
-                        new TimeoutException("probe")
-                    );
-            }
+                    switch (commit)
+                    {
+                        case InboxCommit.Commit:
+                            return;
+                        case InboxCommit.Rollback:
+                            await unitOfWork.RollbackAsync();
+                            throw new UncommittedInboxCommitException(
+                                message.StorageId,
+                                new InvalidOperationException("rolled back")
+                            );
+                        default:
+                            throw new IndeterminateInboxCommitException(
+                                message.StorageId,
+                                new TimeoutException("commit"),
+                                new TimeoutException("probe")
+                            );
+                    }
+                },
+                cancellationToken
+            );
         }
 
         public Task ExecuteBatchAsync(

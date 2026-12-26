@@ -66,7 +66,7 @@ builder.Services.AddHeadlessDashboard(dashboard => dashboard.WithNoAuth().AddMes
 // through the scoped IUnitOfWorkFactory that AddHeadlessMessaging registers, so the /coordinated/ef,
 // /coordinated/rollback, and /coordinated/delay endpoints need no extra wiring. These two calls declare the
 // providers this demo enlists through: the EF Core helpers (RunAsync(db, …)) and the SqlServer ADO helpers
-// (BeginAsync(connection), Enlist(connection, transaction), RunAsync(connection, …)) used by /coordinated/adonet.
+// (RunAsync(connection, …), Enlist(connection, transaction)) used by /coordinated/adonet.
 builder.Services.AddEntityFrameworkUnitOfWork();
 builder.Services.AddUnitOfWork();
 

@@ -39,8 +39,10 @@ public sealed class IdempotencyRecoveryPointInMemoryEndToEndTests : TestBase
                 // Only the clock the store judges leases by moves; timers stay real.
                 services.Replace(ServiceDescriptor.Singleton<TimeProvider>(clock));
             },
-            static (services, cancellationToken) =>
-                services.GetRequiredService<IUnitOfWorkFactory>().BeginAsync(cancellationToken: cancellationToken),
+            static (services, work, cancellationToken) =>
+                services
+                    .GetRequiredService<IUnitOfWorkFactory>()
+                    .RunAsync((unit, ct) => work(unit, ct), cancellationToken),
             (_, _) =>
             {
                 clock.Advance(RecoveryPointScenario.Lease + TimeSpan.FromMinutes(1));
@@ -62,15 +64,15 @@ public sealed class IdempotencyRecoveryPointPostgreSqlEndToEndTests(ResponseRepl
 
         await scenario.RunAsync(
             fixture.ConfigureStore,
-            async (services, cancellationToken) =>
+            async (services, work, cancellationToken) =>
             {
                 // The handler's own unit on the database that holds the records, so the point commits with its
-                // business writes. The unit opens the connection and ends with it.
-                var connection = new NpgsqlConnection(fixture.ConnectionString);
+                // business writes. The block opens the connection.
+                await using var connection = new NpgsqlConnection(fixture.ConnectionString);
 
-                return await services
+                await services
                     .GetRequiredService<IUnitOfWorkFactory>()
-                    .BeginAsync(connection, cancellationToken);
+                    .RunAsync(connection, (unit, ct) => work(unit, ct), cancellationToken);
             },
             async (key, cancellationToken) =>
             {
@@ -94,6 +96,13 @@ public sealed class IdempotencyRecoveryPointPostgreSqlEndToEndTests(ResponseRepl
     }
 }
 
+/// <summary>Runs <paramref name="work" /> in a unit on the handler's own store and commits it.</summary>
+internal delegate Task RunInUnit(
+    IServiceProvider services,
+    Func<IUnitOfWork, CancellationToken, Task> work,
+    CancellationToken cancellationToken
+);
+
 /// <summary>A payment endpoint whose side effect must happen once, and a completion the test can make disappear.</summary>
 internal sealed class RecoveryPointScenario
 {
@@ -107,7 +116,7 @@ internal sealed class RecoveryPointScenario
 
     public async Task RunAsync(
         Action<IServiceCollection> configureStore,
-        Func<IServiceProvider, CancellationToken, ValueTask<IUnitOfWork>> beginUnit,
+        RunInUnit runInUnit,
         Func<IdempotencyKey, CancellationToken, Task> expireLease,
         CancellationToken cancellationToken
     )
@@ -121,7 +130,7 @@ internal sealed class RecoveryPointScenario
                 losing.Decorate(services);
             },
             options => options.InFlightLease = Lease,
-            app => _MapPayment(app, beginUnit)
+            app => _MapPayment(app, runInUnit)
         );
         using var client = IdempotencyTestApp.CreateClient(app);
         var headerKey = $"k-{Guid.NewGuid():N}";
@@ -158,10 +167,7 @@ internal sealed class RecoveryPointScenario
         Volatile.Read(ref _charges).Should().Be(1);
     }
 
-    private void _MapPayment(
-        WebApplication app,
-        Func<IServiceProvider, CancellationToken, ValueTask<IUnitOfWork>> beginUnit
-    )
+    private void _MapPayment(WebApplication app, RunInUnit runInUnit)
     {
         app.MapPost("/pay", async ctx =>
         {
@@ -182,17 +188,18 @@ internal sealed class RecoveryPointScenario
             var receipt = Encoding.UTF8.GetBytes($$"""{"charge":{{Interlocked.Increment(ref _charges)}}}""");
 
             // The charge and its "done" point commit together, so a crash after this line resumes from the point.
-            await using (var unit = await beginUnit(ctx.RequestServices, ctx.RequestAborted))
-            {
-                await unit.Idempotency.SetRecoveryPointAsync(
-                    idempotency.Admission,
-                    _DonePoint,
-                    receipt,
-                    _ReceiptContract,
-                    ctx.RequestAborted
-                );
-                await unit.CompleteAsync(ctx.RequestAborted);
-            }
+            await runInUnit(
+                ctx.RequestServices,
+                async (unit, ct) =>
+                    await unit.Idempotency.SetRecoveryPointAsync(
+                        idempotency.Admission,
+                        _DonePoint,
+                        receipt,
+                        _ReceiptContract,
+                        ct
+                    ),
+                ctx.RequestAborted
+            );
 
             ctx.Response.StatusCode = StatusCodes.Status201Created;
             await ctx.Response.Body.WriteAsync(receipt, ctx.RequestAborted);

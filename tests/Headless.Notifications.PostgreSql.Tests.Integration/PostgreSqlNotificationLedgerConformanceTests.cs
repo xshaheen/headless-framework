@@ -41,33 +41,36 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         // 1. Committed unit persists both ledger row and Messaging outbox row and notifies observer after commit.
         var committedEventId = $"evt-atomic-{Guid.NewGuid():N}";
-        Guid committedSendId;
+        Guid committedSendId = default!;
 
         await using (var connection = new NpgsqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = committedEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = committedEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg" }],
+                        },
+                        AbortToken
+                    );
+
+                    var entry = dispatched
+                        .Entries.Should()
+                        .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
+                        .Subject;
+                    committedSendId = entry.SendId!.Value;
+                    observer.DispatchedEventIds.Should().NotContain(committedEventId);
                 },
                 AbortToken
             );
-
-            var entry = dispatched
-                .Entries.Should()
-                .ContainSingle(e => e.Outcome == NotificationDispatchOutcome.Enqueued)
-                .Subject;
-            committedSendId = entry.SendId!.Value;
-            observer.DispatchedEventIds.Should().NotContain(committedEventId);
-
-            await unit.CompleteAsync(AbortToken);
         }
 
         observer.DispatchedEventIds.Should().Contain(committedEventId);
@@ -87,27 +90,32 @@ public sealed class PostgreSqlNotificationLedgerConformanceTests(PostgreSqlNotif
 
         // 2. Rolled-back unit leaves neither ledger row nor outbox row and never notifies observer.
         var rolledBackEventId = $"evt-rollback-{Guid.NewGuid():N}";
-        Guid rolledBackSendId;
+        Guid rolledBackSendId = default!;
 
         await using (var connection = new NpgsqlConnection(Fixture.ConnectionString))
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await uowFactory.BeginAsync(connection, AbortToken);
-
-            var dispatched = await unit.Notifications.DispatchAsync(
-                new NotificationRequest
+            await uowFactory.RunAsync(
+                connection,
+                async (unit, _) =>
                 {
-                    EventId = rolledBackEventId,
-                    NotificationType = "orders.shipped",
-                    TemplateCode = "order_shipped",
-                    Channels = [NotificationChannels.Email],
-                    Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
+                    var dispatched = await unit.Notifications.DispatchAsync(
+                        new NotificationRequest
+                        {
+                            EventId = rolledBackEventId,
+                            NotificationType = "orders.shipped",
+                            TemplateCode = "order_shipped",
+                            Channels = [NotificationChannels.Email],
+                            Recipients = [new NotificationRecipient { Kind = "user", Id = "u-pg-rb" }],
+                        },
+                        AbortToken
+                    );
+
+                    rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
+                    await unit.RollbackAsync();
                 },
                 AbortToken
             );
-
-            rolledBackSendId = dispatched.Entries.Single().SendId!.Value;
-            await unit.RollbackAsync();
         }
 
         observer.DispatchedEventIds.Should().NotContain(rolledBackEventId);

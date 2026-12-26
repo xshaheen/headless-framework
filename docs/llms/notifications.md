@@ -141,7 +141,7 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | Needs | `AddHeadlessMessaging` | `AddHeadlessJobs` |
 | `unit.Notifications` writes | an outbox message in the unit's transaction | a job in the unit's transaction |
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
-| In-memory unit (`BeginAsync()` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
+| In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
 The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
 

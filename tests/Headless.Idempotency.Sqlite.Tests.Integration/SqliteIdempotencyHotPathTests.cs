@@ -30,40 +30,47 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
 
         await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
+        IdempotencyRecordState state = null!;
+        var admitCommands = 0;
+        var recoveryCommands = 0;
+        var completeCommands = 0;
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                // when - first-time admit
+                connection.Reset();
+                state = await store.LockOrAdmitAsync(unit, recordKey, _Fingerprint, _Lease, _Retention, AbortToken);
+                admitCommands = connection.CommandsCreated;
 
-        // when - first-time admit
-        connection.Reset();
-        var state = await store.LockOrAdmitAsync(unit, recordKey, _Fingerprint, _Lease, _Retention, AbortToken);
-        var admitCommands = connection.CommandsCreated;
+                // when - set recovery point
+                connection.Reset();
+                await store.SetRecoveryPointAsync(
+                    unit,
+                    recordKey,
+                    state.Generation!.Value,
+                    "step-1",
+                    Encoding.UTF8.GetBytes("state"),
+                    _Contract,
+                    AbortToken
+                );
+                recoveryCommands = connection.CommandsCreated;
 
-        // when - set recovery point
-        connection.Reset();
-        await store.SetRecoveryPointAsync(
-            unit,
-            recordKey,
-            state.Generation!.Value,
-            "step-1",
-            Encoding.UTF8.GetBytes("state"),
-            _Contract,
+                // when - complete
+                connection.Reset();
+                await store.CompleteAsync(
+                    unit,
+                    recordKey,
+                    state.Generation.Value,
+                    Encoding.UTF8.GetBytes("done"),
+                    _Contract,
+                    _Retention,
+                    AbortToken
+                );
+                completeCommands = connection.CommandsCreated;
+            },
             AbortToken
         );
-        var recoveryCommands = connection.CommandsCreated;
-
-        // when - complete
-        connection.Reset();
-        await store.CompleteAsync(
-            unit,
-            recordKey,
-            state.Generation.Value,
-            Encoding.UTF8.GetBytes("done"),
-            _Contract,
-            _Retention,
-            AbortToken
-        );
-        var completeCommands = connection.CommandsCreated;
-
-        await unit.CompleteAsync(AbortToken);
 
         // then
         state.Inserted.Should().BeTrue();
@@ -98,13 +105,20 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
 
         await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
-        connection.Reset();
+        var status = default(IdempotentLeaseStatus);
+        var commands = 0;
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                connection.Reset();
 
-        // when
-        var status = await store.ReleaseAsync(unit, recordKey, admitted.Generation!.Value, _Retention, AbortToken);
-        var commands = connection.CommandsCreated;
-        await unit.CompleteAsync(AbortToken);
+                // when
+                status = await store.ReleaseAsync(unit, recordKey, admitted.Generation!.Value, _Retention, AbortToken);
+                commands = connection.CommandsCreated;
+            },
+            AbortToken
+        );
 
         // then
         status.Should().Be(IdempotentLeaseStatus.Released);
@@ -129,19 +143,25 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
 
         await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
-        await using var unit = await factory.BeginAsync(connection, AbortToken);
-        connection.Reset();
+        var commands = 0;
+        await factory.RunAsync(
+            connection,
+            async (unit, _) =>
+            {
+                connection.Reset();
 
-        // when
-        await store.AddTagsAsync(
-            unit,
-            new IdempotencyRecordKey(string.Empty, key),
-            admitted.Generation!.Value,
-            ["order:1", "customer:2", "item:3"],
+                // when
+                await store.AddTagsAsync(
+                    unit,
+                    new IdempotencyRecordKey(string.Empty, key),
+                    admitted.Generation!.Value,
+                    ["order:1", "customer:2", "item:3"],
+                    AbortToken
+                );
+                commands = connection.CommandsCreated;
+            },
             AbortToken
         );
-        var commands = connection.CommandsCreated;
-        await unit.CompleteAsync(AbortToken);
 
         // then
         commands.Should().Be(2, "one command locks and checks the record, and one inserts every tag");

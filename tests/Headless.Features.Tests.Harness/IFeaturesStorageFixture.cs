@@ -58,7 +58,18 @@ public interface IFeaturesStorageFixture
     /// <summary>Creates an unopened provider connection.</summary>
     DbConnection CreateConnection(string connectionString);
 
-    /// <summary>Begins an owned raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    /// <summary>Runs <paramref name="operation"/> in a raw-ADO unit of work on <paramref name="connection"/>.</summary>
+    Task RunUnitOfWorkAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
+    /// Begins an owned raw-ADO unit of work on <paramref name="connection"/>, for a test that holds two units open at
+    /// once.
+    /// </summary>
     ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

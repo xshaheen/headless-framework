@@ -752,28 +752,32 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
                     await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                await using var unit = await state
-                    .Fixture.BeginOwnedAsync(unitOfWorkFactory, connection, cancellationToken)
+                await state
+                    .Fixture.RunOwnedAsync(
+                        unitOfWorkFactory,
+                        connection,
+                        async unit =>
+                        {
+                            if (state.RecordThroughUnitReceiver)
+                            {
+                                await unit
+                                    .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
+                            }
+
+                            if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
+                            {
+                                await unit.RollbackAsync().ConfigureAwait(false);
+                                throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
+                            }
+                        },
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
-
-                if (state.RecordThroughUnitReceiver)
-                {
-                    await unit
-                        .Tabular.RecordChunkCheckpointAsync(chunk.Checkpoint, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    await chunk.CommitCheckpointAsync(unit, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (state.RollbackAfterEnlistedCheckpointOnChunk == chunkNumber)
-                {
-                    await unit.RollbackAsync().ConfigureAwait(false);
-                    throw new InvalidOperationException($"Rolled back chunk {chunkNumber}.");
-                }
-
-                await unit.CompleteAsync(cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var row in chunk.Rows.Where(row => !state.RefusedAtCommit.ContainsKey(row.MatchKey)))

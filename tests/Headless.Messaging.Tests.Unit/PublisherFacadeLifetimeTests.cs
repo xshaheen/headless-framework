@@ -55,25 +55,34 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
         await using var provider = _BuildProvider();
         var monitoring = provider.GetRequiredService<IDataStorage>().GetMonitoringApi();
         await using var scope = provider.CreateAsyncScope();
-        await using var unitOfWork = await scope
+        PublishReceipt receipt = default;
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    // when
+                    receipt =
+                        lane is MessageLane.Bus
+                            ? await scope
+                                .ServiceProvider.GetRequiredService<IBus>()
+                                .PublishAsync(new Placed("value"), AbortToken)
+                            : await scope
+                                .ServiceProvider.GetRequiredService<IQueue>()
+                                .EnqueueAsync(new Placed("value"), AbortToken);
 
-        // when
-        var receipt =
-            lane is MessageLane.Bus
-                ? await scope.ServiceProvider.GetRequiredService<IBus>().PublishAsync(new Placed("value"), AbortToken)
-                : await scope
-                    .ServiceProvider.GetRequiredService<IQueue>()
-                    .EnqueueAsync(new Placed("value"), AbortToken);
+                    // then — the row is durable and visible immediately, before the unit is resolved
+                    receipt.StorageId.Should().NotBeNull();
+                    (await monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken))
+                        .Should()
+                        .NotBeNull();
 
-        // then — the row is durable and visible immediately, before the unit is resolved
-        receipt.StorageId.Should().NotBeNull();
+                    // then — and it survives the unit's rollback, which no enlisted row would
+                    await unitOfWork.RollbackAsync();
+                },
+                AbortToken
+            );
         (await monitoring.GetPublishedMessageAsync(receipt.StorageId!.Value, AbortToken)).Should().NotBeNull();
-
-        // then — and it survives the unit's rollback, which no enlisted row would
-        await unitOfWork.RollbackAsync();
-        (await monitoring.GetPublishedMessageAsync(receipt.StorageId.Value, AbortToken)).Should().NotBeNull();
     }
 
     private static ServiceProvider _BuildProvider()

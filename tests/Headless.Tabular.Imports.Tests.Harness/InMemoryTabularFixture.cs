@@ -38,9 +38,10 @@ public sealed class InMemoryTabularFixture : ITabularImportFixture
 
     public DbConnection? CreateConnection() => null;
 
-    public ValueTask<IUnitOfWork> BeginOwnedAsync(
+    public Task RunOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection? connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
-    ) => factory.BeginAsync(cancellationToken);
+    ) => factory.RunAsync((unit, _) => operation(unit), cancellationToken);
 }

@@ -175,14 +175,19 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         await using var harness = await _CreateHarnessAsync();
         var tracker = harness.GetRequiredService<HostStorageWork>();
         var factory = harness.GetRequiredService<IUnitOfWorkFactory>();
-        await using var unit = await factory.BeginAsync(AbortToken);
+        Guid id = default;
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("rollback"), cancellationToken: AbortToken);
+                receipt.StorageId.HasValue.Should().BeTrue();
+                id = receipt.StorageId.GetValueOrDefault();
+                tracker.Holds(MessageType.Publish, id).Should().BeTrue();
 
-        var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("rollback"), cancellationToken: AbortToken);
-        receipt.StorageId.HasValue.Should().BeTrue();
-        var id = receipt.StorageId.GetValueOrDefault();
-        tracker.Holds(MessageType.Publish, id).Should().BeTrue();
-
-        await unit.RollbackAsync();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         tracker.Holds(MessageType.Publish, id).Should().BeFalse();
     }
@@ -328,15 +333,21 @@ public sealed class ResetStorageWaitScopeTests : TestBase
         await using var plainHarness = await _CreateHarnessAsync();
         var plainTracker = plainHarness.GetRequiredService<HostStorageWork>();
         var factory = plainHarness.GetRequiredService<IUnitOfWorkFactory>();
-        await using (var unit = await factory.BeginAsync(AbortToken))
-        {
-            var receipt = await unit.Outbox.PublishAsync(new AlphaEvent("uncommitted"), cancellationToken: AbortToken);
-            plainTracker.IsEmpty.Should().BeFalse();
-            plainTracker.HasWork(MessageType.Publish).Should().BeTrue();
-            plainTracker.Holds(MessageType.Publish, receipt.StorageId.GetValueOrDefault()).Should().BeTrue();
+        await factory.RunAsync(
+            async (unit, _) =>
+            {
+                var receipt = await unit.Outbox.PublishAsync(
+                    new AlphaEvent("uncommitted"),
+                    cancellationToken: AbortToken
+                );
+                plainTracker.IsEmpty.Should().BeFalse();
+                plainTracker.HasWork(MessageType.Publish).Should().BeTrue();
+                plainTracker.Holds(MessageType.Publish, receipt.StorageId.GetValueOrDefault()).Should().BeTrue();
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         plainTracker.IsEmpty.Should().BeTrue();
         plainTracker.HasWork(MessageType.Publish).Should().BeFalse();

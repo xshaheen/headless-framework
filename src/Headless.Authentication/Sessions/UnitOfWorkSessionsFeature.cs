@@ -59,7 +59,7 @@ internal sealed class UnitOfWorkSessionsFeature(
             // A replay must stay revoked when the unit fails. Only an owned unit has released the session by then: here
             // the caller's transaction would still hold it, and the revocation would wait for it and be lost.
             throw new InvalidOperationException(
-                "A session refresh needs a unit of work that owns its transaction. Open the unit with BeginAsync or RunAsync instead of enlisting a transaction you commit yourself, or call ISessionManager.RefreshAsync, which commits on its own."
+                "A session refresh needs a unit of work that owns its transaction. Open the unit with RunAsync instead of enlisting a transaction you commit yourself, or call ISessionManager.RefreshAsync, which commits on its own."
             );
         }
 

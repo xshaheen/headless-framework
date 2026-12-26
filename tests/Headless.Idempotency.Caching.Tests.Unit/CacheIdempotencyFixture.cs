@@ -57,6 +57,16 @@ public sealed class CacheIdempotencyFixture
         throw new NotSupportedException("The cache provider has no database; this scenario does not apply.");
     }
 
+    public Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        throw new NotSupportedException("The cache provider has no database; this scenario does not apply.");
+    }
+
     public ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,

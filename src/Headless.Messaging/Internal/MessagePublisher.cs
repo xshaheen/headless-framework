@@ -28,7 +28,7 @@ internal sealed class MessagePublisher(
 )
 {
     private const string _ReplayPreventedReason =
-        "A message published through unit.Outbox joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A message published through unit.Outbox joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     // The publish timeout rides out an unresponsive broker, so it runs on the back-off clock, never the app clock a
     // test may hold still; a publisher built outside the container has no back-off registration and keeps real time.
@@ -305,7 +305,7 @@ internal sealed class MessagePublisher(
                         && decision.Coordination.UnitOfWork!.Resource is { IsOwned: false }
                     )
                     {
-                        // Replay re-runs the block that owns the unit. In owned mode (BeginAsync / RunAsync) that
+                        // Replay re-runs the block that owns the unit. In owned mode (a RunAsync block) that
                         // block is the caller's, and it re-runs this publish with everything else, so the unit
                         // stays replayable. In observed mode someone else owns the commit edge — the EF save
                         // pipeline enlisting its own save — and replays it without re-running the domain-event

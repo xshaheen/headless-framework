@@ -31,16 +31,15 @@ public sealed class SqlServerNotificationLedgerFixture
 
     public DbConnection? CreateConnection() => new SqlConnection(ConnectionString);
 
-    public async ValueTask<(IUnitOfWork Unit, DbConnection? Connection)> BeginEnlistableUnitAsync(
+    public async Task RunEnlistableAsync(
         IUnitOfWorkFactory factory,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     )
     {
-        var connection = new SqlConnection(ConnectionString);
+        await using var connection = new SqlConnection(ConnectionString);
         await connection.OpenAsync(cancellationToken);
-        var unit = await factory.BeginAsync(connection, cancellationToken);
-
-        return (unit, connection);
+        await factory.RunAsync(connection, (unit, _) => operation(unit), cancellationToken);
     }
 
     public async Task ShiftLeaseIntoPastAsync(Guid sendId, TimeSpan by, CancellationToken cancellationToken)

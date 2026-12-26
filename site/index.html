@@ -526,19 +526,16 @@ public sealed class PriceCache(IPriceCacheStore store) : IConsume&lt;PriceChange
     // Messages published while this process was disconnected never arrive: drop what may be stale.
     public ValueTask OnSubscriptionEstablishedAsync(SubscriptionEstablishedContext context, CancellationToken ct) =&gt;
         context.IsReconnect ? store.ClearAsync(ct) : ValueTask.CompletedTask;
-}</code></pre></div><div class="gets"><ul><li>One broker subscription per process, cleaned up when it stops</li><li>Reconnect hook tells you exactly when messages may have been missed</li><li>No inbox, retry, or backlog: at-most-once by design for derived state</li><li>Unsupported transports fail startup instead of silently degrading</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/messaging.md#every-instance-bus-delivery">Read the guide: docs/llms/messaging.md</a></div></article><article class="sample" role="tabpanel" id="tour-messaging-outbox" aria-labelledby="t-tour-messaging-outbox" hidden><div class="window"><div class="win-bar"><span class="win-title">Transactional outbox with EF Core</span><span class="win-meta">C# &middot; 14 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext db)
+}</code></pre></div><div class="gets"><ul><li>One broker subscription per process, cleaned up when it stops</li><li>Reconnect hook tells you exactly when messages may have been missed</li><li>No inbox, retry, or backlog: at-most-once by design for derived state</li><li>Unsupported transports fail startup instead of silently degrading</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/messaging.md#every-instance-bus-delivery">Read the guide: docs/llms/messaging.md</a></div></article><article class="sample" role="tabpanel" id="tour-messaging-outbox" aria-labelledby="t-tour-messaging-outbox" hidden><div class="window"><div class="win-bar"><span class="win-title">Transactional outbox with EF Core</span><span class="win-meta">C# &middot; 11 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext db)
 {
-    public async Task HandleAsync(Order order, CancellationToken ct)
-    {
-        await using var unit = await factory.BeginAsync(db, cancellationToken: ct);
+    public Task HandleAsync(Order order, CancellationToken ct) =&gt;
+        factory.RunAsync(db, async (unit, ct) =&gt;
+        {
+            db.Orders.Add(order);
+            await db.SaveChangesAsync(ct);
 
-        db.Orders.Add(order);
-        await db.SaveChangesAsync(ct);
-
-        await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row inside this transaction
-
-        await unit.CompleteAsync(ct); // commit, then dispatch
-    }
+            await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row inside this transaction
+        }, cancellationToken: ct); // commit, then dispatch
 }</code></pre></div><div class="gets"><ul><li>Enlistment is the receiver you call: unit.Outbox always joins, IBus never does</li><li>Refuses before any effect when storage cannot join the unit, never silently degrades</li><li>Transactional inbox dedupes redeliveries in the consumer&#x27;s own transaction</li><li>Rolled-back unit discards the message row with the business write</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/unit-of-work.md#setup-and-use">Read the guide: docs/llms/unit-of-work.md</a></div></article><article class="sample" role="tabpanel" id="tour-messaging-delay-callbacks" aria-labelledby="t-tour-messaging-delay-callbacks" hidden><div class="window"><div class="win-bar"><span class="win-title">Schedule, revoke, and reply without waiting</span><span class="win-meta">C# &middot; 13 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">// Delay: durable, and revocable until the first dispatch.
 var receipt = await bus.PublishAsync(new PaymentReminder(orderId), o =&gt; o.WithDelay(TimeSpan.FromHours(24)), ct);
 

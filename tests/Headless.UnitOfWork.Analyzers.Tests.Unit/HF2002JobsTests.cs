@@ -294,7 +294,7 @@ public sealed class HF2002JobsTests : TestBase
             IJobScheduler scheduler = null!;
             IUnitOfWorkFactory factory = null!;
 
-            await using var unit = await factory.BeginAsync();
+            await using var unit = factory.Enlist(null!);
             var jobs = unit.Jobs;
             jobs = scheduler;
             await jobs.EnqueueAsync(new ReindexOrder(1));

@@ -217,31 +217,39 @@ public sealed class FencingOracleSession : IAsyncDisposable
     )
     {
         var lease = _Lease(op.Key, op.Slot);
-        await using var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false);
+        var described = string.Empty;
 
-        try
-        {
-            await unit.Unit.Leases.FenceAsync(lease, cancellationToken).ConfigureAwait(false);
-        }
-        catch (StaleLeaseException e)
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    try
+                    {
+                        await unit.Leases.FenceAsync(lease, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (StaleLeaseException e)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                        described = "fence:" + e.Reason;
 
-            return "fence:" + e.Reason;
-        }
+                        return;
+                    }
 
-        var settled = await unit.Unit.Leases.SettleAsync(lease, cancellationToken).ConfigureAwait(false);
+                    var settled = await unit.Leases.SettleAsync(lease, cancellationToken).ConfigureAwait(false);
 
-        if (op.Commit)
-        {
-            await unit.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
-        }
+                    if (!op.Commit)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
 
-        return $"fence:Current,settle:{settled},{(op.Commit ? "commit" : "rollback")}";
+                    described = $"fence:Current,settle:{settled},{(op.Commit ? "commit" : "rollback")}";
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return described;
     }
 
     private async Task<(string, long?)> _EnlistedGrantAsync(
@@ -250,31 +258,33 @@ public sealed class FencingOracleSession : IAsyncDisposable
     )
     {
         var key = _keys[op.Key];
-        LeaseGrantResult result;
+        LeaseGrantResult result = null!;
 
         if (_enlistedGrantRefused)
         {
             return (await _RefusedEnlistedGrantAsync(op, cancellationToken).ConfigureAwait(false), null);
         }
 
-        await using (var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false))
-        {
-            using (_host.CurrentTenant.Change(key.PublicTenantId))
-            {
-                result = await unit
-                    .Unit.Leases.GrantAsync(key.Kind, key.Resource, op.Duration, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    using (_host.CurrentTenant.Change(key.PublicTenantId))
+                    {
+                        result = await unit
+                            .Leases.GrantAsync(key.Kind, key.Resource, op.Duration, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
 
-            if (op.Commit)
-            {
-                await unit.CommitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await unit.RollbackAsync().ConfigureAwait(false);
-            }
-        }
+                    if (!op.Commit)
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         var described = $"enlisted-grant:{_DescribeGrant(op.Key, result)},{(op.Commit ? "commit" : "rollback")}";
 
@@ -297,27 +307,40 @@ public sealed class FencingOracleSession : IAsyncDisposable
     )
     {
         var key = _keys[op.Key];
-        await using var unit = await _fixture.BeginUnitAsync(_host, cancellationToken).ConfigureAwait(false);
+        var described = string.Empty;
 
-        try
-        {
-            using (_host.CurrentTenant.Change(key.PublicTenantId))
-            {
-                await unit
-                    .Unit.Leases.GrantAsync(key.Kind, key.Resource, op.Duration, cancellationToken)
-                    .ConfigureAwait(false);
-            }
+        await _fixture
+            .RunUnitAsync(
+                _host,
+                async unit =>
+                {
+                    try
+                    {
+                        using (_host.CurrentTenant.Change(key.PublicTenantId))
+                        {
+                            await unit
+                                .Leases.GrantAsync(key.Kind, key.Resource, op.Duration, cancellationToken)
+                                .ConfigureAwait(false);
+                        }
 
-            return _fixture.SupportsEnlistedGrant ? "enlisted-grant:refused" : "enlisted-grant:accepted";
-        }
-        catch (NotSupportedException) when (!_fixture.SupportsEnlistedGrant)
-        {
-            return "enlisted-grant:refused";
-        }
-        finally
-        {
-            await unit.RollbackAsync().ConfigureAwait(false);
-        }
+                        described = _fixture.SupportsEnlistedGrant
+                            ? "enlisted-grant:refused"
+                            : "enlisted-grant:accepted";
+                    }
+                    catch (NotSupportedException) when (!_fixture.SupportsEnlistedGrant)
+                    {
+                        described = "enlisted-grant:refused";
+                    }
+                    finally
+                    {
+                        await unit.RollbackAsync().ConfigureAwait(false);
+                    }
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return described;
     }
 
     private async Task<string> _SweepAsync(FencingOracleOp.Sweep op, CancellationToken cancellationToken)

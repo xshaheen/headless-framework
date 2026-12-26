@@ -49,6 +49,16 @@ public interface IIdempotencyFixture
     /// <summary>Creates an unopened connection to the shared database.</summary>
     DbConnection CreateConnection();
 
+    /// <summary>
+    /// Runs <paramref name="operation"/> in an owned unit on <paramref name="connection"/>, through <c>RunAsync</c>.
+    /// </summary>
+    Task RunOwnedAsync(
+        IUnitOfWorkFactory factory,
+        DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Begins an owned unit on <paramref name="connection" /> through the provider's raw-ADO entry point.</summary>
     ValueTask<IUnitOfWork> BeginOwnedAsync(
         IUnitOfWorkFactory factory,
@@ -139,6 +149,25 @@ public static class IdempotencyFixtureExtensions
         }
 
         return new IdempotencyHost(provider);
+    }
+
+    /// <summary>Runs <paramref name="operation"/> in an owned unit on a new connection, through <c>RunAsync</c>.</summary>
+    public static async ValueTask RunUnitAsync(
+        this IIdempotencyFixture fixture,
+        IdempotencyHost host,
+        Func<IUnitOfWork, Task> operation,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!fixture.RunsUnitsOnConnections)
+        {
+            await host.Factory.RunAsync((unit, _) => operation(unit), cancellationToken).ConfigureAwait(false);
+
+            return;
+        }
+
+        await using var connection = fixture.CreateConnection();
+        await fixture.RunOwnedAsync(host.Factory, connection, operation, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

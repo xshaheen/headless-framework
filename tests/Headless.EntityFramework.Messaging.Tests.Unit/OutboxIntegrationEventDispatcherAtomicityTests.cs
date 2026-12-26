@@ -87,9 +87,9 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
         // given — the unit the save pipeline would hand over, standing in for its transaction
         await using var harness = await _CreateHarnessAsync();
         await using var scope = harness.ServiceProvider.CreateAsyncScope();
-        var unitOfWork = await scope
+        var unitOfWork = scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(new NonRelationalResource()), AbortToken);
+            .Enlist(new NonRelationalResource());
 
         // when — entities raised an integration event during the save, and the save then rolls back
         await using (unitOfWork)
@@ -119,9 +119,9 @@ public sealed class OutboxIntegrationEventDispatcherAtomicityTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync();
         await using var scope = harness.ServiceProvider.CreateAsyncScope();
-        var unitOfWork = await scope
+        var unitOfWork = scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(_ => ValueTask.FromResult<IUnitOfWorkResource>(new NonRelationalResource()), AbortToken);
+            .Enlist(new NonRelationalResource());
 
         // when
         await using (unitOfWork)

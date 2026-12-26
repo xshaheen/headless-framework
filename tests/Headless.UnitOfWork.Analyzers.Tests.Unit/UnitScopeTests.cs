@@ -239,7 +239,7 @@ public sealed class UnitScopeTests : TestBase
                 public async Task Handle(CancellationToken ct)
                 {
                     await bus.PublishAsync(new OrderPlaced(1), ct);
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
                 }
             }
             """
@@ -259,7 +259,7 @@ public sealed class UnitScopeTests : TestBase
                 {
                     IUnitOfWork unit;
                     await bus.PublishAsync(new OrderPlaced(1), ct);
-                    unit = await factory.BeginAsync(ct);
+                    unit = factory.Enlist(null!);
                     await unit.DisposeAsync();
                 }
             }
@@ -393,7 +393,7 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(CancellationToken ct)
                 {
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
                     await unit.CompleteAsync(ct);
                     await Task.Run(() => bus.PublishAsync(new OrderPlaced(1), ct));
                 }
@@ -416,7 +416,7 @@ public sealed class UnitScopeTests : TestBase
             IBus bus = null!;
             IUnitOfWorkFactory factory = null!;
 
-            await using var unit = await factory.BeginAsync();
+            await using var unit = factory.Enlist(null!);
             await bus.PublishAsync(new OrderPlaced(1));
             await unit.CompleteAsync();
             await bus.PublishAsync(new OrderPlaced(2));
@@ -481,14 +481,14 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Completed(CancellationToken ct)
                 {
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
                     await unit.CompleteAsync(ct);
                     await bus.PublishAsync(new OrderPlaced(1), ct);
                 }
 
                 public async Task RolledBack(CancellationToken ct)
                 {
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
                     await unit.RollbackAsync().ConfigureAwait(false);
                     await bus.PublishAsync(new OrderPlaced(2), ct);
                 }
@@ -508,7 +508,7 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(CancellationToken ct)
                 {
-                    var unit = await factory.BeginAsync(ct);
+                    var unit = factory.Enlist(null!);
                     unit.Dispose();
                     await bus.PublishAsync(new OrderPlaced(1), ct);
                 }
@@ -528,7 +528,7 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(int kind, CancellationToken ct)
                 {
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
                     switch (kind)
                     {
                         case 1:
@@ -557,7 +557,7 @@ public sealed class UnitScopeTests : TestBase
             {
                 public async Task Handle(bool valid, CancellationToken ct)
                 {
-                    await using var unit = await factory.BeginAsync(ct);
+                    await using var unit = factory.Enlist(null!);
 
                     if (!valid)
                     {

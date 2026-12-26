@@ -81,12 +81,18 @@ public abstract class EntityFrameworkOutboxRelayTestsBase : TestBase
         await using (var scope = host.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<RelayDbContext>();
-            await using var unit = await scope
+            await scope
                 .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-                .BeginAsync(db, AbortToken);
-            db.Orders.Add(RelayOrder.Place(rolledBack));
-            await db.SaveChangesAsync(AbortToken);
-            await unit.RollbackAsync();
+                .RunAsync(
+                    db,
+                    async (unit, _) =>
+                    {
+                        db.Orders.Add(RelayOrder.Place(rolledBack));
+                        await db.SaveChangesAsync(AbortToken);
+                        await unit.RollbackAsync();
+                    },
+                    AbortToken
+                );
         }
 
         // A committed save after the rollback marks the point by which a leaked row would have been relayed too.

@@ -102,7 +102,7 @@ public sealed class DocExamplesCompileTests : TestBase
         const string code = """
             using Sink = System.IO.TextWriter;
             using var scope = services.BuildServiceProvider().CreateScope();
-            await using var unit = await factory.BeginAsync(); scope.ToString();
+            await using var unit = await Task.FromResult(factory.Enlist(null!)); scope.ToString();
             public sealed class Declared;
             public Sink Loose() => TextWriter.Null;
             await unit.CompleteAsync();

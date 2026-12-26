@@ -50,10 +50,10 @@ builder.Services.ConfigureMessaging(messaging =>
 );
 
 // Declares the two unit-of-work providers this demo enlists through: the Npgsql helpers
-// (BeginAsync(connection), Enlist(connection, transaction), RunAsync(connection, …)) for the raw-ADO capability,
+// (RunAsync(connection, …), Enlist(connection, transaction)) for the raw-ADO capability,
 // and the EF Core helpers (RunAsync(db, …)) for the EF capability. Both are idempotent thin wrappers over the
 // scoped IUnitOfWorkFactory that AddHeadlessMessaging already registers — no interceptor or hosted service needed;
-// RunAsync/BeginAsync own the transaction's begin and commit directly.
+// RunAsync owns the transaction's begin and commit directly.
 builder.Services.AddUnitOfWork();
 builder.Services.AddEntityFrameworkUnitOfWork();
 

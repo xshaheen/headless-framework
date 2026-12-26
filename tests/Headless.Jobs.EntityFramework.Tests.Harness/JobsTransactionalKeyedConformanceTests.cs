@@ -290,23 +290,27 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>(T
                 var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
                 await using var context = await _ContextAsync(host);
                 contexts.Add(context.ContextId);
-                // Owned mode, driven manually (not RunAsync): the retry loop above is this test's OWN strategy, unrelated
-                // to context's configured one, so RunAsync's built-in retry (which reads context's real strategy) would
-                // not retry InjectedFailureException — a fresh unit per attempt is asserted by the disposal below.
-                await using var unit = await factory.BeginAsync(context, AbortToken);
-                attempts++;
-                await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
-                    context.Database.GetDbConnection(),
-                    context.Database.CurrentTransaction!.GetDbTransaction(),
+                // The retry loop above is this test's OWN strategy, unrelated to the context's configured one: RunAsync
+                // replays only what the context's strategy retries, which is not InjectedFailureException, so each
+                // outer attempt is a fresh RunAsync with a unit of its own.
+                await factory.RunAsync(
+                    context,
+                    async (unit, _) =>
+                    {
+                        attempts++;
+                        await JobsCoordinationFixtureExtensions.InsertProbeRowAsync(
+                            context.Database.GetDbConnection(),
+                            context.Database.CurrentTransaction!.GetDbTransaction(),
+                            AbortToken
+                        );
+                        await _ScheduleAsync(unit.Jobs, new JobKey("known-retry"), "first", AbortToken);
+                        if (attempts == 1)
+                        {
+                            throw new InjectedFailureException();
+                        }
+                    },
                     AbortToken
                 );
-                await _ScheduleAsync(unit.Jobs, new JobKey("known-retry"), "first", AbortToken);
-                if (attempts == 1)
-                {
-                    throw new InjectedFailureException();
-                }
-
-                await unit.CompleteAsync(AbortToken);
             });
             attempts.Should().Be(2);
             contexts.Should().HaveCount(2);

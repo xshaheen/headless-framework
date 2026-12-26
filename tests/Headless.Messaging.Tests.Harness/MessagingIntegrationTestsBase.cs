@@ -819,12 +819,13 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
     protected abstract DbConnection CreateStorageConnection();
 
     /// <summary>
-    /// Begins a unit of work that owns a transaction on <paramref name="connection"/>, the way an application enlists
+    /// Runs a unit of work that owns a transaction on <paramref name="connection"/>, the way an application enlists
     /// its own writes on the messaging database.
     /// </summary>
-    protected abstract ValueTask<IUnitOfWork> BeginUnitOfWorkAsync(
+    protected abstract Task RunUnitOfWorkAsync(
         IUnitOfWorkFactory factory,
         DbConnection connection,
+        Func<IUnitOfWork, Task> operation,
         CancellationToken cancellationToken
     );
 
@@ -844,16 +845,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var message = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "CommittedUnit" };
         await using var connection = CreateStorageConnection();
         await connection.OpenAsync(AbortToken);
-        await using var unit = await BeginUnitOfWorkAsync(
-            ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
-            connection,
-            AbortToken
-        );
+        var sentBeforeCommit = false;
 
         // when
-        await _PublishInUnitAsync(unit, message);
-        var sentBeforeCommit = await subscriber.WaitForMessageAsync(_NoDuplicateWindow, AbortToken);
-        await unit.CompleteAsync(AbortToken);
+        await RunUnitOfWorkAsync(
+            ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            async unit =>
+            {
+                await _PublishInUnitAsync(unit, message);
+                sentBeforeCommit = await subscriber.WaitForMessageAsync(_NoDuplicateWindow, AbortToken);
+            },
+            AbortToken
+        );
 
         // then
         sentBeforeCommit.Should().BeFalse("the relay sends an enlisted row only after its unit commits");
@@ -875,20 +879,23 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         var subscriber = _GetFreshSubscriber();
         var rolledBack = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "RolledBackUnit" };
         var sentinel = new TestMessage { Id = Guid.NewGuid().ToString("N"), Name = "AfterRollback" };
-        PublishReceipt receipt;
+        var receipt = default(PublishReceipt)!;
 
         await using (var connection = CreateStorageConnection())
         {
             await connection.OpenAsync(AbortToken);
-            await using var unit = await BeginUnitOfWorkAsync(
-                ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
-                connection,
-                AbortToken
-            );
 
             // when
-            receipt = await _PublishInUnitAsync(unit, rolledBack);
-            await unit.RollbackAsync();
+            await RunUnitOfWorkAsync(
+                ServiceProvider.GetRequiredService<IUnitOfWorkFactory>(),
+                connection,
+                async unit =>
+                {
+                    receipt = await _PublishInUnitAsync(unit, rolledBack);
+                    await unit.RollbackAsync();
+                },
+                AbortToken
+            );
         }
 
         // A message published after the rollback marks the point by which a leaked row would have been relayed too.

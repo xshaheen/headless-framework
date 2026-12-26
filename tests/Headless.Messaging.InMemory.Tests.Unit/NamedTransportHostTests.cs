@@ -111,17 +111,21 @@ public sealed class NamedTransportHostTests : TestBase
             }
         };
         await using var scope = host.CreateAsyncScope();
-        await using var unitOfWork = await scope
+        PublishReceipt receipt = default;
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
-
-        // when
-        var receipt = await unitOfWork.Outbox.PublishAsync(
-            new OrderShipped("enlisted-order"),
-            new OutboxOptions { TransportName = _Partner },
-            AbortToken
-        );
-        await unitOfWork.CompleteAsync(AbortToken);
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    // when
+                    receipt = await unitOfWork.Outbox.PublishAsync(
+                        new OrderShipped("enlisted-order"),
+                        new OutboxOptions { TransportName = _Partner },
+                        AbortToken
+                    );
+                },
+                AbortToken
+            );
         await delivered.Task.Bounded();
 
         // then
@@ -138,20 +142,26 @@ public sealed class NamedTransportHostTests : TestBase
         // given
         await using var host = await _StartHostAsync();
         await using var scope = host.CreateAsyncScope();
-        await using var unitOfWork = await scope
+        await scope
             .ServiceProvider.GetRequiredService<IUnitOfWorkFactory>()
-            .BeginAsync(cancellationToken: AbortToken);
+            .RunAsync(
+                async (unitOfWork, _) =>
+                {
+                    // when
+                    var act = () =>
+                        unitOfWork.Outbox.PublishAsync(
+                            new OrderShipped("lost-order"),
+                            new OutboxOptions { TransportName = "billing" },
+                            AbortToken
+                        );
 
-        // when
-        var act = () =>
-            unitOfWork.Outbox.PublishAsync(
-                new OrderShipped("lost-order"),
-                new OutboxOptions { TransportName = "billing" },
+                    // then
+                    await act.Should()
+                        .ThrowAsync<MessagingConfigurationException>()
+                        .WithMessage("*No transport named 'billing'*");
+                },
                 AbortToken
             );
-
-        // then
-        await act.Should().ThrowAsync<MessagingConfigurationException>().WithMessage("*No transport named 'billing'*");
     }
 
     [Fact]

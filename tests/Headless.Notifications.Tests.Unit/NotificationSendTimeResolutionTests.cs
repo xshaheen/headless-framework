@@ -312,21 +312,29 @@ public sealed class NotificationSendTimeResolutionTests : TestBase
             Recipients = [new NotificationRecipient { Kind = "user", Id = "u-1" }],
         };
 
-        await using var unit = await provider.GetRequiredService<IUnitOfWorkFactory>().BeginAsync(AbortToken);
+        await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                async (unit, _) =>
+                {
+                    if (enlisted)
+                    {
+                        await unit.Notifications.DispatchAsync(request, AbortToken);
+                    }
+                    else
+                    {
+                        await provider.GetRequiredService<INotificationDispatcher>().DispatchAsync(request, AbortToken);
+                    }
 
-        if (enlisted)
-        {
-            await unit.Notifications.DispatchAsync(request, AbortToken);
-        }
-        else
-        {
-            await provider.GetRequiredService<INotificationDispatcher>().DispatchAsync(request, AbortToken);
-        }
+                    var context = policy.Contexts.Should().ContainSingle().Subject;
+                    context.UnitOfWork.Should().BeSameAs(enlisted ? unit : null);
+                    context.SendId.Should().BeNull();
+                    context.CandidateChannels.Should().BeEmpty();
 
-        var context = policy.Contexts.Should().ContainSingle().Subject;
-        context.UnitOfWork.Should().BeSameAs(enlisted ? unit : null);
-        context.SendId.Should().BeNull();
-        context.CandidateChannels.Should().BeEmpty();
+                    await unit.RollbackAsync();
+                },
+                AbortToken
+            );
     }
 
     [Fact]

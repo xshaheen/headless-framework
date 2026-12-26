@@ -13,13 +13,12 @@ using Polly.Retry;
 namespace Headless.UnitOfWork;
 
 /// <summary>
-/// EF Core entry points for the unit of work: <c>BeginAsync(db)</c> (owned mode — the unit begins the
-/// transaction eagerly and owns commit), <c>Enlist(db, transaction)</c> (observed mode — the caller commits),
-/// and <c>RunAsync(db, …)</c> (execution-strategy-safe block). Every misuse fails with a message that names the
-/// remedy.
+/// EF Core entry points for the unit of work: <c>RunAsync(db, …)</c> (an execution-strategy-safe block that owns
+/// its transaction) and <c>Enlist(db, transaction)</c> (observed mode — the caller commits). Every misuse fails
+/// with a message that names the remedy.
 /// </summary>
 /// <remarks>
-/// Begin, enlist, and run bind the unit to the context — and to the connection beneath it — which is how the
+/// Enlist and run bind the unit to the context — and to the connection beneath it — which is how the
 /// save pipeline, a domain-event handler, a raw-ADO helper, and anything else holding the context reach the
 /// unit that owns its transaction (<see cref="HeadlessDbContextUnitOfWorkExtensions.UnitOfWork" />). The binding
 /// hides terminal units automatically, and evicts an owned unit whose transaction ended without going through the
@@ -29,7 +28,7 @@ namespace Headless.UnitOfWork;
 /// caller that already opened the transaction; a joined block that completes or rolls the unit back itself is
 /// refused once it returns. A second context built over the same connection joins the same way: it adopts the
 /// unit's transaction on its first lookup, so two <see cref="DbContext" /> types over one database commit
-/// atomically in one unit. A second <c>BeginAsync</c> or <c>Enlist</c> on a bound context, or on one whose
+/// atomically in one unit. An <c>Enlist</c> on a bound context, or on one whose
 /// connection carries a live unit, is refused instead, because an owning handle over someone else's transaction
 /// has no honest semantics, and so is any EF entry point on a context whose connection a raw-ADO unit owns, which
 /// an EF block cannot join. An owned <c>RunAsync</c> block also refuses a context that already tracks an entity, with
@@ -62,23 +61,20 @@ namespace Headless.UnitOfWork;
 public static class UnitOfWorkFactoryEntityFrameworkExtensions
 {
     private const string _ExistingTransactionMessage =
-        "The DbContext already has an active transaction. Begin the unit of work before beginning the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.";
+        "The DbContext already has an active transaction. Let IUnitOfWorkFactory.RunAsync(db, …) begin the transaction, or call IUnitOfWorkFactory.Enlist(db, transaction) for a transaction you commit yourself.";
 
     extension(IUnitOfWorkFactory factory)
     {
         /// <summary>
-        /// Begins an owned unit of work on <paramref name="db" /> at <see cref="IsolationLevel.ReadCommitted" />:
-        /// the transaction is started on this line and <c>CompleteAsync</c> commits it, then drains.
+        /// Opens an owned unit on <paramref name="db" /> at <see cref="IsolationLevel.ReadCommitted" /> that the
+        /// caller ends by hand. Tests that hold two units at once use it; applications run a block through
+        /// <c>RunAsync</c>.
         /// </summary>
-        /// <param name="db">The context whose database transaction the unit owns.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the transaction begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
         /// <exception cref="InvalidOperationException">
-        /// The context or its connection already carries an active unit of work (join it with <c>RunAsync</c>
-        /// or pass it along), the context already has an active transaction (use <c>Enlist</c> instead), or the
-        /// configured execution strategy retries (use <c>RunAsync</c> instead).
+        /// The context or its connection already carries an active unit of work, the context already has an active
+        /// transaction, or the configured execution strategy retries.
         /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(DbContext db, CancellationToken cancellationToken = default)
+        internal ValueTask<IUnitOfWork> BeginAsync(DbContext db, CancellationToken cancellationToken = default)
         {
             return _BeginAsync(
                 factory,
@@ -89,20 +85,8 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             );
         }
 
-        /// <summary>
-        /// Begins an owned unit of work on <paramref name="db" /> at <paramref name="isolation" />: the transaction
-        /// is started on this line and <c>CompleteAsync</c> commits it, then drains.
-        /// </summary>
-        /// <param name="db">The context whose database transaction the unit owns.</param>
-        /// <param name="isolation">Transaction isolation level.</param>
-        /// <param name="cancellationToken">Propagates the caller's cancellation to the transaction begin.</param>
-        /// <returns>The begun unit of work; the caller completes or disposes it.</returns>
-        /// <exception cref="InvalidOperationException">
-        /// The context or its connection already carries an active unit of work (join it with <c>RunAsync</c>
-        /// or pass it along), the context already has an active transaction (use <c>Enlist</c> instead), or the
-        /// configured execution strategy retries (use <c>RunAsync</c> instead).
-        /// </exception>
-        public ValueTask<IUnitOfWork> BeginAsync(
+        /// <summary>Opens a hand-ended owned unit on <paramref name="db" /> at <paramref name="isolation" />.</summary>
+        internal ValueTask<IUnitOfWork> BeginAsync(
             DbContext db,
             IsolationLevel isolation,
             CancellationToken cancellationToken = default
@@ -525,38 +509,29 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
     {
         Argument.IsNotNull(db);
 
-        var unit = await factory
-            .BeginAsync(
-                async ct =>
-                {
-                    // An owning begin on a context (or connection) that already carries a live unit is refused:
-                    // RunAsync is the join, and a second transaction on the same context is never the answer. A
-                    // stale unit is abandoned inline, so its transaction is gone before the begin below.
-                    await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
+        // An owning begin on a context (or connection) that already carries a live unit is refused: RunAsync is the
+        // join, and a second transaction on the same context is never the answer. A stale unit is abandoned inline,
+        // so its transaction is gone before the begin below.
+        await DbContextUnitOfWorkBinding.ThrowIfBoundAsync(db).ConfigureAwait(false);
 
-                    _ThrowIfInTransaction(db);
+        _ThrowIfInTransaction(db);
 
-                    if (rejectRetryingStrategy)
-                    {
-                        var strategy = db.Database.CreateExecutionStrategy();
+        if (rejectRetryingStrategy)
+        {
+            var strategy = db.Database.CreateExecutionStrategy();
 
-                        if (strategy.RetriesOnFailure)
-                        {
-                            throw new InvalidOperationException(
-                                $"The configured execution strategy '{strategy.GetType().FullName}' does not support user-initiated transactions. "
-                                    + "Use the execution strategy returned by 'Database.CreateExecutionStrategy()' to execute all the operations in the transaction as a retriable unit."
-                                    + " Use IUnitOfWorkFactory.RunAsync(db, …) to run the unit of work as a retriable block."
-                            );
-                        }
-                    }
+            if (strategy.RetriesOnFailure)
+            {
+                throw new InvalidOperationException(
+                    $"The configured execution strategy '{strategy.GetType().FullName}' does not support user-initiated transactions. "
+                        + "Use the execution strategy returned by 'Database.CreateExecutionStrategy()' to execute all the operations in the transaction as a retriable unit."
+                        + " Use IUnitOfWorkFactory.RunAsync(db, …) to run the unit of work as a retriable block."
+                );
+            }
+        }
 
-                    var transaction = await db.Database.BeginTransactionAsync(isolation, ct).ConfigureAwait(false);
-
-                    return new EfUnitOfWorkResource(db, transaction, owned: true);
-                },
-                cancellationToken: cancellationToken
-            )
-            .ConfigureAwait(false);
+        var transaction = await db.Database.BeginTransactionAsync(isolation, cancellationToken).ConfigureAwait(false);
+        var unit = factory.Enlist(new EfUnitOfWorkResource(db, transaction, owned: true));
 
         DbContextUnitOfWorkBinding.Bind(db, unit);
 

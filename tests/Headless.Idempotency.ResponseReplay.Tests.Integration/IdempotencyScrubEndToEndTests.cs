@@ -72,13 +72,14 @@ public sealed class IdempotencyScrubEndToEndTests(ResponseReplayPostgreSqlFixtur
                         var tag = ctx.Request.Headers["X-Subject-Tag"].ToString();
 
                         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-                        await using var unit = await factory.BeginAsync(
+                        await factory.RunAsync(
                             connection,
-                            IsolationLevel.ReadCommitted,
+                            async (unit, _) =>
+                            {
+                                await unit.Idempotency.AddTagAsync(accessor.Admission!, tag, ctx.RequestAborted);
+                            },
                             ctx.RequestAborted
                         );
-                        await unit.Idempotency.AddTagAsync(accessor.Admission!, tag, ctx.RequestAborted);
-                        await unit.CompleteAsync(ctx.RequestAborted);
 
                         ctx.Response.StatusCode = StatusCodes.Status200OK;
                         ctx.Response.ContentType = "application/json";
@@ -174,20 +175,21 @@ public sealed class IdempotencyScrubEndToEndTests(ResponseReplayPostgreSqlFixtur
         using (currentTenant.Change(tenantA))
         {
             await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-            await using var unit = await unitOfWorkFactory.BeginAsync(
+            await unitOfWorkFactory.RunAsync(
                 connection,
-                IsolationLevel.ReadCommitted,
+                async (unit, _) =>
+                {
+                    var scrubbedInRolledBackTx = await unit.Idempotency.ReplaceHttpResponsesByTagAsync(
+                        subjectTag,
+                        goneReplacement,
+                        AbortToken
+                    );
+                    scrubbedInRolledBackTx.Should().Be(2);
+
+                    await unit.RollbackAsync();
+                },
                 AbortToken
             );
-
-            var scrubbedInRolledBackTx = await unit.Idempotency.ReplaceHttpResponsesByTagAsync(
-                subjectTag,
-                goneReplacement,
-                AbortToken
-            );
-            scrubbedInRolledBackTx.Should().Be(2);
-
-            await unit.RollbackAsync();
         }
 
         userState.SetAuthenticated(tenantA);
@@ -207,20 +209,21 @@ public sealed class IdempotencyScrubEndToEndTests(ResponseReplayPostgreSqlFixtur
         using (currentTenant.Change(tenantA))
         {
             await using var connection = new NpgsqlConnection(fixture.ConnectionString);
-            await using var unit = await unitOfWorkFactory.BeginAsync(
+            await unitOfWorkFactory.RunAsync(
                 connection,
-                IsolationLevel.ReadCommitted,
+                async (unit, _) =>
+                {
+                    var scrubbed = await unit.Idempotency.ReplaceHttpResponsesByTagAsync(
+                        subjectTag,
+                        goneReplacement,
+                        AbortToken
+                    );
+                    scrubbed
+                        .Should()
+                        .Be(2, "both HTTP responses for the erased subject match, not the non-HTTP record");
+                },
                 AbortToken
             );
-
-            var scrubbed = await unit.Idempotency.ReplaceHttpResponsesByTagAsync(
-                subjectTag,
-                goneReplacement,
-                AbortToken
-            );
-            scrubbed.Should().Be(2, "both HTTP responses for the erased subject match, not the non-HTTP record");
-
-            await unit.CompleteAsync(AbortToken);
         }
 
         // 4. Replaying both scrubbed keys returns 410 Gone, omits erased PII, and never re-executes the handler.

@@ -247,7 +247,7 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         // current-transaction branch, but no unit of work owns it — dispatching the outbox here would be non-atomic
         // with the consumer's transaction. The pipeline FAILS LOUD before any dispatch rather than silently writing
         // the row on an autonomous connection. Atomic enlistment requires either the pipeline-owned save (no
-        // consumer transaction) or an explicit BeginAsync(db) / Enlist(db, tx) (see the enlisted_publish_* tests).
+        // consumer transaction) or a RunAsync(db, …) block / Enlist(db, tx) (see the enlisted_publish_* tests).
         const string marker = "evt-consumer-plain";
         await using var provider = await _BuildProviderAsync();
         await using var scope = provider.CreateAsyncScope();
@@ -261,7 +261,9 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
         var act = async () => await db.SaveChangesAsync(AbortToken);
 
         // then — fails loud with an actionable wiring error and writes no outbox row.
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*IUnitOfWorkFactory.BeginAsync(db)*");
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*IUnitOfWorkFactory.RunAsync(db, …)*"
+        );
         await transaction.RollbackAsync(AbortToken);
         (await _CountPublishedContainingAsync(marker)).Should().Be(0);
     }

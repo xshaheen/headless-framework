@@ -71,16 +71,20 @@ public sealed class OutboxIntegrationEventSaveTests : TestBase
         var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
 
         // when
-        await using (var unit = await factory.BeginAsync(db, AbortToken))
-        {
-            db.Orders.Add(_OrderShipping("rolled-back"));
-            await db.SaveChangesAsync(AbortToken);
+        await factory.RunAsync(
+            db,
+            async (unit, _) =>
+            {
+                db.Orders.Add(_OrderShipping("rolled-back"));
+                await db.SaveChangesAsync(AbortToken);
 
-            // The message waits on the unit until it commits.
-            (await _DurableMessageCountAsync(host.Harness)).Should().Be(0);
+                // The message waits on the unit until it commits.
+                (await _DurableMessageCountAsync(host.Harness)).Should().Be(0);
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         // then — neither the order nor its message survived
         (await _DurableMessageCountAsync(host.Harness)).Should().Be(0);

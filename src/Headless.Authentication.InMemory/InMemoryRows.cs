@@ -138,7 +138,7 @@ internal static class InMemoryEnlistment
             throw new InvalidOperationException(
                 "The unit of work runs on a database transaction, but Headless.Authentication.InMemory keeps its rows in "
                     + "process memory, which cannot commit or roll back with it. Use a resource-less unit "
-                    + $"(IUnitOfWorkFactory.BeginAsync()), or call {service}, which commits on its own."
+                    + $"(IUnitOfWorkFactory.RunAsync with no database), or call {service}, which commits on its own."
             );
         }
     }

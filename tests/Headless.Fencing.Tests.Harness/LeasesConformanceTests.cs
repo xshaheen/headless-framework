@@ -55,16 +55,21 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         second.Lease!.Generation.Should().BeGreaterThan(first.Lease!.Generation);
         second.PreviousGeneration.Should().Be(first.Lease.Generation);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        var stale = async () => await unit.Unit.Leases.FenceAsync(first.Lease, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var stale = async () => await unit.Leases.FenceAsync(first.Lease, AbortToken);
 
-        var thrown = await stale.Should().ThrowAsync<StaleLeaseException>();
-        thrown.Which.Reason.Should().Be(LeaseFenceStatus.Stale);
-        thrown.Which.Lease.Should().Be(first.Lease);
+                var thrown = await stale.Should().ThrowAsync<StaleLeaseException>();
+                thrown.Which.Reason.Should().Be(LeaseFenceStatus.Stale);
+                thrown.Which.Lease.Should().Be(first.Lease);
 
-        await unit.Unit.Leases.FenceAsync(second.Lease, AbortToken);
-        unit.Unit.IsRetryPrevented.Should().BeFalse("a fence only reads, so replaying it is always safe");
-        await unit.CommitAsync(AbortToken);
+                await unit.Leases.FenceAsync(second.Lease, AbortToken);
+                unit.IsRetryPrevented.Should().BeFalse("a fence only reads, so replaying it is always safe");
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -367,19 +372,26 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         _SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var granted = await unit.Leases.GrantAsync(kind, resource, ShortDuration, AbortToken);
+                await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        var granted = await unit.Unit.Leases.GrantAsync(kind, resource, ShortDuration, AbortToken);
-        await unit.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+                // The transaction started before the grant and stays open: a clock frozen at transaction start would still
+                // call the lease live.
+                // real-wait: only real elapsed time on the database's own clock exposes a clock frozen at transaction start, and the open fence holds the lease row, so no other connection can age it
+                await Task.Delay(ShortDuration + TimeSpan.FromMilliseconds(500), AbortToken);
+                var late = async () => await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        // The transaction started before the grant and stays open: a clock frozen at transaction start would still
-        // call the lease live.
-        // real-wait: only real elapsed time on the database's own clock exposes a clock frozen at transaction start, and the open fence holds the lease row, so no other connection can age it
-        await Task.Delay(ShortDuration + TimeSpan.FromMilliseconds(500), AbortToken);
-        var late = async () => await unit.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
-
-        (await late.Should().ThrowAsync<StaleLeaseException>()).Which.Reason.Should().Be(LeaseFenceStatus.Expired);
-        await unit.RollbackAsync();
+                (await late.Should().ThrowAsync<StaleLeaseException>())
+                    .Which.Reason.Should()
+                    .Be(LeaseFenceStatus.Expired);
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
     }
 
     [Fact]
@@ -388,21 +400,26 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var granted = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        Task<LeaseGrantResult> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
-        await unit.Unit.Leases.FenceAsync(granted.Lease!, AbortToken);
+                pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
+                var first = await Task.WhenAny(
+                    pending,
+                    // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
+                    Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                );
 
-        var pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
-        var first = await Task.WhenAny(
-            pending,
-            // real-wait: a call blocked on a database lock raises no signal; staying pending is the check
-            Task.Delay(LeasesFixtureExtensions.BlockedObservationWindow, AbortToken)
+                first.Should().NotBeSameAs(pending, "the grant waits on the row the fence holds");
+
+                (await unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
+            },
+            AbortToken
         );
-
-        first.Should().NotBeSameAs(pending, "the grant waits on the row the fence holds");
-
-        (await unit.Unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
-        await unit.CommitAsync(AbortToken);
         var next = await pending.WaitAsync(LeasesFixtureExtensions.ReleaseTimeout, AbortToken);
 
         next.Status.Should().Be(LeaseGrantStatus.Granted, "the waiting grant sees the committed settlement");
@@ -415,17 +432,22 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         _SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
+        LeaseGrantResult enlisted = null!;
+        Task<LeaseGrantResult> pending = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                enlisted = await unit.Leases.GrantAsync(kind, resource, ShortDuration, AbortToken);
+                pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
 
-        var enlisted = await unit.Unit.Leases.GrantAsync(kind, resource, ShortDuration, AbortToken);
-        var pending = host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken).AsTask();
-
-        // Held open past the enlisted lease's expiry, so the waiter takes it over once the unit commits.
-        // real-wait: the enlisted lease must expire on the database's own clock while the waiter stays blocked behind its row lock, which no other connection can age and no event reports
-        await Task.Delay(ShortDuration * 2, AbortToken);
-        pending.IsCompleted.Should().BeFalse("the waiter blocks on the enlisted grant's row");
-
-        await unit.CommitAsync(AbortToken);
+                // Held open past the enlisted lease's expiry, so the waiter takes it over once the unit commits.
+                // real-wait: the enlisted lease must expire on the database's own clock while the waiter stays blocked behind its row lock, which no other connection can age and no event reports
+                await Task.Delay(ShortDuration * 2, AbortToken);
+                pending.IsCompleted.Should().BeFalse("the waiter blocks on the enlisted grant's row");
+            },
+            AbortToken
+        );
         var next = await pending.WaitAsync(LeasesFixtureExtensions.ReleaseTimeout, AbortToken);
 
         enlisted.Status.Should().Be(LeaseGrantStatus.Granted);
@@ -440,14 +462,18 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         _SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        long rolledBack;
+        long rolledBack = 0;
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var granted = await unit.Unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
-            rolledBack = granted.Lease!.Generation;
-            await unit.RollbackAsync();
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var granted = await unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
+                rolledBack = granted.Lease!.Generation;
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadLeaseAsync(HostKey(kind, resource), AbortToken)).Should().BeNull();
 
@@ -462,14 +488,17 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         _SkipUnlessEnlistedGrant();
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
-        FencedLease lease;
+        FencedLease lease = null!;
 
-        await using (var owned = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            lease = (await owned.Unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken)).Lease!;
-            owned.Unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the grant");
-            await owned.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                lease = (await unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken)).Lease!;
+                unit.IsRetryPrevented.Should().BeFalse("replaying an owned unit re-runs the grant");
+            },
+            AbortToken
+        );
 
         await using (var observed = await Fixture.EnlistUnitAsync(host, AbortToken))
         {
@@ -491,13 +520,19 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var (kind, resource) = (CreateKind(), CreateResource());
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
 
-        await using (var owned = await Fixture.BeginUnitOnOtherDatabaseAsync(host, AbortToken))
-        {
-            var act = async () => await owned.Unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
+        await Fixture.RunUnitOnOtherDatabaseAsync(
+            host,
+            async unit =>
+            {
+                var act = async () => await unit.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
 
-            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database*");
-            owned.Unit.State.Should().Be(UnitOfWorkState.Active, "a refusal leaves the unit usable");
-        }
+                await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*database*");
+                unit.State.Should().Be(UnitOfWorkState.Active, "a refusal leaves the unit usable");
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         await using (var observed = await Fixture.EnlistUnitOnOtherDatabaseAsync(host, AbortToken))
         {
@@ -903,15 +938,18 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var autonomous = async () => await host.Leases.RenewAsync(granted.Lease!, LongDuration, oversized, AbortToken);
         await autonomous.Should().ThrowAsync<ArgumentException>().WithParameterName("progress");
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var enlisted = async () =>
-                await unit.Unit.Leases.RenewAsync(granted.Lease!, LongDuration, oversized, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var enlisted = async () =>
+                    await unit.Leases.RenewAsync(granted.Lease!, LongDuration, oversized, AbortToken);
 
-            await enlisted.Should().ThrowAsync<ArgumentException>().WithParameterName("progress");
-            unit.Unit.IsRetryPrevented.Should().BeFalse("a refused call never marks the unit");
-            await unit.CommitAsync(AbortToken);
-        }
+                await enlisted.Should().ThrowAsync<ArgumentException>().WithParameterName("progress");
+                unit.IsRetryPrevented.Should().BeFalse("a refused call never marks the unit");
+            },
+            AbortToken
+        );
 
         (await Fixture.ReadLeaseAsync(key, AbortToken)).Should().Be(before, "nothing was written");
 
@@ -928,28 +966,35 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
 
         var granted = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (await unit.Unit.Leases.RenewAsync(granted.Lease!, LongDuration, committed, AbortToken))
-                .IsRenewed.Should()
-                .BeTrue();
-            await unit.CommitAsync(AbortToken);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Leases.RenewAsync(granted.Lease!, LongDuration, committed, AbortToken))
+                    .IsRenewed.Should()
+                    .BeTrue();
+            },
+            AbortToken
+        );
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            (
-                await unit.Unit.Leases.RenewAsync(
-                    granted.Lease!,
-                    LongDuration,
-                    Progress("exports.cursor/v1", 2),
-                    AbortToken
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (
+                    await unit.Leases.RenewAsync(
+                        granted.Lease!,
+                        LongDuration,
+                        Progress("exports.cursor/v1", 2),
+                        AbortToken
+                    )
                 )
-            )
-                .IsRenewed.Should()
-                .BeTrue();
-            await unit.RollbackAsync();
-        }
+                    .IsRenewed.Should()
+                    .BeTrue();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         await ExpireAsync(HostKey(kind, resource));
         var takeover = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
@@ -1082,15 +1127,21 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         await ExpireAsync(key);
         var before = await Fixture.ReadLeaseAsync(key, AbortToken);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        var expired = await unit.Unit.Leases.GrantAsync(
-            kind,
-            resource,
-            LongDuration,
-            LeaseTakeover.AfterSweep,
+        LeaseGrantResult expired = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                expired = await unit.Leases.GrantAsync(
+                    kind,
+                    resource,
+                    LongDuration,
+                    LeaseTakeover.AfterSweep,
+                    AbortToken
+                );
+            },
             AbortToken
         );
-        await unit.CommitAsync(AbortToken);
 
         expired.Status.Should().Be(LeaseGrantStatus.Expired);
         expired.HolderGeneration.Should().Be(first.Lease!.Generation);
@@ -1236,17 +1287,21 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
         var granted = await host.Leases.GrantAsync(kind, resource, LongDuration, AbortToken);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        (await unit.Unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                (await unit.Leases.SettleAsync(granted.Lease!, AbortToken)).Should().Be(LeaseSettlementStatus.Settled);
 
-        var status = host.Leases.GetStatusAsync(granted.Lease!, AbortToken).AsTask();
-        // The read must finish while the settlement is still uncommitted: a read that waits on the row lock never
-        // completes before the commit below, so it times out here instead of passing.
-        (await status.Bounded())
-            .Should()
-            .Be(LeaseFenceStatus.Current, "the settling transaction has not committed yet");
-
-        await unit.CommitAsync(AbortToken);
+                var status = host.Leases.GetStatusAsync(granted.Lease!, AbortToken).AsTask();
+                // The read must finish while the settlement is still uncommitted: a read that waits on the row lock never
+                // completes before the commit below, so it times out here instead of passing.
+                (await status.Bounded())
+                    .Should()
+                    .Be(LeaseFenceStatus.Current, "the settling transaction has not committed yet");
+            },
+            AbortToken
+        );
 
         (await host.Leases.GetStatusAsync(granted.Lease!, AbortToken)).Should().Be(LeaseFenceStatus.Settled);
     }
@@ -1260,19 +1315,23 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var live = CreateResource();
         await host.Leases.GrantAsync(kind, live, LongDuration, AbortToken);
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var first = await unit.Unit.Leases.ClaimExpiredAsync(kind, cancellationToken: AbortToken);
-            var second = await unit.Unit.Leases.ClaimExpiredAsync(kind, first, AbortToken);
-            var none = await unit.Unit.Leases.ClaimExpiredAsync(kind, second, AbortToken);
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var first = await unit.Leases.ClaimExpiredAsync(kind, cancellationToken: AbortToken);
+                var second = await unit.Leases.ClaimExpiredAsync(kind, first, AbortToken);
+                var none = await unit.Leases.ClaimExpiredAsync(kind, second, AbortToken);
 
-            new[] { first!.Resource, second!.Resource }.Should().BeEquivalentTo(generations.Keys);
-            first.Generation.Should().Be(generations[first.Resource]);
-            first.TakeoverCount.Should().Be(1, "claiming abandons the attempt and counts it once");
-            none.Should().BeNull("a live lease is never claimed");
+                new[] { first!.Resource, second!.Resource }.Should().BeEquivalentTo(generations.Keys);
+                first.Generation.Should().Be(generations[first.Resource]);
+                first.TakeoverCount.Should().Be(1, "claiming abandons the attempt and counts it once");
+                none.Should().BeNull("a live lease is never claimed");
 
-            await unit.RollbackAsync();
-        }
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         foreach (var resource in generations.Keys)
         {
@@ -1281,21 +1340,25 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
                 .Be(StoredLeaseState.Active, "a rolled-back claim leaves the lease expired and active");
         }
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var claimed = await unit.Unit.Leases.ClaimExpiredAsync(kind, cancellationToken: AbortToken);
-            await Fixture.WriteHandoffAsync(unit.Unit, claimed!, AbortToken);
-            await unit.CommitAsync(AbortToken);
+        ExpiredLease? claimed = null;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                claimed = await unit.Leases.ClaimExpiredAsync(kind, cancellationToken: AbortToken);
+                await Fixture.WriteHandoffAsync(unit, claimed!, AbortToken);
+            },
+            AbortToken
+        );
 
-            (await Fixture.ReadLeaseAsync(HostKey(kind, claimed!.Resource), AbortToken))!
-                .State.Should()
-                .Be(StoredLeaseState.Abandoned);
-            (await Fixture.ReadHandoffsAsync(kind, AbortToken))
-                .Should()
-                .ContainSingle()
-                .Which.Should()
-                .Be(new LeaseHandoff("", claimed.Resource, claimed.Generation));
-        }
+        (await Fixture.ReadLeaseAsync(HostKey(kind, claimed!.Resource), AbortToken))!
+            .State.Should()
+            .Be(StoredLeaseState.Abandoned);
+        (await Fixture.ReadHandoffsAsync(kind, AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(new LeaseHandoff("", claimed.Resource, claimed.Generation));
     }
 
     public virtual async Task should_skip_a_lease_another_unit_claimed_when_claiming_inside_a_unit()
@@ -1373,16 +1436,23 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         var mine = new LeaseGrantOptions { Holder = "cluster/node-1@1" };
         var granted = await host.Leases.GrantAsync(kind, resource, LongDuration, mine, AbortToken);
 
-        await using var unit = await Fixture.BeginUnitAsync(host, AbortToken);
-        var again = await unit.Unit.Leases.GrantAsync(kind, resource, LongDuration, mine, AbortToken);
-        var other = await unit.Unit.Leases.GrantAsync(
-            kind,
-            resource,
-            LongDuration,
-            new LeaseGrantOptions { Holder = "cluster/node-2@1" },
+        LeaseGrantResult other = null!;
+        LeaseGrantResult again = null!;
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                again = await unit.Leases.GrantAsync(kind, resource, LongDuration, mine, AbortToken);
+                other = await unit.Leases.GrantAsync(
+                    kind,
+                    resource,
+                    LongDuration,
+                    new LeaseGrantOptions { Holder = "cluster/node-2@1" },
+                    AbortToken
+                );
+            },
             AbortToken
         );
-        await unit.CommitAsync(AbortToken);
 
         again.Status.Should().Be(LeaseGrantStatus.Granted);
         again.Lease.Should().Be(granted.Lease);
@@ -1537,12 +1607,18 @@ public abstract class LeasesConformanceTests<TFixture>(TFixture fixture) : TestB
         revoked!.State.Should().Be(StoredLeaseState.Revoked, "a revocation is its own ending, not a release");
         revoked.EndedAt.Should().NotBeNull();
 
-        await using (var unit = await Fixture.BeginUnitAsync(host, AbortToken))
-        {
-            var fence = async () => await unit.Unit.Leases.FenceAsync(lease, AbortToken);
-            var thrown = await fence.Should().ThrowAsync<StaleLeaseException>();
-            thrown.Which.Reason.Should().Be(LeaseFenceStatus.Revoked);
-        }
+        await Fixture.RunUnitAsync(
+            host,
+            async unit =>
+            {
+                var fence = async () => await unit.Leases.FenceAsync(lease, AbortToken);
+                var thrown = await fence.Should().ThrowAsync<StaleLeaseException>();
+                thrown.Which.Reason.Should().Be(LeaseFenceStatus.Revoked);
+
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         (await host.Leases.GetStatusAsync(lease, AbortToken)).Should().Be(LeaseFenceStatus.Revoked);
         (await host.Leases.RenewAsync(lease, LongDuration, AbortToken))

@@ -61,7 +61,7 @@ internal sealed class EfPermissionGrantRepository<TContext>(
     where TContext : DbContext
 {
     private const string _ReplayPreventedReason =
-        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (BeginAsync or RunAsync) to keep the save replayable.";
+        "A permission grant write joined a unit of work that the EF save pipeline observes, and that save replays without re-running the code that wrote it. Write it from code that owns its unit (a RunAsync block) to keep the save replayable.";
 
     private const string _VersionConflictMessage = "The permission grants changed after the version was read.";
 

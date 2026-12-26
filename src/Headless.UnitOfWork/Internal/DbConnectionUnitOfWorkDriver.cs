@@ -7,7 +7,7 @@ using Polly.Retry;
 namespace Headless.UnitOfWork.Internal;
 
 /// <summary>
-/// The one body behind every raw-ADO provider's <c>BeginAsync</c>, <c>Enlist</c>, and <c>RunAsync</c>: refuse a
+/// The one body behind every raw-ADO provider's <c>Enlist</c>, <c>RunAsync</c>, and hand-ended begin: refuse a
 /// connection that already carries a live unit, open a closed connection for the unit's duration, begin the
 /// transaction, wrap it in a <see cref="DbConnectionUnitOfWorkResource" />, and record the unit in the connection
 /// binding so a later <c>RunAsync(connection, …)</c> joins it. Each provider keeps its own driver-typed public
@@ -32,8 +32,8 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         ?? (static transaction => transaction.Connection is null);
 
     /// <summary>
-    /// Begins an owned unit on <paramref name="connection" />. The refusal runs inside the factory's begin so it
-    /// precedes any connection or transaction effect, and the binding is recorded once the unit exists.
+    /// Begins an owned unit on <paramref name="connection" />. The refusal precedes any connection or transaction
+    /// effect, and the binding is recorded once the unit exists.
     /// </summary>
     public async ValueTask<IUnitOfWork> BeginAsync(
         IUnitOfWorkFactory factory,
@@ -42,19 +42,12 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
         CancellationToken cancellationToken
     )
     {
-        var unit = await factory
-            .BeginAsync(
-                async ct =>
-                {
-                    // Awaited, not fire-and-forget: a stale unit the binding abandons here closes the connection it
-                    // opened, and that close must land before the begin below reads the connection's state.
-                    await DbConnectionUnitOfWorkBinding.ThrowIfBoundAsync(connection).ConfigureAwait(false);
+        // Awaited, not fire-and-forget: a stale unit the binding abandons here closes the connection it opened, and
+        // that close must land before the begin below reads the connection's state.
+        await DbConnectionUnitOfWorkBinding.ThrowIfBoundAsync(connection).ConfigureAwait(false);
 
-                    return await _BeginOwnedAsync(connection, isolation, ct).ConfigureAwait(false);
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var resource = await _BeginOwnedAsync(connection, isolation, cancellationToken).ConfigureAwait(false);
+        var unit = factory.Enlist(resource);
 
         DbConnectionUnitOfWorkBinding.Bind(connection, unit);
 

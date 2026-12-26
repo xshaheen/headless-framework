@@ -72,16 +72,14 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
 
             // then an owned unit stays replayable, and the cache still holds the pre-commit value
             unit.IsRetryPrevented.Should().BeFalse();
             (await _TenantAsync(manager)).Should().BeNull();
-
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // and the committed value is read once the unit committed
         (await _TenantAsync(manager)).Should().Be("10");
@@ -95,11 +93,11 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
             await unit.RollbackAsync();
-        }
+        });
 
         // then
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
@@ -115,12 +113,11 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when one unit writes the edition value, then the same value for a tenant
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Features.SetForEditionAsync(_FeatureKey, "25", _Edition, cancellationToken: AbortToken);
             await unit.Features.SetForTenantAsync(_FeatureKey, "25", "t1", cancellationToken: AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then both hold their own row, so a later edition change does not reach the tenant
         (await _StoredAsync(host, FeatureValueProviderNames.Edition, _Edition)).Should().ContainSingle();
@@ -148,16 +145,19 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
                 string.Equals(x.Name, FeatureValueProviderNames.Tenant, StringComparison.Ordinal)
             );
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            await unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
+            var single = await tenant.GetOrDefaultEnlistedAsync(unit, definition!, "t1", AbortToken);
+            var batch = await tenant.GetAllEnlistedAsync(unit, [definition!], "t1", AbortToken);
 
-        // when
-        await unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
-        var single = await tenant.GetOrDefaultEnlistedAsync(unit, definition!, "t1", AbortToken);
-        var batch = await tenant.GetAllEnlistedAsync(unit, [definition!], "t1", AbortToken);
+            // then both see the value the unit has not committed yet
+            single.Should().Be("10");
+            batch.Should().ContainSingle().Which.Value.Should().Be("10");
 
-        // then both see the value the unit has not committed yet
-        single.Should().Be("10");
-        batch.Should().ContainSingle().Which.Value.Should().Be("10");
+            await unit.RollbackAsync();
+        });
     }
 
     [Fact]
@@ -171,11 +171,10 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
         // when
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             await unit.Features.DeleteAsync(FeatureValueProviderNames.Tenant, "t1", AbortToken);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
@@ -211,15 +210,18 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // given
         using var host = await _StartHostAsync();
         await using var connection = await _OpenAsync(fixture.OtherDatabaseConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when
+            var act = () => unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
 
-        // when
-        var act = () => unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
+            // then
+            await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*configured for database*");
+            unit.State.Should().Be(UnitOfWorkState.Active);
+            (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
 
-        // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*configured for database*");
-        unit.State.Should().Be(UnitOfWorkState.Active);
-        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
+            await unit.RollbackAsync();
+        });
     }
 
     [Theory]
@@ -407,19 +409,20 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the injected save starts while the unit holds the group
-        await _SaveAsync(unit, ("20", null), read.Version);
-        var losing = manager.SetVersionedAsync(
-            _Values((null, "30")),
-            FeatureValueProviderNames.Tenant,
-            "t1",
-            read.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the injected save starts while the unit holds the group
+            await _SaveAsync(unit, ("20", null), read.Version);
+            losing = manager.SetVersionedAsync(
+                _Values((null, "30")),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                read.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -438,19 +441,21 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-        await unit.Features.SetForTenantAsync(_FeatureKey, "20", "t1", cancellationToken: AbortToken);
+        Task<string> losing = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            await unit.Features.SetForTenantAsync(_FeatureKey, "20", "t1", cancellationToken: AbortToken);
 
-        // when a versioned save starts from the version read before it
-        var losing = manager.SetVersionedAsync(
-            _Values((null, "30")),
-            FeatureValueProviderNames.Tenant,
-            "t1",
-            read.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(losing);
-        await unit.CompleteAsync(AbortToken);
+            // when a versioned save starts from the version read before it
+            losing = manager.SetVersionedAsync(
+                _Values((null, "30")),
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                read.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(losing);
+        });
 
         // then
         var act = () => losing;
@@ -512,25 +517,26 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var seats = await readAsync(_Feature);
         var exports = await readAsync(_OtherFeature);
         await using var connection = await _OpenAsync(fixture.ConnectionString);
-        await using var unit = await _BeginAsync(host, connection);
-
-        // when the second save waits for the first
-        await unit.Features.SetVersionedAsync(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [_Feature] = "20" },
-            FeatureValueProviderNames.Tenant,
-            "t1",
-            seats.Version,
-            AbortToken
-        );
-        var waiting = manager.SetVersionedAsync(
-            new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherFeature] = "30" },
-            FeatureValueProviderNames.Tenant,
-            "t1",
-            exports.Version,
-            AbortToken
-        );
-        await _WaitUntilBlockedAsync(waiting);
-        await unit.CompleteAsync(AbortToken);
+        Task<string> waiting = null!;
+        await _RunAsync(host, connection, async unit =>
+        {
+            // when the second save waits for the first
+            await unit.Features.SetVersionedAsync(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [_Feature] = "20" },
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                seats.Version,
+                AbortToken
+            );
+            waiting = manager.SetVersionedAsync(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherFeature] = "30" },
+                FeatureValueProviderNames.Tenant,
+                "t1",
+                exports.Version,
+                AbortToken
+            );
+            await _WaitUntilBlockedAsync(waiting);
+        });
         await waiting;
 
         // then
@@ -567,12 +573,11 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         var read = await _ReadGroupAsync(manager);
 
         // when one save changes nothing and one sets a single name
-        await using (var unit = await _BeginAsync(host, connection))
+        await _RunAsync(host, connection, async unit =>
         {
             var version = await _SaveAsync(unit, (null, null), read.Version);
             await _SaveAsync(unit, ("20", null), version);
-            await unit.CompleteAsync(AbortToken);
-        }
+        });
 
         // then
         (await _CountOrdersAsync(connection)).Should().Be(1);
@@ -788,6 +793,16 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await connection.OpenAsync(AbortToken);
 
         return connection;
+    }
+
+    private Task _RunAsync(IHost host, DbConnection connection, Func<IUnitOfWork, Task> operation)
+    {
+        return fixture.RunUnitOfWorkAsync(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            operation,
+            AbortToken
+        );
     }
 
     private ValueTask<IUnitOfWork> _BeginAsync(IHost host, DbConnection connection)

@@ -17,6 +17,7 @@
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.Messaging.Testing" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />
@@ -26,6 +27,9 @@
     <InternalsVisibleTo Include="Headless.Sql.Sqlite" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Idempotency.Caching" />
+    <InternalsVisibleTo Include="Headless.Authentication.Tests.Unit" />
+    <InternalsVisibleTo Include="Headless.Jobs.Composition.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Polly.Core" />

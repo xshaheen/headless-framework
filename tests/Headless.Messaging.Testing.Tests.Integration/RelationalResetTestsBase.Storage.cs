@@ -135,14 +135,7 @@ public abstract partial class RelationalResetTestsBase
         await using var provider = services.BuildServiceProvider();
         await provider.ProvisionResourcesAsync(AbortToken);
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
-        await using (
-            var unit = connection switch
-            {
-                NpgsqlConnection pg => await factory.BeginAsync(pg, AbortToken),
-                SqlConnection sql => await factory.BeginAsync(sql, AbortToken),
-                _ => throw new NotSupportedException(),
-            }
-        )
+        Func<IUnitOfWork, CancellationToken, Task> publishBoth = async (unit, _) =>
         {
             await unit.Outbox.PublishAsync(
                 new GatedEvent("first"),
@@ -157,7 +150,18 @@ public abstract partial class RelationalResetTestsBase
                 );
             (await write.Should().ThrowAsync<IOException>()).Which.Should().BeSameAs(failure);
             observed.Should().Equal("first", "second");
-        }
+
+            // The second row never reached the store, so the block must not commit the first one.
+            await unit.RollbackAsync();
+        };
+        await (
+            connection switch
+            {
+                NpgsqlConnection pg => factory.RunAsync(pg, publishBoth, AbortToken),
+                SqlConnection sql => factory.RunAsync(sql, publishBoth, AbortToken),
+                _ => throw new NotSupportedException(),
+            }
+        );
 
         var inspector = provider.GetRequiredService<MessagingStorageInspector>();
         (await inspector.GetPublishedAsync("first", AbortToken)).Should().BeEmpty();

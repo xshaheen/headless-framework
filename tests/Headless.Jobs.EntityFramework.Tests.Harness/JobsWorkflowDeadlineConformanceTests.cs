@@ -209,12 +209,18 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             .Deadline(TimeSpan.FromMinutes(5))
             .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), _NoRetries);
 
-        Guid rolledBackId;
+        Guid rolledBackId = default!;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
-        await using (var unit = await uowFactory.BeginAsync(db, ct))
         {
-            rolledBackId = await unit.Jobs.EnqueueAsync(rolledBackWf.Build(), ct);
-            await unit.RollbackAsync();
+            await uowFactory.RunAsync(
+                db,
+                async (unit, _) =>
+                {
+                    rolledBackId = await unit.Jobs.EnqueueAsync(rolledBackWf.Build(), ct);
+                    await unit.RollbackAsync();
+                },
+                ct
+            );
         }
 
         (await scheduler.GetWorkflowAsync(rolledBackId, ct)).Should().BeNull();
@@ -224,12 +230,17 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             .Deadline(TimeSpan.FromMinutes(5))
             .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), _NoRetries);
 
-        Guid committedId;
+        Guid committedId = default!;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
-        await using (var unit = await uowFactory.BeginAsync(db, ct))
         {
-            committedId = await unit.Jobs.EnqueueAsync(committedWf.Build(), ct);
-            await unit.CompleteAsync(ct);
+            await uowFactory.RunAsync(
+                db,
+                async (unit, _) =>
+                {
+                    committedId = await unit.Jobs.EnqueueAsync(committedWf.Build(), ct);
+                },
+                ct
+            );
         }
 
         var run = await scheduler.GetWorkflowAsync(committedId, ct);

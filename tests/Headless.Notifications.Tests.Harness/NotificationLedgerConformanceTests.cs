@@ -451,14 +451,16 @@ public abstract class NotificationLedgerConformanceTests<TFixture>(TFixture fixt
         var eventId = $"evt-uow-{Guid.NewGuid():N}";
         var key = _Key("", eventId, NotificationChannels.Email, "user", "u-rollback");
 
-        var (unit, connection) = await Fixture.BeginEnlistableUnitAsync(uowFactory, AbortToken);
-        await using (connection)
-        await using (unit)
-        {
-            var inserted = await store.TryInsertAsync(_PendingInsert(key), unit, AbortToken);
-            inserted.Inserted.Should().BeTrue();
-            await unit.RollbackAsync();
-        }
+        await Fixture.RunEnlistableAsync(
+            uowFactory,
+            async unit =>
+            {
+                var inserted = await store.TryInsertAsync(_PendingInsert(key), unit, AbortToken);
+                inserted.Inserted.Should().BeTrue();
+                await unit.RollbackAsync();
+            },
+            AbortToken
+        );
 
         var afterRollback = await inspector.GetByKeyAsync(
             null,
