@@ -21,6 +21,8 @@ public sealed class DocExamplesCompileTests : TestBase
         ["docs/llms/encryption.md"] = ["Common.cs", "Encryption.cs"],
         ["docs/llms/unit-of-work.md"] = ["Common.cs", "UnitOfWork.cs"],
         ["docs/llms/mediator.md"] = ["Common.cs", "Mediator.cs"],
+        ["docs/llms/caching.md"] = ["Common.cs", "Caching.cs"],
+        ["docs/llms/distributed-locks.md"] = ["Common.cs", "DistributedLocks.cs"],
         // One topic of a guide whose other files are not compiled yet.
         ["docs/llms/api/errors-and-localization.md"] = ["Common.cs", "Errors.cs"],
     };

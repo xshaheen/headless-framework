@@ -18,6 +18,7 @@ namespace Tests;
 [Collection<PostgreSqlDistributedLockFixture>]
 public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
 {
+    private static readonly LockKey<Guid> _Wallet = new("wallet");
     private readonly string _connectionString;
     private readonly ServiceProvider _services;
     private readonly IUnitOfWorkFactory _factory;
@@ -457,15 +458,19 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     public async Task should_contend_with_a_session_lock_on_a_typed_key()
     {
         // given
-        var resource = LockKey.For<PostgresUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var id = Guid.NewGuid();
         await using var scope = await _BeginUnitAsync();
 
         // when
-        await scope.Locks.AcquireAsync(resource, cancellationToken: AbortToken);
+        var handle = await scope.Locks.AcquireAsync(_Wallet, id, cancellationToken: AbortToken);
 
-        // then — the session provider derives the same advisory key from the same typed name
+        // then
+        handle.Resource.Should().Be($"wallet:{id}");
+
+        // the session provider derives the same advisory key from the same typed name
         var lease = await _lockProvider.TryAcquireAsync(
-            resource,
+            _Wallet,
+            id,
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             AbortToken
         );
@@ -547,7 +552,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     public async Task should_make_shared_and_exclusive_acquires_contend_on_the_same_resource()
     {
         // given — a unit holds a shared transaction lock
-        var resource = LockKey.For<PostgresUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var resource = _Wallet.GetResource(Guid.NewGuid());
         await using var sharedHolder = await _BeginUnitAsync();
         await sharedHolder.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
 

@@ -85,7 +85,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     // Feature-namespaced (jobs:) so the cron entry never collides with another feature's key when the host shares
     // one default ICache across features — matches the permissions:/features:/settings: convention.
-    private const string _CronExpressionsCacheKey = "jobs:cron:expressions";
+    private const string _CronExpressionsKey = "expressions";
+    private static readonly CacheEntry<string, CronJobEntity[]> _CronCache = new("jobs:cron");
 
     private static readonly CacheEntryOptions _CronExpressionsCacheOptions = TimeSpan.FromMinutes(10);
 
@@ -5158,8 +5159,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         try
         {
             var result = await Cache
-                .GetOrAddAsync<CronJobEntity[]>(
-                    _CronExpressionsCacheKey,
+                .GetOrAddAsync(
+                    _CronCache,
+                    _CronExpressionsKey,
                     async ct =>
                     {
                         try
@@ -5230,14 +5232,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             // Best-effort housekeeping AFTER the cron write has committed: decoupled from the caller token so a
             // cancellation racing the commit-to-invalidate window cannot leave the cache stale for the full TTL.
             // Mirrors FactoryCacheCoordinator's restamp, which uses CancellationToken.None for the same reason.
-            await Cache.RemoveAsync(_CronExpressionsCacheKey, CancellationToken.None).ConfigureAwait(false);
+            await Cache.RemoveAsync(_CronCache, _CronExpressionsKey, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             // Cache invalidation is best-effort; cron writes have already committed to the durable store. Log at
             // Warning so a recurring cache outage on the durable scheduler path (which would otherwise serve stale
             // cron expressions cluster-wide until the TTL elapses) is observable rather than silent.
-            Logger.LogCronExpressionsCacheInvalidationFailed(exception, _CronExpressionsCacheKey);
+            Logger.LogCronExpressionsCacheInvalidationFailed(exception, _CronCache.GetKey(_CronExpressionsKey));
         }
     }
 

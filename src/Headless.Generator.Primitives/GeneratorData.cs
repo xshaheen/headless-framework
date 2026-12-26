@@ -217,8 +217,14 @@ internal sealed class GeneratorData
             (isNumeric || info.UnderlyingType == PrimitiveUnderlyingType.Char || isDateOrTime)
             && !info.ImplementsIComparisonOperators;
 
+        // An interpolated string prefers ISpanFormattable to ToString(), so a number whose type declares its own text, such
+        // as a mask, must not implement it.
         var generateSpanFormattable =
-            (info.UnderlyingType == PrimitiveUnderlyingType.Guid || isDateOrTime) && !info.ImplementsISpanFormattable;
+            (
+                (isNumeric && !info.HasExplicitToStringMethod)
+                || info.UnderlyingType == PrimitiveUnderlyingType.Guid
+                || isDateOrTime
+            ) && !info.ImplementsISpanFormattable;
 
         var generateUtf8SpanFormattable =
             info.UnderlyingImplementsIUtf8SpanFormattable && !info.ImplementsIUtf8SpanFormattable;

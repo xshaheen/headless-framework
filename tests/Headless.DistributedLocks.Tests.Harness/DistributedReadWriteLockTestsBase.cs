@@ -11,6 +11,7 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 {
     private static readonly TimeSpan _WaitBound = TimeSpan.FromSeconds(30);
     private static readonly DistributedLockAcquireOptions _NoWait = new() { AcquireTimeout = TimeSpan.Zero };
+    private static readonly LockKey<Guid> _Catalog = new("typed:catalog");
 
     protected abstract IDistributedReadWriteLock GetReaderWriterLockProvider(DistributedLockOptions? options = null);
     protected abstract TimeProvider TimeProvider { get; }
@@ -167,6 +168,27 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
         await using var writer2 = await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken);
         writer2.Should().NotBeNull();
+    }
+
+    [Fact]
+    public virtual async Task should_hold_the_same_read_and_write_lock_by_its_typed_key_and_its_string()
+    {
+        var provider = GetReaderWriterLockProvider();
+        var id = Guid.NewGuid();
+        var resource = $"typed:catalog:{id}";
+
+        await using (var reader = await provider.AcquireReadLockAsync(_Catalog, id, cancellationToken: AbortToken))
+        {
+            reader.Resource.Should().Be(resource);
+            (await provider.TryAcquireWriteLockAsync(resource, _NoWait, AbortToken)).Should().BeNull();
+            (await provider.TryAcquireWriteLockAsync(_Catalog, id, _NoWait, AbortToken)).Should().BeNull();
+        }
+
+        await using var writer = await provider.AcquireWriteLockAsync(_Catalog, id, cancellationToken: AbortToken);
+
+        writer.Resource.Should().Be(resource);
+        (await provider.TryAcquireReadLockAsync(resource, _NoWait, AbortToken)).Should().BeNull();
+        (await provider.TryAcquireReadLockAsync(_Catalog, id, _NoWait, AbortToken)).Should().BeNull();
     }
 
     [Fact]

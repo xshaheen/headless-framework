@@ -132,8 +132,9 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     [GeneratedRegex("\"(?<code>g:[a-z0-9_]+)\"", RegexOptions.None, matchTimeoutMilliseconds: 1000)]
     private static partial Regex _CodeLiteral { get; }
 
+    // A bare new("a:b", …) needs its second argument, the description: new("a:b") alone declares a cache or lock key.
     [GeneratedRegex(
-        @"\bnew\s+ErrorDescriptor\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""",
+        @"\bnew\s+ErrorDescriptor\s*\(\s*(?:code:\s*)?""(?<code>[^""]+)""|\bnew\s*\(\s*code:\s*""(?<code>[^""]+)""|\bnew\s*\(\s*""(?<code>[a-z][a-z0-9_]*:[a-z0-9_-]+)""\s*,",
         RegexOptions.None,
         matchTimeoutMilliseconds: 1000
     )]

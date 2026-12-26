@@ -20,6 +20,10 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("public static readonly Setting<int> Limit = new(scope: SettingScope.Tenant, name: \"Orders.Limit\");")]
     [InlineData("public static readonly Feature<bool> Export = new(\"Orders.Export\");")]
     [InlineData("static readonly Permission Edit; static Keys() { Edit = new(\"Orders.Edit\"); }")]
+    [InlineData("static readonly CacheEntry<int, string> Orders = new(\"orders\");")]
+    [InlineData("static readonly CacheEntry<int> Latest = new(\"latest\");")]
+    [InlineData("static readonly LockKey<Guid> Wallet = new(\"wallet\");")]
+    [InlineData("static readonly LockKey Seed = new(\"seed\");")]
     [InlineData("static Permission Make(string name) => Permission.FromRuntimeName(name);")]
     [InlineData("static Setting<int> Make(string name) => Setting.FromRuntimeName<int>(name);")]
     [InlineData("static Feature<bool> Make(string name) => Feature.FromRuntimeName<bool>(name);")]
@@ -41,6 +45,10 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
         "Setting<int>"
     )]
     [InlineData("static object Make() => new Feature<bool>(\"Orders.Export\");", "Feature<bool>")]
+    [InlineData("static object Make() => new CacheEntry<int, string>(\"orders\");", "CacheEntry<int, string>")]
+    [InlineData("static object Make() => new CacheEntry<int>(\"latest\");", "CacheEntry<int>")]
+    [InlineData("static readonly LockKey<Guid>[] All = [new(\"wallet\")];", "LockKey<Guid>")]
+    [InlineData("static object Make() => new LockKey(\"seed\");", "LockKey")]
     public async Task should_report_a_key_made_outside_a_static_readonly_field(string member, string type)
     {
         _ShouldReport(await _AnalyzeAsync(member), type, "outside a 'static readonly' field");
@@ -54,9 +62,66 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
         "static readonly Setting<int> Limit = new(scope: SettingScope.User, name: Environment.MachineName);",
         "Setting<int>"
     )]
+    [InlineData("static readonly LockKey Node = new(Environment.MachineName);", "LockKey")]
+    [InlineData("static readonly CacheEntry<int, int> Node = new(Environment.MachineName);", "CacheEntry<int, int>")]
     public async Task should_report_a_field_whose_name_is_not_a_constant(string member, string type)
     {
         _ShouldReport(await _AnalyzeAsync(member), type, "with a name that is not a constant");
+    }
+
+    [Theory]
+    [InlineData("new CacheEntry<int>(\"geo:countries\")", "CacheEntry<int>", "'geo.countries'")]
+    [InlineData("new LockKey(\"legacy:seed\")", "LockKey", "'legacy.seed'")]
+    [InlineData("new CacheEntry<Type, int>(\"types\")", "CacheEntry<Type, int>", "'Type' has no text form")]
+    [InlineData("new LockKey<(int, int)>(\"period\")", "LockKey<(int, int)>", "has no text form")]
+    public async Task should_report_only_the_refusal_of_a_declaration_whose_constructor_always_throws(
+        string creation,
+        string type,
+        string reason
+    )
+    {
+        // A field and a method alike: moving the declaration would not make the constructor accept it.
+        foreach (
+            var member in (string[])
+                [$"static readonly object Key = {creation};", $"static object Make() => {creation};"]
+        )
+        {
+            var diagnostic = (await _AnalyzeAsync(member)).Should().ContainSingle().Subject;
+
+            diagnostic.Id.Should().Be("HF3005");
+            diagnostic
+                .GetMessage(CultureInfo.InvariantCulture)
+                .Should()
+                .StartWith($"'{type}' cannot be created")
+                .And.Contain(reason);
+        }
+    }
+
+    [Theory]
+    [InlineData("CacheEntry<int, int>", "\"geo:districts\"")]
+    [InlineData("CacheEntry<string, int>", "\"orders\"")]
+    [InlineData("CacheEntry<Guid, int>", "\"orders\"")]
+    [InlineData("CacheEntry<DayOfWeek, int>", "\"orders\"")]
+    [InlineData("CacheEntry<UserId, int>", "\"users\"")]
+    [InlineData("CacheEntry<Month, int>", "\"months\"")]
+    [InlineData("CacheEntry<Type, int>", "\"types\", type => type.FullName!")]
+    [InlineData("LockKey<(int A, int B)>", "\"period\", key => $\"{key.A}-{key.B}\"")]
+    public async Task should_accept_a_key_type_with_a_text_form_or_a_function(string type, string arguments)
+    {
+        (await _AnalyzeAsync($"static readonly {type} Key = new({arguments});")).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_accept_a_declaration_over_a_type_parameter()
+    {
+        const string source = """
+            public static class Keys<TKey> where TKey : notnull
+            {
+                public static readonly CacheEntry<TKey, int> Entry = new("entries");
+            }
+            """;
+
+        (await AnalyzerHarness.AnalyzeAsync(source, AbortToken, new KeyDeclarationAnalyzer())).Should().BeEmpty();
     }
 
     private static void _ShouldReport(ImmutableArray<Diagnostic> diagnostics, string type, string problem)
@@ -68,7 +133,14 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
             .GetMessage(CultureInfo.InvariantCulture)
             .Should()
             .StartWith($"This '{type}' is created {problem}")
-            .And.Contain($"call '{type.Split('<')[0]}.FromRuntimeName'");
+            .And.EndWith(
+                type.Split('<')[0] switch
+                {
+                    "CacheEntry" => "or pass the part that varies as the key of a 'CacheEntry<TKey, TValue>'",
+                    "LockKey" => "or pass the part that varies as the key of a 'LockKey<TKey>'",
+                    var definition => $"or call '{definition}.FromRuntimeName' when the name exists only at run time",
+                }
+            );
     }
 
     private static Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(string members)

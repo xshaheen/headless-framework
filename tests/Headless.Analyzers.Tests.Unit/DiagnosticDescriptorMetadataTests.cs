@@ -27,20 +27,24 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     }
 
     [Fact]
+    public void should_report_every_key_rule_as_an_error()
+    {
+        DiagnosticDescriptor[] descriptors =
+        [
+            .. new TypedKeyAnalyzer().SupportedDiagnostics,
+            .. new KeyDeclarationAnalyzer().SupportedDiagnostics,
+        ];
+
+        descriptors.Select(descriptor => descriptor.Id).Should().Equal("HF3004", "HF3005", "HF3006");
+        descriptors.Should().OnlyContain(descriptor => descriptor.DefaultSeverity == DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public void should_report_a_hidden_block_failure_as_an_error()
     {
         var descriptor = new HiddenBlockFailureAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
 
         descriptor.Id.Should().Be("HF3003");
-        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
-    }
-
-    [Fact]
-    public void should_report_an_undeclared_key_as_an_error()
-    {
-        var descriptor = new KeyDeclarationAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
-
-        descriptor.Id.Should().Be("HF3006");
         descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
     }
 

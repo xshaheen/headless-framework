@@ -43,5 +43,8 @@ internal static class JobsKeys
     /// other booting nodes skip the redundant scan/upsert. Optimization only — the upsert/constraints remain the
     /// correctness boundary, so a skipped seed is re-run by whichever node owns the lock.
     /// </summary>
+    public static readonly LockKey CronSeedMigration = new(CronSeedMigrationResource);
+
+    /// <summary>The resource of <see cref="CronSeedMigration"/>, as a constant for the log messages.</summary>
     public const string CronSeedMigrationResource = "jobs.cron-seed-migration";
 }

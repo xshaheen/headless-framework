@@ -39,6 +39,8 @@ dotnet add package Headless.Caching.Hybrid
 ```
 
 ```csharp
+using StackExchange.Redis;
+
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
 services.AddSingleton<IConnectionMultiplexer>(redis);
@@ -60,12 +62,18 @@ public interface IProductRepository
     ValueTask<Product?> GetByIdAsync(string id, CancellationToken cancellationToken);
 }
 
+public static class ProductCache
+{
+    public static readonly CacheEntry<string, Product> ById = new("product");
+}
+
 public sealed class ProductService(ICache cache, IProductRepository repository)
 {
     public async Task<Product?> GetProductAsync(string id, CancellationToken ct)
     {
         var cached = await cache.GetOrAddAsync(
-            $"product:{id}",
+            ProductCache.ById,
+            id,
             token => repository.GetByIdAsync(id, token),
             new CacheEntryOptions
             {

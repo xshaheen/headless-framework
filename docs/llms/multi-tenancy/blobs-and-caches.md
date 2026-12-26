@@ -58,9 +58,11 @@ builder.Services.AddTenantScopedCache<UserProfile>();
 
 public sealed class ProfileReader(ICache<UserProfile> cache)
 {
+    private static readonly CacheEntry<string, UserProfile> _ByUser = new("user");
+
     // Stored as t:{tenantId}:user:1 in the underlying cache.
     public ValueTask<CacheValue<UserProfile>> GetAsync(string userId, CancellationToken ct) =>
-        cache.GetAsync($"user:{userId}", ct);
+        cache.GetAsync(_ByUser, userId, ct);
 }
 ```
 
@@ -73,7 +75,7 @@ public sealed class ProfileReader(ICache<UserProfile> cache)
 - **Not tenant-isolated.** `RemoveByTagAsync`, `ClearAsync`, and `FlushAsync` act on the whole underlying cache, and `ICache<T>.Events` does nothing. See `ScopedCache<T>` in [Caching](../caching.md).
 - Settings and Features key their caches by provider name and key, not by the ambient tenant.
 
-**Verify:** in a test, set `user:1` under `Change("acme")` and assert the underlying `ICache` holds `t:acme:user:1`. With no tenant, `cache.GetAsync("user:1", ct)` throws `MissingTenantContextException`.
+**Verify:** in a test, set the entry for user `1` under `Change("acme")` and assert the underlying `ICache` holds `t:acme:user:1`. With no tenant, the same read throws `MissingTenantContextException`.
 
 ## Permissions and Caching
 
