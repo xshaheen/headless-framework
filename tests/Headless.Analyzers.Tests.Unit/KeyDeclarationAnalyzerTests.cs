@@ -74,6 +74,32 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("new LockKey(\"legacy:seed\")", "LockKey", "'legacy.seed'")]
     [InlineData("new CacheEntry<Type, int>(\"types\")", "CacheEntry<Type, int>", "'Type' has no text form")]
     [InlineData("new LockKey<(int, int)>(\"period\")", "LockKey<(int, int)>", "has no text form")]
+    [InlineData("new CacheEntry<int>(null!)", "CacheEntry<int>", "its name is null; pass a constant name")]
+    [InlineData("new CacheEntry<int>(\"\")", "CacheEntry<int>", "its name is blank; pass a constant name with text")]
+    [InlineData("new CacheEntry<int, int>(\" \")", "CacheEntry<int, int>", "its name is blank")]
+    [InlineData("new CacheEntry<int, int>(default!)", "CacheEntry<int, int>", "its name is null")]
+    [InlineData("new LockKey(\"\\t\")", "LockKey", "its name is blank")]
+    [InlineData("new LockKey(default(string)!)", "LockKey", "its name is null")]
+    [InlineData("new LockKey<int>((string)null!)", "LockKey<int>", "its name is null")]
+    [InlineData("new LockKey<int>(\"\")", "LockKey<int>", "its name is blank")]
+    [InlineData("new LockKey<Type>(formatKey: type => type.Name, name: \"\")", "LockKey<Type>", "its name is blank")]
+    [InlineData("new CacheEntry<Type, int>(\"\")", "CacheEntry<Type, int>", "its name is blank")]
+    [InlineData("new Permission(\"\")", "Permission", "its name is blank")]
+    [InlineData("new Permission(null!)", "Permission", "its name is null")]
+    [InlineData("new Setting<int>(scope: SettingScope.User, name: \" \")", "Setting<int>", "its name is blank")]
+    [InlineData("new Setting<int>(\"Limit\", default)", "Setting<int>", "its scope is not a member of 'SettingScope'")]
+    [InlineData("new Setting<int>(scope: (SettingScope)9, name: \"Limit\")", "Setting<int>", "its scope is not")]
+    [InlineData("new Feature<bool>(\"\")", "Feature<bool>", "its name is blank")]
+    [InlineData(
+        "new CacheEntry<int, int>(\"orders\", null!)",
+        "CacheEntry<int, int>",
+        "remove the argument, because 'int'"
+    )]
+    [InlineData("new LockKey<int>(\"orders\", default!)", "LockKey<int>", "remove the argument, because 'int'")]
+    [InlineData("new LockKey<int>(\"orders\", (Func<int, string>)null!)", "LockKey<int>", "remove the argument")]
+    [InlineData("new LockKey<int>(\"orders\", default(Func<int, string>)!)", "LockKey<int>", "remove the argument")]
+    [InlineData("new CacheEntry<Type, int>(\"types\", null!)", "CacheEntry<Type, int>", "'Type' has no text form")]
+    [InlineData("new LockKey<Type>(formatKey: null!, name: \"types\")", "LockKey<Type>", "'Type' has no text form")]
     public async Task should_report_only_the_refusal_of_a_declaration_whose_constructor_always_throws(
         string creation,
         string type,
@@ -106,6 +132,7 @@ public sealed class KeyDeclarationAnalyzerTests : TestBase
     [InlineData("CacheEntry<Month, int>", "\"months\"")]
     [InlineData("CacheEntry<Type, int>", "\"types\", type => type.FullName!")]
     [InlineData("LockKey<(int A, int B)>", "\"period\", key => $\"{key.A}-{key.B}\"")]
+    [InlineData("LockKey<int>", "formatKey: key => $\"{key}\", name: \"orders\"")]
     public async Task should_accept_a_key_type_with_a_text_form_or_a_function(string type, string arguments)
     {
         (await _AnalyzeAsync($"static readonly {type} Key = new({arguments});")).Should().BeEmpty();

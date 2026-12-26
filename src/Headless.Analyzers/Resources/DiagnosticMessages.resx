@@ -46,7 +46,7 @@
     <value>'{0}' cannot be created: {1}</value>
   </data>
   <data name="InvalidKeyDeclarationDescription" xml:space="preserve">
-    <value>The constructor of a CacheEntry or LockKey refuses a declaration that could not form a unique key, and in a static readonly field that failure appears only when the field is first used. A key that takes no value cannot contain ':', because it would be the same string as another key with a value. A key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it.</value>
+    <value>The constructor of a typed key refuses a declaration that could not name one thing, and in a static readonly field that failure appears only when the field is first used, as a TypeInitializationException. Every key needs a name with text, and a setting needs a defined scope. A CacheEntry or LockKey that takes no value cannot contain ':', because it would be the same string as another key with a value. Its key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it, which cannot be null.</value>
   </data>
   <data name="HiddenBlockFailureTitle" xml:space="preserve">
     <value>Unit-of-work block hides its failure</value>
