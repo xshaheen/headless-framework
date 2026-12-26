@@ -426,7 +426,18 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         var arg = arguments.ToList();
 
         // The project's folder decides which global.json and nuget.config apply.
-        return ProcessHelper.RunAsTaskAsync("dotnet", arg, Path.GetDirectoryName(arg[1]), cancellationToken);
+        var start = new ProcessStartInfo("dotnet", arg)
+        {
+            WorkingDirectory = Path.GetDirectoryName(arg[1]),
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+        };
+
+        // MSBuild reads a variable as a property, so the one that CI sets would choose the configuration of the build.
+        start.Environment.Remove("CONFIGURATION");
+
+        return start.RunAsTaskAsync(cancellationToken);
     }
 
     /// <summary>A folder outside the repository with the packages under test as its only package source.</summary>
