@@ -17,11 +17,19 @@ public static class HeadlessListExtensions
     /// be a null reference (<c>Nothing</c> in Visual Basic), but it can contain elements that are a null
     /// reference (<c>Nothing</c> in Visual Basic), if type <typeparamref name="T"/> is a reference type.
     /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="source"/> or <paramref name="items"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="index"/> is less than 0 or greater than <see cref="ICollection{T}.Count"/>.
     /// </exception>
     public static void InsertRange<T>(this IList<T> source, [NonNegativeValue] int index, IEnumerable<T> items)
     {
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(items);
+        Argument.IsPositiveOrZero(index);
+        Argument.IsLessThanOrEqualTo(index, source.Count);
+
         if (source is List<T> concreteList)
         {
             concreteList.InsertRange(index, items);
@@ -29,9 +37,10 @@ public static class HeadlessListExtensions
             return;
         }
 
+        IEnumerable<T> itemsToInsert = ReferenceEquals(source, items) ? [.. source] : items;
         var currentIndex = index;
 
-        foreach (var item in items)
+        foreach (var item in itemsToInsert)
         {
             source.Insert(currentIndex++, item);
         }
@@ -42,11 +51,19 @@ public static class HeadlessListExtensions
     /// <param name="list">The list to remove range from.</param>
     /// <param name="index">The zero-based starting index of the range of elements to remove.</param>
     /// <param name="count">The number of elements to remove.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="list"/> is <see langword="null"/>.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="index"/> or <paramref name="count"/> is less than 0, or the range they specify falls outside the list.
     /// </exception>
     public static void RemoveRange<T>(this IList<T> list, [NonNegativeValue] int index, [NonNegativeValue] int count)
     {
+        Argument.IsNotNull(list);
+        Argument.IsPositiveOrZero(index);
+        Argument.IsPositiveOrZero(count);
+        Argument.IsLessThanOrEqualTo(index, list.Count - count);
+
         if (list is List<T> concreteList)
         {
             concreteList.RemoveRange(index, count);

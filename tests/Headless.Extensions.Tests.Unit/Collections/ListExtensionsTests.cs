@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.ObjectModel;
+
 namespace Tests.Collections;
 
 public sealed class ListExtensionsTests
@@ -304,6 +306,78 @@ public sealed class ListExtensionsTests
         // then - a late failure would throw after the element had already been removed
         act.Should().Throw<ArgumentOutOfRangeException>();
         list.Should().Equal(1, 2, 3);
+    }
+
+    [Theory]
+    [InlineData(-1, 3)]
+    [InlineData(0, -1)]
+    [InlineData(-1, 0)]
+    [InlineData(99, 0)]
+    [InlineData(1, 3)]
+    public void should_throw_and_leave_list_unchanged_when_remove_range_is_out_of_range(int index, int count)
+    {
+        // given
+        IList<int> list = [10, 20, 30];
+        IList<int> collection = new Collection<int> { 10, 20, 30 };
+
+        // when
+        var listAct = () => list.RemoveRange(index, count);
+        var collectionAct = () => collection.RemoveRange(index, count);
+
+        // then
+        listAct.Should().Throw<ArgumentOutOfRangeException>();
+        list.Should().Equal(10, 20, 30);
+        collectionAct.Should().Throw<ArgumentOutOfRangeException>();
+        collection.Should().Equal(10, 20, 30);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public void should_throw_and_leave_list_unchanged_when_insert_range_index_is_out_of_range(int index)
+    {
+        // given
+        IList<int> list = [10, 20, 30];
+        IList<int> collection = new Collection<int> { 10, 20, 30 };
+
+        // when
+        var listAct = () => list.InsertRange(index, []);
+        var collectionAct = () => collection.InsertRange(index, []);
+
+        // then
+        listAct.Should().Throw<ArgumentOutOfRangeException>();
+        list.Should().Equal(10, 20, 30);
+        collectionAct.Should().Throw<ArgumentOutOfRangeException>();
+        collection.Should().Equal(10, 20, 30);
+    }
+
+    [Fact]
+    public void should_insert_snapshot_when_insert_range_inserts_list_into_itself()
+    {
+        // given
+        IList<int> list = [1, 2, 3];
+        IList<int> collection = new Collection<int> { 1, 2, 3 };
+
+        // when
+        list.InsertRange(1, list);
+        collection.InsertRange(1, collection);
+
+        // then
+        list.Should().Equal(1, 1, 2, 3, 2, 3);
+        collection.Should().Equal(1, 1, 2, 3, 2, 3);
+    }
+
+    [Fact]
+    public void should_throw_argument_null_when_insert_range_or_remove_range_arguments_are_null()
+    {
+        // given
+        IList<int>? nullList = null;
+        IList<int> collection = new Collection<int> { 1, 2 };
+
+        // when & then
+        FluentActions.Invoking(() => nullList!.InsertRange(0, [])).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => collection.InsertRange(0, null!)).Should().Throw<ArgumentNullException>();
+        FluentActions.Invoking(() => nullList!.RemoveRange(0, 0)).Should().Throw<ArgumentNullException>();
     }
 
     private sealed record Box(int Value);

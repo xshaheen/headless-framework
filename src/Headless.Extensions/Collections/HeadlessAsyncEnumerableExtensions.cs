@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using Headless.Checks;
 
 namespace System.Collections.Generic;
 
@@ -20,21 +21,34 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="second">The async sequence to yield after <paramref name="first"/> is exhausted.</param>
     /// <param name="cancellationToken">A token that flows to both source sequences and stops enumeration when cancelled.</param>
     /// <returns>An async sequence containing the elements of <paramref name="first"/> followed by those of <paramref name="second"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="first"/> or <paramref name="second"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> ConcatAsync<T>(
+    public static IAsyncEnumerable<T> ConcatAsync<T>(
         this IAsyncEnumerable<T> first,
         IAsyncEnumerable<T> second,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        await foreach (var item in first.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            yield return item;
-        }
+        Argument.IsNotNull(first);
+        Argument.IsNotNull(second);
 
-        await foreach (var item in second.WithCancellation(cancellationToken).ConfigureAwait(false))
+        return concatAsync(first, second, cancellationToken);
+
+        static async IAsyncEnumerable<T> concatAsync(
+            IAsyncEnumerable<T> first,
+            IAsyncEnumerable<T> second,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            yield return item;
+            await foreach (var item in first.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                yield return item;
+            }
+
+            await foreach (var item in second.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                yield return item;
+            }
         }
     }
 
@@ -43,6 +57,7 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="enumerable">The async sequence to remove duplicates from.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the distinct elements of <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
     public static IAsyncEnumerable<T> DistinctAsync<T>(
         this IAsyncEnumerable<T> enumerable,
@@ -58,20 +73,32 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="comparer">The comparer used to compare elements, or <see langword="null"/> to use the default comparer.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the distinct elements of <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> DistinctAsync<T>(
+    public static IAsyncEnumerable<T> DistinctAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         IEqualityComparer<T>? comparer,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        var hashSet = new HashSet<T>(comparer);
+        Argument.IsNotNull(enumerable);
 
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        return distinctAsync(enumerable, comparer, cancellationToken);
+
+        static async IAsyncEnumerable<T> distinctAsync(
+            IAsyncEnumerable<T> enumerable,
+            IEqualityComparer<T>? comparer,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            if (hashSet.Add(item))
+            var hashSet = new HashSet<T>(comparer);
+
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                yield return item;
+                if (hashSet.Add(item))
+                {
+                    yield return item;
+                }
             }
         }
     }
@@ -83,6 +110,7 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="getKey">A function that projects each element to the key used for distinctness.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of <paramref name="enumerable"/> with distinct keys.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="getKey"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
     public static IAsyncEnumerable<T> DistinctByAsync<T, TKey>(
         this IAsyncEnumerable<T> enumerable,
@@ -101,23 +129,37 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="comparer">The comparer used to compare keys, or <see langword="null"/> to use the default comparer.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of <paramref name="enumerable"/> with distinct keys.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="getKey"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> DistinctByAsync<T, TKey>(
+    public static IAsyncEnumerable<T> DistinctByAsync<T, TKey>(
         this IAsyncEnumerable<T> enumerable,
         Func<T, TKey> getKey,
         IEqualityComparer<TKey>? comparer,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        var hashSet = new HashSet<TKey>(comparer);
+        Argument.IsNotNull(enumerable);
+        Argument.IsNotNull(getKey);
 
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        return distinctByAsync(enumerable, getKey, comparer, cancellationToken);
+
+        static async IAsyncEnumerable<T> distinctByAsync(
+            IAsyncEnumerable<T> enumerable,
+            Func<T, TKey> getKey,
+            IEqualityComparer<TKey>? comparer,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            var key = getKey(item);
+            var hashSet = new HashSet<TKey>(comparer);
 
-            if (hashSet.Add(key))
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                yield return item;
+                var key = getKey(item);
+
+                if (hashSet.Add(key))
+                {
+                    yield return item;
+                }
             }
         }
     }
@@ -128,17 +170,28 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="enumerable">The async sequence to filter.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of type <typeparamref name="TResult"/> from <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<TResult> OfTypeAsync<T, TResult>(
+    public static IAsyncEnumerable<TResult> OfTypeAsync<T, TResult>(
         this IAsyncEnumerable<T> enumerable,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        Argument.IsNotNull(enumerable);
+
+        return ofTypeAsync(enumerable, cancellationToken);
+
+        static async IAsyncEnumerable<TResult> ofTypeAsync(
+            IAsyncEnumerable<T> enumerable,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            if (item is TResult result)
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                yield return result;
+                if (item is TResult result)
+                {
+                    yield return result;
+                }
             }
         }
     }
@@ -150,16 +203,29 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="selector">A transform function applied to each element.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence whose elements are the result of applying <paramref name="selector"/> to each element of <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="selector"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<TResult> SelectAsync<T, TResult>(
+    public static IAsyncEnumerable<TResult> SelectAsync<T, TResult>(
         this IAsyncEnumerable<T> enumerable,
         Func<T, TResult> selector,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        Argument.IsNotNull(enumerable);
+        Argument.IsNotNull(selector);
+
+        return selectAsync(enumerable, selector, cancellationToken);
+
+        static async IAsyncEnumerable<TResult> selectAsync(
+            IAsyncEnumerable<T> enumerable,
+            Func<T, TResult> selector,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            yield return selector(item);
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                yield return selector(item);
+            }
         }
     }
 
@@ -169,25 +235,37 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="count">The number of elements to take. Values less than or equal to zero yield an empty sequence.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains at most the first <paramref name="count"/> elements of <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> TakeAsync<T>(
+    public static IAsyncEnumerable<T> TakeAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         int count,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        if (count <= 0)
-        {
-            yield break;
-        }
+        Argument.IsNotNull(enumerable);
 
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            yield return item;
+        return takeAsync(enumerable, count, cancellationToken);
 
-            if (--count == 0)
+        static async IAsyncEnumerable<T> takeAsync(
+            IAsyncEnumerable<T> enumerable,
+            int count,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
+        {
+            if (count <= 0)
             {
                 yield break;
+            }
+
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                yield return item;
+
+                if (--count == 0)
+                {
+                    yield break;
+                }
             }
         }
     }
@@ -198,21 +276,34 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="selector">A predicate evaluated for each element; enumeration stops at the first element for which it returns <see langword="false"/>.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the leading elements of <paramref name="enumerable"/> that satisfy <paramref name="selector"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="selector"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> TakeWhileAsync<T>(
+    public static IAsyncEnumerable<T> TakeWhileAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         Func<T, bool> selector,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
-        {
-            if (!selector(item))
-            {
-                yield break;
-            }
+        Argument.IsNotNull(enumerable);
+        Argument.IsNotNull(selector);
 
-            yield return item;
+        return takeWhileAsync(enumerable, selector, cancellationToken);
+
+        static async IAsyncEnumerable<T> takeWhileAsync(
+            IAsyncEnumerable<T> enumerable,
+            Func<T, bool> selector,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
+        {
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                if (!selector(item))
+                {
+                    yield break;
+                }
+
+                yield return item;
+            }
         }
     }
 
@@ -222,34 +313,51 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="count">The number of elements to skip. Values less than or equal to zero skip nothing and yield every element, matching <see cref="Enumerable.Skip{TSource}"/>.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of <paramref name="enumerable"/> that occur after the skipped elements.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> SkipAsync<T>(
+    public static IAsyncEnumerable<T> SkipAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         int count,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        IAsyncEnumerator<T>? enumerator = null;
+        Argument.IsNotNull(enumerable);
 
-        try
+        return skipAsync(enumerable, count, cancellationToken);
+
+        static async IAsyncEnumerable<T> skipAsync(
+            IAsyncEnumerable<T> enumerable,
+            int count,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            enumerator = enumerable.GetAsyncEnumerator(cancellationToken);
+            IAsyncEnumerator<T>? enumerator = null;
 
-            while (count > 0 && await enumerator.MoveNextAsync().ConfigureAwait(false))
+            try
             {
-                count--;
-            }
+                enumerator = enumerable.GetAsyncEnumerator(cancellationToken);
 
-            while (await enumerator.MoveNextAsync().ConfigureAwait(false))
-            {
-                yield return enumerator.Current;
+                while (count > 0 && await enumerator.MoveNextAsync().ConfigureAwait(false))
+                {
+                    count--;
+                }
+
+                if (count > 0)
+                {
+                    yield break;
+                }
+
+                while (await enumerator.MoveNextAsync().ConfigureAwait(false))
+                {
+                    yield return enumerator.Current;
+                }
             }
-        }
-        finally
-        {
-            if (enumerator is not null)
+            finally
             {
-                await enumerator.DisposeAsync().ConfigureAwait(false);
+                if (enumerator is not null)
+                {
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
     }
@@ -260,25 +368,38 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="selector">A predicate evaluated for each element; skipping stops at the first element for which it returns <see langword="false"/>.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of <paramref name="enumerable"/> starting at the first element that does not satisfy <paramref name="selector"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="selector"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> SkipWhileAsync<T>(
+    public static IAsyncEnumerable<T> SkipWhileAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         Func<T, bool> selector,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        var yielding = false;
+        Argument.IsNotNull(enumerable);
+        Argument.IsNotNull(selector);
 
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        return skipWhileAsync(enumerable, selector, cancellationToken);
+
+        static async IAsyncEnumerable<T> skipWhileAsync(
+            IAsyncEnumerable<T> enumerable,
+            Func<T, bool> selector,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            if (!yielding && selector(item))
+            var yielding = false;
+
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                continue;
+                if (!yielding && selector(item))
+                {
+                    continue;
+                }
+
+                yielding = true;
+
+                yield return item;
             }
-
-            yielding = true;
-
-            yield return item;
         }
     }
 
@@ -288,18 +409,31 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="selector">A predicate that each element is tested against.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the elements of <paramref name="enumerable"/> that satisfy <paramref name="selector"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> or <paramref name="selector"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
-    public static async IAsyncEnumerable<T> WhereAsync<T>(
+    public static IAsyncEnumerable<T> WhereAsync<T>(
         this IAsyncEnumerable<T> enumerable,
         Func<T, bool> selector,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default
     )
     {
-        await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
+        Argument.IsNotNull(enumerable);
+        Argument.IsNotNull(selector);
+
+        return whereAsync(enumerable, selector, cancellationToken);
+
+        static async IAsyncEnumerable<T> whereAsync(
+            IAsyncEnumerable<T> enumerable,
+            Func<T, bool> selector,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
         {
-            if (selector(item))
+            await foreach (var item in enumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                yield return item;
+                if (selector(item))
+                {
+                    yield return item;
+                }
             }
         }
     }
@@ -309,6 +443,7 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="enumerable">The async sequence to filter.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the non-null elements of <paramref name="enumerable"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="enumerable"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
     public static IAsyncEnumerable<T> WhereNotNull<T>(
         this IAsyncEnumerable<T?> enumerable,
@@ -323,6 +458,7 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="source">The async sequence to filter.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the non-null, non-empty strings of <paramref name="source"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
     public static IAsyncEnumerable<string> WhereNotNullOrEmpty(
         this IAsyncEnumerable<string?> source,
@@ -336,6 +472,7 @@ public static class HeadlessAsyncEnumerableExtensions
     /// <param name="source">The async sequence to filter.</param>
     /// <param name="cancellationToken">A token that stops enumeration when cancelled.</param>
     /// <returns>An async sequence that contains the non-null, non-empty, non-white-space strings of <paramref name="source"/>.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="source"/> is <see langword="null"/>.</exception>
     /// <exception cref="OperationCanceledException">Thrown during enumeration when <paramref name="cancellationToken"/> is cancelled.</exception>
     public static IAsyncEnumerable<string> WhereNotNullOrWhiteSpace(
         this IAsyncEnumerable<string?> source,
