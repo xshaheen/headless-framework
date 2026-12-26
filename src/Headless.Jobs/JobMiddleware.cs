@@ -179,15 +179,19 @@ internal sealed class JobMiddlewarePipeline
     )
     {
         var registrations = _schedule.For(context.Descriptor.FunctionName);
-        var current = next;
-        for (var index = registrations.Length - 1; index >= 0; index--)
+
+        if (registrations.Length == 0)
         {
-            var registration = registrations[index];
-            var previous = current;
-            current = token => registration.Dispatch(context, previous, token);
+            return next(cancellationToken);
         }
 
-        return current(cancellationToken);
+        // The first middleware is called directly, so only the ones behind it need a continuation.
+        for (var index = registrations.Length - 1; index > 0; index--)
+        {
+            next = _Continue(registrations[index], context, next);
+        }
+
+        return registrations[0].Dispatch(context, next, cancellationToken);
     }
 
     internal Task DispatchExecuteAsync(
@@ -197,16 +201,33 @@ internal sealed class JobMiddlewarePipeline
     )
     {
         var registrations = _execute.For(context.Descriptor.FunctionName);
-        var current = next;
-        for (var index = registrations.Length - 1; index >= 0; index--)
+
+        if (registrations.Length == 0)
         {
-            var registration = registrations[index];
-            var previous = current;
-            current = token => registration.Dispatch(context, previous, token);
+            return next(cancellationToken);
         }
 
-        return current(cancellationToken);
+        // The first middleware is called directly, so only the ones behind it need a continuation.
+        for (var index = registrations.Length - 1; index > 0; index--)
+        {
+            next = _Continue(registrations[index], context, next);
+        }
+
+        return registrations[0].Dispatch(context, next, cancellationToken);
     }
+
+    // Separate methods, because a closure declared in the dispatch itself is allocated even when no middleware runs.
+    private static JobScheduleNext _Continue(
+        JobScheduleMiddlewareRegistration registration,
+        JobScheduleContext context,
+        JobScheduleNext next
+    ) => token => registration.Dispatch(context, next, token);
+
+    private static JobExecuteNext _Continue(
+        JobExecuteMiddlewareRegistration registration,
+        JobExecuteContext context,
+        JobExecuteNext next
+    ) => token => registration.Dispatch(context, next, token);
 
     private static T[] _Order<T>(IEnumerable<T> registrations)
         where T : IJobMiddlewareRegistration =>
