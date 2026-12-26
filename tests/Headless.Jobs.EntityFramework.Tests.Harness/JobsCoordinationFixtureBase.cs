@@ -455,14 +455,16 @@ public static partial class JobsCoordinationFixtureExtensions
         this IJobsCoordinationFixture fixture,
         string nodeId,
         bool includeMessaging = false,
-        JobsSideEffectsProbe? sideEffectsProbe = null
+        JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         return _BuildCoordinatedEnqueueHost<JobsDbContext>(
             fixture,
             nodeId,
             includeMessaging: includeMessaging,
-            sideEffectsProbe: sideEffectsProbe
+            sideEffectsProbe: sideEffectsProbe,
+            configureServices: configureServices
         );
     }
 
@@ -707,11 +709,12 @@ public static partial class JobsCoordinationFixtureExtensions
         bool createProbeTable = false,
         bool includeMessaging = false,
         JobsSideEffectsProbe? sideEffectsProbe = null,
+        Action<IServiceCollection>? configureServices = null,
         CancellationToken cancellationToken = default
     ) =>
         _BootstrapHostAsync<JobsDbContext>(
             fixture,
-            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
+            () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe, configureServices),
             resetDatabase: true,
             createSchema: true,
             start: true,

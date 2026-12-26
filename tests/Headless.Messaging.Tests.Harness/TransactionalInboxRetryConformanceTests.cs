@@ -13,6 +13,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
 using Microsoft.Extensions.Options;
 using Tests.Guarantees;
 using Tests.Toxiproxy;
@@ -649,16 +651,21 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
         renewedUntil.Should().HaveCount(3).And.OnlyContain(until => _Near(until, afterRenew + TimeSpan.FromMinutes(7)));
     }
 
-    [Fact]
+    // A rehearsal meets the flush fault first, and must settle the rows as an attempt without one does.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [Guarantee("MSG-CONSUME-08")]
-    public async Task should_hand_a_batch_back_uncharged_while_its_writes_fail_to_flush_and_charge_it_past_the_pre_entry_bound()
+    public async Task should_hand_a_batch_back_uncharged_while_its_writes_fail_to_flush_and_charge_it_past_the_pre_entry_bound(
+        bool rehearses
+    )
     {
         // given: the batch handler's writes fail to flush with a transient fault on every pass, and a charged attempt
         // waits for its delayed retry. The hand-backs allowed before the attempt is charged are the host's resolved
         // bound, so the test walks it to its end.
         var flushFault = new TransientFlushFault();
         var state = new BatchFlushState();
-        await using var provider = await _BuildBatchExecutorProviderAsync(flushFault, state);
+        await using var provider = await _BuildBatchExecutorProviderAsync(flushFault, state, rehearses);
         var bound = provider.GetRequiredService<IOptions<MessagingOptions>>().Value.RetryPolicy.MaxPreEntryFailures;
         bound.Should().BePositive("a bound of zero charges the first pass and leaves no hand-back to prove");
         var storage = provider.GetRequiredService<IDataStorage>();
@@ -749,11 +756,20 @@ public abstract class TransactionalInboxRetryConformanceTests : TestBase
     // the fault.
     private async Task<ServiceProvider> _BuildBatchExecutorProviderAsync(
         TransientFlushFault flushFault,
-        BatchFlushState state
+        BatchFlushState state,
+        bool rehearses
     )
     {
         var services = new ServiceCollection();
         services.AddLogging();
+        if (rehearses)
+        {
+            services.AddSingleton<IHostEnvironment>(
+                new HostingEnvironment { EnvironmentName = Headless.EnvironmentNames.Test }
+            );
+            services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
+        }
+
         services.AddSingleton(state);
         services.AddDbContext<InboxRetryDbContext>(options =>
         {

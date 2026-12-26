@@ -186,9 +186,10 @@ Deployment settings are keyed by consumer identity. An identity that no register
 | `UseMiddleware<TMiddleware>()` | Consume middleware for this consumer only; see [Middleware](middleware.md#middleware). Refused on a batch consumer |
 | `UseBatchMiddleware<TMiddleware>()` | Batch middleware for this batch consumer only; see [Batch middleware](middleware.md#batch-middleware) |
 | `UseKafka(...)`, `UseNats(...)`, `UseRabbitMq(...)` | Provider consumer hatches. AWS and Azure Service Bus have none |
+| `Rehearse(bool enabled)` | `false` runs the consumer once per attempt in `Development` and `Test`. No effect elsewhere; see [Rehearsal of a consumer](storage.md#rehearsal-of-a-consumer) |
 | `Transport(string name)` | Subscribes on a [named transport](transports.md#named-transports) instead of the default; `Transport("default")` binds it back |
 
-Several `Tune` calls for one identity apply in registration order: a later value wins, and middleware accumulates. A later `Tune` with the same provider config type replaces the earlier one. A consumer that handles several messages takes the settings for each of them. `InboxRetention`, `CircuitBreaker`, `FailurePolicy`, or `Sequential` on an every-instance consumer fails startup. `Batch` or `UseBatchMiddleware` on a consumer that does not implement `IConsumeBatch<T>` fails startup.
+Several `Tune` calls for one identity apply in registration order: a later value wins, and middleware accumulates. A later `Tune` with the same provider config type replaces the earlier one. A consumer that handles several messages takes the settings for each of them. `InboxRetention`, `CircuitBreaker`, `FailurePolicy`, `Sequential`, or `Rehearse` on an every-instance consumer fails startup. `Batch` or `UseBatchMiddleware` on a consumer that does not implement `IConsumeBatch<T>` fails startup.
 
 Inbox retention bounds duplicate suppression. While a message's inbox row is retained, a redelivery of it is suppressed. Once that row expires or an operator purges it, the same message ID is admitted again as a new message and runs the handler again. An unreadable inbox envelope recovered after a crash is recorded as a terminal failure, retained from the database clock for the row's retention, and its redeliveries are suppressed until it expires.
 
@@ -202,10 +203,11 @@ Inbox retention bounds duplicate suppression. While a message's inbox row is ret
 - `FailurePolicy:ImmediateRetries`, `FailurePolicy:DelayedRetries`, `FailurePolicy:DelayedInitialDelay`, `FailurePolicy:DelayedMaxDelay`.
 - `RateLimit`, holding exactly one of `FixedWindow:PermitLimit` with `FixedWindow:Window`, or `TokenBucket:TokenLimit`, `TokenBucket:TokensPerPeriod`, and `TokenBucket:ReplenishmentPeriod`.
 - `Sequential`, `true` or `false`.
+- `Rehearse`, `true` or `false`.
 - `Batch:MaxSize` (1 to 1000) and `Batch:MaxWait`, a positive `TimeSpan` such as `00:00:01`. Set either one alone, and the other keeps its `Tune` value or default. Only a batch consumer accepts them.
 - `Transport`, the name of a [named transport](transports.md#named-transports).
 
-The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an empty or scalar `CircuitBreaker`, `FailurePolicy`, `RateLimit`, or `Batch` section, an invalid value, or a retention, circuit breaker, or failure policy on an every-instance consumer fails startup.
+The transient-exception predicate and fail rules are code-only. An unknown identity, an unknown setting, an empty or scalar `CircuitBreaker`, `FailurePolicy`, `RateLimit`, or `Batch` section, an invalid value, or a retention, circuit breaker, failure policy, or `Rehearse` on an every-instance consumer fails startup.
 
 ```json
 {
@@ -251,7 +253,7 @@ When a startup check or a test needs a consumer's resolved settings, read them f
 
 - `Sequential` is `true` when `Tune` or `Sequential` configuration made the consumer handle one message per routing affinity key at a time.
 - `FailurePolicy` is the resolved `FailurePolicyDefinition`: the `Tune` policy, else the declared one, else the host default, with `FailurePolicy:*` configuration applied over it. It is `null` for an every-instance consumer, which never retries.
-- `Concurrency`, `InboxRetention`, `EveryInstance`, and `TransportName` carry their resolved values too.
+- `Concurrency`, `InboxRetention`, `EveryInstance`, `Rehearse`, and `TransportName` carry their resolved values too.
 
 The registry is read-only, and every value is immutable. Read it after the host is built; the entries do not change at run time.
 

@@ -240,6 +240,7 @@ public sealed class ReloadLimits(MyPolicyCache cache) : IConsume<SettingChangedM
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
 {
+    var tenant = new Tenant { Name = name }; // inside, because the block can run again
     db.Tenants.Add(tenant);
     await db.SaveChangesAsync(ct);
     await unit.Settings.SetForTenantAsync(AppSettings.MaxFileSize, 20_971_520, tenant.Id, ct);
@@ -308,7 +309,7 @@ app.MapPut("/tenants/{tenantId}/settings/branding", async (string tenantId, Dict
 ```csharp
 var savedVersion = await factory.RunAsync(db, async (unit, ct) =>
 {
-    db.BrandingChanges.Add(change);
+    db.BrandingChanges.Add(new BrandingChange { TenantId = tenantId });
     await db.SaveChangesAsync(ct);
 
     return await unit.Settings.SetVersionedAsync(values, SettingValueProviderNames.Tenant, tenantId, version, ct);

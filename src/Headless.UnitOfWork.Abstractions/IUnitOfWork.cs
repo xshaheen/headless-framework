@@ -67,7 +67,9 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// The justified use case is releasing a non-transactional resource reserved in anticipation of commit. The
-    /// callback receives the <see cref="UnitOfWorkFailure" /> carrying the reason. Callback faults are logged
+    /// callback receives the <see cref="UnitOfWorkFailure" /> carrying the reason. One unit failing does not mean the
+    /// operation failed: a retry runs the block again on a new unit, and in <c>Development</c> and <c>Test</c> a
+    /// rehearsal rolls the first pass back with <see cref="UnitOfWorkFailureReason.Rehearsed" />. Callback faults are logged
     /// and never propagated — the failure path must not be blocked by its own cleanup. Deregister by disposing
     /// the returned handle while the unit is still active.
     /// </remarks>

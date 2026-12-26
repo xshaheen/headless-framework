@@ -267,7 +267,7 @@ app.MapPut("/editions/{editionId}/features/reporting", async (string editionId, 
 ```csharp
 var savedVersion = await factory.RunAsync(db, async (unit, ct) =>
 {
-    db.EditionChanges.Add(change);
+    db.EditionChanges.Add(new EditionChange { EditionId = editionId });
     await db.SaveChangesAsync(ct);
 
     return await unit.Features.SetVersionedAsync(values, FeatureValueProviderNames.Edition, editionId, version, ct);
@@ -304,6 +304,7 @@ Every write locks its scope until its transaction ends: one provider name and pr
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
 {
+    var subscription = new Subscription { TenantId = tenantId }; // inside, because the block can run again
     db.Subscriptions.Add(subscription);
     await db.SaveChangesAsync(ct);
     await unit.Features.GrantToTenantAsync(AppFeatures.Reports, subscription.TenantId, ct);

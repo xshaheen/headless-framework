@@ -105,17 +105,18 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     [Route("~/coordinated/ef")]
     public async Task<IActionResult> CoordinatedEntityFramework([FromServices] AppDbContext dbContext)
     {
-        var person = new Person
-        {
-            Name = string.Create(CultureInfo.InvariantCulture, $"ef-{Random.Shared.Next(1000, 9999)}"),
-            Age = Random.Shared.Next(10, 99),
-        };
-
-        await unitOfWork.RunAsync(
+        var person = await unitOfWork.RunAsync(
             dbContext,
             async (uow, ct) =>
             {
-                dbContext.Persons.Add(person);
+                // Created inside the block, because a retry runs it again: an entity from outside would keep the key the
+                // rolled-back attempt gave it.
+                var added = new Person
+                {
+                    Name = string.Create(CultureInfo.InvariantCulture, $"ef-{Random.Shared.Next(1000, 9999)}"),
+                    Age = Random.Shared.Next(10, 99),
+                };
+                dbContext.Persons.Add(added);
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.EnqueueAsync(
@@ -123,6 +124,8 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                     new OutboxOptions { MessageName = _MessageName },
                     ct
                 );
+
+                return added;
             },
             cancellationToken: HttpContext.RequestAborted
         );
@@ -136,18 +139,20 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     [Route("~/coordinated/rollback")]
     public async Task<IActionResult> CoordinatedRollback([FromServices] AppDbContext dbContext)
     {
-        var person = new Person
-        {
-            Name = string.Create(CultureInfo.InvariantCulture, $"rollback-{Random.Shared.Next(1000, 9999)}"),
-            Age = Random.Shared.Next(10, 99),
-        };
-
         try
         {
             await unitOfWork.RunAsync(
                 dbContext,
                 async (uow, ct) =>
                 {
+                    var person = new Person
+                    {
+                        Name = string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"rollback-{Random.Shared.Next(1000, 9999)}"
+                        ),
+                        Age = Random.Shared.Next(10, 99),
+                    };
                     dbContext.Persons.Add(person);
                     await dbContext.SaveChangesAsync(ct);
 
@@ -175,17 +180,16 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
     [Route("~/coordinated/delay/{delaySeconds:int}")]
     public async Task<IActionResult> CoordinatedDelay(int delaySeconds, [FromServices] AppDbContext dbContext)
     {
-        var person = new Person
-        {
-            Name = string.Create(CultureInfo.InvariantCulture, $"delay-{Random.Shared.Next(1000, 9999)}"),
-            Age = Random.Shared.Next(10, 99),
-        };
-
-        await unitOfWork.RunAsync(
+        var person = await unitOfWork.RunAsync(
             dbContext,
             async (uow, ct) =>
             {
-                dbContext.Persons.Add(person);
+                var added = new Person
+                {
+                    Name = string.Create(CultureInfo.InvariantCulture, $"delay-{Random.Shared.Next(1000, 9999)}"),
+                    Age = Random.Shared.Next(10, 99),
+                };
+                dbContext.Persons.Add(added);
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.EnqueueAsync(
@@ -193,6 +197,8 @@ public class ValuesController(IQueue producer, IUnitOfWorkFactory unitOfWork) : 
                     new OutboxOptions { MessageName = _MessageName, Delay = TimeSpan.FromSeconds(delaySeconds) },
                     ct
                 );
+
+                return added;
             },
             cancellationToken: HttpContext.RequestAborted
         );

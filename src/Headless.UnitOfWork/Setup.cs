@@ -4,6 +4,7 @@ using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -28,6 +29,8 @@ public static class SetupUnitOfWork
         /// registered as a singleton on this same collection; the factory refuses a scoped or transient one. The
         /// replay policy of the per-attempt-connection <c>RunAsync</c> overloads comes from
         /// <see cref="UnitOfWorkRetryOptions" />, configured with <c>services.Configure&lt;UnitOfWorkRetryOptions&gt;(…)</c>.
+        /// In the <c>Development</c> and <c>Test</c> environments every repeatable block runs twice; see
+        /// <see cref="UnitOfWorkRehearsalOptions" />.
         /// </remarks>
         /// <returns>The same <see cref="IServiceCollection" /> for chaining.</returns>
         public IServiceCollection AddUnitOfWork()
@@ -35,14 +38,41 @@ public static class SetupUnitOfWork
             // The factory reads feature lifetimes from this collection so a scoped or transient feature is
             // refused at GetFeature in every environment, not only where scope validation is switched on.
             services.AddOptions();
-            services.TryAddSingleton<IUnitOfWorkFactory>(provider => new UnitOfWorkFactory(
-                provider.GetService<ILogger<UnitOfWorkFactory>>(),
-                provider,
-                new UnitOfWorkFeatureLifetimes(services),
-                provider.GetRequiredService<IOptions<UnitOfWorkRetryOptions>>().Value
-            ));
+            services.TryAddSingleton<IUnitOfWorkFactory>(provider =>
+            {
+                var logger = provider.GetService<ILogger<UnitOfWorkFactory>>();
+                var rehearses = _Rehearses(provider, logger);
+
+                return new UnitOfWorkFactory(
+                    logger,
+                    provider,
+                    new UnitOfWorkFeatureLifetimes(services),
+                    provider.GetRequiredService<IOptions<UnitOfWorkRetryOptions>>().Value,
+                    rehearses
+                );
+            });
 
             return services;
         }
+    }
+
+    // The environment decides first, so no configuration can make a production host run a block twice.
+    private static bool _Rehearses(IServiceProvider provider, ILogger? logger)
+    {
+        if (
+            provider.GetService<IHostEnvironment>() is not { } environment
+            || !environment.IsDevelopmentOrTest()
+            || !provider.GetRequiredService<IOptions<UnitOfWorkRehearsalOptions>>().Value.Enabled
+        )
+        {
+            return false;
+        }
+
+        if (logger is not null)
+        {
+            UnitOfWorkFactory.LogRehearsalOn(logger, environment.EnvironmentName);
+        }
+
+        return true;
     }
 }

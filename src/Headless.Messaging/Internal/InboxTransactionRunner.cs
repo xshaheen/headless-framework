@@ -69,6 +69,24 @@ internal abstract class InboxTransactionRunner(
         }
     }
 
+    public async Task RehearseAsync(
+        Guid storageId,
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureNoAmbientTransaction();
+
+        var attemptError = await _ExecuteMarkingPreEntryFaultsAsync(
+                storageId,
+                ct => _RunAttemptAsync(storageId, handler, settle: null, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        attemptError?.Throw();
+    }
+
     public async Task ExecuteBatchAsync(
         IReadOnlyList<MediumMessage> messages,
         Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,
@@ -236,11 +254,12 @@ internal abstract class InboxTransactionRunner(
     /// <summary>
     /// One attempt: begin, enlist, run the handler, write the rows inside the transaction, commit, and settle an
     /// ambiguous commit with the probe the row writes return. A unit marked rollback-only faults the attempt instead.
+    /// Without <paramref name="settle" /> the attempt is a rehearsal: it stops before the row writes and rolls back.
     /// </summary>
     private async Task<ExceptionDispatchInfo?> _RunAttemptAsync(
         Guid storageId,
         Func<IUnitOfWork, CancellationToken, Task> handler,
-        Func<DbTransaction, Task<Func<ValueTask<InboxCommitProbe>>>> settle,
+        Func<DbTransaction, Task<Func<ValueTask<InboxCommitProbe>>>>? settle,
         CancellationToken cancellationToken
     )
     {
@@ -255,6 +274,11 @@ internal abstract class InboxTransactionRunner(
                 throw new InvalidOperationException(
                     $"The inbox transaction is incompatible with messaging storage: {coordination.Mismatch}."
                 );
+            }
+
+            if (settle is null && unitOfWork is UnitOfWorkHandle rehearsed)
+            {
+                rehearsed.IsRehearsal = true;
             }
 
             handlerEntered = true;
@@ -281,6 +305,12 @@ internal abstract class InboxTransactionRunner(
 
             // The flush raises domain events, and a handler can run a command that fails too.
             _ThrowIfRollbackOnly(unitOfWork);
+
+            if (settle is null)
+            {
+                await _RollBackRehearsalAsync(attempt).ConfigureAwait(false);
+                return null;
+            }
 
             var probe = await settle(attempt.Transaction).ConfigureAwait(false);
 
@@ -327,6 +357,21 @@ internal abstract class InboxTransactionRunner(
             // Persisted inbox recovery owns every retry after entry, including failures raised while disposing the
             // unit of work or transaction.
             return ExceptionDispatchInfo.Capture(exception);
+        }
+    }
+
+    // The transaction first, as for a failed commit: a failure callback must find the rows and locks gone.
+    private static async Task _RollBackRehearsalAsync(InboxAttemptTransaction attempt)
+    {
+        await attempt.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+
+        if (attempt.UnitOfWork is UnitOfWorkHandle handle)
+        {
+            await handle.RollBackRehearsalAsync().ConfigureAwait(false);
+        }
+        else
+        {
+            await attempt.UnitOfWork.RollbackAsync().ConfigureAwait(false);
         }
     }
 

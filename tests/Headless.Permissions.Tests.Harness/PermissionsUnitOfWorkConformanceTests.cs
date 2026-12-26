@@ -159,6 +159,44 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task should_store_and_announce_every_scoped_write_once_when_the_block_is_rehearsed(
+        bool entityFramework
+    )
+    {
+        // given a host that rehearses, as an application does in Test
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework, rehearses: true);
+        await _SeedScopesAsync(host.Services.GetRequiredService<IPermissionManager>());
+        _bus.ClearReceivedCalls();
+        var contexts = host.Services.GetRequiredService<IDbContextFactory<PermissionsDbContext>>();
+        await using var db = await contexts.CreateDbContextAsync(AbortToken);
+        var passes = 0;
+
+        // when
+        await host
+            .Services.GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (unit, cancellationToken) =>
+                {
+                    passes++;
+                    await _WriteScopesAsync(unit.Permissions, cancellationToken);
+
+                    // then the pass that rolled back announced nothing
+                    _bus.ReceivedCalls().Should().BeEmpty();
+                },
+                cancellationToken: AbortToken
+            );
+
+        // and the pass that committed stores every write and announces each one once
+        passes.Should().Be(2);
+        (await _ReadScopesAsync(host)).Should().Equal(_ScopesAfterWrites);
+        _bus.ReceivedCalls().Should().HaveCount(12);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task should_discard_every_scoped_write_when_the_unit_rolls_back(bool entityFramework)
     {
         // given
@@ -1352,7 +1390,11 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
     /// Returns a host over the tables <see cref="_StartHostAsync"/> created: the same raw-ADO store, or the EF Core store
     /// mapped to them.
     /// </summary>
-    private async Task<IHost> _StartStoreHostAsync(bool entityFramework, ICurrentTenant? tenant = null)
+    private async Task<IHost> _StartStoreHostAsync(
+        bool entityFramework,
+        ICurrentTenant? tenant = null,
+        bool rehearses = false
+    )
     {
         var builder = Host.CreateApplicationBuilder(
             new HostApplicationBuilderSettings { EnvironmentName = EnvironmentNames.Test }
@@ -1377,6 +1419,13 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         });
         _AddPermissionServices(builder.Services, tenant);
         builder.Services.AddSingleton(_bus);
+
+        if (rehearses)
+        {
+            // The test projects turn the rehearsal off for the whole process.
+            builder.Services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
+        }
+
         var host = builder.Build();
         await host.StartAsync(AbortToken);
 

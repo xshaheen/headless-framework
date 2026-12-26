@@ -90,6 +90,12 @@ public sealed class SubscribeExecutorCallbackPublishTests : TestBase
             Committed = true;
         }
 
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
+
         public Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,
             Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,

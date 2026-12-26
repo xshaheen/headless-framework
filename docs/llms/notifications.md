@@ -41,6 +41,7 @@ Dispatch inside your business transaction with `unit.Notifications` so ledger ro
 ```csharp
 await unitOfWorkFactory.RunAsync(db, async (unit, ct) =>
 {
+    var order = Order.Place(command); // inside, because the block can run again
     db.Orders.Add(order);
     await db.SaveChangesAsync(ct);
 

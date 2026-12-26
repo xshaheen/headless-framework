@@ -129,6 +129,55 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         await host.StopAsync(AbortToken);
     }
 
+    [Fact]
+    [Guarantee("MSG-PUB-01")]
+    public async Task should_leave_and_deliver_one_message_when_the_block_is_rehearsed()
+    {
+        // given a host that rehearses, as an application does in Test, and a message that names the pass it came from
+        var (orders, billing) = await _CreateOrdersAndBillingAsync();
+        using var host = _BuildHost(
+            orders,
+            billing,
+            // The consumer runs on the primary storage's inbox, so it would be rehearsed too and count each delivery twice.
+            setup => setup.Tune("tests.additional-outbox.consumer", consumer => consumer.Rehearse(false)),
+            rehearses: true
+        );
+        await _StartAsync(host);
+        var marker = $"rehearsed-{Guid.NewGuid():N}";
+        var passes = 0;
+        await using var scope = host.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<BillingOutboxDbContext>();
+        var factory = scope.ServiceProvider.GetRequiredService<IUnitOfWorkFactory>();
+
+        // when
+        await factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                passes++;
+                await unit.Outbox.PublishAsync(new OutboxProbe($"{marker}-pass-{passes}"), cancellationToken: ct);
+            },
+            cancellationToken: AbortToken
+        );
+
+        // then only the pass that committed left a row, and the relay delivered that row once
+        passes.Should().Be(2);
+        var inbox = host.Services.GetRequiredService<ProbeInbox>();
+        await inbox.WaitAsync($"{marker}-pass-2", _DeliveryTimeout, AbortToken);
+        await _WaitForStatusAsync(billing.ConnectionString, marker, "Succeeded");
+        (await ReadPublishedAsync(billing.ConnectionString))
+            .Where(row => row.Contains(marker))
+            .Should()
+            .ContainSingle()
+            .Which.Contains($"{marker}-pass-2")
+            .Should()
+            .BeTrue();
+        (await ReadPublishedAsync(orders.ConnectionString)).Should().NotContain(row => row.Contains(marker));
+        inbox.Count($"{marker}-pass-1").Should().Be(0);
+        inbox.Count($"{marker}-pass-2").Should().Be(1);
+        await host.StopAsync(AbortToken);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -479,7 +528,8 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         TestDatabase billing,
         Action<MessagingSetupBuilder>? configureAdditional = null,
         string? shippingConnectionString = null,
-        bool setupResources = true
+        bool setupResources = true,
+        bool rehearses = false
     )
     {
         var builder = Host.CreateApplicationBuilder(
@@ -491,6 +541,12 @@ public abstract class AdditionalOutboxConformanceTests : TestBase
         if (setupResources)
         {
             services.AddDeployStepsOnStartup(o => o.Seed = false);
+        }
+
+        if (rehearses)
+        {
+            // The test projects turn the rehearsal off for the whole process.
+            services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = true);
         }
 
         services.AddSingleton<ProbeInbox>();

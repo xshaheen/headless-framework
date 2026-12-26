@@ -124,6 +124,8 @@ internal sealed class DbConnectionUnitOfWorkDriver<TConnection>(
             isolation,
             hasReplayPolicy: false,
             NoReplayUnitOfWorkExecutionStrategy.Instance,
+            // Production never replays it: the caller owns the connection and its session state.
+            rehearse: false,
             UnitOfWorkRunner.LoggerFor(factory),
             cancellationToken
         );

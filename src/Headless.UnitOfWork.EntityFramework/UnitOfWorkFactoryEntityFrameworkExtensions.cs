@@ -573,9 +573,17 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
 
         var strategy = db.Database.CreateExecutionStrategy();
 
-        // A call that passed a policy can replay under a strategy that never retries, so the tracker reset
-        // follows either source of replay.
-        var replayGuard = new DbContextReplayGuard(db, strategy.RetriesOnFailure || retry is not null);
+        // Independent of the strategy, as the refusal of a tracked entity is: a host whose strategy never retries (SQLite
+        // in a test) finds what production would.
+        var rehearse = UnitOfWorkRunner.Rehearses(factory);
+
+        // A call that passed a policy can replay under a strategy that never retries, and a rehearsed one runs again
+        // under any strategy, so the tracker reset follows every source of a second run.
+        var replayGuard = new DbContextReplayGuard(
+            db,
+            strategy.RetriesOnFailure || retry is not null || rehearse,
+            rehearse
+        );
         IUnitOfWorkExecutionStrategy replayLoop = retry is null
             ? new EfUnitOfWorkExecutionStrategy(strategy)
             : new EfConflictReplayExecutionStrategy(strategy, retry);
@@ -619,6 +627,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                     isolation,
                     hasReplayPolicy: retry is not null,
                     replayLoop,
+                    rehearse,
                     UnitOfWorkRunner.LoggerFor(factory),
                     cancellationToken
                 )

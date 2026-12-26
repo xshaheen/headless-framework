@@ -27,7 +27,7 @@ Under the `Transactional` guarantee, each consume attempt runs in one database t
 - **EF storages** keep the scoped `TContext` alive through commit or rollback. The runner saves tracked changes after the handler returns, and explicit handler saves roll back if the inbox completion rejects the attempt.
 - **Raw storages** open one connection per attempt; the handler writes through the unit. A command that would commit a `DbContext` on another connection is refused. See [Raw storage handlers](#raw-storage-handlers).
 - **Size the connection pool** for the consumer's parallelism: each attempt holds one pooled connection and an open transaction while its handler runs. Add 8 for a host that publishes: it marks up to that many sent messages at once, each on its own connection. With `EnablePublishParallelSend`, add `PublishBatchSize` instead.
-- **It does not make everything exactly once.** Handler entry, `Direct` publishes, and writes outside the unit can still repeat.
+- **It does not make everything exactly once.** Handler entry, `Direct` publishes, and writes outside the unit can still repeat. In `Development` and `Test` they do repeat, on every attempt: see [Rehearsal of a consumer](#rehearsal-of-a-consumer).
 
 ### Publish from a consumer
 
@@ -128,6 +128,21 @@ public sealed class StockReservationConsumer(StockDb db, IReserveStock reserveSt
 Another transaction can still take the stock between the check and the command. The command then returns its error, and the message follows [Consumer failure policy](retries.md#consumer-failure-policy). Lock the row in the check when that must not happen.
 
 **Verify:** in an integration test on the real storage, make the handler throw after the command returned. The command's rows are absent, and after the retry they exist once.
+
+### Rehearsal of a consumer
+
+A redelivery or a retry makes production run a consumer again. In a host whose environment is `Development` or `Test`, each attempt of a consumer under the `Transactional` guarantee therefore runs the consumer twice. The first pass runs in a DI scope of its own and rolls back. The second pass runs in a new scope and commits the handler's writes, its `unit.Outbox` messages, and the inbox record. Production runs the consumer once per attempt.
+
+- **Single and batch consumers** are both rehearsed, with their middleware. A batch runs twice as a whole.
+- **One set of effects inside the transaction.** A message published through the attempt's unit is sent once. An `IBus` publish, an email, or an HTTP call happens twice, which shows you that a retry in production would repeat it.
+- **Do not change the message you receive.** Both passes, like an attempt and its immediate retry, can get the same message object.
+- **The second pass fails.** The attempt fails with the consumer's own exception and follows its [failure policy](retries.md#consumer-failure-policy). EventId 4167 `ConsumerFailedAfterRehearsal` logs an error that names the consumer and the ways to fix it. A batch consumer that calls `Fail` for a message only in the second pass logs it too. A lost lease, a failed commit, a transient database fault, a timeout, and a cancellation are not logged.
+- **The first pass fails.** That is the attempt's outcome, as if the consumer had run once. The retry is rehearsed again.
+- **Traces and metrics count both passes.** Each attempt emits two consume spans and two sets of consumer measurements.
+- **To opt one consumer out,** tune it: `setup.Tune("payments.capture", c => c.Rehearse(false))`, or set `Headless:Messaging:Consumers:{identity}:Rehearse` to `false`. Do this for a consumer whose repeated effect costs something on a developer's machine, and make the effect idempotent all the same. `PreventRetry` on the attempt's unit does not opt out.
+- **To turn it off for the host,** set `UnitOfWorkRehearsalOptions.Enabled` to `false`. The same option governs `RunAsync` blocks; see [unit-of-work.md](../unit-of-work.md#rehearsal-in-development-and-test).
+
+These consumers run once, because no transaction could undo a first pass: a consumer under the `Durable` guarantee (every consumer on the in-memory storage, and any host with `EnableTransactionalInbox = false`), an every-instance consumer, and a [runtime subscription](consumers.md#runtime-subscriptions). A batch also runs once, with the warning EventId 4165 `ConsumeBatchNotRehearsed`, when a message body cannot be read a second time.
 
 ### Failures around the transaction
 

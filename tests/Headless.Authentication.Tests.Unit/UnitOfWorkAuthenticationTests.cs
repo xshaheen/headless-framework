@@ -344,6 +344,61 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
     }
 
     [Fact]
+    public async Task should_leave_a_replayed_session_alone_when_only_a_rehearsal_rolled_back()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession("rehearsed-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest
+        {
+            RefreshToken = issued.RefreshToken,
+            CustomGraceWindow = TimeSpan.Zero,
+        };
+        (await sessions.RefreshAsync(request, AbortToken)).Succeeded.Should().BeTrue();
+
+        // A rollback for good keeps the revocation; the block of a rehearsal runs again and meets the token itself.
+        await _RunAsync(provider, async unit =>
+        {
+            (await unit.Sessions.RefreshAsync(request, cancellationToken: AbortToken))
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.TokenReuseDetected);
+            await ((UnitOfWorkHandle)unit).RollBackRehearsalAsync();
+        });
+
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_leave_a_refused_session_alone_when_only_a_rehearsal_rolled_back()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var issued = await sessions.IssueAsync(_MakeSession("refused-user"), AbortToken);
+        var sessionId = issued.Session.SessionId;
+        var request = new SessionRefreshRequest { RefreshToken = issued.RefreshToken };
+
+        await _RunAsync(provider, async unit =>
+        {
+            (
+                await unit.Sessions.RefreshAsync(
+                    request,
+                    static (_, _) =>
+                        Task.FromResult(SessionRefreshValidationResult.Reject("blocked", revokeSession: true)),
+                    AbortToken
+                )
+            )
+                .FailureReason.Should()
+                .Be(SessionRefreshFailureReason.ValidationRejected);
+            await ((UnitOfWorkHandle)unit).RollBackRehearsalAsync();
+        });
+
+        (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task should_release_the_session_when_an_in_memory_unit_ends_without_completing()
     {
         await using var provider = _CreateProvider();

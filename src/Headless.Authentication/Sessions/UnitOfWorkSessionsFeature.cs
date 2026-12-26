@@ -340,6 +340,12 @@ internal sealed class UnitOfWorkSessionsFeature(
         UnitOfWorkFailureReason failure
     )
     {
+        if (failure == UnitOfWorkFailureReason.Rehearsed)
+        {
+            // The block runs again and meets the same token. Ending the session now would change what it finds.
+            return;
+        }
+
         // The unit may have rolled back the very rotation that made this token old; then nothing was replayed.
         var committed = await store.GetAsync(session.SessionId, CancellationToken.None).ConfigureAwait(false);
 
@@ -374,6 +380,12 @@ internal sealed class UnitOfWorkSessionsFeature(
         UnitOfWorkFailureReason failure
     )
     {
+        if (failure == UnitOfWorkFailureReason.Rehearsed)
+        {
+            // The block runs again and refuses the session itself.
+            return;
+        }
+
         var revoked = await store
             .RevokeAsync(
                 sessionId,

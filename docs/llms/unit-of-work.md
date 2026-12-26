@@ -49,7 +49,7 @@ await factory.RunAsync(
     db,
     async (unit, ct) =>
     {
-        db.Set<Order>().Add(order);
+        db.Set<Order>().Add(new Order(orderId));
         await db.SaveChangesAsync(ct);
         await unit.Settings.SetForTenantAsync(BillingSettings.GracePeriodDays, 30, tenantId, ct);
     },
@@ -79,7 +79,7 @@ await scheduler.CancelAsync(previousReminderId, cancellationToken);
 - To commit two `DbContext` types over one database atomically, build the second over the first one's connection (the same `DbConnection` in its options, or `SetDbConnection` before first use). The second context then joins the first one's unit on `RunAsync(second, …)`, `second.UnitOfWork()`, or a `HeadlessDbContext` save, by adopting its transaction, and releases it when the unit ends. Two contexts with their own connections are two transactions, even on the same database, and cannot share a unit.
 - Call `RunAsync(...)`. No member begins a unit and hands you the handle to complete later, so put the work in the block. Use `Enlist(...)` only when your code already commits the transaction and you need the post-commit work to follow that commit. Most application code never calls it.
 - Treat `OnCompleted` callbacks as a fast path, never as durability. They are process-local, run once, receive no cancellation token, and are lost on a crash before they run. Durable delivery is the row committed in the transaction plus the relay or the jobs poller. Never make correctness depend on a callback running.
-- Use `OnFailed` only to release a non-transactional resource reserved for the commit (a lock, a reservation). Its exceptions are logged, never thrown.
+- Use `OnFailed` only to release a non-transactional resource reserved for the commit (a lock, a reservation). Its exceptions are logged, never thrown. Never report a failed operation from it: the same block can run again and commit, after a replay or a [rehearsal](#rehearsal-in-development-and-test). Report from the code that calls `RunAsync`.
 - Open units only through the factory. `RunAsync` and `Enlist` are members of `IUnitOfWorkFactory`, and the provider packages add their overloads as extension members. No context, connection, or helper type has a second spelling, and none of them takes a `services:` parameter.
 - Under a retrying EF execution strategy, `factory.RunAsync(db, ...)` runs begin, block, and complete inside the strategy and replays only a failure raised before the commit started. Do not begin a transaction yourself to pass to `Enlist` there: EF Core refuses it, because a transaction you begin cannot survive a strategy replay.
 - Load, add, and edit inside a `RunAsync(db, …)` block what the block changes, and begin it on a context that tracks nothing. A block that owns its unit throws `InvalidOperationException` before it opens a transaction when the context already tracks an entity, with or without a retrying strategy, so a SQLite test fails as production does. Before each replay, `RunAsync` clears that context's change tracker, so the block re-reads its rows from the rolled-back database.
@@ -95,6 +95,7 @@ await scheduler.CancelAsync(previousReminderId, cancellationToken);
   - A domain-event handler that ran during a `HeadlessDbContext` save. The pipeline cannot see what the handler wrote outside its tracker, so it calls `IUnitOfWork.PreventRetry()` once any handler returns.
   
   After replay stops, reconcile an ambiguous fault with a durable idempotency key instead of retrying blind.
+- Write every `RunAsync` block so that it can run twice, because a transient database fault makes production run it again. In `Development` and `Test` the framework proves it: a block that owns its transaction runs twice, and only the second run commits. Set up inside the block everything the block changes, the entities it adds included, and send the email, call the other service, or write the file after `RunAsync` returns or from the consumer of a message published through `unit.Outbox`. When a block must never run twice, call `unit.PreventRetry(reason)` in it. Do not turn the rehearsal off to make a failing test pass. See [Rehearsal in Development and Test](#rehearsal-in-development-and-test).
 - Watch for event 14 from the `Headless.UnitOfWork` log category. The factory logs it as a warning when a fault the execution strategy or the call's `retry` policy would have replayed reaches you because replay was prevented, and the message names the reason (a command that ran past its timeout is one). Under an EF retrying strategy, a fault counts when the framework classifies it as a transient database fault (`RelationalTransientFaults.IsTransient`). A fault a custom strategy retries for another reason is not logged. To record your own reason, call `unit.PreventRetry(reason)` instead of `unit.PreventRetry()`, and read it back from `unit.RetryPreventedReason`.
 - When a helper must own its transaction, pass `UnitOfWorkScopeOption.RejectAmbient` after the operation in `RunAsync`. It throws `InvalidOperationException` before running the block if a unit is already active on the context or connection. For an independent transaction alongside a live unit, use a separate connection.
 - When a joined call asks for an isolation level, the owner's transaction must already run at that level or a stronger one. `RunAsync(db, …, IsolationLevel.Serializable, …)` on a context whose unit runs at `ReadCommitted` throws `InvalidOperationException` before the block runs. Begin the owning unit at the level the helper needs.
@@ -173,9 +174,77 @@ To write your own retry loop around `RunAsync`, classify faults with `Relational
 
 A lost optimistic-concurrency check is not transient: the database answered, and the same save would lose again. Only re-reading the row and deciding again can succeed, which the EF `retry:` overload does with `EntityFrameworkConflictRetry.Create()`. See [Headless.UnitOfWork.EntityFramework](#headlessunitofworkentityframework).
 
+### Rehearsal in Development and Test
+
+In a host whose environment is `Development` or `Test`, `RunAsync` runs a block that owns its transaction twice. The first pass is a rehearsal: when the block succeeds, its unit rolls back. The second pass starts from a clean state (a new unit, a new transaction, an empty change tracker, and a new connection on the overloads that open one) and commits. Both passes run inside the same call, so the caller gets the second pass's result. Production runs the block once, and so does any other environment and a container with no `IHostEnvironment`.
+
+A block that cannot be repeated therefore fails on your machine instead of on production's first replay:
+
+```csharp no-compile
+var attempts = 0;
+
+await factory.RunAsync(
+    db,
+    async (unit, ct) =>
+    {
+        attempts++; // Wrong: 2 after the call. Declare what the block changes inside the block.
+        await emailSender.SendAsync(receipt, ct); // Wrong: two emails arrive. Publish through unit.Outbox instead.
+        await unit.Outbox.PublishAsync(new OrderPlaced(orderId), ct); // Right: one message, from the second pass.
+    },
+    cancellationToken
+);
+```
+
+**Create the entities you add inside the block.** An entity created outside it keeps what the rolled-back pass gave it, above all its generated key. The next pass then adds a row with an explicit key: SQL Server refuses it for an `IDENTITY` column, and PostgreSQL stores the key of the first pass. A production replay does the same. When the caller needs the entity, return it from the block:
+
+```csharp
+var order = await factory.RunAsync(
+    db,
+    async (unit, ct) =>
+    {
+        var added = new Order(orderId);
+        db.Orders.Add(added);
+        await db.SaveChangesAsync(ct);
+
+        return added;
+    },
+    cancellationToken: ct
+);
+```
+
+**Callbacks.** `OnCompleted` callbacks run once, after the second pass commits. `OnFailed` callbacks registered in the first pass run with `UnitOfWorkFailureReason.Rehearsed`, so they release what that pass reserved. The work did not fail, so report nothing for that reason.
+
+**When the second pass fails.** The caller gets the block's own exception or failed result, unchanged. The `Headless.UnitOfWork` category logs event 15 as an error: `A RunAsync block succeeded in its rehearsal and failed when it ran again`, with the ways to fix it. A failed commit, a transient database fault, a timeout of any kind, and a cancellation are not logged as event 15, because they say nothing about whether the block can be repeated. When a retry policy replays the failed second pass, event 15 is logged only if the call still fails.
+
+**Blocks that run once.** The rehearsal repeats only what it can undo:
+
+| Block | Why it runs once |
+|---|---|
+| A block that joins a live unit | Its owner decides. The joined block runs twice when the owner's block does. |
+| `RunAsync(connection, …)`, and a transaction passed to `Enlist` | You own the connection or the transaction, and production never replays it. |
+| `RunAsync(operation, ct)` with no resource | It has no transaction to roll back. |
+| A block that throws, returns a failed `Result`, or ends its own unit in the first pass | That is the outcome of the call. |
+| A block whose `HeadlessDbContext` save dispatched domain or integration events | The save cleared the aggregate's events, so a second pass would commit without them. |
+| A block that left entities tracked on a second context | Only the context `RunAsync` was called with is cleared. |
+| A block that called `unit.PreventRetry(reason)` | You said it must not repeat. Production does not replay it either. |
+
+The last three log event 16 at `Debug` with the reason.
+
+**What a rehearsal does not find or undo:**
+
+- An effect outside the transaction happens twice: an email, an HTTP call, a file, a cache entry, and an owned `RunAsync` on another connection. That is the defect the rehearsal shows you, but it raises no error, so look for the duplicate.
+- A write that commits alone runs twice **and commits twice**, because rolling back the first pass does not reach it. That is a manager write that ends in `AndCommitAsync`, or any call on an injected `IBus`, `IQueue`, `IJobScheduler`, `ITimeJobManager<>`, or `ICronJobManager<>`. The build names these calls before the rehearsal runs them. For [HF2001](diagnostics.md#hf2001), [HF2002](diagnostics.md#hf2002), and [HF2010](diagnostics.md#hf2010), call the same operation on the unit. For [HF2008](diagnostics.md#hf2008), the unit has no such operation, so call it after the block.
+- A second pass that commits something different from the first raises no error: a list that grew, a counter that doubled, or a branch taken because a captured flag was already set. New ids and timestamps differ in every correct block too, so the framework cannot tell the two apart. Assert the committed rows in a test.
+- Sequence and identity values that the first pass took are not returned, so expect gaps in generated keys.
+- A constraint the database checks only at commit (`DEFERRABLE INITIALLY DEFERRED`) is not checked in the first pass, because that pass never commits.
+- A fault that depends on another transaction, such as a deadlock or a lost concurrency check, does not appear, because both passes run one after the other.
+- An `IUnitOfWorkFactory` you implement yourself does not rehearse.
+
+Message consumers on the transactional inbox are rehearsed too, with their own opt-out. See [Rehearsal of a consumer](messaging/storage.md#rehearsal-of-a-consumer). To turn both off for a host, see [Configuration](#configuration). For what a test sees, see [testing.md](testing.md#rehearsed-blocks-and-consumers).
+
 ### The failure hook and rollback
 
-`IUnitOfWork.OnFailed(Func<UnitOfWorkFailure, ValueTask>)` runs after the unit fails: an explicit `RollbackAsync`, a failed result the block returned, a dispose without completing, a commit fault, or a `CompleteAsync` on a unit marked rollback-only. `UnitOfWorkFailure.Reason` is `RolledBack`, `Abandoned`, `Faulted`, or `InDoubt`. `Exception` carries the originating fault when one exists. A `RunAsync` block that throws before its commit is rolled back explicitly on every provider, so its `OnFailed` sees `RolledBack`, and so does the `OnFailed` of a block that returns a failed result. When the unit was marked rollback-only and its owner still completed it, the reason is `RolledBack` and `Exception` is the `UnitOfWorkRollbackOnlyException`. `Abandoned` means a handle was disposed without a completion verb. `OnFailed` exceptions are logged and never thrown, so a cleanup callback cannot hide the real failure.
+`IUnitOfWork.OnFailed(Func<UnitOfWorkFailure, ValueTask>)` runs after the unit fails: an explicit `RollbackAsync`, a failed result the block returned, a dispose without completing, a commit fault, or a `CompleteAsync` on a unit marked rollback-only. `UnitOfWorkFailure.Reason` is `RolledBack`, `Abandoned`, `Faulted`, `InDoubt`, or, in `Development` and `Test` only, `Rehearsed`. `Exception` carries the originating fault when one exists. A `RunAsync` block that throws before its commit is rolled back explicitly on every provider, so its `OnFailed` sees `RolledBack`, and so does the `OnFailed` of a block that returns a failed result. When the unit was marked rollback-only and its owner still completed it, the reason is `RolledBack` and `Exception` is the `UnitOfWorkRollbackOnlyException`. `Abandoned` means a handle was disposed without a completion verb. `OnFailed` exceptions are logged and never thrown, so a cleanup callback cannot hide the real failure.
 
 `RollbackAsync()` is idempotent and legal in both modes. In owned mode it rolls back. In observed mode it records that your own transaction rolled back and suppresses the forgotten-completion warning. A commit fault moves the unit to `Failed` before the exception propagates, so a second `CompleteAsync` throws the "already failed" message instead of committing again.
 
@@ -253,6 +322,7 @@ var accepted = await factory.RunAsync(
     db,
     async (unit, token) =>
     {
+        var order = new Order(orderId);
         db.Orders.Add(order);
         await db.SaveChangesAsync(token);
         if (!await CanReserveAsync(order.Id, token))
@@ -473,12 +543,12 @@ public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext d
 {
     public async Task<OrderId> Handle(PlaceOrder cmd, CancellationToken ct)
     {
-        var order = new Order(cmd.OrderId);
         var dueAt = time.GetUtcNow().AddMinutes(15);
 
         // The EF provider's overload: it commits when the block returns, then dispatches both.
         return await factory.RunAsync(db, async (unit, ct) =>
         {
+            var order = new Order(cmd.OrderId); // inside, because the block can run again
             db.Orders.Add(order);
             await db.SaveChangesAsync(ct);
             await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);              // row inside this unit's transaction
@@ -499,7 +569,7 @@ public sealed class PlaceOrderHandler(IUnitOfWorkFactory factory, AppDbContext d
 - `IUnitOfWork`: `State`, `Failure`, `Resource`, `OnCompleted(Func<ValueTask>)`, `OnFailed(Func<UnitOfWorkFailure, ValueTask>)`, `GetOrAdd<TState>` (two overloads), `GetFeature<TFeature>()`, `PreventRetry()`, `PreventRetry(reason)`, `IsRetryPrevented`, and `RetryPreventedReason`, `MarkRollbackOnly(error)` and `RollbackOnlyError`, `CompleteAsync(ct)`, idempotent `RollbackAsync()`, and both dispose forms.
 - `IUnitOfWorkFeature`: the marker a package's singleton feature implements. See [Typed features on a unit](#typed-features-on-a-unit-getfeature).
 - `IUnitOfWorkResource` (`IsOwned`, `IsTransactionCompleted`, `CommitAsync`, `RollbackAsync`) and `IRelationalUnitOfWorkResource` (`Connection`, `Transaction`, non-null while active). Cast `unit.Resource` to `IRelationalUnitOfWorkResource` to issue raw commands on the unit's transaction.
-- `UnitOfWorkState` (`Active`, `Completed`, `Failed`). `UnitOfWorkFailure` with `UnitOfWorkFailureReason` (`Unspecified`, `RolledBack`, `Abandoned`, `Faulted`, `InDoubt`). `UnitOfWorkInDoubtException`, which `CompleteAsync` throws for an in-doubt commit, and `UnitOfWorkRollbackOnlyException`, which it throws for a unit marked rollback-only. See [Commit outcome guarantees](#commit-outcome-guarantees) and [Return an error from a block](#return-an-error-from-a-block).
+- `UnitOfWorkState` (`Active`, `Completed`, `Failed`). `UnitOfWorkFailure` with `UnitOfWorkFailureReason` (`Unspecified`, `RolledBack`, `Abandoned`, `Faulted`, `InDoubt`, `Rehearsed`). `UnitOfWorkInDoubtException`, which `CompleteAsync` throws for an in-doubt commit, and `UnitOfWorkRollbackOnlyException`, which it throws for a unit marked rollback-only. See [Commit outcome guarantees](#commit-outcome-guarantees) and [Return an error from a block](#return-an-error-from-a-block).
 
 ---
 
@@ -552,6 +622,18 @@ services.Configure<UnitOfWorkRetryOptions>(options =>
 | `RetryStrategy` | `null` | No replay. When set, Polly decides how often and after what delay a faulted attempt replays, and validates the options on the first replaying call. Delays wait real time, not the application's `TimeProvider`. |
 | `DefaultShouldHandle` (static) | — | The framework's transient classification. Compose it into a custom `ShouldHandle` instead of replacing it. |
 
+`UnitOfWorkRehearsalOptions` turns off the [rehearsal](#rehearsal-in-development-and-test) of blocks and consumers for one host:
+
+```csharp
+services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = false);
+```
+
+| Option | Default | Effect |
+|---|---|---|
+| `Enabled` | `true` | Runs repeatable blocks and transactional-inbox consumers twice in `Development` and `Test`. It has no effect in any other environment, so it cannot make production run a block twice. The `Headless.UnitOfWork.Rehearsal` runtime switch sets this default for a whole process. |
+
+**Verify:** a host that rehearses logs event 3 from the `Headless.UnitOfWork` category at `Information` when it first resolves `IUnitOfWorkFactory`, naming the environment. A host that does not rehearse logs nothing.
+
 ### Design and runtime behavior
 
 - `AddUnitOfWork()`: idempotent registration of the singleton `IUnitOfWorkFactory`. `AddHeadlessMessaging`, `AddHeadlessJobs`, `AddHeadlessDbContextServices`, and `AddEntityFrameworkUnitOfWork` all call it, so one registration exists whichever setup runs first. It also registers the options infrastructure, so `services.Configure<UnitOfWorkRetryOptions>(…)` works before or after it. The factory resolves from the root and from any scope.
@@ -587,6 +669,7 @@ await factory.RunAsync(
     db,
     async (unit, ct) =>
     {
+        var order = new Order(orderId); // inside, because the block can run again
         db.Orders.Add(order);
         await db.SaveChangesAsync(ct);
         await unit.Outbox.PublishAsync(new OrderPlaced(order.Id), ct); // row in this transaction, dispatched after commit
@@ -597,7 +680,7 @@ await factory.RunAsync(
 // Handed only the context (a domain-event handler, a repository)? Read the bound unit:
 if (db.UnitOfWork() is { } bound)
 {
-    await bound.Outbox.PublishAsync(new OrderPlaced(order.Id), ct);
+    await bound.Outbox.PublishAsync(new OrderPlaced(orderId), ct);
 }
 
 // Or wrap your own work in RunAsync as if you owned the transaction: under a caller that already opened one on
