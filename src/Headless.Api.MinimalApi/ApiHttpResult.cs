@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Headless.Checks;
 using Headless.Primitives;
@@ -19,7 +20,7 @@ namespace Headless.Api;
 /// endpoints never inject the creator.
 /// </remarks>
 [PublicAPI]
-public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult
+public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IResultOutcome
 {
     // A success carries nothing, so every request shares it.
     internal static readonly ApiHttpResult NoContent = new();
@@ -35,6 +36,15 @@ public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusC
 
     int? IStatusCodeHttpResult.StatusCode =>
         _error is null ? StatusCodes.Status204NoContent : ErrorProblemResponse.GetStatusCode(_error);
+
+    bool IResultOutcome.IsSuccess => _error is null;
+
+    bool IResultOutcome.TryGetError([MaybeNullWhen(false)] out Error error)
+    {
+        error = _error;
+
+        return error is not null;
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -69,7 +79,12 @@ public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusC
 /// <see langword="null"/> for a failure.
 /// </remarks>
 [PublicAPI]
-public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IValueHttpResult
+public sealed class ApiHttpResult<T>
+    : IResult,
+        IEndpointMetadataProvider,
+        IStatusCodeHttpResult,
+        IValueHttpResult,
+        IResultOutcome
 {
     private readonly T? _value;
     private readonly Error? _error;
@@ -89,6 +104,15 @@ public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStat
         _error is null ? StatusCodes.Status200OK : ErrorProblemResponse.GetStatusCode(_error);
 
     object? IValueHttpResult.Value => _error is not null ? null : _value;
+
+    bool IResultOutcome.IsSuccess => _error is null;
+
+    bool IResultOutcome.TryGetError([MaybeNullWhen(false)] out Error error)
+    {
+        error = _error;
+
+        return error is not null;
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -130,7 +154,8 @@ public sealed class ApiCreatedHttpResult<T>
     : IResult,
         IEndpointMetadataProvider,
         IStatusCodeHttpResult,
-        IValueHttpResult
+        IValueHttpResult,
+        IResultOutcome
 {
     private readonly T? _value;
     private readonly Error? _error;
@@ -156,6 +181,15 @@ public sealed class ApiCreatedHttpResult<T>
         _error is null ? StatusCodes.Status201Created : ErrorProblemResponse.GetStatusCode(_error);
 
     object? IValueHttpResult.Value => _error is not null ? null : _value;
+
+    bool IResultOutcome.IsSuccess => _error is null;
+
+    bool IResultOutcome.TryGetError([MaybeNullWhen(false)] out Error error)
+    {
+        error = _error;
+
+        return error is not null;
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -193,8 +227,11 @@ public sealed class ApiCreatedHttpResult<T>
 /// endpoints never inject the creator.
 /// </remarks>
 [PublicAPI]
-public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult
+public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IResultOutcome
 {
+    // A success without a location carries nothing, so every request shares it.
+    internal static readonly ApiAcceptedHttpResult NoLocation = new(location: null);
+
     private readonly Error? _error;
 
     internal ApiAcceptedHttpResult(string? location)
@@ -214,6 +251,15 @@ public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, 
 
     int? IStatusCodeHttpResult.StatusCode =>
         _error is null ? StatusCodes.Status202Accepted : ErrorProblemResponse.GetStatusCode(_error);
+
+    bool IResultOutcome.IsSuccess => _error is null;
+
+    bool IResultOutcome.TryGetError([MaybeNullWhen(false)] out Error error)
+    {
+        error = _error;
+
+        return error is not null;
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -255,7 +301,8 @@ public sealed class ApiAcceptedHttpResult<T>
     : IResult,
         IEndpointMetadataProvider,
         IStatusCodeHttpResult,
-        IValueHttpResult
+        IValueHttpResult,
+        IResultOutcome
 {
     private readonly T? _value;
     private readonly Error? _error;
@@ -281,6 +328,15 @@ public sealed class ApiAcceptedHttpResult<T>
         _error is null ? StatusCodes.Status202Accepted : ErrorProblemResponse.GetStatusCode(_error);
 
     object? IValueHttpResult.Value => _error is not null ? null : _value;
+
+    bool IResultOutcome.IsSuccess => _error is null;
+
+    bool IResultOutcome.TryGetError([MaybeNullWhen(false)] out Error error)
+    {
+        error = _error;
+
+        return error is not null;
+    }
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
