@@ -7,6 +7,9 @@
     <GenerateSBOM>false</GenerateSBOM>
   </PropertyGroup>
   <Import Project="..\Headless.SourceGenerators.Shared\Headless.SourceGenerators.Shared.props" />
+  <ItemGroup Label="Banned APIs">
+    <AdditionalFiles Include="BannedSymbols.Pipeline.txt" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Modules.SourceGenerator.Tests.Unit" />
   </ItemGroup>

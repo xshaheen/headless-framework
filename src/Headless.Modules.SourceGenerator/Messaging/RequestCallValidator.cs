@@ -19,12 +19,12 @@ internal static class RequestCallValidator
     private const string _GlobalPrefix = "global::";
 
     public static EquatableArray<DiagnosticInfo> Validate(
-        ImmutableArray<RequestCallModel> calls,
+        EquatableArray<RequestCallModel> calls,
         EquatableArray<ResponderModel> localResponders,
         EquatableArray<ResponderModel> referencedResponders
     )
     {
-        if (calls.IsEmpty)
+        if (calls.Count == 0)
         {
             return EquatableArray<DiagnosticInfo>.Empty;
         }

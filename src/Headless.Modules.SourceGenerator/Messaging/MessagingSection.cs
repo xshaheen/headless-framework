@@ -57,9 +57,9 @@ internal sealed class MessagingSection : ModuleSection
             .WithTrackingName(TrackingNames.QueueConsumers);
 
         var generation = busConsumers
-            .Collect()
-            .Combine(queueConsumers.Collect())
-            .Combine(context.AssemblyName)
+            .CollectEquatable()
+            .Join(queueConsumers.CollectEquatable())
+            .Join(context.AssemblyName)
             .Select(
                 static (source, _) =>
                     MessagingRegistrationBuilder.Build(source.Left.Left, source.Left.Right, source.Right)
@@ -79,8 +79,8 @@ internal sealed class MessagingSection : ModuleSection
             .WithTrackingName(TrackingNames.ConsumerDiagnostics);
 
         return registrations
-            .Combine(consumerDiagnostics)
-            .Combine(_CheckRequestCalls(context.Generator, registrationModel))
+            .Join(consumerDiagnostics)
+            .Join(_CheckRequestCalls(context.Generator, registrationModel))
             .Select(
                 static (source, _) =>
                     source.Left.Left with
@@ -134,7 +134,7 @@ internal sealed class MessagingSection : ModuleSection
             .SyntaxProvider.CreateSyntaxProvider(RequestCallParser.IsCandidate, RequestCallParser.Parse)
             .WhereNotNull()
             .WithTrackingName(TrackingNames.RequestCalls)
-            .Collect();
+            .CollectEquatable();
 
         var localResponders = registrationModel
             .Select(
@@ -148,18 +148,18 @@ internal sealed class MessagingSection : ModuleSection
             .WithTrackingName(TrackingNames.LocalResponders);
 
         var referencedResponders = requestCalls
-            .Combine(context.CompilationProvider)
+            .Join(context.CompilationProvider)
             .Select(
                 static (source, cancellationToken) =>
-                    source.Left.IsEmpty
+                    source.Left.Count == 0
                         ? EquatableArray<ResponderModel>.Empty
                         : RequestCallParser.GetReferencedResponders(source.Right, cancellationToken)
             )
             .WithTrackingName(TrackingNames.ReferencedResponders);
 
         return requestCalls
-            .Combine(localResponders)
-            .Combine(referencedResponders)
+            .Join(localResponders)
+            .Join(referencedResponders)
             .Select(
                 static (source, _) => RequestCallValidator.Validate(source.Left.Left, source.Left.Right, source.Right)
             )

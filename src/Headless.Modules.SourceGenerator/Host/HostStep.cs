@@ -38,36 +38,26 @@ internal static class HostStep
     }
 
     /// <param name="context">The generator's context.</param>
-    /// <param name="isActive">Whether the project runs the generator at all.</param>
+    /// <param name="request">What the project asks for.</param>
     /// <param name="own">What the project states about itself.</param>
     public static void Register(
         IncrementalGeneratorInitializationContext context,
-        IncrementalValueProvider<bool> isActive,
+        IncrementalValueProvider<ModuleRequest> request,
         IncrementalValueProvider<HostProject> own
     )
     {
-        var isTestProject = context.AnalyzerConfigOptionsProvider.Select(
-            static (options, _) => HostOptions.IsTestProject(options.GlobalOptions)
-        );
-        var canBeHost = context
-            .CompilationProvider.Select(
-                static (compilation, _) =>
-                    compilation.Options.OutputKind
+        // Null in a project that cannot be a host.
+        var references = context
+            .CompilationProvider.Join(request)
+            .Select(
+                static (source, cancellationToken) =>
+                    source.Right is { IsActive: true, IsTestProject: false }
+                    && source.Left.Options.OutputKind
                         is OutputKind.ConsoleApplication
                             or OutputKind.WindowsApplication
                             or OutputKind.WindowsRuntimeApplication
-            )
-            .Combine(isTestProject)
-            .Combine(isActive)
-            .Select(static (source, _) => source.Left.Left && !source.Left.Right && source.Right);
-
-        var references = context
-            .CompilationProvider.Combine(canBeHost)
-            .Select(
-                static (source, cancellationToken) =>
-                    source.Right
                         ? HostProjectReader.Read(source.Left, _FactKinds, cancellationToken)
-                        : EquatableArray<HostProject>.Empty
+                        : null
             )
             .WithTrackingName(TrackingNames.HostReferences);
 
@@ -78,9 +68,9 @@ internal static class HostStep
                 HostExemption.Parse
             )
             .SelectMany(static (exemptions, _) => exemptions)
-            .Collect()
-            .Combine(isActive)
-            .Select(static (source, _) => source.Right ? source.Left.ToEquatableArray() : [])
+            .CollectEquatable()
+            .Join(request)
+            .Select(static (source, _) => source.Right.IsActive ? source.Left : EquatableArray<LocatedExemption>.Empty)
             .WithTrackingName(TrackingNames.HostExemptions);
 
         // Its own step, so an edit that only moves an exemption checks nothing again.
@@ -88,18 +78,14 @@ internal static class HostStep
             static (exemptions, _) => exemptions.Select(located => located.Exemption).ToEquatableArray()
         );
 
-        var report = own.Combine(references)
-            .Combine(exemptions)
-            .Combine(canBeHost)
-            .Select(
-                static (source, _) =>
-                    _Check(source.Left.Left.Left, source.Left.Left.Right, source.Left.Right, source.Right)
-            )
+        var report = own.Join(references)
+            .Join(exemptions)
+            .Select(static (source, _) => _Check(source.Left.Left, source.Left.Right, source.Right))
             .WithTrackingName(TrackingNames.HostReport);
 
         context.RegisterDiagnosticsOutput(
             report
-                .Combine(located)
+                .Join(located)
                 .Select(
                     static (source, _) =>
                         source.Left.Findings.Concat(_Locate(source.Left.Mistakes, source.Right)).ToEquatableArray()
@@ -110,12 +96,11 @@ internal static class HostStep
 
     private static HostReport _Check(
         HostProject own,
-        EquatableArray<HostProject> references,
-        EquatableArray<HostExemption> exemptions,
-        bool canBeHost
+        EquatableArray<HostProject>? references,
+        EquatableArray<HostExemption> exemptions
     )
     {
-        var host = canBeHost ? new HostModel(own, references) : null;
+        var host = references is null ? null : new HostModel(own, references);
 
         if (host is not { IsHost: true })
         {

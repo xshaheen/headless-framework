@@ -49,27 +49,23 @@ internal sealed class JobSection : ModuleSection
         // The facts of the references are read only when some assembly middleware targets a job by identity, so an
         // edit in a project without such middleware never walks its references.
         var referencedFunctions = middleware
+            .Join(generator.CompilationProvider)
             .Select(
-                static (results, _) =>
-                    results.Any(result =>
+                static (pair, cancellationToken) =>
+                    pair.Left.Any(result =>
                         result.Declarations.Any(declaration =>
                             declaration is { Placement: MiddlewarePlacement.Assembly, Function: not null }
                         )
                     )
-            )
-            .Combine(generator.CompilationProvider)
-            .Select(
-                static (pair, cancellationToken) =>
-                    pair.Left
                         ? MiddlewareParser.GetReferencedFunctionNames(pair.Right, cancellationToken)
                         : EquatableArray<string>.Empty
             )
             .WithTrackingName(TrackingNames.ReferencedFunctions);
 
-        var generation = jobs.Collect()
-            .Combine(middleware)
-            .Combine(referencedFunctions)
-            .Combine(context.AssemblyName)
+        var generation = jobs.CollectEquatable()
+            .Join(middleware)
+            .Join(referencedFunctions)
+            .Join(context.AssemblyName)
             .Select(
                 static (source, _) =>
                     JobsRegistrationBuilder.Build(
@@ -89,7 +85,7 @@ internal sealed class JobSection : ModuleSection
             .WithTrackingName(TrackingNames.RegistrationSource);
 
         return registration
-            .Combine(generation)
+            .Join(generation)
             .Select(
                 static (source, _) =>
                     new SectionOutput(
@@ -131,8 +127,8 @@ internal sealed class JobSection : ModuleSection
             .WithTrackingName(TrackingNames.ExecuteMiddleware);
 
         return schedule
-            .Collect()
-            .Combine(execute.Collect())
-            .Select(static (pair, _) => pair.Left.AddRange(pair.Right).ToEquatableArray());
+            .CollectEquatable()
+            .Join(execute.CollectEquatable())
+            .Select(static (pair, _) => pair.Left.Concat(pair.Right).ToEquatableArray());
     }
 }

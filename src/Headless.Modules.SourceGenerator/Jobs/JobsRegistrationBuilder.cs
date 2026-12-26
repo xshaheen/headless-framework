@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Immutable;
 using Headless.SourceGenerators;
 
 namespace Headless.Modules.SourceGenerator.Jobs;
@@ -12,14 +11,14 @@ namespace Headless.Modules.SourceGenerator.Jobs;
 internal static class JobsRegistrationBuilder
 {
     public static JobsGenerationResult Build(
-        ImmutableArray<JobResult> jobs,
+        EquatableArray<JobResult> jobs,
         EquatableArray<MiddlewareResult> middleware,
         EquatableArray<string> referencedFunctions,
         string assemblyName
     )
     {
         // An assembly that declares nothing adds nothing to the module.
-        if (jobs.IsEmpty && middleware.Count == 0)
+        if (jobs.Count == 0 && middleware.Count == 0)
         {
             return JobsGenerationResult.Empty;
         }
@@ -61,7 +60,7 @@ internal static class JobsRegistrationBuilder
     /// Finds identities and argument types declared by more than one job. Scheduling resolves a job from its argument
     /// type, so a shared argument type is as ambiguous as a shared identity.
     /// </summary>
-    private static List<DiagnosticInfo> _FindCollisions(ImmutableArray<JobResult> jobs)
+    private static List<DiagnosticInfo> _FindCollisions(EquatableArray<JobResult> jobs)
     {
         var identities = new HashSet<string>(StringComparer.Ordinal);
         var argsTypes = new HashSet<string>(StringComparer.Ordinal);
@@ -100,7 +99,7 @@ internal static class JobsRegistrationBuilder
     }
 
     private static EquatableArray<MiddlewareRegistrationModel> _ResolveMiddleware(
-        ImmutableArray<JobResult> jobs,
+        EquatableArray<JobResult> jobs,
         EquatableArray<MiddlewareResult> middleware,
         EquatableArray<string> referencedFunctions,
         string assemblyName,

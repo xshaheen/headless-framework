@@ -49,10 +49,13 @@ internal sealed class HostModel
     public bool Calls(HostProject project) => ReferenceEquals(project, Projects[0]) || Runs(project);
 
     /// <summary>Every fact of <paramref name="kinds"/>, with the project that states it.</summary>
-    public IEnumerable<(HostProject Project, HostFact Fact)> FactsOf(params string[] kinds) =>
+    public IEnumerable<StatedFact> FactsOf(params string[] kinds) =>
         Projects.SelectMany(project =>
             project
                 .Facts.Where(fact => kinds.Contains(fact.Kind, StringComparer.Ordinal))
-                .Select(fact => (project, fact))
+                .Select(fact => new StatedFact(project, fact))
         );
 }
+
+/// <summary>A fact and the project that states it.</summary>
+internal sealed record StatedFact(HostProject Project, HostFact Fact);

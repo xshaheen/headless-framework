@@ -80,11 +80,8 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         var request = context.AnalyzerConfigOptionsProvider.Select(
             static (options, _) => ModuleRequest.Read(options.GlobalOptions)
         );
-        var isEnabled = request.Select(static (request, _) => request.IsEnabled);
-        var isActive = request.Select(static (request, _) => request.IsActive);
         var assemblyName = context.CompilationProvider.SelectAssemblyName();
         var nameClash = context.CompilationProvider.Select(static (compilation, _) => NameClash.Find(compilation));
-        var isNameFree = nameClash.Select(static (clash, _) => clash is null);
 
         var scan = new RoleScan(_sections.SelectMany(section => section.Roles));
         var roleClasses = context
@@ -95,7 +92,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         var handRegistrations = context
             .SyntaxProvider.CreateSyntaxProvider(HandRegistrationScan.IsCandidate, HandRegistrationScan.Parse)
             .SelectMany(static (registrations, _) => registrations)
-            .Collect()
+            .CollectEquatable()
             .Select(static (registrations, _) => registrations.Distinct().ToEquatableArray())
             .WithTrackingName(TrackingNames.HandRegistrations);
 
@@ -103,55 +100,73 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
         var project = roleClasses
             .Select(static (roleClass, _) => roleClass.UnresolvedDependency)
             .WhereNotNull()
-            .Collect()
-            .Combine(isEnabled)
-            .Combine(assemblyName)
-            .Select(static (source, _) => ProjectModel.Start(source.Right, source.Left.Right ? source.Left.Left : []));
+            .CollectEquatable()
+            .Join(request)
+            .Join(assemblyName)
+            .Select(
+                static (source, _) =>
+                    ProjectModel.Start(
+                        source.Right,
+                        source.Left.Right.IsEnabled ? source.Left.Left : EquatableArray<DiagnosticInfo>.Empty
+                    )
+            );
 
         foreach (var section in _sections)
         {
             var name = section.Name;
             var output = section
                 .Build(sectionContext)
-                .Combine(isEnabled)
-                .Select(static (source, _) => source.Right ? source.Left : SectionOutput.Empty)
+                .Join(request)
+                .Select(static (source, _) => source.Right.IsEnabled ? source.Left : SectionOutput.Empty)
                 .WithTrackingName(TrackingNames.Output(name));
 
             context.RegisterSourceOutput(
                 output
-                    .Combine(isNameFree)
-                    .Select(static (source, _) => source.Right ? source.Left.Source : null)
+                    .Join(nameClash)
+                    .Select(static (source, _) => source.Right is null ? source.Left.Source : null)
                     .WithTrackingName(TrackingNames.Source(name)),
                 (productionContext, source) => _AddSource(productionContext, $"{ModuleSource.ClassName}.{name}", source)
             );
 
-            project = project.Combine(output).Select((source, _) => source.Left.With(name, source.Right));
+            project = project.Join(output).Select((source, _) => source.Left.With(name, source.Right));
         }
 
         var uses = context
             .SyntaxProvider.CreateSyntaxProvider(ProjectUseScan.IsCandidate, ProjectUseScan.Parse)
             .WhereNotNull()
-            .Collect()
-            .Combine(isActive)
-            .Select(static (source, _) => source.Right ? source.Left.Distinct().ToEquatableArray() : [])
+            .CollectEquatable()
+            .Join(request)
+            .Select(
+                static (source, _) =>
+                    source.Right.IsActive ? source.Left.Distinct().ToEquatableArray() : EquatableArray<ProjectUse>.Empty
+            )
             .WithTrackingName(TrackingNames.ProjectUses);
         var unregistered = sectionContext
             .RolesOf<RequestHandler>()
-            .Combine(request)
-            .Select(static (source, _) => source.Right is { IsActive: true, IsEnabled: false } ? source.Left : []);
+            .Join(request)
+            .Select(
+                static (source, _) =>
+                    source.Right is { IsActive: true, IsEnabled: false }
+                        ? source.Left
+                        : EquatableArray<RequestHandler>.Empty
+            );
 
         project = project
-            .Combine(isNameFree)
+            .Join(nameClash)
             .Select(
-                static (source, _) => source.Left with { HasModule = source.Right && source.Left.Sections.Count > 0 }
+                static (source, _) =>
+                    source.Left with
+                    {
+                        HasModule = source.Right is null && source.Left.Sections.Count > 0,
+                    }
             )
-            .Combine(uses)
-            .Combine(unregistered)
+            .Join(uses)
+            .Join(unregistered)
             .Select(static (source, _) => source.Left.Left.With(source.Left.Right, source.Right));
 
         context.RegisterSourceOutput(
             project
-                .Combine(request)
+                .Join(request)
                 .Select(
                     static (source, _) =>
                         source.Left.HasModule
@@ -182,7 +197,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
 
         context.RegisterDiagnosticsOutput(
             project
-                .Combine(nameClash)
+                .Join(nameClash)
                 .Select(
                     static (source, _) =>
                         source.Right is { } clash && source.Left.Sections.Count > 0
@@ -201,7 +216,7 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             )
         );
 
-        HostStep.Register(context, isActive, project.Select(static (project, _) => project.ToHostProject()));
+        HostStep.Register(context, request, project.Select(static (project, _) => project.ToHostProject()));
     }
 
     private static void _AddSource(SourceProductionContext context, string name, string? source)

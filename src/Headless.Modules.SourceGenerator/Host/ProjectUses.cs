@@ -22,12 +22,14 @@ internal static class ProjectUses
         EquatableArray<RequestHandler> unregistered
     )
     {
-        var facts = uses.Select(use => (use.Kind, Name: use.IsOwnModule && module is not null ? module : use.TypeName))
-            .Where(fact => fact.Name is not null)
+        var facts = uses.Select(use =>
+                ((use.IsOwnModule ? module : null) ?? use.TypeName) is { } name ? new ModuleFact(use.Kind, name) : null
+            )
+            .OfType<ModuleFact>()
             .Concat(
                 unregistered
                     .Where(handler => handler.IsRequestAccessible)
-                    .Select(handler => (Kind: HostFactKinds.RequestHandled, Name: (string?)handler.RequestTypeName))
+                    .Select(handler => new ModuleFact(HostFactKinds.RequestHandled, handler.RequestTypeName))
             )
             .Distinct()
             .ToList();
@@ -42,15 +44,16 @@ internal static class ProjectUses
             registered
                 .Where(fact => fact.Kind is RequestHandlerSection.FactKind)
                 .Select(fact => TypeNameText.FirstArgumentOf(fact.RelatedTypeName))
-                .Concat(facts.Where(fact => fact.Kind is HostFactKinds.RequestHandled).Select(fact => fact.Name)),
+                .Concat(
+                    facts.Where(fact => fact.Kind is HostFactKinds.RequestHandled).Select(fact => fact.SubjectTypeName)
+                ),
             StringComparer.Ordinal
         );
 
         return facts
-            .Where(fact => fact.Kind is not HostFactKinds.RequestSent || !handled.Contains(fact.Name))
+            .Where(fact => fact.Kind is not HostFactKinds.RequestSent || !handled.Contains(fact.SubjectTypeName))
             .OrderBy(fact => fact.Kind, StringComparer.Ordinal)
-            .ThenBy(fact => fact.Name, StringComparer.Ordinal)
-            .Select(fact => new ModuleFact(fact.Kind, fact.Name!))
+            .ThenBy(fact => fact.SubjectTypeName, StringComparer.Ordinal)
             .ToEquatableArray();
     }
 }

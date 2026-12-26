@@ -69,7 +69,7 @@ internal sealed class NeededClassSection : ModuleSection
             )
             .WhereNotNull()
             .WithTrackingName(TrackingNames.InjectedParameters)
-            .Collect();
+            .CollectEquatable();
 
         // The attribute asks for the middleware, so the class it names is needed like one that a constructor takes.
         var middleware = JobSection
@@ -80,20 +80,20 @@ internal sealed class NeededClassSection : ModuleSection
         // These two roles register a class as itself too, so a constructor that takes the class gets it.
         var held = context
             .RolesOf<Validator>()
-            .Combine(context.RolesOf<DefinitionProvider>())
-            .Combine(context.HandRegistrations)
+            .Join(context.RolesOf<DefinitionProvider>())
+            .Join(context.HandRegistrations)
             .Select(static (source, _) => _HeldAsThemselves(source.Left.Left, source.Left.Right, source.Right));
 
         return context
             .RolesOf<ClassNeeds>()
-            .Combine(parameters)
-            .Combine(middleware)
+            .Join(parameters)
+            .Join(middleware)
             .Select(
                 static (source, _) => source.Left.Left.Concat(source.Left.Right).Concat(source.Right).ToEquatableArray()
             )
-            .Combine(context.HandRegistrations)
-            .Combine(held)
-            .Combine(context.Generator.CompilationProvider)
+            .Join(context.HandRegistrations)
+            .Join(held)
+            .Join(context.Generator.CompilationProvider)
             .Select(
                 static (source, cancellationToken) =>
                     NeededClassWalk.Run(
@@ -106,7 +106,7 @@ internal sealed class NeededClassSection : ModuleSection
                     )
             )
             .WithTrackingName(TrackingNames.NeededClasses)
-            .Combine(context.AssemblyName)
+            .Join(context.AssemblyName)
             .Select(static (source, _) => _Create(source.Right, source.Left));
     }
 

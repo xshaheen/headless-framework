@@ -32,8 +32,5 @@ internal sealed class ModuleSectionContext(
     /// </summary>
     public IncrementalValueProvider<EquatableArray<TModel>> RolesOf<TModel>()
         where TModel : RoleModel, IEquatable<TModel> =>
-        roleClasses
-            .SelectMany(static (roleClass, _) => roleClass.Roles.OfType<TModel>())
-            .Collect()
-            .Select(static (roles, _) => roles.ToEquatableArray());
+        roleClasses.SelectMany(static (roleClass, _) => roleClass.Roles.OfType<TModel>()).CollectEquatable();
 }

@@ -12,8 +12,8 @@ namespace Headless.Modules.SourceGenerator.Messaging;
 internal static class MessagingRegistrationBuilder
 {
     public static MessagingGenerationResult Build(
-        ImmutableArray<ConsumerResult> busConsumers,
-        ImmutableArray<ConsumerResult> queueConsumers,
+        EquatableArray<ConsumerResult> busConsumers,
+        EquatableArray<ConsumerResult> queueConsumers,
         string assemblyName
     )
     {

@@ -106,7 +106,7 @@ internal sealed class OwnerCheck : HostCheck
     private static Owned _IdentityOf(HostFact fact) => new(fact.Identity, Type: null, Contract: null);
 
     /// <summary>What must have one owner. Nothing is owned without a name.</summary>
-    private readonly record struct Owned(string? Name, HostType? Type, HostType? Contract)
+    private sealed record Owned(string? Name, HostType? Type, HostType? Contract)
     {
         public static Owned Of(HostType? type) => new(type?.Name, type, Contract: null);
     }

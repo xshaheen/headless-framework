@@ -20,8 +20,8 @@ internal sealed class DefinitionProviderSection : ModuleSection
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
             .RolesOf<DefinitionProvider>()
-            .Combine(context.HandRegistrations)
-            .Combine(context.AssemblyName)
+            .Join(context.HandRegistrations)
+            .Join(context.AssemblyName)
             .Select(static (source, _) => _Create(source.Right, source.Left.Left, source.Left.Right));
 
     private static RoleInterface _RoleOf(DefinitionFamily family) =>

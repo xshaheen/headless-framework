@@ -27,7 +27,7 @@ internal sealed class EndpointSection : ModuleSection
     public override IncrementalValueProvider<SectionOutput> Build(ModuleSectionContext context) =>
         context
             .RolesOf<EndpointGroup>()
-            .Combine(context.AssemblyName)
+            .Join(context.AssemblyName)
             .Select(static (source, _) => _Create(source.Right, source.Left));
 
     private static SectionOutput _Create(string assemblyName, EquatableArray<EndpointGroup> all)
