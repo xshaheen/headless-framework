@@ -24,14 +24,40 @@ internal static class AwsRegion
     {
         // For a host that names no region, the SDK signs for AWS_REGION, the shared config profile, or us-east-1, and
         // never sees the configured region. It also takes any region-shaped text for a region, such as us-proxy-1 in
-        // bus-proxy-1.internal, so only a region it knows counts as named.
+        // bus-proxy-1.internal or us-east-1 inside bus-east-1.example.com, so only a known region on a label boundary
+        // counts as named.
         var hostNamesRegion =
-            Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri)
-            && RegionEndpoint.EnumerableAllRegions.Any(region =>
-                uri.Host.Contains(region.SystemName, StringComparison.OrdinalIgnoreCase) && IsKnown(region.SystemName)
-            );
+            Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri) && _HostNamesKnownRegion(uri.Host);
 
         return hostNamesRegion ? null : options.Region;
+    }
+
+    private static bool _HostNamesKnownRegion(string host)
+    {
+        foreach (var label in host.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            foreach (var region in RegionEndpoint.EnumerableAllRegions)
+            {
+                if (_LabelNamesRegion(label, region.SystemName) && IsKnown(region.SystemName))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool _LabelNamesRegion(string label, string regionName)
+    {
+        if (label.Length == regionName.Length)
+        {
+            return label.Equals(regionName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return label.Length > regionName.Length
+            && label[label.Length - regionName.Length - 1] == '-'
+            && label.EndsWith(regionName, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsKnown(string systemName)
