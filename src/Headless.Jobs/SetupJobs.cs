@@ -321,9 +321,9 @@ public static class SetupJobs
         >();
         // A durable provider adds its registration after this default instead of removing it, so the rule asks which
         // registration resolves when the host starts, not whether the in-memory one was ever added.
-        services.AddProductionGuardRule(
-            ProductionGuardRules.JobsInMemoryPersistence,
-            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store in Production.",
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.JobsInMemoryPersistence,
+            "Jobs keep their schedule and run history in this process's memory, so a restart loses every pending job and each replica runs its own copy. Configure a durable operational store instead.",
             static services =>
                 services
                     .LastOrDefault(descriptor =>

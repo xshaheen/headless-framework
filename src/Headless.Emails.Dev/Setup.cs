@@ -289,9 +289,9 @@ internal sealed record DevEmailRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
-        services.AddProductionGuardRule(
-            ProductionGuardRules.EmailsDev,
-            "UseDevelopment() keeps emails in a local capture store and never delivers them. Register a real email provider in Production."
+        services.AddDevelopmentOnlyRule(
+            DevelopmentOnlyRules.EmailsDev,
+            "UseDevelopment() keeps emails in a local capture store and never delivers them. Register a real email provider instead."
         );
         configureOptions(services, name);
         services.AddSingleton(new DevEmailRegistration(name));

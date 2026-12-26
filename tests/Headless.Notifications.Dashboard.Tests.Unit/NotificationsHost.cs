@@ -58,7 +58,9 @@ internal sealed class NotificationsHost : IAsyncDisposable
         var fakeInspector =
             addNotifications && !useRealInMemory && inspector is null ? new FakeNotificationLedgerInspector() : null;
 
-        var builder = WebApplication.CreateSlimBuilder();
+        var builder = WebApplication.CreateSlimBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Now));

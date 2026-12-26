@@ -250,7 +250,9 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         using var adminRsa = RSA.Create(2048);
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddAuthorization();
@@ -459,7 +461,9 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         var externalKey = new RsaSecurityKey(externalRsa) { KeyId = "ext-1" };
 
         // 1. OIDC resource server: AddAspNetCore() WITHOUT AddJwtTokens() + ordinary AddJwtBearer() works cleanly!
-        var rsBuilder = WebApplication.CreateBuilder();
+        var rsBuilder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         rsBuilder.WebHost.UseTestServer();
         rsBuilder.Services.AddSingleton<TimeProvider>(clock);
         rsBuilder.Services.AddAuthorization();
@@ -505,7 +509,9 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         }
 
         // 2. AddHeadlessJwtBearer fails fast if caller sets EventsType (which would bypass Headless liveness events).
-        var badBuilder = WebApplication.CreateBuilder();
+        var badBuilder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         badBuilder.WebHost.UseTestServer();
         badBuilder.Services.AddSingleton<TimeProvider>(clock);
         badBuilder.Services.AddHeadlessAuthentication(auth =>
@@ -553,7 +559,9 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         };
         var reloadSource = new ReloadableMemoryConfigSource(configData);
 
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Configuration.Sources.Add(reloadSource);
         builder.Services.AddSingleton<TimeProvider>(clock);
@@ -715,7 +723,9 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         bool validateAllSessionLiveness
     )
     {
-        var builder = WebApplication.CreateBuilder();
+        var builder = WebApplication.CreateBuilder(
+            new WebApplicationOptions { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddControllers().AddApplicationPart(typeof(StepUpTestController).Assembly);

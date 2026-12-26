@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
-using Headless.Sms;
+using Headless.Tabular;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -9,51 +9,41 @@ using NSubstitute;
 
 namespace Tests;
 
-public sealed class SmsDevProductionGuardTests : TestBase
+public sealed class InMemoryTabularImportsDevelopmentOnlyRuleTests : TestBase
 {
     [Fact]
-    public async Task should_fail_production_startup_validation_naming_the_development_sms_sender_when_a_production_host_registers_it()
+    public async Task should_fail_staging_startup_validation_naming_the_in_memory_import_ledger_when_a_staging_host_registers_it()
     {
         // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessSms(static setup => setup.UseDevelopment());
+        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Staging);
+        services.AddHeadlessTabularImports(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().ContainSingle().Which.RuleIds.Should().Equal("Sms.Dev");
+        failures
+            .OfType<DevelopmentOnlyRuleException>()
+            .Should()
+            .ContainSingle()
+            .Which.RuleIds.Should()
+            .Equal("Tabular.Imports.InMemory");
     }
 
     [Fact]
-    public async Task should_pass_startup_validation_in_development_when_the_development_sms_sender_is_registered()
+    public async Task should_pass_startup_validation_in_development_when_the_in_memory_import_ledger_is_registered()
     {
         // given
         var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Development);
-        services.AddHeadlessSms(static setup => setup.UseDevelopment());
+        services.AddHeadlessTabularImports(static setup => setup.UseInMemory());
         await using var provider = services.BuildServiceProvider();
 
         // when
         var failures = await _RunStartupValidatorsAsync(provider);
 
         // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task should_pass_startup_validation_in_production_when_the_noop_sms_sender_is_registered()
-    {
-        // given
-        var services = _CreateServices(Microsoft.Extensions.Hosting.Environments.Production);
-        services.AddHeadlessSms(static setup => setup.UseNoop());
-        await using var provider = services.BuildServiceProvider();
-
-        // when
-        var failures = await _RunStartupValidatorsAsync(provider);
-
-        // then
-        failures.OfType<ProductionGuardException>().Should().BeEmpty();
+        failures.OfType<DevelopmentOnlyRuleException>().Should().BeEmpty();
     }
 
     private static ServiceCollection _CreateServices(string environmentName)
@@ -68,7 +58,8 @@ public sealed class SmsDevProductionGuardTests : TestBase
         return services;
     }
 
-    // Collects every validator's failure, because the guard is one validator among the ones this feature registers.
+    // Collects every validator's failure, because the development-only check is one validator among the ones this feature
+    // registers.
     private static async Task<IReadOnlyList<Exception>> _RunStartupValidatorsAsync(IServiceProvider provider)
     {
         List<Exception> failures = [];

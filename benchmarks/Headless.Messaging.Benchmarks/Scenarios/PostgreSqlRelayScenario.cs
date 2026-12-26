@@ -44,7 +44,10 @@ internal static class PostgreSqlRelayScenario
 
     private static async Task _RelayAsync(string connectionString, int publishConcurrency)
     {
-        var builder = Host.CreateApplicationBuilder();
+        // The scenario measures the relay over the in-memory transport, which only a development or test host accepts.
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddHeadlessMessaging(setup =>
         {

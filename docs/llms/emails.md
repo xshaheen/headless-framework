@@ -623,7 +623,7 @@ Pass a finite timeout. Zero checks one snapshot. The whole wait uses real time e
 
 - `UseDevelopment` captures the email, then appends it to `FilePath` when one is set, and returns `Succeeded(id)` with the capture id as `ProviderMessageId`. The file copy writes `MessageText` when present, else `MessageHtml`. Concurrent sends do not interleave.
 - A request with no body throws `InvalidOperationException`, as the real providers do, and a file that cannot be written throws its `IOException`. Both are captured first with `FailureError` set, so the inbox shows the failed attempt.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `Emails.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development, as the setup above does.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `Emails.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development, as the setup above does.
 - `UseNoop()` discards every request and always returns `Succeeded()`. It never validates or captures the request.
 
 ---

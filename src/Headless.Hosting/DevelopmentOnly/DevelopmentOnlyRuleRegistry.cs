@@ -5,21 +5,21 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Headless.Hosting;
 
 /// <summary>
-/// Collects the production guard rules declared on one <see cref="IServiceCollection" />, with that collection, so a
+/// Collects the development-only rules declared on one <see cref="IServiceCollection" />, with that collection, so a
 /// rule whose trigger depends on the final registrations is judged against them when the host starts.
 /// </summary>
 /// <remarks>
 /// The first declaration of an ID wins, because a provider's setup may run once per named instance and each run
 /// declares the same rule.
 /// </remarks>
-internal sealed class ProductionGuardRegistry(IServiceCollection services)
+internal sealed class DevelopmentOnlyRuleRegistry(IServiceCollection services)
 {
-    private readonly List<ProductionGuardRule> _rules = [];
+    private readonly List<DevelopmentOnlyRule> _rules = [];
     private readonly Lock _gate = new();
 
     public IServiceCollection Services { get; } = services;
 
-    public IReadOnlyList<ProductionGuardRule> Rules
+    public IReadOnlyList<DevelopmentOnlyRule> Rules
     {
         get
         {
@@ -30,7 +30,7 @@ internal sealed class ProductionGuardRegistry(IServiceCollection services)
         }
     }
 
-    public void Add(ProductionGuardRule rule)
+    public void Add(DevelopmentOnlyRule rule)
     {
         lock (_gate)
         {
@@ -42,4 +42,4 @@ internal sealed class ProductionGuardRegistry(IServiceCollection services)
     }
 }
 
-internal sealed record ProductionGuardRule(string Id, string Reason, Func<IServiceCollection, bool>? IsTriggered);
+internal sealed record DevelopmentOnlyRule(string Id, string Reason, Func<IServiceCollection, bool>? IsTriggered);

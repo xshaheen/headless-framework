@@ -340,7 +340,7 @@ The store is shared by every test that uses the same host, so run such tests in 
 - A multicast with no identifiers throws `ArgumentException`, as Firebase does, and is not captured.
 - Every identifier returns `Success` with the capture id as `MessageId`. A payload estimated over 4096 bytes still succeeds and sets `ExceedsPayloadLimit`, because the estimate is not a provider's own serialization. Treat the flag as a warning that a real provider may reject the notification.
 - Topic sends are not part of `IPushNotificationService`, so nothing captures them.
-- The store lives in memory for the life of the process. A restart empties it. A `Production` host that registers `UseDevelopment` fails to start on the `PushNotifications.Dev` [production guard](utilities.md#production-guard) rule, so register it only in development.
+- The store lives in memory for the life of the process. A restart empties it. A host outside `Development` and `Test` that registers `UseDevelopment` fails to start on the `PushNotifications.Dev` [development-only rule](utilities.md#development-only-rules), so register it only in development.
 - `UseNoop()` makes no network call, never validates input, never throws, captures nothing, and always returns `Success` with a new GUID as the message id.
 
 ---
