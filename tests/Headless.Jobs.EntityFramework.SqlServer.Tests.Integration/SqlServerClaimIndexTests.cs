@@ -467,10 +467,10 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
 
         // Of the statements an acquire sends, only discovery selects exactly these two columns. Each "_" stands for a delimiter or the table alias.
         const string discovery = "%SELECT ___._Id_, ___._ParentId_%FROM%";
-        var depth1Plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(discovery + "JOIN%", ct);
+        var depth1Plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(discovery + " JOIN %", ct);
         var parameterListPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
             discovery + "IN (@%",
-            excludePattern: "%JOIN%",
+            excludePattern: "% JOIN %",
             ct
         );
         var jsonListPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(discovery + "OPENJSON%", ct);
@@ -545,7 +545,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             "%SELECT TOP(1)%_StoreNow_" + skipping,
             ct
         );
-        var windowPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync("%SELECT TOP(@%_Culture_" + skipping, ct);
+        var windowPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync("%SELECT TOP(@%._Culture_" + skipping, ct);
 
         foreach (var (plan, label) in new[] { (earliestPlan, "earliest due time"), (windowPlan, "rows due then") })
         {

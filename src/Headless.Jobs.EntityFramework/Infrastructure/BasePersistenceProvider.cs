@@ -820,14 +820,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return ExecuteReadWithDeadlockRetryAsync(_ReadEarliestTimeJobsAsync, cancellationToken);
     }
 
+    // How often one peek looks for the earliest rows when each time they are taken between its two reads.
+    private const int _MaxEarliestTimeJobReads = 3;
+
     private async Task<EarliestTimeJobs> _ReadEarliestTimeJobsAsync(
         TDbContext dbContext,
         CancellationToken cancellationToken
     )
     {
         // A due row of a limited function with no free slot cannot be claimed, so peeking it would keep the
-        // scheduler's wake at now and spin it until the row ages into the fallback sweep's window. The count takes no
-        // lock: it only steers the peek, and the claim still enforces the limit.
+        // scheduler's wake at now and spin it until the row ages into the fallback sweep's window. The count only steers
+        // the peek, and the claim still enforces the limit.
         string[] saturated = ClusterConcurrency.HasLimits
             ? await JobsClusterClaim
                 .SaturatedAsync<TTimeJob, TCronJob>(dbContext, ClusterConcurrency, cancellationToken)
@@ -887,34 +890,44 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .OrderBy(x => x.ScheduledAt)
             .Select(x => new { x.ScheduledAt, StoreNow = DateTime.UtcNow });
 
-        var earliest = await candidateQuery.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-
-        var minScheduledAt = earliest?.ScheduledAt;
-
-        if (minScheduledAt == null)
+        for (var read = 1; ; read++)
         {
-            return EarliestTimeJobs.None;
+            var earliest = await candidateQuery.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+
+            var minScheduledAt = earliest?.ScheduledAt;
+
+            if (minScheduledAt == null)
+            {
+                return EarliestTimeJobs.None;
+            }
+
+            // Round the minimum scheduled time down to its second
+            var minSecond = minScheduledAt.Value.TruncateToSeconds();
+
+            // Read within that complete second, capped at one candidate page: the native claims discard everything past
+            // that page anyway, and the (ScheduledAt, Id) order makes the page the same rows they would keep. Rows past
+            // the cap stay due, so the next peek returns them.
+            var maxScheduledAt = minSecond.AddSeconds(1);
+
+            // Load the flat roots, then rebuild the non-timed in-tree subtree to MaxChainDepth in memory (a
+            // recursive .Select projection is not EF-translatable) instead of a fixed-depth nested projection.
+            var windowedQuery = baseQuery
+                .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
+                .OrderBy(x => x.ScheduledAt)
+                .ThenBy(x => x.Id)
+                .Take(JobsClaimStrategyDefaults.MaxCandidatePageSize);
+
+            var jobs = await _LoadWithDescendantsAsync(windowedQuery, dbContext, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The row the first read found can be gone from the second: another node claimed it, or a transaction locked
+            // it. No jobs would tell the scheduler that nothing is waiting, and it would sleep past a job due a moment
+            // later, so look again for the next one.
+            if (jobs.Length != 0 || read == _MaxEarliestTimeJobReads)
+            {
+                return new EarliestTimeJobs { StoreNow = JobsStoreClock.AsInstant(earliest!.StoreNow), Jobs = jobs };
+            }
         }
-
-        // Round the minimum scheduled time down to its second
-        var minSecond = minScheduledAt.Value.TruncateToSeconds();
-
-        // Read within that complete second, capped at one candidate page: the native claims discard everything past
-        // that page anyway, and the (ScheduledAt, Id) order makes the page the same rows they would keep. Rows past
-        // the cap stay due, so the next peek returns them.
-        var maxScheduledAt = minSecond.AddSeconds(1);
-
-        // Load the flat roots, then rebuild the non-timed in-tree subtree to MaxChainDepth in memory (a
-        // recursive .Select projection is not EF-translatable) instead of a fixed-depth nested projection.
-        var windowedQuery = baseQuery
-            .Where(x => x.ScheduledAt >= minSecond && x.ScheduledAt < maxScheduledAt)
-            .OrderBy(x => x.ScheduledAt)
-            .ThenBy(x => x.Id)
-            .Take(JobsClaimStrategyDefaults.MaxCandidatePageSize);
-
-        var jobs = await _LoadWithDescendantsAsync(windowedQuery, dbContext, cancellationToken).ConfigureAwait(false);
-
-        return new EarliestTimeJobs { StoreNow = JobsStoreClock.AsInstant(earliest!.StoreNow), Jobs = jobs };
     }
 
     // Projects a prepared time-job query to flat roots and rebuilds their non-timed in-tree subtree to

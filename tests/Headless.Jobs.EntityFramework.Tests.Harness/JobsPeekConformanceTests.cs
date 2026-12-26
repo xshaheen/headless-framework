@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.EntityFramework.Testing;
+using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -244,6 +246,88 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
 
         peek.Should().NotBeNull();
         peek.Id.Should().Be(lapsedId);
+    }
+
+    /// <summary>
+    /// The peek finds the earliest due time and then reads the rows due then. When another node claims those rows in
+    /// between, a peek that reports nothing due lets the scheduler sleep past the next job until the fallback sweep.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public virtual async Task peek_finds_the_next_row_when_another_node_claims_the_earliest_between_its_reads(
+        int claimedRows
+    )
+    {
+        var ct = AbortToken;
+        var (seeded, peeked, _) = await _PeekWhileAnotherNodeClaimsAsync(claimedRows, claimedRows + 1, ct);
+
+        peeked.Should().Equal(seeded[claimedRows]);
+    }
+
+    /// <summary>A peek that loses every row it finds has to end, or it would hold up the scheduler's other work.</summary>
+    [Fact]
+    public virtual async Task peek_stops_looking_when_another_node_claims_every_row_it_finds()
+    {
+        var ct = AbortToken;
+        const int seededRows = 8;
+        var (_, peeked, claims) = await _PeekWhileAnotherNodeClaimsAsync(maxClaims: seededRows, seededRows, ct);
+
+        peeked.Should().BeEmpty();
+        claims.Should().BeLessThan(seededRows);
+    }
+
+    // Peeks at rows due two seconds apart while another node claims the earliest one before each load of the due rows. The
+    // claim is written as SQL, because a node claims a row only once it is due.
+    private async Task<(Guid[] Seeded, Guid[] Peeked, int Claims)> _PeekWhileAnotherNodeClaimsAsync(
+        int maxClaims,
+        int seededRows,
+        CancellationToken ct
+    )
+    {
+        var beforeLoad = new DbCommandRaceInterceptor(JobsReadCommands.LoadsJobs);
+        await using var host = await fixture.StartHostAsync(
+            "peek-raced",
+            interceptor: beforeLoad,
+            cancellationToken: ct
+        );
+        Guid[] seeded = [.. Enumerable.Range(0, seededRows).Select(_ => Guid.NewGuid())];
+        for (var i = 0; i < seededRows; i++)
+        {
+            await fixture.SeedTimeJobAsync(
+                seeded[i],
+                "peek-raced",
+                (int)JobStatus.Idle,
+                null,
+                ct,
+                scheduledAt: FixedInstants.FarFuture.AddSeconds(2 * i)
+            );
+        }
+
+        var claims = 0;
+        beforeLoad.Arm(claimEarliestAsync);
+        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+
+        return (seeded, [.. peek.Jobs.Select(x => x.Id)], claims);
+
+        async Task claimEarliestAsync(CancellationToken token)
+        {
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Queued', \"LeaseGeneration\" = 1, "
+                    + "\"LeaseState\" = @state, \"LeaseHolder\" = 'other-node@1', \"LeaseExpiresAt\" = @until "
+                    + "WHERE \"Id\" = @id;",
+                token,
+                ("@state", (int)RowLeaseState.Active),
+                ("@until", FixedInstants.FarFuture),
+                ("@id", seeded[claims])
+            );
+            claims++;
+
+            if (claims < maxClaims)
+            {
+                beforeLoad.Arm(claimEarliestAsync);
+            }
+        }
     }
 
     private Task _SetScheduledAtOnStoreClockAsync(Guid[] ids, int offsetSeconds, CancellationToken ct)
