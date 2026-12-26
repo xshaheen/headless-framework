@@ -497,7 +497,8 @@ if (db.UnitOfWork() is { } bound)
 
 // Or wrap your own work in RunAsync as if you owned the transaction: under a caller that already began on
 // this context, the block joins that unit (receives the same handle, commits nothing itself); with no caller
-// unit, it begins and commits its own. Either way the service composes.
+// unit, it begins and commits its own. To call it several times on one context, or after a tracked read, open one
+// outer RunAsync and do all of it inside: a block that owns its unit refuses a context that already tracks entities.
 public sealed class StockService(IUnitOfWorkFactory factory, MyDbContext db)
 {
     public Task ReserveStockAsync(OrderId id, DateTimeOffset dueAt, CancellationToken ct) =>

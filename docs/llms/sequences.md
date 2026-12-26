@@ -38,8 +38,10 @@ await unitOfWorkFactory.RunAsync(
     db, // a DbContext through Headless.UnitOfWork.EntityFramework, or a DbConnection
     async (unit, ct) =>
     {
-        // ... business writes ...
+        var invoice = await db.Invoices.SingleAsync(x => x.Id == invoiceId, ct);
+        // ... other business writes ...
         invoice.Number = await unit.Sequences.NextAsync("invoice", partition: "2026", ct);
+        await db.SaveChangesAsync(ct);
     },
     cancellationToken: ct
 );
