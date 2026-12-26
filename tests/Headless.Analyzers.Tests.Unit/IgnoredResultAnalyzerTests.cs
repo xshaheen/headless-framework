@@ -47,6 +47,11 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
     [InlineData("Task M() { Task Local() => CancelAsync(); return Local(); }")]
     [InlineData("Task M(bool cancel) => cancel ? CancelAsync() : SaveAsync();")]
     [InlineData("Task M(int kind) => kind switch { 0 => CancelAsync(), _ => Task.CompletedTask };")]
+    [InlineData("static Task M(Sample? other) => RunAsync(() => other?.CancelAsync() ?? Task.CompletedTask);")]
+    [InlineData("static Task M(Sample? other) => other?.CancelAsync() ?? Task.CompletedTask;")]
+    [InlineData("async Task M(bool cancel) { await (cancel ? CancelAsync() : Task.CompletedTask); }")]
+    [InlineData("static void Fire(Task task) { } void M() { Fire(CancelAsync()); }")]
+    [InlineData("ValueTask M() => new ValueTask(CancelAsync());")]
     public async Task should_report_a_result_task_passed_on_as_a_plain_task(string member)
     {
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
@@ -80,11 +85,37 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
     [InlineData("Task M() => RunAsync(CountAsync);")]
     [InlineData("Task M() => RunAsync(() => SaveAsync());")]
     [InlineData("static T Same<T>(T value) => value; static void M(Result result) { Same(result); }")]
+    [InlineData("async Task M() { var a = CancelAsync(); await a; (await a).ThrowIfFailed(); }")]
+    [InlineData("async Task M(Task<Result> a) { await a.WaitAsync(TimeSpan.Zero); (await a).ThrowIfFailed(); }")]
+    [InlineData("async Task M(Task<Result> a, Task<Result> b) { await Task.WhenAny(a, b); }")]
+    [InlineData("static void Fire(Task task) { } void M() { var a = CancelAsync(); Fire(a); }")]
+    [InlineData("Task M(bool save) => save ? SaveAsync() : CountAsync();")]
     public async Task should_stay_silent_when_the_result_is_read_or_discarded(string member)
     {
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
 
         diagnostics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Task M(bool cancel) => cancel ? CancelAsync() : FindAsync();")]
+    [InlineData("Task M(int kind) => kind switch { 0 => CancelAsync(), _ => FindAsync() };")]
+    public async Task should_report_each_arm_when_every_arm_returns_a_result(string member)
+    {
+        var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
+
+        diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF3001", "HF3001");
+    }
+
+    [Fact]
+    public async Task should_report_a_result_made_inside_a_guard_clause()
+    {
+        var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(
+            "static T Same<T>(T value) => value; async Task M() { Same(await FindAsync()); }",
+            AbortToken
+        );
+
+        diagnostics.Should().ContainSingle();
     }
 
     [Theory]
@@ -121,6 +152,31 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
         "IPushNotificationService sender, PushNotificationRequest request",
         """SendMulticastAsync(["device"], request)""",
         "BatchPushNotificationResponse"
+    )]
+    [InlineData(
+        "Headless.PushNotifications.Firebase.IFcmPushNotificationService sender, Headless.PushNotifications.Firebase.FcmMessage request",
+        """SendAsync("fid", request)""",
+        "FcmSendResult"
+    )]
+    [InlineData(
+        "Headless.PushNotifications.Firebase.IFcmPushNotificationService sender, Headless.PushNotifications.Firebase.FcmMessage request",
+        """SendMulticastAsync(["fid"], request)""",
+        "FcmBatchSendResult"
+    )]
+    [InlineData(
+        "Headless.PushNotifications.Apns.IApnsPushNotificationService sender, Headless.PushNotifications.Apns.ApnsNotification request",
+        """SendAsync("token", request)""",
+        "ApnsSendResult"
+    )]
+    [InlineData(
+        "Headless.PushNotifications.Apns.IApnsPushNotificationService sender, Headless.PushNotifications.Apns.ApnsNotification request",
+        """SendMulticastAsync(["token"], request)""",
+        "ApnsBatchSendResult"
+    )]
+    [InlineData(
+        "Task<Headless.PushNotifications.Apns.ApnsBroadcastResult> sender",
+        "WaitAsync(TimeSpan.Zero)",
+        "ApnsBroadcastResult"
     )]
     public async Task should_report_an_ignored_send_and_accept_a_discard(
         string parameters,

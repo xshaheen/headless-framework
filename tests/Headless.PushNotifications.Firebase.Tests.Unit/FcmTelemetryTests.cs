@@ -42,7 +42,7 @@ public sealed class FcmTelemetryTests : TestBase
     public async Task should_count_a_successful_device_send_and_trace_it_without_the_token()
     {
         // when
-        await _rig.CreateService().SendAsync("fid-secret-token", _Message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-secret-token", _Message, AbortToken);
 
         // then
         var send = _metrics.Of(FcmMetrics.SendsName).Should().ContainSingle().Subject;
@@ -70,7 +70,7 @@ public sealed class FcmTelemetryTests : TestBase
         _rig.Http.Responder = static (_, _) => Task.FromResult(FakeFcmHttpHandler.Error("INVALID_ARGUMENT"));
 
         // when
-        await _rig.CreateService().SendAsync("fid-1", _Message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-1", _Message, AbortToken);
 
         // then
         var send = _metrics.Of(FcmMetrics.SendsName).Should().ContainSingle().Subject;
@@ -91,7 +91,7 @@ public sealed class FcmTelemetryTests : TestBase
         _rig.Http.Responder = static (_, _) => Task.FromResult(FakeFcmHttpHandler.Error("UNREGISTERED"));
 
         // when
-        await _rig.CreateService().SendAsync("fid-1", _Message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-1", _Message, AbortToken);
 
         // then
         var send = _metrics.Of(FcmMetrics.SendsName).Should().ContainSingle().Subject;
@@ -113,7 +113,7 @@ public sealed class FcmTelemetryTests : TestBase
         // when
         var send = service.SendAsync("fid-1", _Message, AbortToken).AsTask();
         _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
-        await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        _ = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then
         var retry = _metrics.Of(FcmMetrics.RetriesName).Should().ContainSingle().Subject;
@@ -131,8 +131,8 @@ public sealed class FcmTelemetryTests : TestBase
         var service = _rig.CreateService();
 
         // when
-        await service.SendToTopicAsync("secret-topic", _Message, AbortToken);
-        await service.SendToConditionAsync("'secret-topic' in topics", _Message, AbortToken);
+        _ = await service.SendToTopicAsync("secret-topic", _Message, AbortToken);
+        _ = await service.SendToConditionAsync("'secret-topic' in topics", _Message, AbortToken);
 
         // then
         _metrics
@@ -171,7 +171,7 @@ public sealed class FcmTelemetryTests : TestBase
         // when
         var send = service.SendMulticastAsync(["fid-ok", "fid-internal", "fid-invalid"], _Message, AbortToken).AsTask();
         _rig.Time.Advance(await _rig.Time.WaitForTimerAsync(AbortToken));
-        await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+        _ = await send.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
 
         // then
         var rounds = _activities.Activities.OrderBy(a => a.StartTimeUtc).ToList();

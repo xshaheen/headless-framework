@@ -57,7 +57,7 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = capture.Start();
 
         // when
-        await service.SendMulticastAsync(
+        _ = await service.SendMulticastAsync(
             ["ok", "gone", "broken"],
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
@@ -103,7 +103,7 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = capture.Start();
 
         // when
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
@@ -130,12 +130,12 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = capture.Start();
 
         // when - the first send mints the provider token; the second reuses it.
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
         );
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Again" } },
             AbortToken
@@ -156,7 +156,7 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = _StartSandboxActivityListener(out var stopped);
 
         // when
-        await service.SendMulticastAsync(
+        _ = await service.SendMulticastAsync(
             [_DeviceToken, "ffeeddccbbaa99887766554433221100"],
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "secret-body" } },
             AbortToken
@@ -190,7 +190,7 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = _StartSandboxActivityListener(out var stopped);
 
         // when
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
@@ -213,7 +213,7 @@ public sealed class ApnsTelemetryTests : TestBase
         using var listener = capture.Start();
 
         // when
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken

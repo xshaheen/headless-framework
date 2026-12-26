@@ -109,7 +109,7 @@ public sealed class ApnsBroadcastTests : TestBase
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
         // when
-        await service.SendBroadcastAsync(
+        _ = await service.SendBroadcastAsync(
             _ChannelId,
             _Update() with
             {
@@ -305,7 +305,7 @@ public sealed class ApnsBroadcastTests : TestBase
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
         // A first broadcast mints the token; 25 minutes later it is past the 20-minute re-mint limit.
-        await service.SendBroadcastAsync(_ChannelId, _Update(), AbortToken);
+        _ = await service.SendBroadcastAsync(_ChannelId, _Update(), AbortToken);
         clock.Advance(TimeSpan.FromMinutes(25));
         var firstBearer = _server.Requests.Single().Bearer;
 
