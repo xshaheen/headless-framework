@@ -90,9 +90,9 @@ public static class SetupNotifications
                 ServiceDescriptor.Singleton<INotificationChannelSender, PushNotificationChannelSender>()
             );
 
-            // The sweep always runs through Jobs, so the package adds its own module under either delivery. Registration
-            // order against AddHeadlessJobs does not matter.
-            services.AddModule<AppModule>();
+            // The sweep runs through Jobs under either delivery, so this records the jobs of the package's module. AddModule
+            // would record everything else the module holds too, and a host that never chose that feature would not start.
+            services.ConfigureJobs(static jobs => jobs.AddModule<AppModule>());
 
             setup.Deliveries[0](services);
 

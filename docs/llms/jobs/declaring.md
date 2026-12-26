@@ -76,7 +76,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 A project that only declares jobs needs `Headless.Jobs.Abstractions`. Only the host needs `Headless.Jobs`.
 
-A library that owns jobs adds its own module in its setup method, so the application never names it. The library may tune its jobs there with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
+A library that owns jobs adds its own module in its setup method, so the application never names it. Set `<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>` in the library, so the application [cannot bind to that module by mistake](../core.md#generated-module). The library may tune its jobs there with `services.ConfigureJobs(...)`. It never calls `AddHeadlessJobs`, which the host owns. Declare a failure policy on each job the library ships, or every host that adds the library must set one before it starts:
 
 ```csharp
 using Headless.Hosting;

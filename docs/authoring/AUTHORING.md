@@ -71,7 +71,7 @@ A new analyzer or generator rule gets one section in [`docs/llms/diagnostics.md`
 
 - The first bold word is the rule's default severity: `Error`, `Warning`, or `Info`.
 - The last line starts `**Suppress:** never.` or `**Suppress:** fair when`, followed by the one case that justifies it.
-- The snippets compile as written, after the usings in the guide's opening table. A `json` block is a resource catalog and starts with a `// <file name>` line. An `xml` block sets `AdditionalFiles` metadata with `Include`, because the build adds catalog files too late for `Update` to match. With two `csharp` blocks on one side, the first is a referenced project.
+- The snippets compile as written, after the usings in the guide's opening table. A `json` block is a resource catalog and starts with a `// <file name>` line. An `xml` block sets `AdditionalFiles` metadata with `Include`, because the build adds catalog files too late for `Update` to match, or, with a `PropertyGroup`, the build properties of the project. With two `csharp` blocks on one side, the first is a referenced project.
 - Add a new ID range to the opening table, with its package and the usings its snippets assume.
 
 `tests/Headless.Docs.Tests.Unit` fails on a rule with no section or another help link, and builds every snippet. A new analyzer project joins its project references and `DiagnosticRules`, and a new ID range joins `SnippetCompiler`.

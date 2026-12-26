@@ -23,6 +23,7 @@ public sealed class AppModuleGeneratorTests : TestBase
 
     [Theory]
     [InlineData("false")]
+    [InlineData("False")]
     [InlineData("")]
     [InlineData(null)]
     public void should_emit_and_report_nothing_when_the_project_does_not_ask_for_a_module(string? property)
@@ -41,6 +42,56 @@ public sealed class AppModuleGeneratorTests : TestBase
         // then
         GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("true", Accessibility.Public)]
+    [InlineData("internal", Accessibility.Internal)]
+    [InlineData(" Internal ", Accessibility.Internal)]
+    public void should_give_the_module_the_accessibility_the_project_asks_for(string property, Accessibility expected)
+    {
+        // when
+        var driver = GeneratorTestHelper.Run(_Compile("Orders.Api", _Group), out var output, property: property);
+
+        // then
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        output.GetTypeByMetadataName("Orders.Api.AppModule")!.DeclaredAccessibility.Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_report_a_property_value_that_means_nothing_and_still_emit_the_module()
+    {
+        // given a host that names the module, so a missing one would be a second error
+        var compilation = _Compile(
+            "Orders.Api",
+            _Group,
+            "public static class Host { public static object Module => typeof(Orders.Api.AppModule); }"
+        );
+
+        // when
+        var driver = GeneratorTestHelper.Run(compilation, out var output, property: "private");
+
+        // then
+        var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle().Subject;
+        diagnostic.Id.Should().Be("HA007");
+        diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
+        diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("'private'").And.Contain("internal");
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty("HA007 must be the only error");
+        output.GetTypeByMetadataName("Orders.Api.AppModule")!.DeclaredAccessibility.Should().Be(Accessibility.Public);
+    }
+
+    [Fact]
+    public void should_report_a_property_value_that_means_nothing_in_a_project_that_declares_nothing()
+    {
+        var driver = GeneratorTestHelper.Run(
+            _Compile("Orders.Api", "public sealed class Order;"),
+            out _,
+            property: "yes"
+        );
+
+        driver.GetRunResult().Diagnostics.Should().ContainSingle().Which.Id.Should().Be("HA007");
+        GeneratorTestHelper.HintNames(driver).Should().BeEmpty();
     }
 
     [Fact]
@@ -145,8 +196,14 @@ public sealed class AppModuleGeneratorTests : TestBase
         GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs").Should().Contain("ModuleManifest(1)]");
     }
 
-    [Fact]
-    public void should_state_facts_beside_a_type_named_like_the_module_when_no_section_registers_anything()
+    [Theory]
+    [InlineData("true")]
+    [InlineData("internal")]
+    [InlineData("private", "HA007")] // a wrong value means a public module, so the facts are the same
+    public void should_state_facts_beside_a_type_named_like_the_module_when_no_section_registers_anything(
+        string property,
+        params string[] expected
+    )
     {
         // given
         var compilation = _Compile(
@@ -160,11 +217,12 @@ public sealed class AppModuleGeneratorTests : TestBase
         var driver = GeneratorTestHelper.Run(
             compilation,
             out var output,
-            new AppModuleGenerator([new PluginSection(hasSource: false)])
+            new AppModuleGenerator([new PluginSection(hasSource: false)]),
+            property
         );
 
         // then
-        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        driver.GetRunResult().Diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal(expected);
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
         GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
     }

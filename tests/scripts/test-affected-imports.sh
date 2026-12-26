@@ -59,6 +59,8 @@ write_project src/Headless.Mail/Headless.Mail.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" /></ItemGroup>'
 write_project demo/Mail.Module/Mail.Module.csproj \
   '  <PropertyGroup><GenerateHeadlessAppModule>true</GenerateHeadlessAppModule></PropertyGroup><ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
+write_project demo/Mail.Package/Mail.Package.csproj \
+  '  <PropertyGroup><GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule></PropertyGroup><ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 write_project demo/Mail.Demo/Mail.Demo.csproj \
   '  <ItemGroup><ProjectReference Include="..\..\src\Headless.Mail\Headless.Mail.csproj" /></ItemGroup>'
 {
@@ -133,7 +135,7 @@ printf 'class Rule;\n' > src/Headless.Analyzers/Rule.cs
 git add -A
 git commit -qm 'Rule'
 affected_by() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected --base HEAD --files-from - --list affected | tr '\n' ' '; }
-[ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj demo/Mail.Module/Mail.Module.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
+[ "$(affected_by src/Headless.Analyzers/Rule.cs)" = "demo/Mail.Demo/Mail.Demo.csproj demo/Mail.Module/Mail.Module.csproj demo/Mail.Package/Mail.Package.csproj src/Headless.Analyzers/Headless.Analyzers.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Mail/Headless.Mail.csproj " ] \
   || fail "a changed rule should select every project that reaches Headless.Checks and no other: $(affected_by src/Headless.Analyzers/Rule.cs)"
 echo 'PASS: changed rule selects every project that reaches Headless.Checks'
 
@@ -145,7 +147,7 @@ printf 'class Section;\n' > src/Headless.Modules.SourceGenerator/Section.cs
 # CI selects dependents of dependents too. Headless.Checks packs the generator and does not run it, so the projects that
 # reach Headless.Checks stay out unless something else in the change selects them.
 transitively_affected_by() { printf '%s\n' "$@" | python3 scripts/project-graph.py affected --base HEAD --files-from - --transitive --list affected | tr '\n' ' '; }
-[ "$(transitively_affected_by src/Headless.Modules.SourceGenerator/Section.cs)" = "demo/Mail.Module/Mail.Module.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj " ] \
+[ "$(transitively_affected_by src/Headless.Modules.SourceGenerator/Section.cs)" = "demo/Mail.Module/Mail.Module.csproj demo/Mail.Package/Mail.Package.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj " ] \
   || fail "a changed module generator should not reach the projects that run no generator: $(transitively_affected_by src/Headless.Modules.SourceGenerator/Section.cs)"
 for pair in "src/Headless.Checks/Checks.cs src/Headless.Modules.SourceGenerator/Section.cs" "src/Headless.Analyzers/Rule.cs src/Headless.Modules.SourceGenerator/Section.cs"; do
   read -r -a both <<< "$pair"
@@ -161,7 +163,11 @@ sys.modules["graph"] = graph
 spec.loader.exec_module(graph)
 generator = "src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj"
 found = {key for key, project in graph.load_graph().items() if generator in project.references}
-sys.exit(found != {"src/Headless.Checks/Headless.Checks.csproj", "demo/Mail.Module/Mail.Module.csproj"})
+sys.exit(found != {
+    "src/Headless.Checks/Headless.Checks.csproj",
+    "demo/Mail.Module/Mail.Module.csproj",
+    "demo/Mail.Package/Mail.Package.csproj",
+})
 PY
 echo 'PASS: module generator runs only in a project that generates a module'
 

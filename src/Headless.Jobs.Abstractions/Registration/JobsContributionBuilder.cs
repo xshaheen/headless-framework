@@ -26,8 +26,10 @@ public sealed class JobsContributionBuilder
     }
 
     /// <summary>
-    /// Contributes one module's job functions and middleware. Generated code calls it; application code adds the whole
-    /// project with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>. Contributing a module more than once is harmless.
+    /// Contributes one module's job functions and middleware, and nothing else the module holds. Generated code calls it,
+    /// and so does the setup method of a library where the host chooses which features run. Application code adds the
+    /// whole project with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>. Contributing a module more than once is
+    /// harmless.
     /// </summary>
     /// <typeparam name="TModule">The module to contribute.</typeparam>
     /// <returns>This builder, for chaining.</returns>

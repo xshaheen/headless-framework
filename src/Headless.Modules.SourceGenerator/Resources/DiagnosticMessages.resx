@@ -24,6 +24,12 @@
   <data name="UnresolvedDependencyMessage" xml:space="preserve">
     <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build cannot check it; fix the type name, or, if another source generator writes '{1}', register '{1}' by hand and suppress this warning</value>
   </data>
+  <data name="UnknownModuleRequestTitle" xml:space="preserve">
+    <value>Unknown value of GenerateHeadlessAppModule</value>
+  </data>
+  <data name="UnknownModuleRequestMessage" xml:space="preserve">
+    <value>The MSBuild property GenerateHeadlessAppModule does not accept '{0}'; set it to true for a public module, to internal for a module that only this project can name, or to false for no module</value>
+  </data>
   <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
     <value>Two handlers for one request</value>
   </data>

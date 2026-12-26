@@ -130,8 +130,10 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
 
     [Theory]
     [InlineData("", null)] // a consumer gets its module with no setup
+    [InlineData("<GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>", null)] // named by its own project
     [InlineData("<GenerateHeadlessAppModule>false</GenerateHeadlessAppModule>", "error CS0234")]
-    public async Task should_generate_the_module_of_a_consumer_unless_it_opts_out(string properties, string? error)
+    [InlineData("<GenerateHeadlessAppModule>private</GenerateHeadlessAppModule>", "error HA007")]
+    public async Task should_generate_the_module_of_a_consumer_as_its_project_asks(string properties, string? error)
     {
         // given a project that adds its own module, beside stand-ins for the endpoint package and ASP.NET Core
         const string source = """
@@ -259,15 +261,18 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         result.Output.ToString().Should().Contain("netstandard2.0").And.NotContain("net11.0");
     }
 
-    [Fact]
-    public async Task should_give_a_project_of_this_repository_the_generator_when_it_asks_for_a_module()
+    [Theory]
+    [InlineData("true")]
+    [InlineData("internal")]
+    [InlineData("private")] // the generator reports a value that means nothing
+    public async Task should_give_a_project_of_this_repository_the_generator_when_it_asks_for_a_module(string property)
     {
         var analyzers = await _GetAnalyzersAsync(
             RepositoryFiles.FullPath(_EmailProject),
             "_AddHeadlessAnalyzers",
             AbortToken,
             "-p:BuildProjectReferences=false",
-            "-p:GenerateHeadlessAppModule=true"
+            $"-p:GenerateHeadlessAppModule={property}"
         );
 
         analyzers.Should().BeEquivalentTo(_AnalyzerFileName, _GeneratorFileName);

@@ -11,7 +11,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 
 | IDs | Reported by | Namespaces the snippets assume |
 | --- | --- | --- |
-| `HA001`–`HA006` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Mediator` |
+| `HA001`–`HA007` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Mediator` |
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
@@ -238,6 +238,30 @@ public sealed class CancelOrderHandler : IRequestHandler<CancelOrder>
 ```
 
 **Suppress:** never. The handler is not registered.
+
+## HA007
+
+**Error.** The project sets the MSBuild property `GenerateHeadlessAppModule` to a value that means nothing. The property takes `true` (the default), `internal`, or `false`; [Generated module](core.md#generated-module) says what each one writes. The project still gets a `public` module, so this is the only error of the build.
+
+**Wrong**
+
+```xml
+<PropertyGroup>
+  <GenerateHeadlessAppModule>private</GenerateHeadlessAppModule>
+</PropertyGroup>
+```
+
+**Right**
+
+A library that other teams or applications install keeps its module to itself:
+
+```xml
+<PropertyGroup>
+  <GenerateHeadlessAppModule>internal</GenerateHeadlessAppModule>
+</PropertyGroup>
+```
+
+**Suppress:** never. The module is `public`, whatever the value was meant to say.
 
 ## HE001
 

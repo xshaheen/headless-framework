@@ -62,6 +62,15 @@
     Project="$(MSBuildThisFileDirectory)..\eng\ConfigurationSchema.targets"
     Condition="'$(EnableConfigurationSchema)' == 'true'"
   />
+  <!-- An application imports the namespaces of the packages it uses, so a public AppModule here would compete for the name
+       with the application's own, and win in silence where the application forgot its own namespace. -->
+  <Target
+    Name="RequireInternalAppModule"
+    BeforeTargets="CoreCompile"
+    Condition="'$(GenerateHeadlessAppModule)' == 'true' and '$(IsPackable)' != 'false'"
+  >
+    <Error Text="A package of this repository sets GenerateHeadlessAppModule to 'internal', and its setup method adds what the module holds." />
+  </Target>
   <Target Name="PinILLinkPackVersion" BeforeTargets="ProcessFrameworkReferences">
     <ItemGroup>
       <KnownILLinkPack Condition="'%(KnownILLinkPack.TargetFramework)' == 'net11.0'" ILLinkPackVersion="11.0.1" />

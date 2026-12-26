@@ -45,24 +45,26 @@ public sealed class NotificationJobPolicyTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task should_register_its_jobs_once_when_the_host_also_adds_the_package_module()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_record_the_jobs_of_its_module_and_nothing_else_the_module_holds(bool jobsDelivery)
     {
-        // given
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddModule<AppModule>();
-        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseJobsDelivery());
-        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
-        await using var provider = services.BuildServiceProvider();
+        // given what each call records for the package's module
+        var jobs = _ServiceTypes(new ServiceCollection().ConfigureJobs(static jobs => jobs.AddModule<AppModule>()));
+        var everythingElse = _ServiceTypes(new ServiceCollection().AddModule<AppModule>()).Except(jobs).ToArray();
 
         // when
-        var scheduler = provider.GetRequiredService<IJobScheduler>();
+        var services = new ServiceCollection();
+        services.AddHeadlessNotifications(setup =>
+        {
+            setup.UseInMemory();
+            _ = jobsDelivery ? setup.UseJobsDelivery() : setup.UseMessagingDelivery();
+        });
 
-        // then a second registration of an identity would have failed the registry
-        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
-        var sweep = await scheduler.EnqueueAsync<NotificationAbandonmentSweepJob>(AbortToken);
-        (await store.GetTimeJobByIdAsync(sweep, AbortToken)).Should().NotBeNull();
+        // then
+        everythingElse.Should().NotBeEmpty("adding the whole module leaves a mark of its own");
+        _ServiceTypes(services).Should().Contain(jobs).And.NotIntersectWith(everythingElse);
     }
 
     [Theory]
@@ -88,4 +90,8 @@ public sealed class NotificationJobPolicyTests : TestBase
             "*Headless.Notifications.AppModule*AddHeadlessJobs*"
         );
     }
+
+    /// <summary>What a setup registers, without how often.</summary>
+    private static Type[] _ServiceTypes(IServiceCollection services) =>
+        [.. services.Select(static descriptor => descriptor.ServiceType).Distinct()];
 }

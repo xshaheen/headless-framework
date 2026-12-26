@@ -4,6 +4,7 @@ using Headless.Modules.SourceGenerator;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Tests;
 
@@ -156,6 +157,108 @@ public sealed class JobModuleTests : TestBase
             .Source(driver, "AppModule.g.cs")
             .Should()
             .MatchRegex(@"RegisterEndpoints\(services\);\s+RegisterJobs\(services\);");
+    }
+
+    [Theory]
+    [InlineData("true", Accessibility.Public)]
+    [InlineData("internal", Accessibility.Internal)]
+    public void should_let_a_referencing_project_read_the_same_facts_from_either_module(
+        string property,
+        Accessibility accessibility
+    )
+    {
+        // given a package with a job that its importer cannot name either
+        var package = JobGeneratorTestHelper.EmitReference(
+            "Shop.Package",
+            _Usings + _Cleanup.Replace("public sealed class", "internal sealed class", StringComparison.Ordinal),
+            out _,
+            property
+        );
+        const string host =
+            _Usings
+            + """
+                [assembly: JobExecuteMiddleware<Audit>(Function = "shop.cleanup")]
+
+                public sealed class Audit : IJobExecuteMiddleware
+                {
+                    public Task InvokeAsync(JobExecuteContext c, JobExecuteNext next, CancellationToken t) => next(t);
+                }
+                """;
+        var compilation = JobGeneratorTestHelper.CreateCompilation("Shop.App", [("Host.cs", host)], [package]);
+
+        // when the rule that reads the package's facts, HF014, looks for the job
+        var driver = GeneratorTestHelper.Run(compilation, out var output);
+
+        // then
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+
+        var attributes = ((IAssemblySymbol)output.GetAssemblyOrModuleSymbol(package)!).GetAttributes();
+        var module = (INamedTypeSymbol)
+            attributes
+                .Single(attribute => attribute.AttributeClass!.Name is "ModuleManifestAttribute")
+                .NamedArguments.Single()
+                .Value.Value!;
+        module.ToDisplayString().Should().Be("Shop.Package.AppModule");
+        module.TypeKind.Should().Be(TypeKind.Class, "an unresolved type would be an error type");
+        module.DeclaredAccessibility.Should().Be(accessibility);
+        attributes
+            .Single(attribute => attribute.AttributeClass!.Name is "ModuleFactAttribute")
+            .ConstructorArguments.Select(argument => argument.Value!.ToString())
+            .Should()
+            .Equal("job", "Cleanup");
+    }
+
+    [Theory]
+    // A public module takes the name from the host: in silence when the host imports only the package, and with an
+    // ambiguity when it imports both.
+    [InlineData("true", "using Shop.Package;", "Shop.Package.AppModule", null)]
+    [InlineData("true", "using Shop.Package; using Shop.App;", null, "CS0104")]
+    [InlineData("internal", "using Shop.Package;", null, "CS0122")]
+    [InlineData("internal", "using Shop.Package; using Shop.App;", "Shop.App.AppModule", null)]
+    public void should_never_bind_the_host_to_the_internal_module_of_a_package_it_imports(
+        string property,
+        string imports,
+        string? expectedModule,
+        string? expectedError
+    )
+    {
+        // given
+        var package = JobGeneratorTestHelper.EmitReference("Shop.Package", _Usings + _Cleanup, out _, property);
+        var source =
+            imports
+            + _Usings
+            + """
+                public static class Host { public static object Module => typeof(AppModule); }
+
+                [Job("shop.report")]
+                public sealed class Report : IJob
+                {
+                    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => default;
+                }
+                """;
+        var compilation = JobGeneratorTestHelper.CreateCompilation("Shop.App", [("Host.cs", source)], [package]);
+
+        // when
+        GeneratorTestHelper.Run(compilation, out var output);
+
+        // then
+        var errors = GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Select(error => error.Id);
+        errors.Should().Equal(expectedError is null ? [] : [expectedError]);
+
+        if (expectedModule is not null)
+        {
+            var tree = output.SyntaxTrees.Single(tree =>
+                string.Equals(tree.FilePath, "Host.cs", StringComparison.Ordinal)
+            );
+            var named = tree.GetRoot(AbortToken).DescendantNodes().OfType<TypeOfExpressionSyntax>().Single().Type;
+            output
+                .GetSemanticModel(tree)
+                .GetTypeInfo(named, AbortToken)
+                .Type!.ToDisplayString()
+                .Should()
+                .Be(expectedModule);
+        }
     }
 
     private static CSharpCompilation _Compile(string assembly, string source) =>
