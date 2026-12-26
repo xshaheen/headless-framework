@@ -23,13 +23,12 @@ import { useStreamEvent } from '@headless/dashboard-sdk/stream'
 import { useEffect, useState } from 'react'
 import { cronJobsTopic, cronStatusMark, fetchCronJob, fetchPreview, type CronJob } from './cron.ts'
 import { useRunsPerDay } from './insight.tsx'
-import { firstLine, RunProgress, useSettledRefetch } from './parts.tsx'
+import { firstLine, RunProgress, useRunRemovals, useSettledRefetch } from './parts.tsx'
 import {
   fetchRuns,
   readRunProjection,
   runStatusMark,
   runsTopic,
-  useCronOccurrenceRemovals,
   statusLabel,
   useJobsCommands,
   viewOnlyReason,
@@ -399,7 +398,7 @@ function CronOccurrences({ cronJob }: { cronJob: CronJob }) {
   const { api } = useDashboard()
   const [stableWindowStart] = useState(() => Date.now() - 24 * hour)
   const filter = { cronJobId: cronJob.id, from: new Date(stableWindowStart).toISOString() }
-  useCronOccurrenceRemovals()
+  useRunRemovals()
   const occurrences = useDashboardKeysetList<Run>({
     topic: runsTopic,
     params: filter,

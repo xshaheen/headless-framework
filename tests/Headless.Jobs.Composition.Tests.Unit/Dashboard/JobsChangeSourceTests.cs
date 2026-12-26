@@ -188,13 +188,13 @@ public sealed class JobsChangeSourceTests : TestBase
                 cron2.ToString()
             );
 
-        // Deleted rows emit no projection and keep the change's version.
+        // Deleted rows emit no projection and carry RemovedVersion so they outrank any cached version.
         batch.Changes[3].Projection.Should().BeNull();
-        batch.Changes[3].Version.Should().Be(t4.UtcTicks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[3].Version.Should().Be(JobsViews.RemovedVersion);
         batch.Changes[5].Projection.Should().BeNull();
-        batch.Changes[5].Version.Should().Be(t6.UtcTicks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[5].Version.Should().Be(JobsViews.RemovedVersion);
         batch.Changes[7].Projection.Should().BeNull();
-        batch.Changes[7].Version.Should().Be(t8.UtcTicks.ToString(CultureInfo.InvariantCulture));
+        batch.Changes[7].Version.Should().Be(JobsViews.RemovedVersion);
 
         // Existing rows carry their projections.
         batch.Changes[0].Projection.Should().NotBeNull();

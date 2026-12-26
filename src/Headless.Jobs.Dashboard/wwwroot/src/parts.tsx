@@ -29,7 +29,13 @@ import {
   Timestamp,
   TrendChip,
 } from '@headless/dashboard-sdk/components'
-import { DashboardApiError, useDashboardObject, type CappedCount } from '@headless/dashboard-sdk/data'
+import {
+  DashboardApiError,
+  listKey,
+  objectKey,
+  useDashboardObject,
+  type CappedCount,
+} from '@headless/dashboard-sdk/data'
 import {
   AttentionIcon,
   CalendarIcon,
@@ -48,16 +54,20 @@ import {
 import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useQuery, useQueryClient, type QueryClient } from '@headless/dashboard-sdk/query'
 import { Link, useSearchParams } from '@headless/dashboard-sdk/router'
-import { useModuleStale, useStreamStatus } from '@headless/dashboard-sdk/stream'
+import { useModuleStale, useStreamEvent, useStreamStatus, useTopics } from '@headless/dashboard-sdk/stream'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { fetchFunctions, fetchNodes } from './cron.ts'
 import { RunProgress } from './progress.tsx'
 import {
   attemptTones,
+  branchSummary,
+  cronOccurrencesTopic,
+  dropCronOccurrences,
   fetchAttempts,
   fetchRun,
-  branchSummary,
+  hasCachedDependentRun,
   isFinished,
+  isRemovalChange,
   joinPolicyLabel,
   kindLabel,
   markDone,
@@ -131,6 +141,36 @@ export function useSettledRefetch(queryKey: readonly unknown[]) {
     owed.settle = setTimeout(() => flushRefetch(client, owed), SETTLE_MS)
     owed.deadline ??= setTimeout(() => flushRefetch(client, owed), SETTLE_MAX_WAIT_MS)
   }
+}
+
+const runListsKey = listKey(runsTopic)
+const runObjectsPrefix = objectKey(runsTopic, '').slice(0, 2)
+
+/**
+ * Keeps cached run lists and the open run free of removed rows while the calling view is mounted: a deleted cron
+ * job's occurrences drop in place from one {@link cronOccurrencesTopic} change, and a removed time job re-reads run
+ * lists and the open run once per burst whenever the cache holds any chain step or workflow member whose cascade the
+ * browser cannot trace from the root id alone.
+ */
+export function useRunRemovals() {
+  const client = useQueryClient()
+  const rereadLists = useSettledRefetch(runListsKey)
+  const rereadRuns = useSettledRefetch(runObjectsPrefix)
+
+  useTopics([cronOccurrencesTopic])
+  // The shell's cache binding also files a cron-occurrences change as a new row of that topic; no list reads that
+  // topic, so it never shows.
+  useStreamEvent('change', (change) => {
+    if (change.topic === cronOccurrencesTopic) {
+      dropCronOccurrences(client, change.id)
+      return
+    }
+
+    if (change.topic === runsTopic && isRemovalChange(change) && hasCachedDependentRun(client)) {
+      rereadLists()
+      rereadRuns()
+    }
+  })
 }
 
 /** The registered functions, one cached answer for the runs list, the add forms, and the Functions views. */

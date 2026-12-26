@@ -27,6 +27,18 @@ function occurrencesRemoved(id: string) {
   }
 }
 
+/** The removal change the server sends on `jobs.run` when a time job is deleted. */
+function runRemoved(id: string) {
+  return {
+    module: 'jobs',
+    kind: 'run',
+    id,
+    topic: 'jobs.run',
+    version: '9223372036854775807',
+    projection: null,
+  }
+}
+
 function runRequests(requests: readonly { path: string }[]) {
   return requests.filter((request) => request.path === 'jobs/runs').length
 }
@@ -72,5 +84,51 @@ describe('jobs cron occurrence removal', () => {
 
     await vi.advanceTimersByTimeAsync(50)
     expect(screen.getByRole('row', { name: /reports\.nightly/ })).toBeTruthy()
+  })
+
+  it('reads a run list again when a removed run arrives and the list holds a grandchild of a chain', async () => {
+    let serverRuns = [run('Succeeded', { id: 'grandchild-1', parentId: 'child-1', function: 'orders.notify' })]
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/runs') {
+            return { items: serverRuns, count: serverRuns.length, countCapped: false, nextCursor: null }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'runs' },
+    )
+
+    await screen.findByRole('row', { name: /orders\.notify/ })
+    const before = runRequests(view.requests)
+
+    // Deleting the root cascades to child-1 and grandchild-1 on the server; only the root removal reaches the stream.
+    serverRuns = []
+    view.stream.push('change', runRemoved('root-1'))
+
+    await vi.advanceTimersByTimeAsync(1_100)
+    await waitFor(() => expect(runRequests(view.requests)).toBeGreaterThan(before))
+    await waitFor(() => expect(screen.queryByRole('row', { name: /orders\.notify/ })).toBeNull())
+  })
+
+  it('does not read a run list again when a removed run arrives and no cached row belongs to a chain or workflow', async () => {
+    const view = open(
+      {
+        runs: [run('Succeeded', { id: 'standalone-1', function: 'billing.charge' })],
+      },
+      { path: 'runs' },
+    )
+
+    await screen.findByRole('row', { name: /billing\.charge/ })
+    const before = runRequests(view.requests)
+
+    view.stream.push('change', runRemoved('other-root-1'))
+
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(runRequests(view.requests)).toBe(before)
+    expect(screen.getByRole('row', { name: /billing\.charge/ })).toBeTruthy()
   })
 })

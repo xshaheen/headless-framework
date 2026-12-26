@@ -20,6 +20,7 @@ import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CellText, JobsStats, StaleNotice } from '../parts.tsx'
+import { isRemovalChange } from '../runs.ts'
 import { WorkflowPanel } from '../workflow-panel.tsx'
 import {
   fetchWorkflows,
@@ -113,7 +114,7 @@ export default function WorkflowsView() {
       return
     }
 
-    if (change.kind === 'removed') {
+    if (isRemovalChange(change)) {
       setNewWorkflowIds((current) => {
         if (!current.has(canonicalId)) {
           return current

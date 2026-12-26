@@ -31,6 +31,7 @@ import {
   useJobsAttention,
   useJobsCounts,
   useNodes,
+  useRunRemovals,
   useSettledRefetch,
   type AttentionItem,
 } from '../parts.tsx'
@@ -40,7 +41,6 @@ import {
   readFilter,
   readRunProjection,
   runsTopic,
-  useCronOccurrenceRemovals,
   useJobsCommands,
   usePending,
   viewOnlyReason,
@@ -120,7 +120,7 @@ function ProcessingNow() {
   const module = useModule()
   const format = useFormat()
   const client = useQueryClient()
-  useCronOccurrenceRemovals()
+  useRunRemovals()
   const runs = useDashboardKeysetList<Run>({
     topic: runsTopic,
     params: processingFilter,

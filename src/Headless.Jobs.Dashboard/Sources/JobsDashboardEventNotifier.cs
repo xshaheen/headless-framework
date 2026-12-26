@@ -57,7 +57,7 @@ internal sealed class JobsDashboardEventNotifier(
 
     public Task RemoveTimeJobNotifyAsync(Guid id)
     {
-        _publisher.PublishRemoved(JobChangeKind.TimeJob, id);
+        _publisher.PublishTimeJobRemoved(id);
 
         return Task.CompletedTask;
     }

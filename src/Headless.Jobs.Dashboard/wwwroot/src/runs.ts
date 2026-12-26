@@ -9,9 +9,9 @@ import {
   type DashboardListPage,
 } from '@headless/dashboard-sdk/data'
 import type { ListPageRequest, ListRange, ListSort } from '@headless/dashboard-sdk/table'
-import { useQuery, useQueryClient, type QueryClient } from '@headless/dashboard-sdk/query'
+import { useQuery, type QueryClient } from '@headless/dashboard-sdk/query'
 import { useNavigate } from '@headless/dashboard-sdk/router'
-import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
+import type { StreamChange } from '@headless/dashboard-sdk/stream'
 import { useState } from 'react'
 
 export const runKinds = ['TimeJob', 'CronJobOccurrence'] as const
@@ -418,21 +418,47 @@ function lowerCount(page: DashboardListPage<Run>, dropped: number): DashboardLis
     : page
 }
 
-/**
- * Keeps the cached run lists free of a deleted cron job's occurrences while the calling view is mounted: the server
- * announces them as one change on {@link cronOccurrencesTopic} rather than one removal per run.
- */
-export function useCronOccurrenceRemovals() {
-  const client = useQueryClient()
+/** The version the server stamps on every removal change (`JobsViews.RemovedVersion`). */
+const removedVersion = '9223372036854775807'
 
-  useTopics([cronOccurrencesTopic])
-  // The shell's cache binding also files the change as a new row of this topic; no list reads that topic, so it never
-  // shows.
-  useStreamEvent('change', (change) => {
-    if (change.topic === cronOccurrencesTopic) {
-      dropCronOccurrences(client, change.id)
+/**
+ * Whether a stream change announces that the object is gone rather than merely changed: no projection and the
+ * server's removal version, because a bare change with another version only asks views to read the row again.
+ */
+export function isRemovalChange(change: Pick<StreamChange, 'projection' | 'version'>) {
+  return !change.projection && change.version === removedVersion
+}
+
+function isDependentRun(value: unknown) {
+  return (
+    isRecord(value) &&
+    ((typeof value.parentId === 'string' && value.parentId.length > 0) ||
+      (typeof value.workflowId === 'string' && value.workflowId.length > 0))
+  )
+}
+
+/**
+ * Whether any cached run list or run holds a chain step or workflow member: descendant rows name their parent rather
+ * than the root, so a removed run cannot be matched to them in place and must re-read those caches.
+ */
+export function hasCachedDependentRun(client: QueryClient) {
+  for (const [, data] of client.getQueriesData({ queryKey: listKey(runsTopic) })) {
+    if (isRunPage(data) && data.items.some(isDependentRun)) {
+      return true
     }
-  })
+
+    if (isRunPages(data) && data.pages.some((page) => page.items.some(isDependentRun))) {
+      return true
+    }
+  }
+
+  for (const [, data] of client.getQueriesData({ queryKey: objectKey(runsTopic, '').slice(0, 2) })) {
+    if (isDependentRun(data)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /** The fields of a live change's projection that decide which reads the change makes stale. */

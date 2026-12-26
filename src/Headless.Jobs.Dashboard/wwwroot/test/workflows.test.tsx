@@ -876,4 +876,59 @@ describe('jobs workflows view and repair panel', () => {
     const retryButton = within(panel).getByRole('button', { name: 'Retry workflow' })
     expect(retryButton.getAttribute('aria-disabled')).toBe('true')
   })
+
+  it('removes a loaded workflow in place on a server removal change and ignores an off-page removal without notice', async () => {
+    const items = [
+      makeWorkflow({ id: 'wf-0001', name: 'order-checkout-1' }),
+      makeWorkflow({ id: 'wf-0002', name: 'order-checkout-2' }),
+    ]
+    let listRequests = 0
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            listRequests += 1
+            return { items, count: items.length, countCapped: false, snapshotAt: now.toISOString() }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'workflows' },
+    )
+
+    await screen.findByRole('row', { name: /order-checkout-1/ })
+    await screen.findByRole('row', { name: /order-checkout-2/ })
+    const before = listRequests
+
+    // Off-page workflow removal arrives with kind 'workflow', projection null, and RemovedVersion.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-off-page',
+      version: '9223372036854775807',
+      projection: null,
+    })
+
+    await vi.advanceTimersByTimeAsync(50)
+    expect(screen.queryByText(/new workflow/i)).toBeNull()
+    expect(listRequests).toBe(before)
+
+    // Loaded workflow removal drops the row in place without reloading the list or announcing a new workflow.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'workflow',
+      topic: 'jobs.workflow',
+      id: 'wf-0001',
+      version: '9223372036854775807',
+      projection: null,
+    })
+
+    await waitFor(() => expect(screen.queryByRole('row', { name: /order-checkout-1/ })).toBeNull())
+    expect(screen.getByRole('row', { name: /order-checkout-2/ })).toBeTruthy()
+    expect(screen.queryByText(/new workflow/i)).toBeNull()
+    expect(listRequests).toBe(before)
+  })
 })

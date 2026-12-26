@@ -358,6 +358,24 @@ public sealed class JobsModuleCommandsTests : TestBase
     }
 
     [Fact]
+    public async Task should_clear_the_time_zone_when_editing_a_cron_job_with_a_blank_zone()
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var cronJob = JobsModuleNode.CronJob();
+        cronJob.TimeZoneId = "Europe/Berlin";
+        await node.Store.InsertCronJobsAsync([cronJob], AbortToken);
+
+        // when
+        var result = await node.Module.ExecuteAsync(_EditCron(cronJob.Id, "0 */5 * * * *", " "), AbortToken);
+
+        // then
+        result.Refusal.Should().BeNull();
+        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        (await node.Store.GetCronJobByIdAsync(cronJob.Id, AbortToken))!.TimeZoneId.Should().BeNull();
+    }
+
+    [Fact]
     public async Task should_fail_an_edit_with_an_invalid_expression_and_keep_the_schedule()
     {
         // given
@@ -526,15 +544,20 @@ public sealed class JobsModuleCommandsTests : TestBase
         (await node.Store.GetJobRunAsync(jobs[1].Id, AbortToken)).Should().NotBeNull();
     }
 
-    private static DashboardCommandRequest _EditCron(Guid id, string expression) =>
-        _Request(
-            "jobs.edit-cron",
-            id,
-            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-            {
-                ["expression"] = JsonSerializer.SerializeToElement(expression),
-            }
-        );
+    private static DashboardCommandRequest _EditCron(Guid id, string expression, string? timeZoneId = null)
+    {
+        var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["expression"] = JsonSerializer.SerializeToElement(expression),
+        };
+
+        if (timeZoneId is not null)
+        {
+            arguments["timeZoneId"] = JsonSerializer.SerializeToElement(timeZoneId);
+        }
+
+        return _Request("jobs.edit-cron", id, arguments);
+    }
 
     private static DashboardAllowedCommandsRequest _Allowed(string kind, Guid id) =>
         new()

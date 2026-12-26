@@ -82,7 +82,11 @@ internal sealed class JobsCreateEndpoints(
 
             return _Created(id);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (_IsInputArgument(exception))
+        {
+            return _Refused(exception);
+        }
+        catch (JobValidationException exception)
         {
             return _Refused(exception);
         }
@@ -157,7 +161,11 @@ internal sealed class JobsCreateEndpoints(
 
             return _Created(id);
         }
-        catch (ArgumentException exception)
+        catch (ArgumentException exception) when (_IsInputArgument(exception))
+        {
+            return _Refused(exception);
+        }
+        catch (JobValidationException exception)
         {
             return _Refused(exception);
         }
@@ -202,6 +210,10 @@ internal sealed class JobsCreateEndpoints(
             statusCode: StatusCodes.Status201Created
         );
 
+    private static bool _IsInputArgument(ArgumentException exception) =>
+        string.Equals(exception.ParamName, "function", StringComparison.Ordinal)
+        || string.Equals(exception.ParamName, "json", StringComparison.Ordinal);
+
     // The backend refuses a request its function cannot bind, or a function it does not register; the request it
     // names may be any step's, so the refusal names the request field and its message names the function.
     private static ValidationProblem _Refused(ArgumentException exception) =>
@@ -210,6 +222,10 @@ internal sealed class JobsCreateEndpoints(
             DashboardValidation.InvalidRule,
             _Reason(exception)
         );
+
+    // A schedule middleware refuses the job as a whole, so no single field is to blame.
+    private static ValidationProblem _Refused(JobValidationException exception) =>
+        DashboardValidation.Problem(DashboardValidation.BodyField, DashboardValidation.InvalidRule, exception.Message);
 
     /// <summary>
     /// Turns a validated create body into a draft, reading each step's wall-clock time in the step's own zone, else in its

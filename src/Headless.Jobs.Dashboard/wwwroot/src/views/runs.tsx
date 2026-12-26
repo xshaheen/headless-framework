@@ -55,6 +55,7 @@ import {
   StaleNotice,
   useFunctions,
   useJobsAttention,
+  useRunRemovals,
 } from '../parts.tsx'
 import {
   fetchRun,
@@ -70,7 +71,6 @@ import {
   runsNoun,
   runStatusMark,
   runsTopic,
-  useCronOccurrenceRemovals,
   useJobsCommands,
   usePending,
   viewOnlyReason,
@@ -138,7 +138,7 @@ export default function RunsView() {
       setScopeReset((count) => count + 1)
     }
   }, [search])
-  useCronOccurrenceRemovals()
+  useRunRemovals()
   const runs = useDashboardKeysetList<Run>({
     topic: runsTopic,
     params: filter,
