@@ -4,7 +4,8 @@ using Headless.DistributedLocks;
 using Headless.Messaging;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -40,10 +41,31 @@ public sealed class SetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        var act = () => _RunStartupChecksAsync(provider);
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
+        await act.Should().ThrowAsync<OptionsValidationException>().WithMessage("*AddHeadlessMessaging*");
+    }
+
+    [Fact]
+    public async Task should_need_no_messaging_when_a_later_release_signal_replaces_the_messaging_one()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        var replacement = Substitute.For<IDistributedLockReleaseSignal>();
+
+        // when
+        services.AddHeadlessDistributedLocks(setup =>
+        {
+            setup.UseInMemory().UseMessagingReleaseSignal();
+            setup.RegisterReleaseSignal(x => x.Replace(ServiceDescriptor.Singleton(replacement)));
+        });
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+
+        // then - the replaced signal left no consumer that would ask the host for messaging
+        provider.GetRequiredService<IDistributedLockReleaseSignal>().Should().BeSameAs(replacement);
+        await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
     }
 
     [Fact]
@@ -151,15 +173,6 @@ public sealed class SetupTests : TestBase
                 Arg.Is<PublishOptions?>(options => options!.DeliveryMode == DeliveryMode.Direct),
                 Arg.Any<CancellationToken>()
             );
-    }
-
-    // What the host runs before it starts any hosted service.
-    private static async Task _RunStartupChecksAsync(IServiceProvider provider)
-    {
-        foreach (var service in provider.GetServices<IHostedService>().OfType<IHostedLifecycleService>())
-        {
-            await service.StartingAsync(AbortToken);
-        }
     }
 
     // Selecting candidates applies the recorded contributions to the registry, as the bootstrapper does at startup.

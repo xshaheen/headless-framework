@@ -245,7 +245,7 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
         var act = () => host.StartAsync(AbortToken);
 
         // then
-        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*AddHeadlessMessaging*");
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*AddHeadlessMessaging*");
     }
 
     [Fact]

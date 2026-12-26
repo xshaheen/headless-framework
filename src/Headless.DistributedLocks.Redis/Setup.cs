@@ -67,7 +67,7 @@ public static class SetupDistributedLocksRedis
         /// <returns>The same <see cref="HeadlessDistributedLocksSetupBuilder"/> for chaining.</returns>
         public HeadlessDistributedLocksSetupBuilder UseRedisReleaseSignal()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterReleaseSignal(static services =>
                 services.Replace(
                     ServiceDescriptor.Singleton<IDistributedLockReleaseSignal, RedisDistributedLockReleaseSignal>()
                 )

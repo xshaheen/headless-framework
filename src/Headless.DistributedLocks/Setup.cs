@@ -100,6 +100,8 @@ public static class SetupDistributedLocks
             extension.AddServices(services);
         }
 
+        setup.ReleaseSignal?.Invoke(services);
+
         foreach (var action in setup.CrossCuttingExtensions)
         {
             action(services);

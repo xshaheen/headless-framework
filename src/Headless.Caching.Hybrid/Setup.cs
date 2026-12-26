@@ -136,7 +136,7 @@ public static class SetupHybridCache
         /// <returns>The setup builder for chaining.</returns>
         public HeadlessCachingSetupBuilder UseSingleInstanceBackplane()
         {
-            setup.RegisterCrossCuttingExtension(static services =>
+            setup.RegisterBackplane(static services =>
                 services.Replace(
                     ServiceDescriptor.Singleton<IHybridCacheBackplane, SingleInstanceHybridCacheBackplane>()
                 )
