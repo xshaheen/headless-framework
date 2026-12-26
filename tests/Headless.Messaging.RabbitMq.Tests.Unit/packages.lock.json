@@ -677,6 +677,12 @@
           "RabbitMQ.Client": "[7.3.1, )"
         }
       },
+      "headless.messaging.storage.inmemory": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Messaging": "[1.0.0, )"
+        }
+      },
       "headless.multitenancy.abstractions": {
         "type": "Project",
         "dependencies": {

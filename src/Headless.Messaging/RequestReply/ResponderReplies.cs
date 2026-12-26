@@ -35,9 +35,16 @@ internal sealed class ResponderReplies(
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(services);
 
     // A host whose transport cannot reply never resolves a responder, but a plain consumer on it can still be reached by
-    // a request; such a host drops the fault it cannot send.
+    // a request; such a host drops the fault it cannot send. The sender is built here, not registered, because a
+    // container that validates on build refuses a registration it cannot construct.
     private readonly Lazy<ReplySender?> _sender = new(() =>
-        services.GetService<IReplyTransport>() is null ? null : services.GetRequiredService<ReplySender>()
+        services.GetService<IReplyTransport>() is { } transport
+            ? new ReplySender(
+                transport,
+                services.GetRequiredService<ILogger<ReplySender>>(),
+                services.GetService<MessagingMetrics>()
+            )
+            : null
     );
 
     /// <summary>The fault code a consume failure maps to: what the caller can conclude about the work.</summary>

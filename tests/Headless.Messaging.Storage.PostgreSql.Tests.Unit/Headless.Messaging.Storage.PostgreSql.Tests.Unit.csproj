@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\MessagingHostValidationTestsBase.cs" Link="MessagingHostValidationTestsBase.cs" />
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
   </ItemGroup>
   <ItemGroup>
