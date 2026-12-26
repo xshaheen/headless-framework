@@ -420,7 +420,7 @@ internal sealed class SettingManager(
     /// <inheritdoc/>
     /// <exception cref="ArgumentNullException"><paramref name="values"/> or <paramref name="providerName"/> is <see langword="null"/>.</exception>
     /// <exception cref="Headless.Primitives.ConflictException">A setting in <paramref name="values"/> is not defined, the provider named <paramref name="providerName"/> is not registered, or the resolved provider does not support write operations.</exception>
-    public Task SetAsync(
+    public Task SetAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -518,7 +518,7 @@ internal sealed class SettingManager(
     }
 
     /// <inheritdoc/>
-    public Task<string> SetVersionedAsync(
+    public Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,
         string? providerKey,
@@ -887,7 +887,7 @@ internal sealed class SettingManager(
     }
 
     /// <inheritdoc/>
-    public async Task DeleteAsync(
+    public async Task DeleteAndCommitAsync(
         string providerName,
         string providerKey,
         CancellationToken cancellationToken = default

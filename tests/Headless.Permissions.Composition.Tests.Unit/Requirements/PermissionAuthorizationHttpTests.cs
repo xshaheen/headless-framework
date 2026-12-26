@@ -49,7 +49,7 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
     {
         // given
         await using var app = await _StartAsync();
-        await app.Services.GetRequiredService<IPermissionManager>().GrantToUserAsync(_Edit, _User, AbortToken);
+        await app.Services.GetRequiredService<IPermissionManager>().GrantToUserAndCommitAsync(_Edit, _User, AbortToken);
 
         // when
         using var response = await _GetAsync(app, path, _User);
@@ -71,7 +71,9 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
 
         if (prohibited)
         {
-            await app.Services.GetRequiredService<IPermissionManager>().RevokeFromUserAsync(_Edit, _User, AbortToken);
+            await app
+                .Services.GetRequiredService<IPermissionManager>()
+                .RevokeFromUserAndCommitAsync(_Edit, _User, AbortToken);
         }
 
         // when
@@ -117,7 +119,7 @@ public sealed class PermissionAuthorizationHttpTests : TestBase
             services.Configure<PermissionManagementOptions>(x => x.PolicyNamePrefix = "permission:")
         );
         using var refused = await _GetAsync(app, "/minimal/orders", _User);
-        await app.Services.GetRequiredService<IPermissionManager>().GrantToUserAsync(_Edit, _User, AbortToken);
+        await app.Services.GetRequiredService<IPermissionManager>().GrantToUserAndCommitAsync(_Edit, _User, AbortToken);
 
         // when
         using var response = await _GetAsync(app, "/minimal/orders", _User);

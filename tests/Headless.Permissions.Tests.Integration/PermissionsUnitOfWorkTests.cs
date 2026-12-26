@@ -98,7 +98,7 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         using var host = _CreateHost();
         await host
             .Services.GetRequiredService<IPermissionManager>()
-            .GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
+            .GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
         var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
         var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
         await using var connection = new NpgsqlConnection(Fixture.SqlConnectionString);
@@ -133,13 +133,13 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
             ],
             AbortToken
         );
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
         var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
         var dbFactory = host.Services.GetRequiredService<IDbContextFactory<PermissionsTestDbContext>>();
         await using var db = await dbFactory.CreateDbContextAsync(AbortToken);
 
         // when one grant is unset autonomously and the other inside an EF unit
-        await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
+        await manager.UnsetForRoleAndCommitAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
 
         await factory.RunAsync(
             db,
@@ -155,7 +155,7 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         );
 
         // and unsetting the now absent grant again does nothing
-        await manager.UnsetForRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
+        await manager.UnsetForRoleAndCommitAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
 
         // then only the defined permission's grant remains
         (await repository.GetListAsync("Role", "admin", AbortToken))
@@ -164,7 +164,8 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         (await repository.GetListAsync("Role", "editor", AbortToken)).Should().BeEmpty();
 
         // and setting the retired name still throws
-        var set = () => manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
+        var set = () =>
+            manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Retired"), "admin", AbortToken);
         await set.Should().ThrowAsync<ConflictException>();
     }
 
@@ -178,13 +179,21 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
         var store = host.Services.GetRequiredService<IPermissionGrantStore>();
         var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
 
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_a:u1", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Delete"), "ws_a:u2", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_ab:u1", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_%_a[1]\\:u1", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "ws_XX_a1\\:u1", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "bulk-1", AbortToken);
-        await manager.GrantToRoleAsync(Permission.FromRuntimeName("Users.Delete"), "bulk-2", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "ws_a:u1", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Delete"), "ws_a:u2", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "ws_ab:u1", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName("Users.Create"),
+            "ws_%_a[1]\\:u1",
+            AbortToken
+        );
+        await manager.GrantToRoleAndCommitAsync(
+            Permission.FromRuntimeName("Users.Create"),
+            "ws_XX_a1\\:u1",
+            AbortToken
+        );
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "bulk-1", AbortToken);
+        await manager.GrantToRoleAndCommitAsync(Permission.FromRuntimeName("Users.Delete"), "bulk-2", AbortToken);
 
         // Warm caches
         (await store.IsGrantedAsync("Users.Create", "Role", "ws_a:u1", AbortToken))
@@ -198,8 +207,8 @@ public sealed class PermissionsUnitOfWorkTests(PermissionsTestFixture fixture) :
             .Be(PermissionGrantStatus.Granted);
 
         // when — autonomous multi-key delete and wildcard-bearing prefix delete
-        await manager.DeleteAsync("Role", ["bulk-1", "bulk-2"], AbortToken);
-        await manager.DeleteByProviderKeyPrefixAsync("Role", "ws_%_a[1]\\:", AbortToken);
+        await manager.DeleteAndCommitAsync("Role", ["bulk-1", "bulk-2"], AbortToken);
+        await manager.DeleteByProviderKeyPrefixAndCommitAsync("Role", "ws_%_a[1]\\:", AbortToken);
 
         // then
         (await store.IsGrantedAsync("Users.Create", "Role", "bulk-1", AbortToken))

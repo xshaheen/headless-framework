@@ -39,7 +39,7 @@ public static class SettingManagerExtensions
         /// The setting is not defined, the provider's level is narrower than the setting's <see cref="Setting.Scope"/>, or
         /// the provider is not registered or is read-only.
         /// </exception>
-        public Task SetAsync<T>(
+        public Task SetAndCommitAsync<T>(
             Setting<T> setting,
             T value,
             string providerName,
@@ -54,7 +54,7 @@ public static class SettingManagerExtensions
                 [setting.Name] = StoredValueText.Write(value, StorageJson.For(settingManager)),
             };
 
-            return settingManager.SetAsync(values, providerName, providerKey, cancellationToken);
+            return settingManager.SetAndCommitAsync(values, providerName, providerKey, cancellationToken);
         }
 
         /// <summary>
@@ -69,7 +69,7 @@ public static class SettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// The setting is not defined, or the provider is not registered or is read-only.
         /// </exception>
-        public Task UnsetAsync(
+        public Task UnsetAndCommitAsync(
             Setting setting,
             string providerName,
             string? providerKey,
@@ -80,7 +80,7 @@ public static class SettingManagerExtensions
 
             var values = new Dictionary<string, string?>(StringComparer.Ordinal) { [setting.Name] = null };
 
-            return settingManager.SetAsync(values, providerName, providerKey, cancellationToken);
+            return settingManager.SetAndCommitAsync(values, providerName, providerKey, cancellationToken);
         }
 
         internal async Task<T> ReadTypedAsync<T>(

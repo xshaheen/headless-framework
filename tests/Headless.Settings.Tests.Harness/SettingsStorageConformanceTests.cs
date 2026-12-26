@@ -275,8 +275,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         });
         await host.StartAsync(AbortToken);
         var manager = host.Services.GetRequiredService<ISettingManager>();
-        await manager.SetGlobalAsync(_ThemeSettingKey, "dark", AbortToken);
-        await manager.SetForTenantAsync(_ThemeSettingKey, "light", "t1", cancellationToken: AbortToken);
+        await manager.SetGlobalAndCommitAsync(_ThemeSettingKey, "dark", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_ThemeSettingKey, "light", "t1", cancellationToken: AbortToken);
 
         // when
         var value = await manager.GetForUserAsync(_ThemeSettingKey, "user-1", cancellationToken: AbortToken);
@@ -302,8 +302,8 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
         var userValues = new Dictionary<string, string?>(StringComparer.Ordinal) { [_ThemeSetting] = "dark" };
 
         // when
-        await manager.SetAllForTenantAsync(tenantValues, "t1", AbortToken);
-        await manager.SetAllForUserAsync(userValues, "user-1", AbortToken);
+        await manager.SetAllForTenantAndCommitAsync(tenantValues, "t1", AbortToken);
+        await manager.SetAllForUserAndCommitAsync(userValues, "user-1", AbortToken);
 
         // then each id holds its own value, and another id holds none
         var forTenant = await manager.GetValueAsync(

@@ -122,11 +122,11 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // then both hold their own row, so a later edition change does not reach the tenant
         (await _StoredAsync(host, FeatureValueProviderNames.Edition, _Edition)).Should().ContainSingle();
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().ContainSingle();
-        await manager.SetForEditionAsync(_FeatureKey, "50", _Edition);
+        await manager.SetForEditionAndCommitAsync(_FeatureKey, "50", _Edition);
         (await manager.GetForTenantAsync(_FeatureKey, "t1")).Should().Be("25");
 
         // and null returns the tenant to its edition
-        await manager.SetForTenantAsync(_FeatureKey, null, "t1");
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, null, "t1");
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().BeEmpty();
         (await manager.GetForTenantAsync(_FeatureKey, "t1")).Should().Be("50");
     }
@@ -166,7 +166,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         // given a committed tenant value the cache already holds
         using var host = await _StartHostAsync();
         var manager = host.Services.GetRequiredService<IFeatureManager>();
-        await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         (await _TenantAsync(manager)).Should().Be("10");
         await using var connection = await _OpenAsync(fixture.ConnectionString);
 
@@ -233,7 +233,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IFeatureManager>();
-        await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         (await _TenantAsync(manager)).Should().Be("10");
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
@@ -275,7 +275,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         using var provisioned = await _StartHostAsync();
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IFeatureManager>();
-        await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         var read = await _ReadGroupAsync(manager);
         _bus.ClearReceivedCalls();
         await using var connection = await _OpenAsync(fixture.ConnectionString);
@@ -313,7 +313,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         if (stored)
         {
-            await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
+            await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -404,7 +404,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         if (stored)
         {
-            await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
+            await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -414,7 +414,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         {
             // when the injected save starts while the unit holds the group
             await _SaveAsync(unit, ("20", null), read.Version);
-            losing = manager.SetVersionedAsync(
+            losing = manager.SetVersionedAndCommitAsync(
                 _Values((null, "30")),
                 FeatureValueProviderNames.Tenant,
                 "t1",
@@ -447,7 +447,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             await unit.Features.SetForTenantAsync(_FeatureKey, "20", "t1", cancellationToken: AbortToken);
 
             // when a versioned save starts from the version read before it
-            losing = manager.SetVersionedAsync(
+            losing = manager.SetVersionedAndCommitAsync(
                 _Values((null, "30")),
                 FeatureValueProviderNames.Tenant,
                 "t1",
@@ -482,8 +482,8 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         if (scopeWrittenBefore)
         {
             // Cleared again, so only the lock row stays: two writes of one stored value would conflict without it.
-            await manager.SetForTenantAsync(_FeatureKey, "10", "t1");
-            await manager.SetForTenantAsync(_FeatureKey, null, "t1");
+            await manager.SetForTenantAndCommitAsync(_FeatureKey, "10", "t1");
+            await manager.SetForTenantAndCommitAsync(_FeatureKey, null, "t1");
         }
 
         var read = await _ReadGroupAsync(manager);
@@ -493,7 +493,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         await host
             .Services.GetRequiredService<IFeatureValueRecordRepository>()
             .GetListEnlistedAsync(unit, FeatureValueProviderNames.Tenant, "t1", AbortToken);
-        await manager.SetForTenantAsync(_FeatureKey, "20", "t1");
+        await manager.SetForTenantAndCommitAsync(_FeatureKey, "20", "t1");
 
         // when
         var act = async () => await _SaveAsync(unit, (null, "30"), read.Version);
@@ -528,7 +528,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
                 seats.Version,
                 AbortToken
             );
-            waiting = manager.SetVersionedAsync(
+            waiting = manager.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal) { [_OtherFeature] = "30" },
                 FeatureValueProviderNames.Tenant,
                 "t1",
@@ -595,7 +595,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         using var host = await _StartStoreHostAsync(entityFramework);
         var manager = host.Services.GetRequiredService<IFeatureManager>();
         var read = await _ReadGroupAsync(manager);
-        using var probe = new CommandProbe(() => manager.SetForTenantAsync(_FeatureKey, "20", "t1"));
+        using var probe = new CommandProbe(() => manager.SetForTenantAndCommitAsync(_FeatureKey, "20", "t1"));
 
         // when
         var version = await host
@@ -632,7 +632,7 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
 
         // when a rival saves the same group before the unit that changed nothing ends
         (await _SaveAsync(unit, (null, null), read.Version)).Should().Be(read.Version);
-        var waiting = manager.SetVersionedAsync(
+        var waiting = manager.SetVersionedAndCommitAsync(
             _Values((null, "30")),
             FeatureValueProviderNames.Tenant,
             "t1",

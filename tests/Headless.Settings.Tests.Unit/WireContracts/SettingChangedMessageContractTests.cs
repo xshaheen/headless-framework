@@ -136,7 +136,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
 
         await provider
             .GetRequiredService<ISettingManager>()
-            .SetGlobalAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
+            .SetGlobalAndCommitAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         var unit = Substitute.For<IUnitOfWork>();
         await provider
@@ -243,7 +243,7 @@ public sealed class SettingChangedMessageContractTests : TestBase
         // when
         await provider
             .GetRequiredService<ISettingManager>()
-            .SetGlobalAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
+            .SetGlobalAndCommitAsync(Setting.FromRuntimeName<string>("App.Theme"), "dark", AbortToken);
 
         // then
         await spyBus

@@ -99,7 +99,7 @@ public sealed class FeatureManagerTests : TestBase
         read.Version.Should().Be("current");
         read.Values.Should().ContainSingle().Which.Value.Should().Be("true");
         var save = () =>
-            _sut.SetVersionedAsync(
+            _sut.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal) { ["Reports"] = "false" },
                 "Provider1",
                 "t1",
@@ -439,7 +439,7 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
 
         // when
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             Feature.FromRuntimeName<string>(featureName),
             "value",
             "Provider1",
@@ -469,7 +469,7 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1", "Feature2"]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then
         await _provider.Received(1).DeleteAllAsync("key1", AbortToken);
@@ -498,7 +498,7 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns(["Feature1"]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then Feature2 is neither cleared nor announced: nothing changed for it
         await fallbackProvider.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
@@ -517,7 +517,7 @@ public sealed class FeatureManagerTests : TestBase
         _provider.DeleteAllAsync("key1", AbortToken).Returns([]);
 
         // when
-        await _sut.DeleteAsync("Provider1", "key1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Provider1", "key1", AbortToken);
 
         // then
         await _bus.DidNotReceive()
@@ -598,7 +598,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await busless.SetAsync(
+            await busless.SetAndCommitAsync(
                 Feature.FromRuntimeName<string>(featureName),
                 "value",
                 "Provider1",
@@ -631,7 +631,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(
+            await _sut.SetAndCommitAsync(
                 Feature.FromRuntimeName<string>(featureName),
                 "value",
                 "Provider1",
@@ -670,7 +670,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = async () =>
-            await _sut.SetAsync(
+            await _sut.SetAndCommitAsync(
                 Feature.FromRuntimeName<string>(featureName),
                 "value",
                 "Provider1",
@@ -699,7 +699,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await _provider
@@ -739,7 +739,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Missing"] = "b" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -766,7 +766,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        var act = async () => await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowAsync<ConflictException>();
@@ -805,7 +805,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "Provider1", "key1", cancellationToken: AbortToken);
 
         // then the equal value is stored like the other, and null still clears
         await _provider
@@ -836,7 +836,7 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Reports"] = "true" };
 
         // when
-        await _sut.SetVersionedAsync(values, "Provider1", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(values, "Provider1", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _provider
@@ -860,7 +860,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(
+            _sut.SetAndCommitAsync(
                 Feature.FromRuntimeName<string>("Reports"),
                 "true",
                 DefaultValueFeatureValueProvider.ProviderName,
@@ -880,7 +880,7 @@ public sealed class FeatureManagerTests : TestBase
     public async Task should_write_and_announce_nothing_for_an_empty_batch()
     {
         // when
-        await _sut.SetAsync(
+        await _sut.SetAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal),
             "Provider1",
             "key1",
@@ -908,7 +908,8 @@ public sealed class FeatureManagerTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["Feature1"] = "a", ["Feature2"] = "b" };
 
         // when
-        var act = async () => await _sut.SetAsync(values, "Unregistered", "key1", cancellationToken: AbortToken);
+        var act = async () =>
+            await _sut.SetAndCommitAsync(values, "Unregistered", "key1", cancellationToken: AbortToken);
 
         // then the error is about the provider, not whichever feature happened to come first
         var error = (await act.Should().ThrowAsync<ConflictException>())
@@ -939,7 +940,7 @@ public sealed class FeatureManagerTests : TestBase
         };
 
         // when
-        await _sut.SetAsync(values, "PerValue", "key1", cancellationToken: AbortToken);
+        await _sut.SetAndCommitAsync(values, "PerValue", "key1", cancellationToken: AbortToken);
 
         // then
         provider.Values.Should().ContainSingle().Which.Should().Be(new KeyValuePair<string, string>("Feature1", "a"));
@@ -1151,7 +1152,7 @@ public sealed class FeatureManagerTests : TestBase
 
         // when
         var act = () =>
-            _sut.SetAsync(
+            _sut.SetAndCommitAsync(
                 Feature.FromRuntimeName<string>("Billing.Seats"),
                 "500",
                 "Tenant",

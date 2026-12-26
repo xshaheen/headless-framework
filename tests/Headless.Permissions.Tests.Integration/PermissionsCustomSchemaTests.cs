@@ -88,7 +88,7 @@ public sealed class PermissionsCustomSchemaTests(PermissionsTestFixture fixture)
         var userId = Guid.NewGuid().ToString();
 
         // when
-        await permissionManager.GrantToUserAsync(_PermissionNameKey, userId, AbortToken);
+        await permissionManager.GrantToUserAndCommitAsync(_PermissionNameKey, userId, AbortToken);
 
         // then
         (await _TableHasRowsAsync(_Schema, _GrantsTableName)).Should().BeTrue();

@@ -40,7 +40,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         );
     }
 
-    public Task SetAsync(
+    public Task SetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -51,7 +51,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
-    public Task SetAsync(
+    public Task SetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -62,7 +62,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
-    public Task UnsetAsync(
+    public Task UnsetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -72,7 +72,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
-    public Task UnsetAsync(
+    public Task UnsetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -82,12 +82,16 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
-    public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)
+    public Task DeleteAndCommitAsync(
+        string providerName,
+        string providerKey,
+        CancellationToken cancellationToken = default
+    )
     {
         return Task.CompletedTask;
     }
 
-    public Task DeleteAsync(
+    public Task DeleteAndCommitAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken = default
@@ -96,7 +100,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
         return Task.CompletedTask;
     }
 
-    public Task DeleteByProviderKeyPrefixAsync(
+    public Task DeleteByProviderKeyPrefixAndCommitAsync(
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken = default
@@ -122,7 +126,7 @@ public sealed class AlwaysAllowPermissionManager(IPermissionDefinitionManager de
     }
 
     /// <summary>Accepts every save and stores nothing, like the other writes of this manager.</summary>
-    public Task<string> SetVersionedAsync(
+    public Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,

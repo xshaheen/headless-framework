@@ -53,7 +53,8 @@ public sealed class FeatureManagerDeleteTests : TestBase
         ]);
 
         // when
-        var autonomous = () => _Manager.DeleteAsync(FeatureValueProviderNames.Tenant, providerKey!, AbortToken);
+        var autonomous = () =>
+            _Manager.DeleteAndCommitAsync(FeatureValueProviderNames.Tenant, providerKey!, AbortToken);
         var enlisted = () => _Enlisted.DeleteAsync(_unit, FeatureValueProviderNames.Tenant, providerKey!, AbortToken);
 
         // then
@@ -71,7 +72,7 @@ public sealed class FeatureManagerDeleteTests : TestBase
         _store.DeleteEnlistedAsync(_unit, "Retired", "tenant-1", AbortToken).Returns(["Reports"]);
 
         // when
-        await _Manager.DeleteAsync("Retired", "tenant-1", AbortToken);
+        await _Manager.DeleteAndCommitAsync("Retired", "tenant-1", AbortToken);
         await _Enlisted.DeleteAsync(_unit, "Retired", "tenant-1", AbortToken);
 
         // then the autonomous delete is announced now, and the enlisted one waits for its unit to commit
@@ -86,7 +87,7 @@ public sealed class FeatureManagerDeleteTests : TestBase
         _providers.ValueProviders.Returns([new DefaultValueFeatureValueProvider()]);
 
         // when
-        await _Manager.DeleteAsync(FeatureValueProviderNames.DefaultValue, "key", AbortToken);
+        await _Manager.DeleteAndCommitAsync(FeatureValueProviderNames.DefaultValue, "key", AbortToken);
 
         // then
         _store.ReceivedCalls().Should().BeEmpty();
@@ -127,7 +128,7 @@ public sealed class FeatureManagerDeleteTests : TestBase
         _providers.ValueProviders.Returns([custom, new TenantFeatureValueProvider(store, new TestCurrentTenant())]);
 
         // when
-        var act = () => _Manager.DeleteAsync(FeatureValueProviderNames.Tenant, "tenant-1", AbortToken);
+        var act = () => _Manager.DeleteAndCommitAsync(FeatureValueProviderNames.Tenant, "tenant-1", AbortToken);
 
         // then the caller sees the fault, and peers still learn that both values are gone
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");

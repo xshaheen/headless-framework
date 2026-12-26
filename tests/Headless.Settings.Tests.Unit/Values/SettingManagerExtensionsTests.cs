@@ -137,10 +137,10 @@ public sealed class SettingManagerExtensionsTests : TestBase
         [
             async () => await _manager.GetAllForTenantAsync(null!, cancellationToken: AbortToken),
             async () => await _manager.GetAllForTenantAsync([_Limit], null!, cancellationToken: AbortToken),
-            async () => await _manager.SetAllForTenantAsync(values, null!, AbortToken),
+            async () => await _manager.SetAllForTenantAndCommitAsync(values, null!, AbortToken),
             async () => await _manager.GetAllForUserAsync(null!, cancellationToken: AbortToken),
             async () => await _manager.GetAllForUserAsync([_Limit], null!, cancellationToken: AbortToken),
-            async () => await _manager.SetAllForUserAsync(values, null!, AbortToken),
+            async () => await _manager.SetAllForUserAndCommitAsync(values, null!, AbortToken),
         ];
 
         // then
@@ -182,10 +182,10 @@ public sealed class SettingManagerExtensionsTests : TestBase
     public async Task should_write_a_string_raw_and_every_other_type_as_json()
     {
         // when
-        await _manager.SetGlobalAsync(_Currency, "USD", AbortToken);
-        await _manager.SetGlobalAsync(_Limit, 5, AbortToken);
-        await _manager.SetGlobalAsync(_Enabled, value: true, AbortToken);
-        await _manager.SetGlobalAsync(_Window, new Window(1, 5), AbortToken);
+        await _manager.SetGlobalAndCommitAsync(_Currency, "USD", AbortToken);
+        await _manager.SetGlobalAndCommitAsync(_Limit, 5, AbortToken);
+        await _manager.SetGlobalAndCommitAsync(_Enabled, value: true, AbortToken);
+        await _manager.SetGlobalAndCommitAsync(_Window, new Window(1, 5), AbortToken);
 
         // then
         await _ReceivedAsync(_Currency, "USD", SettingValueProviderNames.Global);
@@ -198,12 +198,12 @@ public sealed class SettingManagerExtensionsTests : TestBase
     public async Task should_write_and_remove_through_the_provider_that_each_call_names()
     {
         // when
-        await _manager.SetForTenantAsync(_Limit, 3, "t1", AbortToken);
-        await _manager.SetForUserAsync(_Limit, 4, "u1", AbortToken);
-        await _manager.SetAsync(_Limit, 5, "Account", "a1", AbortToken);
-        await _manager.UnsetGlobalAsync(_Limit, AbortToken);
-        await _manager.UnsetForTenantAsync(_Limit, "t1", AbortToken);
-        await _manager.UnsetForUserAsync(_Limit, "u1", AbortToken);
+        await _manager.SetForTenantAndCommitAsync(_Limit, 3, "t1", AbortToken);
+        await _manager.SetForUserAndCommitAsync(_Limit, 4, "u1", AbortToken);
+        await _manager.SetAndCommitAsync(_Limit, 5, "Account", "a1", AbortToken);
+        await _manager.UnsetGlobalAndCommitAsync(_Limit, AbortToken);
+        await _manager.UnsetForTenantAndCommitAsync(_Limit, "t1", AbortToken);
+        await _manager.UnsetForUserAndCommitAsync(_Limit, "u1", AbortToken);
 
         // then
         await _ReceivedAsync(_Limit, "3", SettingValueProviderNames.Tenant, "t1");
@@ -221,14 +221,14 @@ public sealed class SettingManagerExtensionsTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "1", ["B"] = null };
 
         // when
-        await _manager.SetAllGlobalAsync(values, AbortToken);
-        await _manager.SetAllForTenantAsync(values, "t1", AbortToken);
-        await _manager.SetAllForUserAsync(values, "u1", AbortToken);
+        await _manager.SetAllGlobalAndCommitAsync(values, AbortToken);
+        await _manager.SetAllForTenantAndCommitAsync(values, "t1", AbortToken);
+        await _manager.SetAllForUserAndCommitAsync(values, "u1", AbortToken);
 
         // then
-        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.Global, null, AbortToken);
-        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.Tenant, "t1", AbortToken);
-        await _manager.Received(1).SetAsync(values, SettingValueProviderNames.User, "u1", AbortToken);
+        await _manager.Received(1).SetAndCommitAsync(values, SettingValueProviderNames.Global, null, AbortToken);
+        await _manager.Received(1).SetAndCommitAsync(values, SettingValueProviderNames.Tenant, "t1", AbortToken);
+        await _manager.Received(1).SetAndCommitAsync(values, SettingValueProviderNames.User, "u1", AbortToken);
     }
 
     [Fact]
@@ -239,10 +239,10 @@ public sealed class SettingManagerExtensionsTests : TestBase
         [
             async () => _ = await _manager.GetForTenantAsync(_Limit, null!, AbortToken),
             async () => _ = await _manager.GetForUserAsync(_Limit, null!, AbortToken),
-            () => _manager.SetForTenantAsync(_Limit, 1, null!, AbortToken),
-            () => _manager.SetForUserAsync(_Limit, 1, null!, AbortToken),
-            () => _manager.UnsetForTenantAsync(_Limit, null!, AbortToken),
-            () => _manager.UnsetForUserAsync(_Limit, null!, AbortToken),
+            () => _manager.SetForTenantAndCommitAsync(_Limit, 1, null!, AbortToken),
+            () => _manager.SetForUserAndCommitAsync(_Limit, 1, null!, AbortToken),
+            () => _manager.UnsetForTenantAndCommitAsync(_Limit, null!, AbortToken),
+            () => _manager.UnsetForUserAndCommitAsync(_Limit, null!, AbortToken),
         ];
 
         // then
@@ -300,7 +300,7 @@ public sealed class SettingManagerExtensionsTests : TestBase
     {
         return _manager
             .Received(1)
-            .SetAsync(
+            .SetAndCommitAsync(
                 Arg.Is<IReadOnlyDictionary<string, string?>>(x => x.Count == 1 && x[setting.Name] == text),
                 providerName,
                 providerKey,

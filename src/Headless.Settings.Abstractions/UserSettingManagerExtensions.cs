@@ -80,7 +80,7 @@ public static class UserSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// The setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetForUserAsync<T>(
+        public Task SetForUserAndCommitAsync<T>(
             Setting<T> setting,
             T value,
             string userId,
@@ -89,7 +89,13 @@ public static class UserSettingManagerExtensions
         {
             Argument.IsNotNull(userId);
 
-            return settingManager.SetAsync(setting, value, SettingValueProviderNames.User, userId, cancellationToken);
+            return settingManager.SetAndCommitAsync(
+                setting,
+                value,
+                SettingValueProviderNames.User,
+                userId,
+                cancellationToken
+            );
         }
 
         /// <summary>
@@ -110,7 +116,7 @@ public static class UserSettingManagerExtensions
         /// <exception cref="Headless.Primitives.ConflictException">
         /// A setting is not defined or does not allow a value at this level, or no writable provider serves the level.
         /// </exception>
-        public Task SetAllForUserAsync(
+        public Task SetAllForUserAndCommitAsync(
             IReadOnlyDictionary<string, string?> values,
             string userId,
             CancellationToken cancellationToken = default
@@ -118,7 +124,7 @@ public static class UserSettingManagerExtensions
         {
             Argument.IsNotNull(userId);
 
-            return settingManager.SetAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
+            return settingManager.SetAndCommitAsync(values, SettingValueProviderNames.User, userId, cancellationToken);
         }
 
         /// <summary>
@@ -130,11 +136,20 @@ public static class UserSettingManagerExtensions
         /// <param name="cancellationToken">The abort token.</param>
         /// <exception cref="ArgumentNullException"><paramref name="setting"/> or <paramref name="userId"/> is <see langword="null"/>.</exception>
         /// <exception cref="Headless.Primitives.ConflictException">The setting is not defined.</exception>
-        public Task UnsetForUserAsync(Setting setting, string userId, CancellationToken cancellationToken = default)
+        public Task UnsetForUserAndCommitAsync(
+            Setting setting,
+            string userId,
+            CancellationToken cancellationToken = default
+        )
         {
             Argument.IsNotNull(userId);
 
-            return settingManager.UnsetAsync(setting, SettingValueProviderNames.User, userId, cancellationToken);
+            return settingManager.UnsetAndCommitAsync(
+                setting,
+                SettingValueProviderNames.User,
+                userId,
+                cancellationToken
+            );
         }
     }
 }

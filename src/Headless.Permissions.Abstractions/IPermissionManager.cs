@@ -64,7 +64,7 @@ public interface IPermissionManager
     /// Thrown when the permission is not defined, is disabled, restricts its providers and does not allow
     /// <paramref name="providerName"/>, or when no grant provider with that name is registered.
     /// </exception>
-    Task SetAsync(
+    Task SetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -73,7 +73,7 @@ public interface IPermissionManager
     );
 
     /// <summary>
-    /// Batch overload of <see cref="SetAsync(Permission, string, string, bool, CancellationToken)"/> applying the same
+    /// Batch overload of <see cref="SetAndCommitAsync(Permission, string, string, bool, CancellationToken)"/> applying the same
     /// grant/prohibit state to every name. The change is rejected as a whole (no partial application) if any name
     /// fails validation.
     /// </summary>
@@ -81,7 +81,7 @@ public interface IPermissionManager
     /// Thrown when any permission is not defined, is disabled, restricts its providers and does not allow
     /// <paramref name="providerName"/>, or when no grant provider with that name is registered.
     /// </exception>
-    Task SetAsync(
+    Task SetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -91,7 +91,7 @@ public interface IPermissionManager
 
     /// <summary>
     /// Reads what a group of permissions holds for one provider target (for example a role) together with the group's
-    /// version, for an edit form that saves it back with <see cref="SetVersionedAsync"/>.
+    /// version, for an edit form that saves it back with <see cref="SetVersionedAndCommitAsync"/>.
     /// </summary>
     /// <param name="permissions">The permissions of the group. Save back exactly this set.</param>
     /// <param name="providerName">The grant provider, for example <c>"Role"</c> or <c>"User"</c>.</param>
@@ -152,7 +152,7 @@ public interface IPermissionManager
     /// with that name is registered.
     /// </exception>
     /// <exception cref="NotSupportedException">The provider's storage cannot version its grants.</exception>
-    Task<string> SetVersionedAsync(
+    Task<string> SetVersionedAndCommitAsync(
         IReadOnlyDictionary<string, bool?> grants,
         string providerName,
         string providerKey,
@@ -166,7 +166,7 @@ public interface IPermissionManager
     /// </summary>
     /// <remarks>
     /// A name that is no longer defined is accepted, so an application can remove the grant of a permission it retired;
-    /// unsetting a name with no grant does nothing. <see cref="SetAsync(Permission, string, string, bool, CancellationToken)"/>
+    /// unsetting a name with no grant does nothing. <see cref="SetAndCommitAsync(Permission, string, string, bool, CancellationToken)"/>
     /// still refuses an undefined name.
     /// </remarks>
     /// <exception cref="Headless.Primitives.ConflictException">
@@ -176,7 +176,7 @@ public interface IPermissionManager
     /// <exception cref="ArgumentException">
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>
-    Task UnsetAsync(
+    Task UnsetAndCommitAsync(
         Permission permission,
         string providerName,
         string providerKey,
@@ -200,7 +200,7 @@ public interface IPermissionManager
     /// <paramref name="permissions"/> is empty, or <paramref name="providerName"/> or <paramref name="providerKey"/>
     /// is text some provider would not keep unchanged as a key.
     /// </exception>
-    Task UnsetAsync(
+    Task UnsetAndCommitAsync(
         IReadOnlyCollection<Permission> permissions,
         string providerName,
         string providerKey,
@@ -219,7 +219,7 @@ public interface IPermissionManager
     /// <exception cref="ArgumentException">
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>
-    Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
+    Task DeleteAndCommitAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Removes every permission grant (both grants and explicit prohibitions) recorded for all specified
@@ -234,7 +234,7 @@ public interface IPermissionManager
     /// <paramref name="providerName"/> or any key in <paramref name="providerKeys"/> is empty or text some provider
     /// would not keep unchanged as a key.
     /// </exception>
-    Task DeleteAsync(
+    Task DeleteAndCommitAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
         CancellationToken cancellationToken = default
@@ -257,7 +257,7 @@ public interface IPermissionManager
     /// <paramref name="providerName"/> or <paramref name="providerKeyPrefix"/> is empty, whitespace, or text some
     /// provider would not keep unchanged as a key.
     /// </exception>
-    Task DeleteByProviderKeyPrefixAsync(
+    Task DeleteByProviderKeyPrefixAndCommitAsync(
         string providerName,
         string providerKeyPrefix,
         CancellationToken cancellationToken = default

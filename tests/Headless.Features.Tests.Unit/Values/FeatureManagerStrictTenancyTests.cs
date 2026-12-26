@@ -58,7 +58,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
         );
 
         // when
-        await sut.SetAsync(
+        await sut.SetAndCommitAsync(
             Feature.FromRuntimeName<string>(featureName),
             "true",
             "Edition",

@@ -49,7 +49,8 @@ public sealed class SettingManagerVersionedTests : TestBase
             .ThrowsAsync(new DBConcurrencyException("changed"));
 
         // when
-        var act = () => _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "stale", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "stale", cancellationToken: AbortToken);
 
         // then
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
@@ -65,7 +66,7 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store)]);
 
         // when
-        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _store
@@ -95,7 +96,7 @@ public sealed class SettingManagerVersionedTests : TestBase
         _providerManager.Providers.Returns([new FakeStoreSettingValueProvider(_store), inherited]);
 
         // when
-        await _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
+        await _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "current", cancellationToken: AbortToken);
 
         // then
         await _store
@@ -129,7 +130,7 @@ public sealed class SettingManagerVersionedTests : TestBase
             .SetAllVersionedAsync(Arg.Any<IReadOnlyDictionary<string, string?>>(), "Store", "t1", "current", AbortToken)
             .Returns("committed");
 
-        var result = await _sut.SetVersionedAsync(
+        var result = await _sut.SetVersionedAndCommitAsync(
             _Values(requested),
             "Store",
             "t1",
@@ -169,7 +170,8 @@ public sealed class SettingManagerVersionedTests : TestBase
         ]);
 
         // when
-        var act = () => _sut.SetVersionedAsync(_Values("dark"), "Store", "t1", "v1", cancellationToken: AbortToken);
+        var act = () =>
+            _sut.SetVersionedAndCommitAsync(_Values("dark"), "Store", "t1", "v1", cancellationToken: AbortToken);
 
         // then
         await act.Should().ThrowExactlyAsync<NotSupportedException>();
@@ -208,7 +210,7 @@ public sealed class SettingManagerVersionedTests : TestBase
     {
         // when
         var act = () =>
-            _sut.SetVersionedAsync(
+            _sut.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal),
                 "Store",
                 "t1",

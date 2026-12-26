@@ -100,9 +100,9 @@ public sealed class UnitOfWorkPermissionsTests : TestBase
         var alwaysAllow = new AlwaysAllowPermissionManager(Substitute.For<IPermissionDefinitionManager>());
 
         var single = () =>
-            alwaysAllow.UnsetAsync(Permission.FromRuntimeName("Users.Create"), "Role", "admin", AbortToken);
+            alwaysAllow.UnsetAndCommitAsync(Permission.FromRuntimeName("Users.Create"), "Role", "admin", AbortToken);
         var batch = () =>
-            alwaysAllow.UnsetAsync([Permission.FromRuntimeName("Users.Create")], "Role", "admin", AbortToken);
+            alwaysAllow.UnsetAndCommitAsync([Permission.FromRuntimeName("Users.Create")], "Role", "admin", AbortToken);
 
         await single.Should().NotThrowAsync();
         await batch.Should().NotThrowAsync();

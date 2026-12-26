@@ -56,7 +56,12 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_unset_through_the_provider()
     {
         // when
-        await _sut.UnsetAsync(Permission.FromRuntimeName("Orders.Write"), _ProviderName, "ws_1:u1", AbortToken);
+        await _sut.UnsetAndCommitAsync(
+            Permission.FromRuntimeName("Orders.Write"),
+            _ProviderName,
+            "ws_1:u1",
+            AbortToken
+        );
 
         // then
         _provider.Records.Should().HaveCount(3).And.NotContain(("ws_1:u1", "Orders.Write"));
@@ -78,15 +83,16 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
         _provider.Records.Add((providerKey, name));
 
         // when
-        var one = () => _sut.UnsetAsync(Permission.FromRuntimeName(name), _ProviderName, providerKey, AbortToken);
+        var one = () =>
+            _sut.UnsetAndCommitAsync(Permission.FromRuntimeName(name), _ProviderName, providerKey, AbortToken);
         var batch = () =>
-            _sut.UnsetAsync(
+            _sut.UnsetAndCommitAsync(
                 [Permission.FromRuntimeName(name), Permission.FromRuntimeName("Orders.Read")],
                 _ProviderName,
                 providerKey,
                 AbortToken
             );
-        var none = () => _sut.UnsetAsync([], _ProviderName, "ws_1:u1", AbortToken);
+        var none = () => _sut.UnsetAndCommitAsync([], _ProviderName, "ws_1:u1", AbortToken);
 
         // then
         await one.Should().ThrowAsync<ArgumentException>();
@@ -100,7 +106,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_delete_one_target_through_the_provider()
     {
         // when
-        await _sut.DeleteAsync(_ProviderName, "ws_1:u1", AbortToken);
+        await _sut.DeleteAndCommitAsync(_ProviderName, "ws_1:u1", AbortToken);
 
         // then
         _provider.Records.Should().BeEquivalentTo([("ws_1:u2", "Orders.Read"), ("ws_2:u1", "Orders.Read")]);
@@ -112,7 +118,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_delete_several_targets_through_the_provider()
     {
         // when a key repeats and another stores nothing
-        await _sut.DeleteAsync(_ProviderName, ["ws_1:u1", "ws_1:u2", "ws_1:u1", "missing"], AbortToken);
+        await _sut.DeleteAndCommitAsync(_ProviderName, ["ws_1:u1", "ws_1:u2", "ws_1:u1", "missing"], AbortToken);
 
         // then each affected target is announced once
         _provider.Records.Should().Equal(("ws_2:u1", "Orders.Read"));
@@ -124,7 +130,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_not_ask_the_provider_to_delete_an_empty_batch()
     {
         // when
-        await _sut.DeleteAsync(_ProviderName, [], AbortToken);
+        await _sut.DeleteAndCommitAsync(_ProviderName, [], AbortToken);
 
         // then
         _provider.BatchDeletes.Should().Be(0);
@@ -135,7 +141,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
     public async Task should_delete_by_prefix_through_the_provider()
     {
         // when
-        await _sut.DeleteByProviderKeyPrefixAsync(_ProviderName, "ws_1:", AbortToken);
+        await _sut.DeleteByProviderKeyPrefixAndCommitAsync(_ProviderName, "ws_1:", AbortToken);
 
         // then
         _provider.Records.Should().Equal(("ws_2:u1", "Orders.Read"));
@@ -150,7 +156,7 @@ public sealed class PermissionManagerCustomProviderTests : TestBase
         _grantStore.DeleteAsync("Retired", "u1", AbortToken).Returns(["Orders.Read"]);
 
         // when
-        await _sut.DeleteAsync("Retired", "u1", AbortToken);
+        await _sut.DeleteAndCommitAsync("Retired", "u1", AbortToken);
 
         // then
         _published.Should().ContainSingle().Which.ProviderName.Should().Be("Retired");

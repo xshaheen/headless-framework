@@ -97,7 +97,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
 
         // when
         var act = () =>
-            settingManager.SetForUserAsync(Setting.FromRuntimeName<string?>(settingName), "NewValue", userId);
+            settingManager.SetForUserAndCommitAsync(Setting.FromRuntimeName<string?>(settingName), "NewValue", userId);
 
         // then
         var assertions = await act.Should().ThrowAsync<ConflictException>();
@@ -117,7 +117,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         const string settingName = "Setting1";
 
         // when
-        await settingManager.SetForUserAsync(
+        await settingManager.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(settingName),
             "NewValue",
             userId,
@@ -147,7 +147,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         const string settingName = "Setting4";
 
         // when
-        await settingManager.SetForUserAsync(
+        await settingManager.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(settingName),
             "NewValue",
             userId,
@@ -190,13 +190,13 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         });
         await using var scope = host.Services.CreateAsyncScope();
         var settingManager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
-        await settingManager.SetForTenantAsync(
+        await settingManager.SetForTenantAndCommitAsync(
             Setting.FromRuntimeName<string?>("Setting3"),
             "TenantValue",
             tenantId,
             cancellationToken: AbortToken
         );
-        await settingManager.SetForTenantAsync(
+        await settingManager.SetForTenantAndCommitAsync(
             Setting.FromRuntimeName<string?>("Setting5"),
             "TenantSecret",
             tenantId,
@@ -238,7 +238,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         var tenantId = Guid.NewGuid().ToString();
         const string settingName = "Setting4";
 
-        await settingManager.SetForTenantAsync(
+        await settingManager.SetForTenantAndCommitAsync(
             Setting.FromRuntimeName<string?>(settingName),
             "TenantSecret",
             tenantId,
@@ -284,7 +284,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         const string initialValue = "InitialValue";
         const string updatedValue = "UpdatedByRepository";
 
-        await settingManager.SetForUserAsync(
+        await settingManager.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(settingName),
             initialValue,
             userId,
@@ -387,7 +387,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
 
         // when: change dynamic setting value in host1
         var userId = Guid.NewGuid().ToString();
-        await settingManager1.SetForUserAsync(
+        await settingManager1.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(host1Setting),
             "NewValue1",
             userId,
@@ -416,7 +416,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
             .Be("NewValue1");
 
         // when: change dynamic setting value in host2
-        await settingManager2.SetForUserAsync(
+        await settingManager2.SetForUserAndCommitAsync(
             Setting.FromRuntimeName<string?>(host2Setting),
             "NewValue2",
             userId,
@@ -482,13 +482,13 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
         await using var scope = host.Services.CreateAsyncScope();
         var settingManager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
         var tenantId = Guid.NewGuid().ToString();
-        await settingManager.SetForTenantAsync(
+        await settingManager.SetForTenantAndCommitAsync(
             Setting.FromRuntimeName<string?>("Setting1"),
             "Stored",
             tenantId,
             cancellationToken: AbortToken
         );
-        await settingManager.SetForTenantAsync(
+        await settingManager.SetForTenantAndCommitAsync(
             Setting.FromRuntimeName<string?>("Setting4"),
             "Secret",
             tenantId,
@@ -555,7 +555,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
             tenantId,
             cancellationToken: AbortToken
         );
-        await settingManager.SetVersionedAsync(
+        await settingManager.SetVersionedAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["Setting1"] = "First", ["Setting2"] = null },
             TenantSettingValueProvider.ProviderName,
             tenantId,
@@ -565,7 +565,7 @@ public sealed class SettingManagerTests(SettingsTestFixture fixture) : SettingsT
 
         // when the second saves from the version it read
         var act = () =>
-            settingManager.SetVersionedAsync(
+            settingManager.SetVersionedAndCommitAsync(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
                     ["Setting1"] = "Second",

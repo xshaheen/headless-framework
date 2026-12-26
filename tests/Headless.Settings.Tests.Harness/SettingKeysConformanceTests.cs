@@ -38,9 +38,9 @@ public abstract class SettingKeysConformanceTests : TestBase
         var manager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
 
         // when
-        await manager.SetForTenantAsync(_Text, "plain \"text\"", "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(_Days, 30, "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(_Enabled, true, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Text, "plain \"text\"", "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Days, 30, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Enabled, true, "t1", cancellationToken: AbortToken);
 
         // then a string is stored as it is, and every other type as JSON
         (await _RowsAsync(scope, _Tenant, "t1"))
@@ -62,11 +62,11 @@ public abstract class SettingKeysConformanceTests : TestBase
         var runtimeKey = Setting.FromRuntimeName<int>("Billing.GracePeriodDays");
 
         // when each way of naming the setting writes over the one before it
-        await manager.SetForTenantAsync(_Days, 1, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Days, 1, "t1", cancellationToken: AbortToken);
         var throughRuntimeName = await manager.GetForTenantAsync(runtimeKey, "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(runtimeKey, 2, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(runtimeKey, 2, "t1", cancellationToken: AbortToken);
         var throughKey = await manager.GetForTenantAsync(_Days, "t1", cancellationToken: AbortToken);
-        await manager.SetAllForTenantAsync(
+        await manager.SetAllForTenantAndCommitAsync(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["Billing.GracePeriodDays"] = "3" },
             "t1",
             AbortToken
@@ -172,7 +172,7 @@ public abstract class SettingKeysConformanceTests : TestBase
         await using var scope = host.Services.CreateAsyncScope();
         await _InsertAsync(scope, _PlatformUrl.Name, "https://attacker.example", providerName, providerKey);
         var manager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
-        await manager.SetGlobalAsync(_PlatformUrl, "https://platform.example", AbortToken);
+        await manager.SetGlobalAndCommitAsync(_PlatformUrl, "https://platform.example", AbortToken);
 
         // when
         var single = await manager.GetValueAsync(
@@ -220,9 +220,23 @@ public abstract class SettingKeysConformanceTests : TestBase
         // when
         Func<Task>[] writes =
         [
-            () => manager.SetAsync(_PlatformUrl, "https://attacker.example", providerName, providerKey, AbortToken),
-            () => manager.SetAsync(runtimeKey, "https://attacker.example", providerName, providerKey, AbortToken),
-            () => manager.SetAsync(values, providerName, providerKey, AbortToken),
+            () =>
+                manager.SetAndCommitAsync(
+                    _PlatformUrl,
+                    "https://attacker.example",
+                    providerName,
+                    providerKey,
+                    AbortToken
+                ),
+            () =>
+                manager.SetAndCommitAsync(
+                    runtimeKey,
+                    "https://attacker.example",
+                    providerName,
+                    providerKey,
+                    AbortToken
+                ),
+            () => manager.SetAndCommitAsync(values, providerName, providerKey, AbortToken),
         ];
 
         // then nothing is stored, not even the allowed part of a group
@@ -250,12 +264,12 @@ public abstract class SettingKeysConformanceTests : TestBase
         // when
         await (
             asGroup
-                ? manager.SetAllForTenantAsync(
+                ? manager.SetAllForTenantAndCommitAsync(
                     new Dictionary<string, string?>(StringComparer.Ordinal) { [_PlatformUrl.Name] = null },
                     "t1",
                     AbortToken
                 )
-                : manager.UnsetForTenantAsync(_PlatformUrl, "t1", AbortToken)
+                : manager.UnsetForTenantAndCommitAsync(_PlatformUrl, "t1", AbortToken)
         );
 
         // then
@@ -271,9 +285,9 @@ public abstract class SettingKeysConformanceTests : TestBase
         var manager = scope.ServiceProvider.GetRequiredService<ISettingManager>();
 
         // when
-        await manager.SetForTenantAsync(_Days, 1, "t1", cancellationToken: AbortToken);
-        await manager.SetForTenantAsync(_Days, 2, "t2", cancellationToken: AbortToken);
-        await manager.UnsetForTenantAsync(_Days, "t2", AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Days, 1, "t1", cancellationToken: AbortToken);
+        await manager.SetForTenantAndCommitAsync(_Days, 2, "t2", cancellationToken: AbortToken);
+        await manager.UnsetForTenantAndCommitAsync(_Days, "t2", AbortToken);
 
         // then
         (await manager.GetForTenantAsync(_Days, "t1", cancellationToken: AbortToken)).Should().Be(1);
