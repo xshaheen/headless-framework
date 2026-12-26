@@ -1051,14 +1051,33 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
         (await persistence.UpdateTimeJobsWithUnifiedContextAsync([rootRow], start, ct)).Should().Equal(root.Id);
 
-        var claimTimeDeadline = (await _ReadNodeAsync(child.Id, ct)).Lease.ExpiresAt;
+        // The claim and the renewal each add the lease to the store clock, which moves in steps of a few milliseconds
+        // on SQL Server, so both can compute the same deadline. The claimed deadlines move back first: a renewal that
+        // slid nothing then still shows the older one.
+        var claimTimeDeadline = (await _ReadNodeAsync(child.Id, ct)).Lease.ExpiresAt!.Value;
+
+        foreach (var id in new[] { root.Id, child.Id, grandchild.Id })
+        {
+            var lease = (await _ReadNodeAsync(id, ct)).Lease;
+            await fixture.OverwriteLeaseAsync(
+                fixture.QualifiedTimeJobsTable,
+                id,
+                lease with
+                {
+                    ExpiresAt = claimTimeDeadline.AddMinutes(-1),
+                },
+                ct
+            );
+        }
 
         (await persistence.RenewTimeJobLeaseAsync(rootRow, owner, cancellationToken: ct))
             .Should()
             .Be(JobLeaseRenewalResult.Active);
 
         var renewedRoot = await _ReadNodeAsync(root.Id, ct);
-        renewedRoot.Lease.ExpiresAt.Should().BeAfter(claimTimeDeadline!.Value);
+        renewedRoot
+            .Lease.ExpiresAt.Should()
+            .BeOnOrAfter(claimTimeDeadline, "the renewal grants a full lease from the store's present");
         (await _ReadNodeAsync(child.Id, ct))
             .Lease.ExpiresAt.Should()
             .Be(renewedRoot.Lease.ExpiresAt, "the renewal slides the claimed child with its root");
