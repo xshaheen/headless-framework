@@ -36,33 +36,21 @@ public sealed class FromParametersTests : TestBase
             .Send(Arg.Any<RenameRequest<ItemView>>(), Arg.Any<CancellationToken>())
             .Returns(call => _View(call.Arg<RenameRequest<ItemView>>()));
         _sender
-            .Send(Arg.Any<RenameCommand<ItemView>>(), Arg.Any<CancellationToken>())
-            .Returns(call => _View(call.Arg<RenameCommand<ItemView>>()));
-        _sender
             .Send(Arg.Any<RenameRequest<Result<ItemView>>>(), Arg.Any<CancellationToken>())
             .Returns(call => (Result<ItemView>)_View(call.Arg<RenameRequest<Result<ItemView>>>()));
-        _sender
-            .Send(Arg.Any<RenameCommand<Result<ItemView>>>(), Arg.Any<CancellationToken>())
-            .Returns(call => (Result<ItemView>)_View(call.Arg<RenameCommand<Result<ItemView>>>()));
         await using var app = await _StartAsync(static app =>
         {
-            app.MapPostRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/request/{id}");
-            app.MapPutRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/request/{id}");
-            app.MapPatchRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/request/{id}");
-            app.MapPostCommandFromParameters<RenameCommand<ItemView>, ItemView>("/plain/command/{id}");
-            app.MapPutCommandFromParameters<RenameCommand<ItemView>, ItemView>("/plain/command/{id}");
-            app.MapPatchCommandFromParameters<RenameCommand<ItemView>, ItemView>("/plain/command/{id}");
-            app.MapPostRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/request/{id}");
-            app.MapPutRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/request/{id}");
-            app.MapPatchRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/request/{id}");
-            app.MapPostCommandFromParameters<RenameCommand<Result<ItemView>>, ItemView>("/result/command/{id}");
-            app.MapPutCommandFromParameters<RenameCommand<Result<ItemView>>, ItemView>("/result/command/{id}");
-            app.MapPatchCommandFromParameters<RenameCommand<Result<ItemView>>, ItemView>("/result/command/{id}");
+            app.MapPostRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/{id}");
+            app.MapPutRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/{id}");
+            app.MapPatchRequestFromParameters<RenameRequest<ItemView>, ItemView>("/plain/{id}");
+            app.MapPostRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/{id}");
+            app.MapPutRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/{id}");
+            app.MapPatchRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/result/{id}");
         });
 
         foreach (var verb in _Verbs)
         {
-            foreach (var path in new[] { "/plain/request", "/plain/command", "/result/request", "/result/command" })
+            foreach (var path in new[] { "/plain", "/result" })
             {
                 // when
                 using var response = await _SendAsync(app, verb, $"{path}/a1", """{"name":"Pen"}""");
@@ -81,38 +69,22 @@ public sealed class FromParametersTests : TestBase
     {
         // given
         _sender.Send(Arg.Any<RevokeRequest<Result>>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
-        _sender.Send(Arg.Any<RevokeCommand<Result>>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
         await using var app = await _StartAsync(static app =>
         {
-            app.MapPostRequestFromParameters<RevokeRequest<Unit>>("/plain/request/{id}");
-            app.MapPutRequestFromParameters<RevokeRequest<Unit>>("/plain/request/{id}");
-            app.MapPatchRequestFromParameters<RevokeRequest<Unit>>("/plain/request/{id}");
-            app.MapPostCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
-            app.MapPutCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
-            app.MapPatchCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
-            app.MapPostRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
-            app.MapPutRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
-            app.MapPatchRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
-            app.MapPostCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
-            app.MapPutCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
-            app.MapPatchCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
-            app.MapPostCommandFromParameters<SignOut>("/empty/command/any");
-            app.MapPutCommandFromParameters<SignOut>("/empty/command/any");
-            app.MapPatchCommandFromParameters<SignOut>("/empty/command/any");
+            app.MapPostRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
+            app.MapPutRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
+            app.MapPatchRequestFromParameters<RevokeRequest<Unit>>("/plain/{id}");
+            app.MapPostRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
+            app.MapPutRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
+            app.MapPatchRequestFromParameters<RevokeRequest<Result>>("/result/{id}");
+            app.MapPostRequestFromParameters<SignOut>("/empty/any");
+            app.MapPutRequestFromParameters<SignOut>("/empty/any");
+            app.MapPatchRequestFromParameters<SignOut>("/empty/any");
         });
 
         foreach (var verb in _Verbs)
         {
-            foreach (
-                var path in new[]
-                {
-                    "/plain/request/a1",
-                    "/plain/command/a1",
-                    "/result/request/a1",
-                    "/result/command/a1",
-                    "/empty/command/any",
-                }
-            )
+            foreach (var path in new[] { "/plain/a1", "/result/a1", "/empty/any" })
             {
                 // when
                 using var withoutBody = await _SendAsync(app, verb, path, body: null);
@@ -125,9 +97,7 @@ public sealed class FromParametersTests : TestBase
         }
 
         await _sender.Received(6).Send(new RevokeRequest<Unit>("a1"), Arg.Any<CancellationToken>());
-        await _sender.Received(6).Send(new RevokeCommand<Unit>("a1"), Arg.Any<CancellationToken>());
         _ = await _sender.Received(6).Send(new RevokeRequest<Result>("a1"), Arg.Any<CancellationToken>());
-        _ = await _sender.Received(6).Send(new RevokeCommand<Result>("a1"), Arg.Any<CancellationToken>());
         await _sender.Received(6).Send(new SignOut(), Arg.Any<CancellationToken>());
     }
 
@@ -138,28 +108,20 @@ public sealed class FromParametersTests : TestBase
         _sender
             .Send(Arg.Any<RenameRequest<ItemView>>(), Arg.Any<CancellationToken>())
             .Returns(new ItemView("b1", "x"));
-        _sender.Send(Arg.Any<RenameCommand<ItemView>>(), Arg.Any<CancellationToken>()).Returns(new ItemView("b2", "x"));
         _sender
             .Send(Arg.Any<RenameRequest<Result<ItemView>>>(), Arg.Any<CancellationToken>())
-            .Returns((Result<ItemView>)new ItemView("b3", "x"));
-        _sender
-            .Send(Arg.Any<RenameCommand<Result<ItemView>>>(), Arg.Any<CancellationToken>())
-            .Returns((Result<ItemView>)new ItemView("b4", "x"));
+            .Returns((Result<ItemView>)new ItemView("b2", "x"));
         await using var app = await _StartAsync(static app =>
         {
 #pragma warning disable ASP0018 // False positive: the message binds id through [AsParameters], and the lambda only builds the location.
             app.MapPostRequestFromParameters<RenameRequest<ItemView>, ItemView>("/1/{id}", x => $"/items/{x.Id}");
-            app.MapPostCommandFromParameters<RenameCommand<ItemView>, ItemView>("/2/{id}", x => $"/items/{x.Id}");
-            app.MapPostRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/3/{id}", x =>
-                $"/items/{x.Id}"
-            );
-            app.MapPostCommandFromParameters<RenameCommand<Result<ItemView>>, ItemView>("/4/{id}", x =>
+            app.MapPostRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/2/{id}", x =>
                 $"/items/{x.Id}"
             );
 #pragma warning restore ASP0018
         });
 
-        foreach (var number in new[] { 1, 2, 3, 4 })
+        foreach (var number in new[] { 1, 2 })
         {
             // when
             using var response = await _SendAsync(app, HttpMethod.Post, $"/{number}/a1", """{"name":"Pen"}""");
@@ -218,7 +180,7 @@ public sealed class FromParametersTests : TestBase
     {
         // given
         await using var app = await _StartAsync(static app =>
-            app.MapPostCommandFromParameters<CloseCommand>("/items/{id}/close")
+            app.MapPostRequestFromParameters<CloseItem>("/items/{id}/close")
         );
 
         // when
@@ -226,7 +188,7 @@ public sealed class FromParametersTests : TestBase
 
         // then
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await _sender.Received(1).Send(new CloseCommand("a1", Note: null), Arg.Any<CancellationToken>());
+        await _sender.Received(1).Send(new CloseItem("a1", Note: null), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -234,7 +196,7 @@ public sealed class FromParametersTests : TestBase
     {
         // given
         await using var app = await _StartAsync(static app =>
-            app.MapPostCommandFromParameters<CloseMonth>("/months/{month}/close")
+            app.MapPostRequestFromParameters<CloseMonth>("/months/{month}/close")
         );
 
         // when
@@ -253,7 +215,7 @@ public sealed class FromParametersTests : TestBase
     {
         // given
         await using var app = await _StartAsync(static app =>
-            app.MapPostCommandFromParameters<TagItem>("/items/{id}/tags")
+            app.MapPostRequestFromParameters<TagItem>("/items/{id}/tags")
         );
 
         // when
@@ -274,7 +236,7 @@ public sealed class FromParametersTests : TestBase
     {
         // given
         await using var app = await _StartAsync(static app =>
-            app.MapGroup("/items").ValidateArguments().MapPostCommandFromParameters<CloseCommand>("/{id}/close")
+            app.MapGroup("/items").ValidateArguments().MapPostRequestFromParameters<CloseItem>("/{id}/close")
         );
 
         // when
@@ -292,12 +254,12 @@ public sealed class FromParametersTests : TestBase
         var endpoints = new TestEndpointRouteBuilder(new ServiceCollection().BuildServiceProvider());
 
         // when
-        var nullBuilder = () => ((IEndpointRouteBuilder)null!).MapPostCommandFromParameters<SignOut>("/items");
-        var nullPattern = () => endpoints.MapPutCommandFromParameters<SignOut>(null!);
+        var nullBuilder = () => ((IEndpointRouteBuilder)null!).MapPostRequestFromParameters<SignOut>("/items");
+        var nullPattern = () => endpoints.MapPutRequestFromParameters<SignOut>(null!);
         var nullPlainLocation = () =>
             endpoints.MapPostRequestFromParameters<RenameRequest<ItemView>, ItemView>("/items", null!);
         var nullResultLocation = () =>
-            endpoints.MapPostCommandFromParameters<RenameCommand<Result<ItemView>>, ItemView>("/items", null!);
+            endpoints.MapPostRequestFromParameters<RenameRequest<Result<ItemView>>, ItemView>("/items", null!);
 
         // then
         nullBuilder.Should().Throw<ArgumentNullException>();
@@ -318,7 +280,7 @@ public sealed class FromParametersTests : TestBase
         builder.Services.AddStatusCodesRewriterMiddleware();
         builder.Services.ConfigureHeadlessMinimalApi();
         builder.Services.AddSingleton(_sender);
-        builder.Services.AddSingleton<IValidator<CloseCommand>, CloseCommandValidator>();
+        builder.Services.AddSingleton<IValidator<CloseItem>, CloseItemValidator>();
 
         var app = builder.Build();
         app.UseStatusCodesRewriter();
@@ -377,25 +339,21 @@ public sealed class FromParametersTests : TestBase
 
     private sealed record RenameRequest<TResponse>(string Id, ItemName Body) : IRequest<TResponse>, IRename;
 
-    private sealed record RenameCommand<TResponse>(string Id, ItemName Body) : ICommand<TResponse>, IRename;
-
     private sealed record RevokeRequest<TResponse>(string Id) : IRequest<TResponse>;
 
-    private sealed record RevokeCommand<TResponse>(string Id) : ICommand<TResponse>;
+    private sealed record SignOut : IRequest;
 
-    private sealed record SignOut : ICommand;
+    private sealed record CloseItem(string Id, ItemNote? Note) : IRequest;
 
-    private sealed record CloseCommand(string Id, ItemNote? Note) : ICommand;
+    private sealed record CloseMonth(Month Month) : IRequest;
 
-    private sealed record CloseMonth(Month Month) : ICommand;
+    private sealed record TagItem(string Id, [FromQuery] string[] Tags) : IRequest;
 
-    private sealed record TagItem(string Id, [FromQuery] string[] Tags) : ICommand;
-
-    private sealed class CloseCommandValidator : AbstractValidator<CloseCommand>
+    private sealed class CloseItemValidator : AbstractValidator<CloseItem>
     {
-        public CloseCommandValidator()
+        public CloseItemValidator()
         {
-            RuleFor(command => command.Note!.Text).NotEmpty().When(command => command.Note is not null);
+            RuleFor(request => request.Note!.Text).NotEmpty().When(request => request.Note is not null);
         }
     }
 }
