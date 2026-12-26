@@ -418,7 +418,7 @@ public sealed class RunOrConflictTests : TestBase
                 AbortToken
             );
 
-        await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*tracks no entities*");
+        await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*unsaved changes to 1 entity (Slot)*");
         ran.Should().BeFalse();
         db.ChangeTracker.Entries().Should().ContainSingle();
     }

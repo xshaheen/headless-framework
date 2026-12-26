@@ -253,29 +253,199 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
         (await _ReadCounterAsync(host, id)).Should().Be(5, "the replayed save must not be skipped as already applied");
     }
 
-    [Fact]
-    public async Task should_warn_naming_the_tracked_entities_when_a_pre_tracked_context_surfaces_a_transient_database_fault()
+    public static TheoryData<EntityState, bool> UnsavedStates =>
+        new MatrixTheoryData<EntityState, bool>(
+            [EntityState.Added, EntityState.Modified, EntityState.Deleted],
+            [false, true]
+        );
+
+    [Theory]
+    [MemberData(nameof(UnsavedStates))]
+    public async Task should_refuse_an_unsaved_change_and_say_to_move_it_into_the_block(
+        EntityState state,
+        bool strategyRetries
+    )
     {
-        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
-            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
+        // The begin would fault, so a refusal that came after it would surface that fault instead.
+        var beginFailure = new BeginFailureInterceptor();
+        await using var host = await EfUnitOfWorkHost.CreateAsync(
+            configureServices: services => services.AddSingleton<IInterceptor>(beginFailure),
+            configureOptions: options => _ConfigureRetries(options, strategyRetries)
         );
         var id = await _SeedProbeAsync(host, counter: 100);
         await using var session = host.CreateSession();
+        var row = await _TrackAsync(session.Db, state, id);
+        beginFailure.Arm();
+
+        var message = await _RefusalAsync(session);
+
+        message.Should().StartWith("ProbeDbContext tracks unsaved changes to 1 entity (ProbeRow)");
+        message.Should().Contain("Move the write into the block");
+        message.Should().NotContainEquivalentOf("clear", "following that advice would drop the unsaved write");
+        beginFailure.Thrown.Should().Be(0, "the refusal comes before the transaction begins");
+        session.Db.Entry(row).State.Should().Be(state, "the refusal leaves the caller's change alone");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_refuse_an_unchanged_entity_and_offer_to_clear_the_tracker(bool strategyRetries)
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            _ConfigureRetries(options, strategyRetries)
+        );
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        await session.Db.Probes.SingleAsync(x => x.Id == id, AbortToken);
+
+        var message = await _RefusalAsync(session);
+
+        message.Should().StartWith("ProbeDbContext already tracks 1 entity (ProbeRow)");
+        message.Should().Contain("ChangeTracker.Clear()").And.Contain("AsNoTracking()");
+    }
+
+    [Fact]
+    public async Task should_not_offer_to_clear_an_edit_that_change_detection_has_not_seen()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        session.Db.ChangeTracker.AutoDetectChangesEnabled = false;
         var row = await session.Db.Probes.SingleAsync(x => x.Id == id, AbortToken);
+        row.Counter = 5;
+
+        var message = await _RefusalAsync(session);
+
+        message.Should().Contain("unsaved changes to 1 entity (ProbeRow)").And.NotContainEquivalentOf("clear");
+    }
+
+    [Fact]
+    public async Task should_name_only_the_unsaved_entities_when_unchanged_ones_are_tracked_too()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        await session.Db.Probes.SingleAsync(x => x.Id == id, AbortToken);
+        session.Db.Counters.Add(new VersionedRow());
+
+        var message = await _RefusalAsync(session);
+
+        message.Should().Contain("unsaved changes to 1 entity (VersionedRow)").And.NotContainEquivalentOf("clear");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_second_block_on_the_same_context_until_the_tracker_is_cleared()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+
+        Task addAsync(string name) =>
+            session.Factory.RunAsync(
+                session.Db,
+                async (_, ct) =>
+                {
+                    session.Db.Probes.Add(new ProbeRow { Name = name });
+                    await session.Db.SaveChangesAsync(ct);
+                },
+                AbortToken
+            );
+
+        await addAsync("first");
+
+        (await _RefusalAsync(session)).Should().Contain("ChangeTracker.Clear()");
+        session.Db.ChangeTracker.Entries().Should().ContainSingle("a refusal never detaches the caller's entities");
+
+        session.Db.ChangeTracker.Clear();
+        await addAsync("second");
+        (await host.CountProbeRowsAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_run_a_joined_block_on_a_context_that_tracks_entities()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        await using var session = host.CreateSession();
+
+        await session.Factory.RunAsync(
+            session.Db,
+            async (_, ct) =>
+            {
+                session.Db.Probes.Add(new ProbeRow { Name = "tracked-by-the-owner" });
+                await session.Factory.RunAsync(
+                    session.Db,
+                    async (_, inner) => await session.Db.SaveChangesAsync(inner),
+                    ct
+                );
+            },
+            AbortToken
+        );
+
+        (await host.CountProbeRowsAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_run_the_block_after_a_no_tracking_read()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync();
+        var id = await _SeedProbeAsync(host, counter: 100);
+        await using var session = host.CreateSession();
+        await session.Db.Probes.AsNoTracking().SingleAsync(x => x.Id == id, AbortToken);
+
+        var result = await session.Factory.RunAsync(session.Db, (_, _) => Task.FromResult(42), AbortToken);
+
+        result.Should().Be(42);
+    }
+
+    [Fact]
+    public async Task should_run_the_block_once_when_the_begin_faults_transiently()
+    {
+        var beginFailure = new BeginFailureInterceptor();
+        await using var host = await EfUnitOfWorkHost.CreateAsync(
+            configureServices: services => services.AddSingleton<IInterceptor>(beginFailure),
+            configureOptions: options => _ConfigureRetries(options, strategyRetries: true)
+        );
+        await using var session = host.CreateSession();
+        beginFailure.Arm();
+        var operationCalls = 0;
+
+        await session.Factory.RunAsync(
+            session.Db,
+            async (_, ct) =>
+            {
+                operationCalls++;
+                session.Db.Probes.Add(new ProbeRow { Name = "saved-after-the-second-begin" });
+                await session.Db.SaveChangesAsync(ct);
+            },
+            AbortToken
+        );
+
+        beginFailure.Thrown.Should().Be(1, "the first begin faulted and the strategy retried it");
+        operationCalls.Should().Be(1, "only the attempt whose begin succeeded ran the block");
+        (await host.CountProbeRowsAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_warn_that_a_second_context_stopped_the_replay_when_it_still_tracks_an_entity()
+    {
+        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
+            _ConfigureRetries(options, strategyRetries: true)
+        );
+        await using var session = host.CreateSession();
+        await using var sibling = host.CreateSession();
         var operationCalls = 0;
 
         var act = () =>
             session.Factory.RunAsync(
                 session.Db,
-                async (_, ct) =>
+                (_, _) =>
                 {
                     operationCalls++;
-                    row.Counter -= 10;
-                    await session.Db.SaveChangesAsync(ct);
+                    sibling.Db.UnitOfWork().Should().NotBeNull("reading the unit joins the second context");
+                    sibling.Db.Probes.Add(new ProbeRow { Name = "tracked-by-the-sibling" });
 
                     throw new TransientDatabaseException();
                 },
-                cancellationToken: AbortToken
+                AbortToken
             );
 
         await act.Should().ThrowAsync<TransientDatabaseException>();
@@ -286,125 +456,8 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
             .Which.Should()
             .Match<LogEntry>(entry =>
                 entry.Level == LogLevel.Warning
-                && entry.Message.Contains("ProbeDbContext tracked 1 entity (ProbeRow)", StringComparison.Ordinal)
+                && entry.Message.Contains("A second DbContext that joined", StringComparison.Ordinal)
             );
-    }
-
-    [Fact]
-    public async Task should_not_warn_when_a_pre_tracked_context_surfaces_a_fault_the_strategy_would_not_replay()
-    {
-        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
-            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
-        await using var session = host.CreateSession();
-        session.Db.Probes.Add(new ProbeRow { Name = "tracked-before-the-block" });
-
-        var act = () =>
-            session.Factory.RunAsync(
-                session.Db,
-                (_, _) => throw new InvalidOperationException("A business rule refused the request."),
-                cancellationToken: AbortToken
-            );
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        session.Logs.Should().NotContain(entry => entry.EventId.Id == 14);
-    }
-
-    [Fact]
-    public async Task should_surface_the_transient_fault_without_replay_when_the_context_tracked_entities_before_the_block()
-    {
-        await using var host = await EfUnitOfWorkHost.CreateAsync(configureOptions: options =>
-            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
-        var id = await _SeedProbeAsync(host, counter: 100);
-        await using var session = host.CreateSession();
-        var row = await session.Db.Probes.SingleAsync(x => x.Id == id, AbortToken);
-        var operationCalls = 0;
-
-        var act = () =>
-            session.Factory.RunAsync(
-                session.Db,
-                async (_, ct) =>
-                {
-                    operationCalls++;
-                    row.Counter -= 10;
-                    await session.Db.SaveChangesAsync(ct);
-
-                    throw new TransientMarkerException();
-                },
-                cancellationToken: AbortToken
-            );
-
-        await act.Should().ThrowAsync<TransientMarkerException>();
-        operationCalls.Should().Be(1, "a replay cannot restore entities the caller tracked before the block");
-        (await _ReadCounterAsync(host, id)).Should().Be(100);
-    }
-
-    [Fact]
-    public async Task should_keep_entities_tracked_before_the_block_when_the_begin_faults_transiently()
-    {
-        var beginFailure = new BeginFailureInterceptor();
-        await using var host = await EfUnitOfWorkHost.CreateAsync(
-            configureServices: services => services.AddSingleton<IInterceptor>(beginFailure),
-            configureOptions: options =>
-                options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
-        await using var session = host.CreateSession();
-        var pending = new ProbeRow { Name = "tracked-before-the-block" };
-        session.Db.Probes.Add(pending);
-        beginFailure.Arm();
-        var operationCalls = 0;
-
-        await session.Factory.RunAsync(
-            session.Db,
-            async (_, ct) =>
-            {
-                operationCalls++;
-                await session.Db.SaveChangesAsync(ct);
-            },
-            cancellationToken: AbortToken
-        );
-
-        // The block never ran in the faulted attempt, so the tracker is still exactly what the caller handed over.
-        beginFailure.Thrown.Should().Be(1, "the first begin faulted and the strategy retried it");
-        operationCalls.Should().Be(1, "only the attempt whose begin succeeded ran the block");
-        session
-            .Db.Entry(pending)
-            .State.Should()
-            .Be(EntityState.Unchanged, "the caller's entity was saved, not dropped");
-        (await host.CountProbeRowsAsync()).Should().Be(1);
-    }
-
-    [Fact]
-    public async Task should_not_replay_a_block_fault_on_a_tracker_that_survived_a_faulted_begin()
-    {
-        var beginFailure = new BeginFailureInterceptor();
-        await using var host = await EfUnitOfWorkHost.CreateAsync(
-            configureServices: services => services.AddSingleton<IInterceptor>(beginFailure),
-            configureOptions: options =>
-                options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>()
-        );
-        await using var session = host.CreateSession();
-        session.Db.Probes.Add(new ProbeRow { Name = "tracked-before-the-block" });
-        beginFailure.Arm();
-        var operationCalls = 0;
-
-        var act = () =>
-            session.Factory.RunAsync(
-                session.Db,
-                async (_, ct) =>
-                {
-                    operationCalls++;
-                    await session.Db.SaveChangesAsync(ct);
-
-                    throw new TransientMarkerException();
-                },
-                cancellationToken: AbortToken
-            );
-
-        await act.Should().ThrowAsync<TransientMarkerException>();
-        operationCalls.Should().Be(1, "the tracker held the caller's entity before the block, so it cannot replay");
-        (await host.CountProbeRowsAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -453,6 +506,59 @@ public sealed class EfUnitOfWorkRunAsyncTests : TestBase
         count.Should().Be(7);
         (await host.CountProbeRowsAsync()).Should().Be(1);
         session.Logs.Should().Contain(e => e.Message.Contains("Post-commit drain faulted", StringComparison.Ordinal));
+    }
+
+    /// <summary>Runs a block that must never start, and returns the refusal's message.</summary>
+    private static async Task<string> _RefusalAsync(EfUnitOfWorkSession session)
+    {
+        var ran = false;
+
+        var act = () =>
+            session.Factory.RunAsync(
+                session.Db,
+                (_, _) =>
+                {
+                    ran = true;
+
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
+
+        var refusal = await act.Should().ThrowExactlyAsync<InvalidOperationException>();
+        ran.Should().BeFalse("the refusal comes before the block runs");
+        session.Db.Database.CurrentTransaction.Should().BeNull();
+
+        return refusal.Which.Message;
+    }
+
+    private static async Task<ProbeRow> _TrackAsync(ProbeDbContext db, EntityState state, int id)
+    {
+        if (state is EntityState.Added)
+        {
+            return db.Probes.Add(new ProbeRow { Name = "added-before-the-block" }).Entity;
+        }
+
+        var row = await db.Probes.SingleAsync(x => x.Id == id, AbortToken);
+
+        if (state is EntityState.Deleted)
+        {
+            db.Probes.Remove(row);
+        }
+        else
+        {
+            row.Counter = 5;
+        }
+
+        return row;
+    }
+
+    private static void _ConfigureRetries(DbContextOptionsBuilder options, bool strategyRetries)
+    {
+        if (strategyRetries)
+        {
+            options.ReplaceService<IExecutionStrategyFactory, RetryExecutionStrategyFactory>();
+        }
     }
 
     private static async Task<int> _SeedProbeAsync(EfUnitOfWorkHost host, int counter)
