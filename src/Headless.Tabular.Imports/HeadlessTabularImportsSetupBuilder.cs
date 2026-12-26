@@ -1,7 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
-using Headless.Jobs;
+using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Tabular.Pipeline;
 using Headless.Tabular.Storage;
@@ -120,14 +120,14 @@ public sealed class HeadlessTabularImportsSetupBuilder
 
     /// <summary>
     /// Contributes the built-in Headless Jobs confirm and recurring expiry-sweep jobs (<c>tabular.import-confirm</c>
-    /// and <c>tabular.import-sweep</c>). Inert unless the host also calls <c>AddHeadlessJobs</c>.
+    /// and <c>tabular.import-sweep</c>). The host also calls <c>AddHeadlessJobs</c>; without it the start fails.
     /// </summary>
     public HeadlessTabularImportsSetupBuilder UseJobsConfirm()
     {
         if (!JobsConfirmEnabled)
         {
             JobsConfirmEnabled = true;
-            Services.ConfigureJobs(static jobs => jobs.AddModule<Headless.Tabular.Imports.JobsModule>());
+            Services.AddModule<Headless.Tabular.Imports.AppModule>();
         }
 
         return this;

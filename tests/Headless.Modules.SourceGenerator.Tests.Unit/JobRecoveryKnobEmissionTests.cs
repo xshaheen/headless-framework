@@ -10,7 +10,7 @@ namespace Tests;
 /// rather than through a snapshot, because the distinction that matters — omitted versus explicitly written — is a
 /// single clause that a large snapshot makes easy to miss in review.
 /// </summary>
-public sealed class RecoveryKnobEmissionTests
+public sealed class JobRecoveryKnobEmissionTests
 {
     private const string _Prelude = """
         using System.Threading;
@@ -62,7 +62,7 @@ public sealed class RecoveryKnobEmissionTests
         );
 
         // Skip is ordinal 1; the generator emits the numeric value cast back to the enum.
-        generated.Should().Contain("OnMissedRun = (MissedRunPolicy)1");
+        generated.Should().Contain("OnMissedRun = (global::Headless.Jobs.MissedRunPolicy)1");
         generated.Should().NotContain("MissedRunGraceSeconds", "only the knob that was written is emitted");
     }
 
@@ -92,7 +92,7 @@ public sealed class RecoveryKnobEmissionTests
             """
         );
 
-        generated.Should().Contain("OnMissedRun = (MissedRunPolicy)1");
+        generated.Should().Contain("OnMissedRun = (global::Headless.Jobs.MissedRunPolicy)1");
         generated.Should().Contain("MissedRunGraceSeconds = 120");
     }
 
@@ -101,7 +101,7 @@ public sealed class RecoveryKnobEmissionTests
     [InlineData(-1)]
     public void should_report_undefined_policy_and_non_positive_grace_before_emission(int graceSeconds)
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             $$"""
             {{_Prelude}}
                 [Job("demo.invalid", Cron = "0 * * * * *",
@@ -128,14 +128,14 @@ public sealed class RecoveryKnobEmissionTests
             """
         );
 
-        generated.Should().Contain("OnOverlap = (CronOverlapPolicy)1");
+        generated.Should().Contain("OnOverlap = (global::Headless.Jobs.CronOverlapPolicy)1");
         generated.Should().NotContain("OnMissedRun", "only the knob that was written is emitted");
     }
 
     [Fact]
     public void should_report_an_undefined_overlap_policy_before_emission()
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             $$"""
             {{_Prelude}}
                 [Job("demo.invalid", Cron = "0 * * * * *", OnOverlap = (CronOverlapPolicy)999)]
@@ -174,7 +174,7 @@ public sealed class RecoveryKnobEmissionTests
             """
         );
 
-        generated.Should().Contain("ExecutionTimeout = TimeSpan.Zero");
+        generated.Should().Contain("ExecutionTimeout = global::System.TimeSpan.Zero");
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public sealed class RecoveryKnobEmissionTests
             """
         );
 
-        generated.Should().Contain("ExecutionTimeout = TimeSpan.FromSeconds(45)");
+        generated.Should().Contain("ExecutionTimeout = global::System.TimeSpan.FromSeconds(45)");
     }
 
     [Theory]
@@ -197,7 +197,7 @@ public sealed class RecoveryKnobEmissionTests
     [InlineData(2_592_001)]
     public void should_report_invalid_execution_timeout_before_emission(int timeoutSeconds)
     {
-        var driver = GeneratorTestHelper.Run(
+        var driver = JobGeneratorTestHelper.Run(
             $$"""
             {{_Prelude}}
                 [Job("demo.timeout-invalid", TimeoutSeconds = {{timeoutSeconds}})]
@@ -213,7 +213,7 @@ public sealed class RecoveryKnobEmissionTests
 
     private static string _Generate(string source)
     {
-        var driver = GeneratorTestHelper.Run(source, out var diagnostics);
+        var driver = JobGeneratorTestHelper.Run(source, out var diagnostics);
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 

@@ -44,6 +44,7 @@ The base store installs no database driver. Each native claim package supplies i
 Prefer the application-context path in [Headless.Jobs.EntityFramework.PostgreSql](#headlessjobsentityframeworkpostgresql) or [Headless.Jobs.EntityFramework.SqlServer](#headlessjobsentityframeworksqlserver). Use `UseEntityFramework` directly for a dedicated Jobs context, a separately configured coordination store, custom entities, or custom pool and model settings. Register coordination first, then choose one claim strategy for the context.
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
@@ -53,9 +54,9 @@ var conn = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddHeadlessCoordination(c => c.UseSqlServer(conn));
 
 // 2. Register Jobs with the durable store.
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    options.AddModule<MyApp.JobsModule>();
     options.UseEntityFramework(ef =>
     {
         ef.UseJobsDbContext<JobsDbContext>(db => db.UseSqlServer(conn));
@@ -126,6 +127,7 @@ If your design-time factory runs outside the Jobs host, register `JobsStorageOpt
 With `UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)`, or a `JobsDbContext` subclass whose model is built without the customizer (such as from a design-time factory), you add the Jobs mappings yourself and call `modelBuilder.FinalizeJobsModel<TTimeJob>(this)` at the end of `OnModelCreating`, after every Jobs and application mapping. It builds the filtered indexes, the keyed indexes, and the check constraint from the final names. It changes only the EF model, never the database.
 
 ```csharp
+using Headless.Hosting;
 using Microsoft.EntityFrameworkCore;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
@@ -219,13 +221,14 @@ dotnet add package Headless.Jobs.EntityFramework.PostgreSql
 ```
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(jobs =>
 {
-    jobs.AddModule<MyApp.JobsModule>();
     jobs.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });
@@ -266,13 +269,14 @@ dotnet add package Headless.Jobs.EntityFramework.SqlServer
 ```
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(jobs =>
 {
-    jobs.AddModule<MyApp.JobsModule>();
     jobs.UseSqlServer<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
     jobs.ConfigureJob<OrderReminderRequest>(new JobOptions { OnNodeDeath = NodeDeathPolicy.MarkFailed });
 });

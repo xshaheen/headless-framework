@@ -3,24 +3,24 @@
 using System.Resources;
 using Microsoft.CodeAnalysis;
 
-namespace Headless.Jobs.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
-/// Contains all diagnostic descriptors used by the Jobs source generator.
+/// Contains every diagnostic descriptor of the jobs section.
 /// </summary>
 /// <remarks>
 /// Every descriptor is declared with a literal ID, category, and severity so the release-tracking analyzer can check it
 /// against <c>AnalyzerReleases.Shipped.md</c> and <c>AnalyzerReleases.Unshipped.md</c>. Text comes from
-/// <c>DiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
+/// <c>JobDiagnosticMessages.resx</c>, and each help link targets the rule's section in the diagnostics guide.
 /// </remarks>
 internal static class DiagnosticDescriptors
 {
-    private const string _Category = "Headless.Jobs.SourceGenerator";
+    private const string _Category = "Headless.Modules.SourceGenerator";
     private const string _HelpLinkBase =
         "https://github.com/xshaheen/headless-framework/blob/main/docs/llms/diagnostics.md#";
 
     private static readonly ResourceManager _Resources = new(
-        "Headless.Jobs.SourceGenerator.Resources.DiagnosticMessages",
+        "Headless.Modules.SourceGenerator.Resources.JobDiagnosticMessages",
         typeof(DiagnosticDescriptors).Assembly
     );
 

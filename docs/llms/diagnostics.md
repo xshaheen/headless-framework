@@ -13,7 +13,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | --- | --- | --- |
 | `HA001`–`HA006` | `Headless.Checks`, the module generator | `Headless.Api`, `Headless.Mediator` |
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
-| `HF001`–`HF024` | `Headless.Jobs.SourceGenerator` | `Headless.Jobs`, `Headless.Reliability` |
+| `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
 | `HF2001`–`HF2006` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
@@ -66,7 +66,7 @@ A project that needs no module keeps its type and sets `<GenerateHeadlessAppModu
 
 ## HA002
 
-**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers a request handler.
+**Warning.** A constructor of a class that the module registers and the container creates, such as a [request handler](mediator.md) or a [job](jobs/declaring.md), takes a type that does not exist while the module is generated, so the build cannot check it. Either the type name is wrong, or another source generator writes the type. The module still registers the class.
 
 **Wrong**
 
@@ -489,7 +489,7 @@ Calling `MapEndpoints<TGroup>()` on every path, or putting the same condition ar
 
 ## HF001
 
-**Error.** A `[Job]` class is `private`, `protected`, or `file`-local. The generated catalog cannot name it.
+**Error.** A `[Job]` class is `private`, `protected`, or `file`-local. The [generated module](core.md#generated-module) cannot name it.
 
 **Wrong**
 
@@ -569,7 +569,7 @@ public sealed class CleanupOrders : IJob
 
 ## HF005
 
-**Error.** Two `[Job]` classes in one project use the same identity. Nothing is generated for any job in the project until the clash is gone.
+**Error.** Two `[Job]` classes in one project use the same identity. The [generated module](core.md#generated-module) registers no job of the project until the clash is gone.
 
 **Wrong**
 
@@ -697,7 +697,7 @@ public sealed class SendReceipt : IJob<SendReceiptArgs>
 
 ## HF011
 
-**Error.** Two jobs take the same `TArgs` type. Scheduling picks the job from the argument type, so each type belongs to one job. Nothing is generated for any job in the project until the clash is gone.
+**Error.** Two jobs take the same `TArgs` type. Scheduling picks the job from the argument type, so each type belongs to one job. The [generated module](core.md#generated-module) registers no job of the project until the clash is gone.
 
 **Wrong**
 
@@ -797,7 +797,7 @@ public sealed class RebuildOrders : IJob
 
 ## HF014
 
-**Error.** An assembly-level job middleware attribute sets `Function` to an identity that no referenced assembly publishes. Check the spelling, and that the project references the assembly that declares the job.
+**Error.** An assembly-level job middleware attribute sets `Function` to an identity that the [generated module](core.md#generated-module) of no referenced project registers. Check the spelling, that this project references the one that declares the job, and that the other project does not set `GenerateHeadlessAppModule` to `false`.
 
 **Wrong**
 

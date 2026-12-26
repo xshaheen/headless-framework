@@ -1239,9 +1239,6 @@
           "Microsoft.EntityFrameworkCore.SqlServer": "[11.0.1, )"
         }
       },
-      "headless.jobs.sourcegenerator": {
-        "type": "Project"
-      },
       "headless.jobs.testing": {
         "type": "Project",
         "dependencies": {

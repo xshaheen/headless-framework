@@ -42,7 +42,9 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
 
     private static IEnumerable<DiagnosticDescriptor> _Descriptors() =>
         typeof(DiagnosticDescriptors)
-            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Assembly.GetTypes()
+            .Where(type => string.Equals(type.Name, nameof(DiagnosticDescriptors), StringComparison.Ordinal))
+            .SelectMany(type => type.GetFields(BindingFlags.Public | BindingFlags.Static))
             .Select(field => field.GetValue(null))
             .OfType<DiagnosticDescriptor>();
 }

@@ -659,9 +659,9 @@ public sealed class ProcessOrderJob(IOrderService orders) : IJob&lt;ProcessOrder
     options.UseNpgsql(builder.Configuration.GetConnectionString("App"))
 );
 
+builder.Services.AddModule&lt;MyApp.AppModule&gt;(); // generated: every [Job] class of the project
 builder.Services.AddHeadlessJobs(jobs =&gt;
 {
-    jobs.AddModule&lt;MyApp.JobsModule&gt;(); // generated per assembly
     jobs.UsePostgreSql&lt;AppDbContext&gt;(coordination =&gt; coordination.ClusterName = "orders");
     jobs.ConfigureScheduler(scheduler =&gt; scheduler.MaxConcurrency = 10);
     jobs.Tune("orders.process", job =&gt; job.Concurrency(2));

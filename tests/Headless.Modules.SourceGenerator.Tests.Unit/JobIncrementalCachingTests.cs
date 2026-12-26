@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Jobs.SourceGenerator;
+using Headless.Modules.SourceGenerator;
 using Headless.Testing.Tests;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -12,7 +12,7 @@ namespace Tests;
 /// Proves the generator is incremental: an edit that does not change a declaration reuses every tracked step, and no
 /// step output holds a symbol, syntax node, or compilation, which would both pin memory and defeat value comparison.
 /// </summary>
-public sealed class IncrementalCachingTests : TestBase
+public sealed class JobIncrementalCachingTests : TestBase
 {
     private const string _JobsPath = "jobs.cs";
     private const string _UnrelatedPath = "unrelated.cs";
@@ -22,10 +22,14 @@ public sealed class IncrementalCachingTests : TestBase
         "Jobs",
         "ScheduleMiddleware",
         "ExecuteMiddleware",
-        "AssemblyName",
         "ReferencedFunctions",
         "GenerationResult",
         "RegistrationModel",
+        "RegistrationSource",
+        "JobsOutput",
+        "JobsSource",
+        "Module",
+        "Facts",
         "Diagnostics",
     ];
 
@@ -124,6 +128,10 @@ public sealed class IncrementalCachingTests : TestBase
             .OnlyContain(reason =>
                 reason == IncrementalStepRunReason.Cached || reason == IncrementalStepRunReason.Unchanged
             );
+        IncrementalGeneratorAssertions.AssertStepsReused(
+            result,
+            ["RegistrationSource", "JobsSource", "Module", "Facts"]
+        );
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(result, _TrackedSteps);
     }
 
@@ -144,14 +152,20 @@ public sealed class IncrementalCachingTests : TestBase
             .StepReasons(result, "RegistrationModel")
             .Should()
             .Contain(IncrementalStepRunReason.Modified);
-        result.GeneratedSources.Single().SourceText.ToString().Should().Contain("0 */10 * * * *");
+        result
+            .GeneratedSources.Single(source =>
+                string.Equals(source.HintName, JobGeneratorTestHelper.JobsHintName, StringComparison.Ordinal)
+            )
+            .SourceText.ToString()
+            .Should()
+            .Contain("0 */10 * * * *");
     }
 
     [Fact]
     public void should_revalidate_middleware_targets_when_a_referenced_job_is_renamed()
     {
         var (driver, compilation) = _RunInitial();
-        var renamedProducer = GeneratorTestHelper.EmitReference(
+        var renamedProducer = JobGeneratorTestHelper.EmitReference(
             "CachingProducer",
             _ProducerSource.Replace("producer.run", "producer.renamed", StringComparison.Ordinal),
             out _
@@ -171,26 +185,26 @@ public sealed class IncrementalCachingTests : TestBase
 
     private static (GeneratorDriver Driver, CSharpCompilation Compilation) _RunInitial()
     {
-        var producer = GeneratorTestHelper.EmitReference(
+        var producer = JobGeneratorTestHelper.EmitReference(
             "CachingProducer",
             _ProducerSource,
             out var producerDiagnostics
         );
         producerDiagnostics.Should().NotContain(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
-        var compilation = GeneratorTestHelper.CreateCompilation(
+        var compilation = JobGeneratorTestHelper.CreateCompilation(
             "Caching.Consumer",
             [(_JobsPath, _JobsSource), (_UnrelatedPath, "public sealed class Unrelated { }")],
             [producer]
         );
         var driver = GeneratorCompilation
-            .CreateTrackingDriver(new JobsIncrementalSourceGenerator())
+            .CreateTrackingDriver(new AppModuleGenerator(), GeneratorTestHelper.Options("true"))
             .RunGenerators(compilation);
 
         var initial = driver.GetRunResult().Results.Single();
         initial.Exception.Should().BeNull();
         initial.Diagnostics.Should().BeEmpty();
-        initial.GeneratedSources.Should().ContainSingle();
+        initial.GeneratedSources.Should().HaveCount(3);
         IncrementalGeneratorAssertions.AssertNoSymbolsOrSyntax(initial, _TrackedSteps);
         return (driver, compilation);
     }

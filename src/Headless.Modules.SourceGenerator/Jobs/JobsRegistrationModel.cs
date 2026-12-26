@@ -2,7 +2,7 @@
 
 using Headless.SourceGenerators;
 
-namespace Headless.Jobs.SourceGenerator.Models;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>The complete input of the emitter for one assembly. Contains no locations or diagnostics.</summary>
 internal sealed record JobsRegistrationModel(
@@ -12,8 +12,9 @@ internal sealed record JobsRegistrationModel(
 );
 
 /// <summary>
-/// The combined outcome for one assembly. <see cref="Model"/> is <see langword="null"/> when nothing may be emitted,
-/// such as when job identities or argument types collide.
+/// The combined outcome for one assembly. <see cref="Model"/> is <see langword="null"/> when the assembly declares neither
+/// a job nor middleware. One that breaks a rule still has a model, without what broke the rule, so the project keeps its
+/// module and the rule is the only error to fix.
 /// </summary>
 internal sealed record JobsGenerationResult(JobsRegistrationModel? Model, EquatableArray<DiagnosticInfo> Diagnostics)
 {

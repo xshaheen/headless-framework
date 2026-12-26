@@ -3,6 +3,7 @@
     <Description>Stateful preview-then-confirm tabular import pipeline and multi-part blob export runtime for Headless: Blobs staging, fenced chunked resume via unit.Tabular, Jobs and Messaging outbox confirm adapters, expiry sweep, and lock-free inspection.</Description>
     <PackageTags>headless;tabular;imports;pipeline;blobs;jobs;outbox;unit-of-work;dotnet</PackageTags>
     <RootNamespace>Headless.Tabular</RootNamespace>
+    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Tabular.Imports.InMemory" />
@@ -25,13 +26,6 @@
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
     <ProjectReference Include="..\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Jobs\Headless.Jobs.csproj" />
-    <!-- Generates this assembly's JobsModule at build time; consumers need no dependency on the generator. -->
-    <ProjectReference
-      Include="..\Headless.Jobs.SourceGenerator\Headless.Jobs.SourceGenerator.csproj"
-      OutputItemType="Analyzer"
-      ReferenceOutputAssembly="false"
-      PrivateAssets="all"
-    />
     <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
     <!-- Generates this assembly's MessagingModule at build time; consumers need no dependency on the generator. -->

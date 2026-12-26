@@ -610,9 +610,6 @@
           "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
-      "headless.jobs.sourcegenerator": {
-        "type": "Project"
-      },
       "headless.logging.redaction": {
         "type": "Project",
         "dependencies": {

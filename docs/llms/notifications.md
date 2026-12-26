@@ -143,7 +143,7 @@ A queued delivery holds the send id and the tenant, and nothing else. Everything
 | The unit must be on | the Messaging storage's database | the Jobs store's database |
 | In-memory unit (`RunAsync(operation, ct)` without a connection) | joins with in-memory Messaging storage | throws `InvalidOperationException`: dispatch through `INotificationDispatcher` in such a test |
 
-The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
+The recurring sweep runs through Jobs under either delivery, so keep `AddHeadlessJobs` registered with `UseMessagingDelivery()` too. Without it the host does not start. Both notification jobs declare their own failure policy, so they need no `DefaultFailurePolicy`.
 
 ### Send-time steps
 

@@ -5,7 +5,7 @@ packages: Jobs
 
 # Jobs (Background Jobs)
 
-> Background job scheduler for .NET: one-off, delayed, and cron jobs declared as classes, registered at compile time by a source generator, stored in memory or in your EF Core database, and coordinated across nodes.
+> Background job scheduler for .NET: one-off, delayed, and cron jobs declared as classes, registered in the project's generated `AppModule`, stored in memory or in your EF Core database, and coordinated across nodes.
 
 ## Orientation
 
@@ -14,24 +14,23 @@ Use `Headless.Jobs` for every background job in an app built on Headless. Do not
 | Package | Role | Install when |
 | --- | --- | --- |
 | `Headless.Jobs` | The scheduler, `AddHeadlessJobs`, the in-memory store, health checks, the host manifest section, and OpenTelemetry | Always |
-| `Headless.Jobs.SourceGenerator` | Emits each assembly's `JobsModule` from its `[Job]` classes | In every project that declares jobs or Jobs middleware |
 | `Headless.Jobs.EntityFramework` | The durable EF Core store | Jobs must survive a restart or run on several nodes |
 | `Headless.Jobs.EntityFramework.PostgreSql` / `.SqlServer` | Native atomic claims and a one-call setup on your application `DbContext` | The database is PostgreSQL or SQL Server (the usual case) |
 | `Headless.Jobs.Dashboard` | The Jobs module of the unified dashboard | Operators need to see and act on runs |
 | `Headless.Jobs.Testing` | In-process `JobWorkflowTestHarness` with controllable clock, step stubs, and invocation counts | Unit-testing workflows without external infrastructure |
-| `Headless.Jobs.Abstractions` | The contracts | Only in a library that targets the Jobs interfaces without the scheduler |
+| `Headless.Jobs.Abstractions` | The contracts, `[Job]`, and `ConfigureJobs` | In a project that declares jobs or schedules them, when its host owns the scheduler |
 
 The default path:
 
 1. Declare a job as a class that implements `IJob` (no arguments) or `IJob<TArgs>` and carries `[Job("owner.name")]`. Add `Cron = "0 0 2 * * *"` for a recurring job: six fields, seconds first. State its failure policy, on the attribute or as the host default.
-2. Register Jobs with `AddHeadlessJobs`, add each assembly's generated module with `options.AddModule<MyApp.JobsModule>()`, and pick the store with `UsePostgreSql<AppDbContext>` or `UseSqlServer<AppDbContext>`.
+2. Add each project's generated module with `services.AddModule<MyApp.AppModule>()`, register Jobs with `AddHeadlessJobs`, and pick the store with `UsePostgreSql<AppDbContext>` or `UseSqlServer<AppDbContext>`.
 3. Schedule work with the injected `IJobScheduler`, or with `unit.Jobs` when the job must commit with your business writes.
 4. Run `seed` (or `deploy`) as a deploy step so declared cron jobs exist.
 
 ## Agent Rules
 
 - **A job is a class, never a method.** It is a top-level, non-abstract, non-generic `public` or `internal` class that implements exactly one of `IJob` or `IJob<TArgs>` and carries `[Job("owner.name")]`. The identity is durable and stored with every run.
-- **Add every module explicitly.** Call `options.AddModule<TAssembly.JobsModule>()` for each assembly that declares jobs, including the host's own. Nothing registers implicitly. A library contributes its module with `services.ConfigureJobs(jobs => jobs.AddModule<...>())`, never with `AddHeadlessJobs`. See [declaring.md](jobs/declaring.md#register-modules).
+- **A `[Job]` class needs no registration of its own.** The build adds it to its project's `AppModule`. Call `services.AddModule<MyApp.AppModule>()` once per project that declares jobs, including the host's own, never a call per job or `options.AddModule<...>()` inside `AddHeadlessJobs`. A project whose module is not added contributes no jobs. A library adds its own module in its setup method and never calls `AddHeadlessJobs`. See [declaring.md](jobs/declaring.md#register-jobs).
 - **There is no `app.UseJobs()`.** `AddHeadlessJobs` registers hosted services that start the scheduler.
 - **Schedule through `IJobScheduler`, addressed by type.** `EnqueueAsync(new CloseDayArgs(day), ct)` for a job with arguments, `EnqueueAsync<CloseDayJob>(ct)` for one without. There is no function-name or descriptor overload. Absolute times are `DateTimeOffset`; a `DateTime` does not compile.
 - **Pick the receiver for the transaction.** Schedule through `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()` to commit the job with the unit's business writes. The injected `IJobScheduler` and managers never enlist, whatever unit is open around them. See [atomic-enqueue.md](jobs/atomic-enqueue.md).
@@ -83,22 +82,22 @@ The scheduler: `AddHeadlessJobs`, background services, the bounded worker pool, 
 
 ```bash
 dotnet add package Headless.Jobs
-dotnet add package Headless.Jobs.SourceGenerator
 dotnet add package Headless.Jobs.EntityFramework.PostgreSql
 ```
 
 Declare a job, register Jobs on your application's PostgreSQL context, and schedule:
 
 ```csharp
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+// Registers what this project declares, its [Job] classes included. One line per project.
+builder.Services.AddModule<MyApp.AppModule>();
 builder.Services.AddHeadlessJobs(options =>
 {
-    // One generated module per assembly that declares [Job] classes or Jobs middleware.
-    options.AddModule<MyApp.JobsModule>();
     // Every job needs a failure policy. This one covers each job that declares none.
     options.DefaultFailurePolicy(policy => policy.Delayed(3, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10)));
     options.UsePostgreSql<AppDbContext>(coordination => coordination.ConfigureOptions(o => o.ClusterName = "orders"));
@@ -225,7 +224,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 ## Generator diagnostics
 
-`Headless.Jobs.SourceGenerator` rules are `HF001`–`HF024`, all compile errors. [Headless diagnostics](diagnostics.md#hf001) explains each one with the wrong code, the fix, and what suppressing it loses.
+The build reports a mistake in a `[Job]` class or in Jobs middleware as one of `HF001`–`HF024`, all compile errors. [Headless diagnostics](diagnostics.md#hf001) explains each one with the wrong code, the fix, and what suppressing it loses. The module still holds every job no rule reports, except when two jobs clash (`HF005`, `HF011`), so one broken job causes no second error where the host names `AppModule`. A project that turns its module off (`GenerateHeadlessAppModule` is `false`) gets no `HF` rule either, because none of its jobs are registered.
 
 ## Topics
 
@@ -233,7 +232,7 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 
 | Read when | Topic |
 | --- | --- |
-| Declaring a job class, adding the source generator, registering a library's module, tuning a job per host, splitting jobs between hosts with `RunOnly`, versioning job arguments, adding Jobs middleware, or publishing trimmed or native AOT | [declaring.md](jobs/declaring.md) |
+| Declaring a job class, registering a project's or a library's jobs, tuning a job per host, splitting jobs between hosts with `RunOnly`, versioning job arguments, adding Jobs middleware, or publishing trimmed or native AOT | [declaring.md](jobs/declaring.md) |
 | Scheduling a job now, later, or at an instant; setting per-call or startup options; deduplicating enqueues; scheduling a keyed deadline; cancelling a job; building a job chain; or using `ITimeJobManager` or `ICronJobManager` | [scheduling.md](jobs/scheduling.md) |
 | Committing a job in the same transaction as business writes, or deciding between `unit.Jobs` and the injected scheduler | [atomic-enqueue.md](jobs/atomic-enqueue.md) |
 | Running jobs in a multi-tenant host, or fanning a cron job out per tenant | [tenancy.md](jobs/tenancy.md) |

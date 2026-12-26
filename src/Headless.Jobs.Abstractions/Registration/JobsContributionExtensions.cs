@@ -10,13 +10,15 @@ public static class JobsContributionExtensions
 {
     /// <summary>
     /// Contributes Jobs registrations from a module. The host applies every contribution, in the order it was added,
-    /// when its job registry is built; a host that never calls <c>AddHeadlessJobs</c> ignores them.
+    /// when its job registry is built. A host that has contributions and never calls <c>AddHeadlessJobs</c> does not
+    /// start.
     /// </summary>
     /// <remarks>
-    /// <paramref name="configure"/> runs once, synchronously, during this call and only records descriptors. A module
-    /// calls this from its own <c>Add{Module}</c> entry point instead of calling <c>AddHeadlessJobs</c>, which the host
-    /// owns. A contribution counts whether it is added before or after the host's <c>AddHeadlessJobs</c> call, as long
-    /// as it is added before the service provider is built.
+    /// <paramref name="configure"/> runs once, synchronously, during this call and only records descriptors. The
+    /// <c>[Job]</c> classes of a project need no call here: its generated <c>AppModule</c> makes it. Use it to tune a job
+    /// from the module that owns it. A module never calls <c>AddHeadlessJobs</c>, which the host owns. A contribution
+    /// counts whether it is added before or after the host's <c>AddHeadlessJobs</c> call, as long as it is added before
+    /// the service provider is built.
     /// </remarks>
     /// <param name="services">The host's service collection.</param>
     /// <param name="configure">Adds this module's registrations.</param>
@@ -31,6 +33,7 @@ public static class JobsContributionExtensions
         Argument.IsNotNull(configure);
 
         configure(new JobsContributionBuilder(services));
+        JobsSetupCheck.Add(services);
 
         return services;
     }

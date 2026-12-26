@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using Headless.Checks;
+using Headless.Jobs.Internal;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -144,7 +145,7 @@ public sealed class JobTuningBuilder
     /// </exception>
     public JobTuningBuilder Options(JobOptions options)
     {
-        _options = JobSchedulingPolicies.Snapshot(options);
+        _options = JobOptionsRules.Snapshot(options);
         return this;
     }
 

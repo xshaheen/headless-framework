@@ -1,10 +1,12 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Notifications;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -41,5 +43,49 @@ public sealed class NotificationJobPolicyTests : TestBase
         {
             await service.StopAsync(AbortToken);
         }
+    }
+
+    [Fact]
+    public async Task should_register_its_jobs_once_when_the_host_also_adds_the_package_module()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddModule<AppModule>();
+        services.AddHeadlessNotifications(setup => setup.UseInMemory().UseJobsDelivery());
+        services.AddHeadlessJobs(jobs => jobs.DisableBackgroundServices());
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var scheduler = provider.GetRequiredService<IJobScheduler>();
+
+        // then a second registration of an identity would have failed the registry
+        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var sweep = await scheduler.EnqueueAsync<NotificationAbandonmentSweepJob>(AbortToken);
+        (await store.GetTimeJobByIdAsync(sweep, AbortToken)).Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_fail_the_start_naming_the_call_to_add_when_the_host_has_no_jobs_setup(bool jobsDelivery)
+    {
+        // given either delivery, because the sweep always runs through Jobs
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessNotifications(setup =>
+        {
+            setup.UseInMemory();
+            _ = jobsDelivery ? setup.UseJobsDelivery() : setup.UseMessagingDelivery();
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        // when every host's start runs this validator first
+        var start = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+
+        // then
+        (await start.Should().ThrowAsync<OptionsValidationException>()).WithMessage(
+            "*Headless.Notifications.AppModule*AddHeadlessJobs*"
+        );
     }
 }

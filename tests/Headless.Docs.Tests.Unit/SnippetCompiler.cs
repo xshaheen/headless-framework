@@ -6,7 +6,6 @@ using Headless.Analyzers;
 using Headless.Generator.Primitives;
 using Headless.Generator.Resources;
 using Headless.Generator.Resources.Diagnostics;
-using Headless.Jobs.SourceGenerator;
 using Headless.Messaging.SourceGenerator;
 using Headless.Modules.SourceGenerator;
 using Headless.UnitOfWork.Analyzers;
@@ -235,7 +234,7 @@ internal static class SnippetCompiler
             ),
             ['H', 'F', '0', ..] => new(
                 ["Headless.Jobs", "Headless.Reliability"],
-                () => new JobsIncrementalSourceGenerator().AsSourceGenerator(),
+                () => new AppModuleGenerator().AsSourceGenerator(),
                 []
             ),
             ['H', 'F', '1', ..] => new(

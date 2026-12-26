@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-namespace Headless.Jobs.SourceGenerator.Utilities;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
-/// Constants used throughout the Jobs source generator.
+/// Names and values of the Jobs API that the jobs section reads.
 /// </summary>
 internal static class SourceGeneratorConstants
 {
@@ -12,15 +12,10 @@ internal static class SourceGeneratorConstants
     public const string GenericJobInterfaceMetadataName = "Headless.Jobs.IJob`1";
     public const string ScheduleMiddlewareAttributeMetadataName = "Headless.Jobs.JobScheduleMiddlewareAttribute`1";
     public const string ExecuteMiddlewareAttributeMetadataName = "Headless.Jobs.JobExecuteMiddlewareAttribute`1";
-    public const string DescriptorMetadataAttributeName = "Headless.Jobs.JobFunctionDescriptorMetadataAttribute";
+    public const string FactAttributeName = "Headless.Hosting.ModuleFactAttribute";
 
-    /// <summary>
-    /// Assembly name for which nothing is generated. No assembly in this repository has this name; the exclusion
-    /// predates the incremental rebuild and is kept so the rebuild changes no behavior.
-    /// </summary>
-    public const string ExcludedAssemblyName = "Jobs";
-
-    public const string GeneratedFileName = "JobsModule.g.cs";
+    /// <summary>The kind of the module fact that states one job. Its identity is the job's identity.</summary>
+    public const string FactKind = "job";
 
     /// <summary>
     /// A cron value starting with this prefix names an <c>IConfiguration</c> key. The runtime resolves it at startup,

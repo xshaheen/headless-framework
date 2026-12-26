@@ -14,7 +14,6 @@
     <ProjectReference Include="..\..\src\Headless.Analyzers\Headless.Analyzers.csproj" />
     <ProjectReference Include="..\..\src\Headless.Generator.Primitives\Headless.Generator.Primitives.csproj" />
     <ProjectReference Include="..\..\src\Headless.Generator.Resources\Headless.Generator.Resources.csproj" />
-    <ProjectReference Include="..\..\src\Headless.Jobs.SourceGenerator\Headless.Jobs.SourceGenerator.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj" />
     <ProjectReference Include="..\..\src\Headless.Modules.SourceGenerator\Headless.Modules.SourceGenerator.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.Analyzers\Headless.UnitOfWork.Analyzers.csproj" />

@@ -2,7 +2,7 @@
 
 using Headless.SourceGenerators;
 
-namespace Headless.Jobs.SourceGenerator.Models;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>Everything the emitter needs about one <c>[Job]</c> class, captured as values.</summary>
 /// <param name="TypeName">
@@ -52,10 +52,15 @@ internal sealed record JobModel(
 /// </param>
 /// <param name="Identity">The declared identity, kept for duplicate detection even when <paramref name="Job"/> is null.</param>
 /// <param name="ArgsTypeName">The declared argument type, kept for duplicate detection.</param>
+/// <param name="UnresolvedDependency">
+/// The warning about a constructor parameter the build cannot resolve. It is apart from <paramref name="Diagnostics"/>
+/// because it does not keep the job out of the module.
+/// </param>
 internal sealed record JobResult(
     JobModel? Job,
     string? Identity,
     string? ArgsTypeName,
     LocationInfo? AttributeLocation,
-    EquatableArray<DiagnosticInfo> Diagnostics
+    EquatableArray<DiagnosticInfo> Diagnostics,
+    DiagnosticInfo? UnresolvedDependency = null
 );

@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Jobs.SourceGenerator.Parsing;
-using Headless.Jobs.SourceGenerator.Utilities;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 
-namespace Headless.Jobs.SourceGenerator.Validation;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>The per-class <c>[Job]</c> rules. Rules that compare jobs with each other run after collection.</summary>
 internal static class JobValidator

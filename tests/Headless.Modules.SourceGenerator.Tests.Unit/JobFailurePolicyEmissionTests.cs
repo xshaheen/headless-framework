@@ -9,7 +9,7 @@ namespace Tests;
 /// factory rather than the type: Jobs packages are trimming-safe, so the runtime never constructs a policy by
 /// reflection. A type the factory cannot construct fails the build here instead of at the first failed run.
 /// </summary>
-public sealed class FailurePolicyEmissionTests
+public sealed class JobFailurePolicyEmissionTests
 {
     private const string _Prelude = """
         using System.Threading;
@@ -140,13 +140,13 @@ public sealed class FailurePolicyEmissionTests
             """;
 
         // when
-        var driver = GeneratorTestHelper.Run(source);
+        var driver = JobGeneratorTestHelper.Run(source);
 
         // then
         var diagnostic = driver.GetRunResult().Diagnostics.Should().ContainSingle(x => x.Id == "HF023").Which;
         diagnostic.Severity.Should().Be(DiagnosticSeverity.Error);
         diagnostic.GetMessage(CultureInfo.InvariantCulture).Should().Contain("Policy").And.Contain("CloseDay");
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        JobGeneratorTestHelper.JobsSource(driver).Should().NotContain("CloseDay");
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public sealed class FailurePolicyEmissionTests
             """;
 
         // when
-        var driver = GeneratorTestHelper.Run(source);
+        var driver = JobGeneratorTestHelper.Run(source);
 
         // then
         driver
@@ -178,13 +178,13 @@ public sealed class FailurePolicyEmissionTests
             .ContainSingle(x => x.Id == "HF023")
             .Which.Severity.Should()
             .Be(DiagnosticSeverity.Error);
-        driver.GetRunResult().GeneratedTrees.Should().BeEmpty();
+        JobGeneratorTestHelper.JobsSource(driver).Should().NotContain("CloseDay");
     }
 
     private static string _Generate(string source)
     {
         // The output compilation includes the generated module, so no error here also proves the factory compiles.
-        var driver = GeneratorTestHelper.Run(source, out var diagnostics);
+        var driver = JobGeneratorTestHelper.Run(source, out var diagnostics);
 
         diagnostics.Should().NotContain(diagnostic => diagnostic.Severity >= DiagnosticSeverity.Warning);
 

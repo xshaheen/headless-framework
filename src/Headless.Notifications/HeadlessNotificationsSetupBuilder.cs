@@ -64,7 +64,7 @@ public sealed class HeadlessNotificationsSetupBuilder(IServiceCollection service
     /// </summary>
     public HeadlessNotificationsSetupBuilder UseJobsDelivery()
     {
-        // Setup adds the compiled JobsModule for the sweep under either delivery, and it already holds this job.
+        // Setup adds this package's module for the sweep under either delivery, and it already holds this job.
         _deliveries.Add(static s => s.TryAddSingleton<INotificationDelivery, JobsNotificationDelivery>());
 
         return this;

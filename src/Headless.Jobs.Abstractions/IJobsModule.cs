@@ -3,16 +3,13 @@
 namespace Headless.Jobs;
 
 /// <summary>
-/// One assembly's generated Jobs registration: its <c>[Job]</c> invokers, argument types, descriptors, and
-/// middleware. <c>Headless.Jobs.SourceGenerator</c> emits one implementation per assembly as
-/// <c>&lt;AssemblyName&gt;.JobsModule</c>.
+/// One project's Jobs registration: its <c>[Job]</c> invokers, argument types, descriptors, and middleware. The
+/// <c>AppModule</c> that the build generates for a project with jobs implements it.
 /// </summary>
 /// <remarks>
-/// A host lists every module it runs with
-/// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.AddModule{TModule}"/> inside the <c>AddHeadlessJobs</c> callback,
-/// or a module contributes itself with <see cref="JobsContributionBuilder.AddModule{TModule}"/> through
-/// <c>services.ConfigureJobs(...)</c>, before or after <c>AddHeadlessJobs</c>. Nothing registers implicitly: an assembly
-/// whose module is not added contributes no functions or middleware, even when it is loaded.
+/// A host adds the whole project with <c>services.AddModule&lt;MyApp.AppModule&gt;()</c>, before or after
+/// <c>AddHeadlessJobs</c>. Nothing registers implicitly: a project whose module is not added contributes no jobs or
+/// middleware, even when its assembly is loaded.
 /// </remarks>
 public interface IJobsModule
 {

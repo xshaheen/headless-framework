@@ -1,13 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Headless.Jobs.SourceGenerator.Models;
-using Headless.Jobs.SourceGenerator.Utilities;
-using Headless.Jobs.SourceGenerator.Validation;
 using Headless.SourceGenerators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Headless.Jobs.SourceGenerator.Parsing;
+namespace Headless.Modules.SourceGenerator.Jobs;
 
 /// <summary>
 /// Turns the Jobs middleware attributes on one declaration (the assembly, via a compilation unit, or a job class) into
@@ -99,7 +96,7 @@ internal static class MiddlewareParser
         return new(declarations.ToEquatableArray(), diagnostics.ToEquatableArray());
     }
 
-    /// <summary>Reads the durable job identities that referenced assemblies publish through generated metadata.</summary>
+    /// <summary>Reads the durable job identities that referenced assemblies state as module facts.</summary>
     public static EquatableArray<string> GetReferencedFunctionNames(
         Compilation compilation,
         CancellationToken cancellationToken
@@ -119,14 +116,20 @@ internal static class MiddlewareParser
                 if (
                     string.Equals(
                         attribute.AttributeClass?.ToDisplayString(),
-                        SourceGeneratorConstants.DescriptorMetadataAttributeName,
+                        SourceGeneratorConstants.FactAttributeName,
                         StringComparison.Ordinal
                     )
                     && attribute.ConstructorArguments.Length >= 1
-                    && attribute.ConstructorArguments[0].Value is string name
+                    && attribute.ConstructorArguments[0].Value is SourceGeneratorConstants.FactKind
+                    && attribute
+                        .NamedArguments.FirstOrDefault(static argument =>
+                            string.Equals(argument.Key, "Identity", StringComparison.Ordinal)
+                        )
+                        .Value.Value
+                        is string identity
                 )
                 {
-                    functions.Add(name);
+                    functions.Add(identity);
                 }
             }
         }

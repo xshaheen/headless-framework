@@ -607,7 +607,7 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         ];
         foreach (var options in invalid)
         {
-            var configure = () => JobSchedulingPolicies.Snapshot(options);
+            var configure = () => JobOptionsRules.Snapshot(options);
             configure.Should().Throw<ArgumentException>();
         }
     }
