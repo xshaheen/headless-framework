@@ -31,10 +31,12 @@ internal sealed class UnknownConfigurationKeyValidator(IServiceProvider serviceP
         var configuration = serviceProvider.GetService<IConfiguration>();
         var problems = new List<string>();
 
-        var sections = serviceProvider.GetServices<OptionsConfigurationSection>();
-
         // Types bound to one section share it, so the options of each are valid there.
-        foreach (var bound in sections.GroupBy(section => section.Path, StringComparer.OrdinalIgnoreCase))
+        var sections = serviceProvider
+            .GetServices<OptionsConfigurationSection>()
+            .ToLookup(section => section.Path, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var bound in sections)
         {
             if ((bound.First().Section ?? configuration?.GetSection(bound.Key)) is { } root)
             {
@@ -49,6 +51,19 @@ internal sealed class UnknownConfigurationKeyValidator(IServiceProvider serviceP
 
         void addUnknownKeys(IConfigurationSection section, List<Type> types)
         {
+            // The keys of a collection are its items, not options.
+            var itemTypes = types.Select(_GetItemType).OfType<Type>().ToList();
+
+            if (itemTypes.Count > 0)
+            {
+                foreach (var item in section.GetChildren())
+                {
+                    addUnknownKeys(item, itemTypes);
+                }
+
+                return;
+            }
+
             // An application's own options, and plain values, are not ours to check.
             if (!types.Exists(type => string.Equals(_GetProduct(type), _HeadlessProduct, StringComparison.Ordinal)))
             {
@@ -61,14 +76,7 @@ internal sealed class UnknownConfigurationKeyValidator(IServiceProvider serviceP
 
                 if (declared.Count > 0)
                 {
-                    addUnknownKeys(child, declared);
-
-                    var itemTypes = declared.Select(_GetItemType).OfType<Type>().ToList();
-
-                    foreach (var item in child.GetChildren())
-                    {
-                        addUnknownKeys(item, itemTypes);
-                    }
+                    addUnknownKeys(child, [.. declared, .. sections[child.Path].Select(inner => inner.OptionsType)]);
                 }
                 // Neither another package's section nor a named instance has an item 0, so that one is a list.
                 else if (child.Value is not null || child.GetSection("0").Exists())
@@ -91,11 +99,11 @@ internal sealed class UnknownConfigurationKeyValidator(IServiceProvider serviceP
     [UnconditionalSuppressMessage(
         "Trimming",
         "IL2070",
-        Justification = "The binder finds the same properties by reflection, so it does not read an option that trimming removed either."
+        Justification = "Trimming removes only the options that no code reads, and a NativeAOT host does not run this check."
     )]
     private static Type? _FindOptionType(Type type, string key)
     {
-        var option = Array.Find(type.GetProperties(), property =>
+        var option = Array.Find(type.GetProperties(BindingFlags.Public | BindingFlags.Instance), property =>
             string.Equals(
                 property.GetCustomAttribute<ConfigurationKeyNameAttribute>()?.Name ?? property.Name,
                 key,
@@ -103,13 +111,24 @@ internal sealed class UnknownConfigurationKeyValidator(IServiceProvider serviceP
             )
         );
 
-        return option is null ? null : Nullable.GetUnderlyingType(option.PropertyType) ?? option.PropertyType;
+        if (option is null)
+        {
+            return null;
+        }
+
+        // The binder needs a public setter for a plain value, unless it passes the value to the constructor.
+        return
+            option.SetMethod is not { IsPublic: true }
+            && (option.PropertyType.IsValueType || option.PropertyType == typeof(string))
+            && type.GetConstructor(Type.EmptyTypes) is not null
+            ? null
+            : Nullable.GetUnderlyingType(option.PropertyType) ?? option.PropertyType;
     }
 
     private static Type? _GetItemType(Type type)
     {
-        return type.IsArray ? type.GetElementType()
-            : type.IsAssignableTo(typeof(IEnumerable)) ? type.GenericTypeArguments.LastOrDefault()
+        return type.IsAssignableTo(typeof(IEnumerable))
+            ? type.GetElementType() ?? type.GenericTypeArguments.LastOrDefault() ?? typeof(object)
             : null;
     }
 

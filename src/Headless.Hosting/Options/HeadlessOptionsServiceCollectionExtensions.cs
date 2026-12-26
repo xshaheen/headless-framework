@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using FluentValidation;
 using Headless.Checks;
 using Headless.Hosting;
@@ -786,8 +787,10 @@ public static class HeadlessOptionsServiceCollectionExtensions
         services.AddSingleton(section);
         services.AddSingleton<OptionsConfigurationSection>(section);
 
+        // NativeAOT drops the list of a type's properties, so the check would refuse valid keys there.
         if (
-            services.All(static descriptor =>
+            RuntimeFeature.IsDynamicCodeSupported
+            && services.All(static descriptor =>
                 descriptor.ServiceType != typeof(IValidateOptions<UnknownConfigurationKeyOptions>)
             )
         )

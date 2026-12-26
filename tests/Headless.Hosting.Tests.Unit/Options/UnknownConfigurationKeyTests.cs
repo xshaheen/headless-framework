@@ -50,11 +50,23 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     [InlineData("Headless:Broker:Limit:Maximun", "Headless:Broker:Limit", "Maximun")]
     [InlineData("Headless:Broker:Queues:0:Nme", "Headless:Broker:Queues:0", "Nme")]
     [InlineData("Headless:Broker:Routes:orders:Nme", "Headless:Broker:Routes:orders", "Nme")]
+    [InlineData("Headless:Broker:Groups:eu:0:Nme", "Headless:Broker:Groups:eu:0", "Nme")]
     public async Task should_stop_startup_when_a_nested_key_is_misspelled(string key, string section, string unknown)
     {
         var failures = await _StartAsync(_BindBroker, (key, "value"));
 
         failures.Should().Equal($"{section} has no option \"{unknown}\" (from in-memory configuration).");
+    }
+
+    [Theory]
+    [InlineData(nameof(BrokerOptions.IsSecure))]
+    [InlineData(nameof(BrokerOptions.TenantRequired))]
+    [InlineData(nameof(BrokerOptions.DefaultServers))]
+    public async Task should_stop_startup_when_only_code_can_set_the_value(string option)
+    {
+        var failures = await _StartAsync(_BindBroker, ($"Headless:Broker:{option}", "true"));
+
+        failures.Should().Equal($"Headless:Broker has no option \"{option}\" (from in-memory configuration).");
     }
 
     [Fact]
@@ -86,8 +98,12 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     [InlineData("Headless:Broker:Retry:Attempts")]
     [InlineData("Headless:Broker:Tags:0")]
     [InlineData("Headless:Broker:Queues:0:Name")]
+    [InlineData("Headless:Broker:Modes:0")]
+    // The binder passes this one to the constructor.
+    [InlineData("Headless:Broker:Qos:Prefetch")]
     // A dictionary has free keys.
     [InlineData("Headless:Broker:Routes:orders:Name")]
+    [InlineData("Headless:Broker:Labels:region")]
     // The name the binder reads instead of the property's.
     [InlineData("Headless:Broker:Renamed")]
     // A named instance, or the section of another package.
@@ -114,19 +130,22 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         failures.Should().Equal("Headless:Broker:invoices has no option \"Server\" (from in-memory configuration).");
     }
 
-    [Fact]
-    public async Task should_accept_the_keys_of_every_type_bound_to_one_section()
+    [Theory]
+    [InlineData("Headless:Broker")]
+    // The options bound to the outer section hold the ones of this section.
+    [InlineData("Headless:Broker:Retry")]
+    public async Task should_accept_the_keys_of_every_type_bound_to_one_section(string section)
     {
         // given: the options of .NET stand for the ones an application declares
-        static void bindBoth(IServiceCollection services)
+        void bindBoth(IServiceCollection services)
         {
             _BindBroker(services);
-            services.AddOptions<HostOptions>().BindSection("Headless:Broker");
+            services.AddOptions<HostOptions>().BindSection(section);
         }
 
         // when
-        var accepted = await _StartAsync(bindBoth, ("Headless:Broker:ShutdownTimeout", "00:00:05"));
-        var refused = await _StartAsync(bindBoth, ("Headless:Broker:ShutdownTimeouts", "00:00:05"));
+        var accepted = await _StartAsync(bindBoth, ($"{section}:ShutdownTimeout", "00:00:05"));
+        var refused = await _StartAsync(bindBoth, ($"{section}:ShutdownTimeouts", "00:00:05"));
 
         // then
         accepted.Should().BeEmpty();
@@ -258,7 +277,13 @@ public sealed class UnknownConfigurationKeyTests : TestBase
 
     private sealed class BrokerOptions
     {
+        public static string DefaultServers { get; } = "amqp://localhost";
+
         public string? Servers { get; set; }
+
+        public bool IsSecure => Servers?.StartsWith("amqps:", StringComparison.Ordinal) is true;
+
+        public bool TenantRequired { get; internal set; }
 
         public RetryOptions Retry { get; } = new();
 
@@ -269,6 +294,14 @@ public sealed class UnknownConfigurationKeyTests : TestBase
         public List<RouteOptions> Queues { get; } = [];
 
         public Dictionary<string, RouteOptions> Routes { get; } = [with(StringComparer.Ordinal)];
+
+        public Dictionary<string, List<RouteOptions>> Groups { get; } = [with(StringComparer.Ordinal)];
+
+        public LabelDictionary Labels { get; } = [];
+
+        public BrokerMode[] Modes { get; set; } = [];
+
+        public QosOptions? Qos { get; set; }
 
         [ConfigurationKeyName("Renamed")]
         public string? Original { get; set; }
@@ -288,6 +321,19 @@ public sealed class UnknownConfigurationKeyTests : TestBase
     private sealed class RouteOptions
     {
         public string? Name { get; set; }
+    }
+
+    private sealed class LabelDictionary : Dictionary<string, string>;
+
+    private enum BrokerMode
+    {
+        Durable,
+        Fast,
+    }
+
+    private sealed class QosOptions(int prefetch)
+    {
+        public int Prefetch { get; } = prefetch;
     }
 
     private sealed class BrokerOptionsValidator : AbstractValidator<BrokerOptions>

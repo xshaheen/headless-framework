@@ -1213,7 +1213,8 @@ Headless:Messaging:Nats has no option "Server" (from appsettings.json).
 - **To fix the failure,** rename the key, or remove it from the source the message names. The message never prints the key's value. No switch turns the check off.
 - **When you upgrade Headless,** search every source for `Headless:` keys and `Headless__` environment variables that the new version renamed or removed. A leftover key stops the new version, and also the host verbs, such as `deploy` in a release step.
 - **A misspelled name that holds other keys passes,** such as `Headless:Messaging:RetryPolcy`, because it can be the section of a package this host does not register, or a named instance. Nothing reads its values, so check the name of the section when a setting does not apply.
-- **The keys of a section this host does not bind are not checked,** so hosts can share a configuration file.
+- **A value that only code can set counts as unknown,** such as `MessagingOptions.TenantContextRequired`, because the host would ignore the key.
+- **The keys of a section this host does not bind are not checked,** so hosts can share a configuration file. An application whose project sets `PublishAot` checks no section, also under `dotnet run`.
 - **Your own options types are not checked.** To add one to a section of a Headless package, bind it with `services.BindOptions<TOptions>(section)` or `Configure<TOptions, TValidator>(...)`. The check cannot see a plain `services.Configure<TOptions>(section)`, so it reports keys that only such a type reads.
 
 **Verify:** with a Headless health check named `database` registered, set the environment variable `Headless__HealthChecks__database__Enbaled=false` and run `dotnet MyApp.dll check`. It exits non-zero and names `Headless:HealthChecks:database`.
