@@ -15,9 +15,6 @@ namespace Headless.UnitOfWork;
 [PublicAPI]
 public static class HeadlessUnitOfWorkFactoryConflictExtensions
 {
-    private const string _TrackedEntitiesMessage =
-        "RunOrResolveAsync and RunOrConflictAsync need a DbContext that tracks no entities, because they clear the change tracker before they resolve a violation and would drop the caller's pending changes. Begin on a fresh or cleared context, and load or add the entities inside the block.";
-
     extension(IUnitOfWorkFactory factory)
     {
         /// <summary>
@@ -210,11 +207,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                     {
                         attempt = unitOfWork;
 
-                        // Checked here, so an ambient unit is refused first, with its own message. A replay
-                        // starts on a tracker RunAsync cleared, so it passes again.
-                        return db.ChangeTracker.Entries().Any()
-                            ? throw new InvalidOperationException(_TrackedEntitiesMessage)
-                            : operation(unitOfWork, ct);
+                        return operation(unitOfWork, ct);
                     },
                     UnitOfWorkScopeOption.RejectAmbient,
                     cancellationToken
@@ -230,6 +223,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                 && matches(violation)
             )
         {
+            // RunAsync refused a context that tracked entities, so only the block's own are dropped here.
             db.ChangeTracker.Clear();
 
             // The entries expose the losing entities, which the rollback undid.

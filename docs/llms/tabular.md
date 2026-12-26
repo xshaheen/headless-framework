@@ -57,6 +57,9 @@ The tabular packages split cleanly into two independent layers:
 ```csharp
 public async ValueTask CommitChunkAsync(TabularImportChunk<ProductImportRow> chunk, CancellationToken cancellationToken)
 {
+    // One handler and its DbContext serve every chunk, and RunAsync refuses a context that still tracks the last one.
+    db.ChangeTracker.Clear();
+
     await units.RunAsync(
         db,
         async (unit, ct) =>

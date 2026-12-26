@@ -245,6 +245,7 @@ builder.Services
 // Suspend a user: the status change and the revocation commit together.
 await factory.RunAsync(db, async (unit, ct) =>
 {
+    var user = await db.Users.SingleAsync(x => x.Id == userId, ct); // loaded in the block: RunAsync refuses a context that already tracks it
     user.Suspend();
     await db.SaveChangesAsync(ct);
     await unit.Sessions.RevokeAllForSubjectAsync(user.Id, reason: SessionRevocationReason.AdminRevoked, cancellationToken: ct);
@@ -336,18 +337,19 @@ await factory.RunAsync(db, async (unit, ct) =>
 
   ```csharp
   // Outside the unit: a rollback must not give the attempt back.
-  var attempt = await limiter.AcquireAsync("transfer-totp", user.Id, quota, ct);
+  var attempt = await limiter.AcquireAsync("transfer-totp", userId, quota, ct);
   attempt.ThrowIfRejected();
 
   var approved = await factory.RunAsync(db, async (unit, ct) =>
   {
-      var verified = await unit.Totp.VerifyAsync(new TotpCredential { SubjectId = user.Id, Code = code }, cancellationToken: ct);
+      var verified = await unit.Totp.VerifyAsync(new TotpCredential { SubjectId = userId, Code = code }, cancellationToken: ct);
 
       if (!verified.Succeeded)
       {
           return false;
       }
 
+      var transfer = await db.Transfers.SingleAsync(x => x.Id == transferId, ct);
       transfer.Approve();
       await db.SaveChangesAsync(ct);
       return true;
