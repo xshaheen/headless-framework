@@ -78,6 +78,55 @@ public sealed class RedisCacheClearTests(RedisCacheFixture fixture) : RedisCache
         (await origin.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("after");
     }
 
+    // Two flushes in one millisecond, or a flush by a host whose clock runs ahead, leave a generation that is not older
+    // than the next clear.
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(1, 5)]
+    public async Task should_clear_counters_and_sets_when_earlier_flushes_are_ahead_of_the_clear(
+        int flushes,
+        int secondsAhead
+    )
+    {
+        // given
+        await FlushAsync();
+        var prefix = $"{Faker.Random.AlphaNumeric(8)}:";
+        var clock = CreateFakeClock();
+        var flushClock = CreateFakeClock();
+        flushClock.Advance(TimeSpan.FromSeconds(secondsAhead));
+        using var cache = CreateCache(prefix, timeProvider: clock);
+        using var flushingHost = CreateCache(prefix, timeProvider: flushClock);
+
+        for (var i = 0; i < flushes; i++)
+        {
+            await flushingHost.FlushAsync(AbortToken);
+        }
+
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        await cache.IncrementAsync(counterKey, 5L, _Expiration, AbortToken);
+        await cache.SetAddAsync(setKey, new[] { "before" }, _Expiration, AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var clearedAt = clock.GetUtcNow();
+        var markers = (ISeedableTagMarkerCache)cache;
+
+        // when - this is how the hybrid cache clears its Redis tier
+        await markers.WriteClearMarkerAsync(clearedAt, AbortToken);
+
+        // then
+        (await cache.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).HasValue.Should().BeFalse();
+
+        // when - a replay of that clear finds a newer counter and a newer set
+        (await cache.IncrementAsync(counterKey, 1L, _Expiration, AbortToken)).Should().Be(1L);
+        await cache.SetAddAsync(setKey, new[] { "after" }, _Expiration, AbortToken);
+        await markers.WriteClearMarkerAsync(clearedAt, AbortToken);
+
+        // then
+        (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1L);
+        (await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken)).Value.Should().Equal("after");
+    }
+
     [Fact]
     public async Task should_clear_counters_and_sets_when_the_caller_cancels_after_the_entries_are_cleared()
     {

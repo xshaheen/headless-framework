@@ -14,7 +14,7 @@ packages:
 | `RemoveAsync(key)` | One key | Deleted | Physical delete. Returns `true` when the key existed. |
 | `ExpireAsync(key)` | One key | Kept | Logical expiry: normal reads miss at once. Returns `true` when the key existed. |
 | `RemoveByTagAsync(tag)` | Every entry carrying the tag | Kept | O(1) logical: writes one per-tag marker. Returns `ValueTask` with no count. |
-| `ClearAsync()` | Whole cache | Kept | O(1) logical: bumps one clear marker. |
+| `ClearAsync()` | Whole cache | Kept | O(1) logical: raises one clear marker, and on Redis a second one for counters and sets. |
 | `FlushAsync()` | Whole cache | Deleted | In process: physical wipe. On a distributed tier (Redis): one logical remove marker, cluster-safe, with no `FLUSHDB`; each entry's TTL reclaims the memory. |
 
 - Use `ExpireAsync` to force a refresh while keeping the stale fallback: a later `GetOrAddAsync` whose factory fails, with `IsFailSafeEnabled`, still serves the old value. Use `RemoveAsync` when the value must be gone for good: a later failing factory has nothing to fall back to.
@@ -59,7 +59,7 @@ Every entry records its birth time. A read treats the entry as invalidated when 
 - **A factory value is born when the factory starts, not when it returns.** So a `RemoveByTagAsync` or `ClearAsync` issued while a factory is still reading its source invalidates the value that factory writes. The value's expiry still counts from the write.
 - **Entries stay physically present.** Counts, key listing, and prefix reads still see invalidated keys until they expire or are evicted. Each entry's physical TTL also bounds staleness if a marker is ever lost.
 - **Conditional writes agree with reads.** `TryInsertAsync` and `TryInsertAllAsync` overwrite a logically dead entry (expired inside its reserve, or invalidated by a tag, clear, or flush). `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for it and leave it in place.
-- **Counters and sets on Redis have no birth time.** `ClearAsync` and `FlushAsync` on the Redis cache hide all that exist at that point, even when the clock has not moved. Their data keys stay in place until their TTL ends. A later read misses them, and a later mutation starts from an empty counter or set.
+- **Counters and sets on Redis have no birth time.** `ClearAsync` and `FlushAsync` on the Redis cache hide all that exist at that point, even when the clock has not moved. Their data keys stay in place until their TTL ends. A later read misses them, and a later mutation starts from an empty counter or set. Through a hybrid cache, two clears in the same millisecond count as one, so a counter or set written between them stays.
 
 ## How fast other instances see it
 

@@ -904,15 +904,7 @@ public sealed class InMemoryCache
             result = inputValue;
             _EnsureCapacity(state, replacing, sizeDelta, nowTicks);
 
-            return new CacheEntry(
-                inputValue,
-                expiresAt,
-                _timeProvider,
-                _shouldClone,
-                _shouldThrowOnSerializationError,
-                size,
-                nowTicksOverride: nowTicks
-            );
+            return _CreateCounterOrSetEntry(state, source: null, inputValue, expiresAt, size, nowTicks);
         }
 
         using (_EnterWriteGate(state))
@@ -964,7 +956,8 @@ public sealed class InMemoryCache
                     sizeDelta = computedSize - existingEntry.Size;
                     _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
 
-                    return _CreateDerivedEntry(
+                    return _CreateCounterOrSetEntry(
+                        state,
                         existingEntry,
                         op.NewValue,
                         expiration is null && keepsExpirationWhenUnset ? existingEntry.PhysicalExpiresAt : expiresAt,
@@ -983,17 +976,24 @@ public sealed class InMemoryCache
         return result;
     }
 
-    // The entry a counter or set mutation stores in place of the live entry it changes. It keeps the birth time of that
+    // The entry a counter or set mutation stores. One that changes a live entry (source) keeps the birth time of that
     // entry because it still holds its data: a clear that lands while the mutation runs hides the result too, and a
-    // mutation that read its clock before a clear does not hide an entry written after that clear.
-    private CacheEntry _CreateDerivedEntry(
-        CacheEntry source,
+    // mutation that read its clock before a clear does not hide an entry written after that clear. One that starts from
+    // nothing is born no earlier than the newest clear, whose timestamp can be ahead of this mutation's clock. An older
+    // birth would hide the new value, and every later mutation would start over again.
+    private CacheEntry _CreateCounterOrSetEntry(
+        CacheState state,
+        CacheEntry? source,
         object value,
         DateTime? expiresAt,
         long size,
         long nowTicks
     )
     {
+        var createdAt = source is null
+            ? new DateTime(Math.Max(nowTicks, Volatile.Read(ref state.ClearGenerationTicks)), DateTimeKind.Utc)
+            : source.CreatedAt;
+
         return new CacheEntry(
             value,
             logicalExpiresAt: expiresAt,
@@ -1003,7 +1003,7 @@ public sealed class InMemoryCache
             _shouldClone,
             _shouldThrowOnSerializationError,
             size,
-            createdAt: source.CreatedAt,
+            createdAt: createdAt,
             nowTicksOverride: nowTicks
         );
     }
@@ -1093,19 +1093,21 @@ public sealed class InMemoryCache
         }
 
         var entrySize = _CalculateEntrySize(newItems);
-        var entry = new CacheEntry(
-            newItems,
-            expiresAt,
-            _timeProvider,
-            _shouldClone,
-            _shouldThrowOnSerializationError,
-            entrySize
-        );
         long sizeDelta = 0;
         // Count only members that were not already present, so the return matches the documented contract ("number
         // of members actually added") and Redis (whose ZADD reply counts only previously-absent members).
         long addedCount = 0;
         var inserted = false;
+
+        // Starts the set over from the new members, as if the key were absent.
+        CacheEntry createFreshEntry(string? replacing, long replacedSize)
+        {
+            sizeDelta = entrySize - replacedSize;
+            addedCount = newItems.Count;
+            _EnsureCapacity(state, replacing, sizeDelta, utcNow.Ticks);
+
+            return _CreateCounterOrSetEntry(state, source: null, newItems, expiresAt, entrySize, utcNow.Ticks);
+        }
 
         using (_EnterWriteGate(state))
         {
@@ -1113,11 +1115,8 @@ public sealed class InMemoryCache
                 key,
                 _ =>
                 {
-                    sizeDelta = entrySize;
-                    addedCount = newItems.Count;
                     inserted = true;
-                    _EnsureCapacity(state, replacing: null, sizeDelta, utcNow.Ticks);
-                    return entry;
+                    return createFreshEntry(replacing: null, replacedSize: 0);
                 },
                 (existingKey, existingEntry) =>
                 {
@@ -1133,10 +1132,7 @@ public sealed class InMemoryCache
                     // fresh set once the old one expired or was cleared.
                     if (!_IsServableAt(state, existingEntry, utcNow))
                     {
-                        sizeDelta = entrySize - existingEntry.Size;
-                        addedCount = newItems.Count;
-                        _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
-                        return entry;
+                        return createFreshEntry(existingKey, existingEntry.Size);
                     }
 
                     if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> dictionary)
@@ -1169,7 +1165,14 @@ public sealed class InMemoryCache
                     sizeDelta = newSize - existingEntry.Size;
                     _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
 
-                    return _CreateDerivedEntry(existingEntry, updatedDict, newExpiresAt, newSize, utcNow.Ticks);
+                    return _CreateCounterOrSetEntry(
+                        state,
+                        existingEntry,
+                        updatedDict,
+                        newExpiresAt,
+                        newSize,
+                        utcNow.Ticks
+                    );
                 }
             );
 
@@ -2121,42 +2124,41 @@ public sealed class InMemoryCache
         {
             var committed = state.Entries.TryUpdate(key, (_, existingEntry) =>
             {
+                // The factory runs again when another writer changed the entry meanwhile, so drop what the discarded
+                // attempt captured.
                 replacement = null;
+                removed = 0;
+                sizeDelta = 0;
 
                 // An entry no read would serve (expired, or invalidated by a clear or tag marker) is a MISS: nothing is
                 // removed and the reported count stays 0, as on Redis. Storing its other members again would bring
                 // them back.
                 if (!_IsServableAt(state, existingEntry, utcNow))
                 {
-                    removed = 0;
-                    sizeDelta = 0;
                     return existingEntry;
                 }
 
                 if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
                 {
-                    sizeDelta = 0;
                     return existingEntry;
                 }
 
                 var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
-                long localRemoved = 0;
 
                 foreach (var v in valuesToRemove)
                 {
                     if (updatedDict.Remove(v))
                     {
-                        localRemoved++;
+                        removed++;
                     }
                 }
-
-                removed = localRemoved;
 
                 var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
                 var newSize = _CalculateEntrySize(updatedDict);
                 sizeDelta = newSize - existingEntry.Size;
 
-                return replacement = _CreateDerivedEntry(
+                return replacement = _CreateCounterOrSetEntry(
+                    state,
                     existingEntry,
                     updatedDict,
                     newExpiresAt,

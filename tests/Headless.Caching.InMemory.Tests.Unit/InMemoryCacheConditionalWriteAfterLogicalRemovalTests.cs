@@ -191,6 +191,104 @@ public sealed class InMemoryCacheConditionalWriteAfterLogicalRemovalTests : Test
     }
 
     [Fact]
+    public async Task should_keep_the_count_written_after_a_clear_when_an_older_increment_ends_last()
+    {
+        // given - the cache measures the older increment's counter after that increment read its clock
+        InMemoryCache? cache = null;
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+        Task<long>? newerIncrement = null;
+        using var _ = cache = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                MaxMemorySize = 100,
+                SizeCalculator = _ =>
+                {
+                    if (newerIncrement is null)
+                    {
+                        newerIncrement = Task.FromResult(0L);
+                        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+                        cache!.SeedClearMarker(_timeProvider.GetUtcNow());
+                        _timeProvider.Advance(TimeSpan.FromSeconds(1));
+                        newerIncrement = cache.IncrementAsync(key, 1L, expiration, AbortToken).AsTask();
+                    }
+
+                    return 1;
+                },
+            }
+        );
+
+        // when
+        var olderCount = await cache.IncrementAsync(key, 1L, expiration, AbortToken);
+
+        // then
+        (await newerIncrement!).Should().Be(1);
+        olderCount.Should().Be(2);
+        (await cache.GetAsync<long>(key, AbortToken)).Value.Should().Be(2);
+    }
+
+    // A clear that lands right after a call read its clock looks the same as one from a host whose clock runs ahead.
+    [Fact]
+    public async Task should_keep_counting_and_adding_when_the_clear_is_ahead_of_the_clock()
+    {
+        // given
+        using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());
+        var counterKey = Faker.Random.AlphaNumeric(10);
+        var setKey = Faker.Random.AlphaNumeric(11);
+        var expiration = TimeSpan.FromMinutes(5);
+        await cache.IncrementAsync(counterKey, 5L, expiration, AbortToken);
+        await cache.SetAddAsync(setKey, ["before"], expiration, AbortToken);
+        cache.SeedClearMarker(_timeProvider.GetUtcNow() + TimeSpan.FromSeconds(30));
+
+        // when
+        var firstCount = await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken);
+        var secondCount = await cache.IncrementAsync(counterKey, 1L, expiration, AbortToken);
+        await cache.SetAddAsync(setKey, ["first"], expiration, AbortToken);
+        await cache.SetAddAsync(setKey, ["second"], expiration, AbortToken);
+
+        // then
+        firstCount.Should().Be(1);
+        secondCount.Should().Be(2);
+        (await cache.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(2);
+        var members = await cache.GetSetAsync<string>(setKey, cancellationToken: AbortToken);
+        members.Value.Should().BeEquivalentTo("first", "second");
+    }
+
+    [Fact]
+    public async Task should_report_no_removed_member_when_another_value_replaces_the_set_during_the_removal()
+    {
+        // given - the cache measures the smaller set before it stores it, so the other write gets there first
+        InMemoryCache? cache = null;
+        var key = Faker.Random.AlphaNumeric(10);
+        var expiration = TimeSpan.FromMinutes(5);
+        using var _ = cache = new InMemoryCache(
+            _timeProvider,
+            new InMemoryCacheOptions
+            {
+                MaxMemorySize = 100,
+                SizeCalculator = value =>
+                {
+                    if (value is ICollection { Count: 1 })
+                    {
+                        cache!.UpsertAsync(key, "other", expiration, AbortToken).AsTask().IsCompleted.Should().BeTrue();
+                    }
+
+                    return 1;
+                },
+            }
+        );
+        await cache.SetAddAsync(key, ["first", "second"], expiration, AbortToken);
+
+        // when
+        var removed = await cache.SetRemoveAsync(key, ["second"], expiration, AbortToken);
+
+        // then
+        removed.Should().Be(0);
+        (await cache.GetAsync<string>(key, AbortToken)).Value.Should().Be("other");
+    }
+
+    [Fact]
     public async Task should_compare_and_swap_when_the_entry_is_live()
     {
         using var cache = new InMemoryCache(_timeProvider, new InMemoryCacheOptions());

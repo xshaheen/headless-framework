@@ -279,6 +279,32 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         }
     }
 
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("flush")]
+    public async Task should_fail_a_set_read_only_while_the_key_holds_a_live_value(string invalidation)
+    {
+        // given
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
+        var droppedKey = Faker.Random.AlphaNumeric(10);
+        var liveKey = Faker.Random.AlphaNumeric(11);
+        await cache.UpsertAsync(droppedKey, "dropped", TimeSpan.FromMinutes(5), AbortToken);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await (invalidation is "clear" ? cache.ClearAsync(AbortToken) : cache.FlushAsync(AbortToken));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await cache.UpsertAsync(liveKey, "live", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var dropped = await cache.GetSetAsync<string>(droppedKey, cancellationToken: AbortToken);
+        var readLive = async () => await cache.GetSetAsync<string>(liveKey, cancellationToken: AbortToken);
+
+        // then
+        dropped.HasValue.Should().BeFalse("every read misses a value written before the clear or flush");
+        (await readLive.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
+    }
+
     [Fact]
     public async Task should_start_a_new_set_when_the_key_held_a_counter_before_a_clear()
     {

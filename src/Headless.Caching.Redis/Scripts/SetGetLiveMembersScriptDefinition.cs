@@ -16,33 +16,32 @@ namespace Headless.Caching.Scripts;
 /// </remarks>
 internal static class SetGetLiveMembersScriptDefinition
 {
-    private const string _Source = """
-        local key = KEYS[1]
-        local skip = ARGV[1]
-        local take = tonumber(ARGV[2])
-        local generation = tonumber(ARGV[3])
-        if generation then
-          local storedGeneration = tonumber(redis.call('get', KEYS[2]))
-          if not storedGeneration or storedGeneration < generation then
-            -- A clear or flush hides only what the cache can write. A key that holds another type still fails below.
-            local kind = redis.call('type', key).ok
-            if kind == 'zset' or kind == 'string' then
-              return {}
+    private const string _Source =
+        NativeGenerationScript.HoldsNativeValue
+        + """
+            local key = KEYS[1]
+            local skip = ARGV[1]
+            local take = tonumber(ARGV[2])
+            local generation = tonumber(ARGV[3])
+            if generation then
+              local storedGeneration = tonumber(redis.call('get', KEYS[2]))
+              if (not storedGeneration or storedGeneration < generation) and holdsNativeValue(key) then
+                return {}
+              end
             end
-          end
-        end
 
-        -- Same clock and the same millisecond derivation as the set-add script, which prunes scores <= now.
-        local serverTime = redis.call('TIME')
-        local nowMs = (tonumber(serverTime[1]) * 1000) + math.floor(tonumber(serverTime[2]) / 1000)
-        local minScore = string.format('(%d', nowMs)
+            -- Same clock and the same millisecond derivation as the set-add script, which prunes scores <= now.
+            local serverTime = redis.call('TIME')
+            local nowMs = (tonumber(serverTime[1]) * 1000) + math.floor(tonumber(serverTime[2]) / 1000)
+            local minScore = string.format('(%d', nowMs)
 
-        if take < 0 then
-          return redis.call('zrangebyscore', key, minScore, '+inf')
-        end
+            -- pcall hands the caller the plain WRONGTYPE error; Redis before 7 wraps one raised by call.
+            if take < 0 then
+              return redis.pcall('zrangebyscore', key, minScore, '+inf')
+            end
 
-        return redis.call('zrangebyscore', key, minScore, '+inf', 'LIMIT', skip, take)
-        """;
+            return redis.pcall('zrangebyscore', key, minScore, '+inf', 'LIMIT', skip, take)
+            """;
 
     /// <summary>Reads every live member, or one page of them when <paramref name="take"/> is not negative.</summary>
     public static async Task<RedisValue[]> EvaluateAsync(
