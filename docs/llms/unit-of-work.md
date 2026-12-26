@@ -189,7 +189,7 @@ public Task<Result<OrderId>> PlaceAsync(PlaceOrder command, CancellationToken ct
 
 `UnitOfWorkRollbackOnlyException` carries the joined block's error (`IHasError.Error`), so the API error handler answers with that error. It still marks a bug in the owner: read the joined block's result and return its error.
 
-- **Only a failed `Result`, `Result<T>`, or another `IResultOutcome` counts.** A failure inside a tuple or a record, a `bool`, and an ASP.NET Core result such as `TypedResults.Conflict()` are ordinary values, and the block commits. Return the `Result` itself from the block and map it to a response after `RunAsync`.
+- **Only a failed `Result`, `Result<T>`, or another `IResultOutcome` counts.** The Minimal API results that `ToHttpResult()` returns count too. A failure inside a tuple or a record, a `bool`, and an ASP.NET Core result such as `TypedResults.Conflict()` are ordinary values, and the block commits, also when the block returns `IResult`. A block that returns `Results<...>` or an MVC action result fails the build with [`HF3003`](core.md#hf3003), because neither shows its error to the unit. Return the `Result` itself from the block and map it to a response after `RunAsync`.
 - **An exception your code catches does not mark the unit.** When a joined block throws and the owner swallows the exception, the owner still commits what the joined block wrote. Return a failed result, or let the exception reach the owner.
 - **A block that ended its own unit keeps that outcome.** A failed result returned after the block called `CompleteAsync` itself rolls nothing back, because the commit already happened, and the usual warning is logged.
 - **`IUnitOfWork.MarkRollbackOnly(error)`** refuses the commit from code that holds the unit but does not own it, such as a guard in a shared service. It throws once the unit is no longer active.
@@ -219,7 +219,7 @@ public async Task<Result> RecordChargeAsync(Guid paymentId, PaymentStatus outcom
 
 #### Return a result without committing
 
-For a value that is not a failed result, such as a `bool` or an HTTP result, roll back yourself. When validation depends on tentative writes, require ownership so the block cannot roll back a caller's transaction. Await `RollbackAsync()` before returning. It ends the transaction immediately. Further writes would run outside it.
+For a value that is not a failed result, such as a `bool`, roll back yourself. When validation depends on tentative writes, require ownership so the block cannot roll back a caller's transaction. Await `RollbackAsync()` before returning. It ends the transaction immediately. Further writes would run outside it.
 
 ```csharp
 var accepted = await factory.RunAsync(

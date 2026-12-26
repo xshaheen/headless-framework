@@ -638,16 +638,17 @@ app.MapPost("/disbursements", async (HttpContext http, IUnitOfWorkFactory factor
 {
     var idem = http.GetHttpIdempotencyContext()!; // set by the middleware once the request is admitted
 
-    return await factory.RunAsync(
+    await factory.RunAsync(
         db,
         async (unit, innerCt) =>
         {
             await unit.Idempotency.FenceAsync(idem.Admission, innerCt); // throws StaleAdmissionException past takeover
             // ... business writes ...
-            return Results.Ok();
         },
         cancellationToken: ct
     );
+
+    return Results.Ok(); // after the block: the unit does not see an error inside an ASP.NET Core result
 });
 ```
 

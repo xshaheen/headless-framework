@@ -30,4 +30,13 @@
   <data name="IgnoredSendOutcomeDescription" xml:space="preserve">
     <value>Email, SMS, and push senders report a rejected message or a transport fault in the response and do not throw. A send whose response nobody reads loses the message silently. Check the response, or assign it to _ only when a lost message does not matter.</value>
   </data>
+  <data name="HiddenBlockFailureTitle" xml:space="preserve">
+    <value>Unit-of-work block hides its failure</value>
+  </data>
+  <data name="HiddenBlockFailureMessage" xml:space="preserve">
+    <value>The block given to '{0}' returns '{1}', which hides a failure from the unit of work, so a block that answers with an error would commit what it wrote; return a Result from the block, and turn it into the response after the call</value>
+  </data>
+  <data name="HiddenBlockFailureDescription" xml:space="preserve">
+    <value>A unit of work rolls back when its block returns a failed Result, or a Headless Minimal API result converted from one. Results&lt;...&gt; and MVC action results carry the error where the unit cannot read it, so the unit commits. Return the Result from the block, and call ToHttpResult or ToActionResult on it after the call.</value>
+  </data>
 </root>

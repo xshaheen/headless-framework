@@ -26,6 +26,15 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptors.Should().OnlyContain(descriptor => descriptor.DefaultSeverity == DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_report_a_hidden_block_failure_as_an_error()
+    {
+        var descriptor = new HiddenBlockFailureAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
+
+        descriptor.Id.Should().Be("HF3003");
+        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
+    }
+
     [Theory]
     [MemberData(nameof(DiagnosticIds))]
     public async Task should_read_text_from_resources_and_link_to_the_rule_row(string id)

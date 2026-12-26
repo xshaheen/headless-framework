@@ -14,6 +14,8 @@
     <ProjectReference Include="..\Headless.SourceGenerators.Tests.Harness\Headless.SourceGenerators.Tests.Harness.csproj" />
   </ItemGroup>
   <ItemGroup Label="Types the test sources compile against, so the rules match real metadata names">
+    <ProjectReference Include="..\..\src\Headless.Api.MinimalApi\Headless.Api.MinimalApi.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
     <ProjectReference Include="..\..\src\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\..\src\Headless.Emails.Abstractions\Headless.Emails.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Primitives\Headless.Primitives.csproj" />
@@ -21,6 +23,8 @@
     <ProjectReference Include="..\..\src\Headless.PushNotifications.Apns\Headless.PushNotifications.Apns.csproj" />
     <ProjectReference Include="..\..\src\Headless.PushNotifications.Firebase\Headless.PushNotifications.Firebase.csproj" />
     <ProjectReference Include="..\..\src\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Sql.Sqlite\Headless.Sql.Sqlite.csproj" />
+    <ProjectReference Include="..\..\src\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
