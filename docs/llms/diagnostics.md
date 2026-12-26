@@ -473,7 +473,7 @@ public sealed class OrderAudit : IDomainEventHandler<OrderPlaced>, IDomainEventH
 
 ## HA018
 
-**Warning.** A handler, a message consumer, a job, or another class that the [generated module](core.md#generated-module) registers takes this class, nothing registers it as itself, and the module does not do it for you. The module registers a class as scoped only when that cannot change what the class does, and the message says why this one [does not qualify](core.md#classes-that-your-features-need). Without a registration the host fails when it creates the handler.
+**Warning.** A handler, a message consumer, a job, a job middleware, or another class that the [generated module](core.md#generated-module) registers takes this class, nothing registers it as itself, and the module does not do it for you. The module registers a class as scoped only when that cannot change what the class does, and the message says why this one [does not qualify](core.md#classes-that-your-features-need). Without a registration the host fails when it creates the handler.
 
 **Wrong**
 

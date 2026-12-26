@@ -28,6 +28,8 @@ internal sealed class NeededClassSection : ModuleSection
         _Role("Headless.Domain", "IDomainEventHandler`1"),
         _Role("Headless.Jobs", "IJob"),
         _Role("Headless.Jobs", "IJob`1"),
+        _Role("Headless.Jobs", "IJobScheduleMiddleware"),
+        _Role("Headless.Jobs", "IJobExecuteMiddleware"),
         _Role("Headless.Messaging", "IConsume`1"),
         _Role("Headless.Messaging", "IConsumeBatch`1"),
         _Role("Headless.Messaging", "IRespond`2"),

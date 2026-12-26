@@ -189,9 +189,10 @@ builder.Services.AddScoped<ExternalInvoiceMiddleware>();
 builder.Services.AddScoped<InvoiceExecutionMiddleware>();
 ```
 
+- The `AppModule` registers the plain classes that a middleware takes, [as it does for a job](../core.md#classes-that-your-features-need), but not the middleware itself. They are scoped, so when another project registers the middleware as a singleton, register them as singletons there too.
 - Schedule middleware implements `IJobScheduleMiddleware` and execute middleware `IJobExecuteMiddleware`. Each must call `next` to accept the operation.
 - Declarations run in ascending priority, then by middleware type identity.
-- The `AppModule` of the project that declares the middleware registers it, so add that module even for a project with middleware and no jobs.
+- The `AppModule` of the project that declares the middleware adds it to the pipeline, so add that module even for a project with middleware and no jobs.
 - Middleware cannot be added after the host's registry freezes. Runtime plugin discovery is unsupported.
 - `AddHeadlessJobs` always adds the tenancy schedule and execute middleware at `JobMiddlewarePriority.Tenancy`. They do nothing until tenancy is enabled ([tenancy.md](tenancy.md)).
 

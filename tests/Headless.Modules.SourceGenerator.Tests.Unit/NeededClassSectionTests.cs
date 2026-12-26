@@ -403,6 +403,12 @@ public sealed partial class NeededClassSectionTests : TestBase
         "[Job(\"r\")] public sealed class R(Pricing p) : IJob { public ValueTask ExecuteAsync(JobContext c, CancellationToken t) => default; }"
     )]
     [InlineData(
+        "public sealed class R(Pricing p) : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }"
+    )]
+    [InlineData(
+        "public sealed class R(Pricing p) : IJobExecuteMiddleware { public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t); }"
+    )]
+    [InlineData(
         "[BusConsumer(\"shop.r\")] public sealed class R(Pricing p) : IConsume<Placed> { public ValueTask ConsumeAsync(ConsumeContext<Placed> c, CancellationToken t) => default; }"
     )]
     [InlineData(
@@ -502,6 +508,30 @@ public sealed partial class NeededClassSectionTests : TestBase
 
         _Registered(driver).Should().HaveCount(isRegistered ? 1 : 0);
         GeneratorTestHelper.Reported(driver).Should().HaveCount(isRegistered ? 0 : 1);
+    }
+
+    [Theory]
+    [InlineData(
+        "public sealed class R(Pricing p) : IJobScheduleMiddleware { public Task InvokeAsync(JobScheduleContext c, JobScheduleNext n, CancellationToken t) => n(t); }"
+    )]
+    [InlineData(
+        "public sealed class R(Pricing p) : IJobExecuteMiddleware { public Task InvokeAsync(JobExecuteContext c, JobExecuteNext n, CancellationToken t) => n(t); }"
+    )]
+    public void should_ask_for_a_singleton_when_a_job_middleware_registered_as_a_singleton_needs_the_class(
+        string middleware
+    )
+    {
+        // The application registers the middleware itself, so its line decides the lifetime.
+        var driver = _Run(middleware + "public sealed class Pricing;" + _Setup("services.AddSingleton<R>();"), out _);
+
+        GeneratorTestHelper
+            .Reported(driver)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("'Shop.R' is a singleton, which can take no scoped class")
+            .And.EndWith("with 'services.AddSingleton<Pricing>()'");
+        _Registered(driver).Should().BeEmpty();
     }
 
     [Fact]
