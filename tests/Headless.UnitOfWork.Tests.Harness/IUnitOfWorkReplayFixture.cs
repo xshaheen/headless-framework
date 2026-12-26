@@ -55,6 +55,15 @@ public interface IUnitOfWorkReplayContext : IUnitOfWorkRunContext
         Func<IUnitOfWork, CancellationToken, Task> operation,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Joins the attempt's unit as <see cref="RunJoinedAsync" /> does, at the default isolation, with a block that
+    /// returns a value.
+    /// </summary>
+    Task<TResult> RunJoinedAsync<TResult>(
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken
+    );
 }
 
 /// <summary>The fault every replay fixture's loop classifies as transient.</summary>

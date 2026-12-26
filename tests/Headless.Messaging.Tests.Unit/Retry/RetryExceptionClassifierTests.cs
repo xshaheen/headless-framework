@@ -2,7 +2,9 @@
 
 using Headless.Messaging;
 using Headless.Messaging.Retry;
+using Headless.Primitives;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 
 namespace Tests.Retry;
 
@@ -75,6 +77,31 @@ public sealed class RetryExceptionClassifierTests : TestBase
         var wrapped = new SubscriberExecutionFailedException("wrapped", new TimeoutException("transient"));
 
         RetryExceptionClassifier.IsPermanent(wrapped).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_classify_a_joined_business_error_as_permanent(bool wrapped)
+    {
+        Exception exception = new UnitOfWorkRollbackOnlyException(Error.NotFound("Order", "42"));
+
+        if (wrapped)
+        {
+            exception = new SubscriberExecutionFailedException("wrapped", exception);
+        }
+
+        RetryExceptionClassifier.IsPermanent(exception).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void should_not_classify_a_joined_error_that_passes_as_permanent(bool rateLimited)
+    {
+        Error error = rateLimited ? new RateLimitedError(TimeSpan.FromSeconds(5)) : UnavailableError.Instance;
+
+        RetryExceptionClassifier.IsPermanent(new UnitOfWorkRollbackOnlyException(error)).Should().BeFalse();
     }
 
     private static Exception _CreateException(PermanentExceptionKind kind)

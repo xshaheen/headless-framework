@@ -3,6 +3,7 @@
 using System.Data;
 using System.Runtime.CompilerServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
@@ -37,6 +38,17 @@ namespace Headless.UnitOfWork;
 /// Pass <see cref="UnitOfWorkScopeOption.RejectAmbient" /> to require ownership. In an owned block,
 /// await <see cref="IUnitOfWork.RollbackAsync" /> and return immediately to discard the writes and return
 /// a result without committing or replaying. A joined block must leave the owner's unit active.
+/// </para>
+/// <para>
+/// A block that returns a failed <see cref="Result" /> or <see cref="Result{T}" /> rolls back as one that throws does,
+/// and its result is returned without a replay. A block that joined a live unit cannot roll back, so its failure marks
+/// the unit rollback-only (<see cref="IUnitOfWork.RollbackOnlyError" />): the owner then rolls back too, and throws
+/// <see cref="UnitOfWorkRollbackOnlyException" /> when it returned a success. A failure inside a tuple, a record, or an
+/// ASP.NET Core result is not seen.
+/// </para>
+/// <para>
+/// An owned block that does not commit, for whatever reason, leaves the context tracking nothing, so a later save on it
+/// cannot store what the block rolled back. A committed block keeps its entities tracked.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -339,7 +351,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// <param name="db">The context to operate on.</param>
         /// <param name="operation">The block receiving the unit and the caller's cancellation token, returning a result.</param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, and the operation.</param>
-        /// <returns>The result produced by <paramref name="operation" />.</returns>
+        /// <returns>The result produced by <paramref name="operation" />. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
         /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
@@ -405,7 +417,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         /// unit cannot replay on its own, so it throws before the block runs when this is not <see langword="null" />.
         /// </param>
         /// <param name="cancellationToken">Cancellation token forwarded to begin, commit, the operation, and replay delays.</param>
-        /// <returns>The final block's result, including after an explicit rollback.</returns>
+        /// <returns>The final block's result, including after an explicit rollback. A failed result rolls the unit back first.</returns>
         /// <exception cref="InvalidOperationException">
         /// The call begins its own unit on a context that already tracks an entity (load it inside the block), the
         /// context's connection is owned by a raw-ADO unit (begin the EF unit first and join it from the ADO
@@ -552,7 +564,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
         }
     }
 
-    private static Task<TResult> _RunCoreAsync<TResult>(
+    private static async Task<TResult> _RunCoreAsync<TResult>(
         IUnitOfWorkFactory factory,
         DbContext db,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
@@ -573,38 +585,52 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
             ? new EfUnitOfWorkExecutionStrategy(strategy)
             : new EfConflictReplayExecutionStrategy(strategy, retry);
 
-        return UnitOfWorkRunner.RunAsync(
-            async scope =>
-            {
-                var joined = await DbContextUnitOfWorkBinding.TryGetForRunAsync(db, scope).ConfigureAwait(false);
+        try
+        {
+            return await UnitOfWorkRunner
+                .RunAsync(
+                    async scope =>
+                    {
+                        var joined = await DbContextUnitOfWorkBinding
+                            .TryGetForRunAsync(db, scope)
+                            .ConfigureAwait(false);
 
-                // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
-                // owner tracks. An open transaction is named first: enlisting it lets the block join with its
-                // tracked entities, while an empty tracker alone would still meet this refusal at the begin. The
-                // lookup already abandoned a stale unit, so its transaction is not reported here.
-                if (joined is null)
-                {
-                    _ThrowIfInTransaction(db);
-                    replayGuard.ThrowIfTracksEntities();
-                }
+                        // Only a call that begins its own unit needs an empty tracker. A joined block works on what its
+                        // owner tracks. An open transaction is named first: enlisting it lets the block join with its
+                        // tracked entities, while an empty tracker alone would still meet this refusal at the begin.
+                        // The lookup already abandoned a stale unit, so its transaction is not reported here.
+                        if (joined is null)
+                        {
+                            _ThrowIfInTransaction(db);
+                            replayGuard.ThrowIfTracksEntities();
+                        }
 
-                return joined;
-            },
-            // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed and
-            // a transient failure replays with a fresh unit and transaction.
-            ct =>
-            {
-                replayGuard.BeforeAttempt();
+                        return joined;
+                    },
+                    // Retries are legal here: this begin runs inside the strategy, so the retrying check is suppressed
+                    // and a transient failure replays with a fresh unit and transaction.
+                    async ct =>
+                    {
+                        replayGuard.BeforeAttempt();
 
-                return _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct);
-            },
-            (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
-            scopeOption,
-            isolation,
-            hasReplayPolicy: retry is not null,
-            replayLoop,
-            UnitOfWorkRunner.LoggerFor(factory),
-            cancellationToken
-        );
+                        return replayGuard.Began(
+                            await _BeginAsync(factory, db, isolation, rejectRetryingStrategy: false, ct)
+                                .ConfigureAwait(false)
+                        );
+                    },
+                    (unitOfWork, ct) => replayGuard.RunAsync(unitOfWork, operation, ct),
+                    scopeOption,
+                    isolation,
+                    hasReplayPolicy: retry is not null,
+                    replayLoop,
+                    UnitOfWorkRunner.LoggerFor(factory),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            replayGuard.AfterRun();
+        }
     }
 }

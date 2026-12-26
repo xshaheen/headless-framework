@@ -2,6 +2,7 @@
 
 using System.Data;
 using System.Data.Common;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -24,6 +25,7 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
     where TFixture : IUnitOfWorkResourceFixture
 {
     private const string _FactoryCategory = "Headless.UnitOfWork.UnitOfWorkFactory";
+    private static readonly Error _Refused = new ConflictError("test:refused", "The joined block refused.");
 
     [Fact]
     public virtual async Task should_commit_probe_row_and_drain_on_completed_in_order_when_owned_unit_completes()
@@ -433,6 +435,96 @@ public abstract class UnitOfWorkResourceConformanceTests<TFixture>(TFixture fixt
         await handle.RollbackTransactionAsync(AbortToken);
 
         logs.Entries.Should().NotContain(e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public virtual async Task should_roll_back_and_throw_when_a_marked_owned_unit_completes()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var handle = await fixture.BeginOwnedAsync(session.Factory, AbortToken);
+        var completions = 0;
+        UnitOfWorkFailure? failure = null;
+        handle.UnitOfWork.OnCompleted(() =>
+        {
+            completions++;
+
+            return ValueTask.CompletedTask;
+        });
+        handle.UnitOfWork.OnFailed(f =>
+        {
+            failure = f;
+
+            return ValueTask.CompletedTask;
+        });
+
+        await _RunRefusedJoinAsync(session.Factory, handle.Connection);
+        var act = () => handle.UnitOfWork.CompleteAsync(AbortToken).AsTask();
+
+        var thrown = (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which;
+        thrown.Error.Should().BeSameAs(_Refused);
+        completions.Should().Be(0);
+        failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
+        failure.Exception.Should().BeSameAs(thrown);
+        handle.UnitOfWork.State.Should().Be(UnitOfWorkState.Failed);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    [Fact]
+    public virtual async Task should_leave_the_callers_transaction_open_and_marked_when_a_joined_block_fails_on_an_observed_unit()
+    {
+        await fixture.ResetAsync(AbortToken);
+        await using var session = fixture.CreateSession();
+        await using var handle = await fixture.EnlistObservedAsync(session.Factory, AbortToken);
+        var completions = 0;
+        UnitOfWorkFailure? failure = null;
+        handle.UnitOfWork.OnCompleted(() =>
+        {
+            completions++;
+
+            return ValueTask.CompletedTask;
+        });
+        handle.UnitOfWork.OnFailed(f =>
+        {
+            failure = f;
+
+            return ValueTask.CompletedTask;
+        });
+
+        await _RunRefusedJoinAsync(
+            session.Factory,
+            ((IRelationalUnitOfWorkResource)handle.UnitOfWork.Resource!).Connection
+        );
+
+        handle.UnitOfWork.State.Should().Be(UnitOfWorkState.Active, "the transaction belongs to the caller");
+        handle.UnitOfWork.RollbackOnlyError.Should().BeSameAs(_Refused);
+
+        // The caller read the mark, so it rolls its own transaction back and settles the unit.
+        await handle.RollbackTransactionAsync(AbortToken);
+        var act = () => handle.UnitOfWork.CompleteAsync(AbortToken).AsTask();
+
+        (await act.Should().ThrowAsync<UnitOfWorkRollbackOnlyException>()).Which.Error.Should().BeSameAs(_Refused);
+        completions.Should().Be(0);
+        failure!.Reason.Should().Be(UnitOfWorkFailureReason.RolledBack);
+        (await fixture.CountProbeRowsAsync(AbortToken)).Should().Be(0);
+    }
+
+    private async Task _RunRefusedJoinAsync(IUnitOfWorkFactory factory, DbConnection connection)
+    {
+        var joined = await fixture.RunOnAsync<Result>(
+            factory,
+            connection,
+            async (unit, ct) =>
+            {
+                await fixture.InsertProbeRowAsync(unit, "refused", ct);
+
+                return _Refused;
+            },
+            UnitOfWorkScopeOption.JoinIfActive,
+            AbortToken
+        );
+
+        joined.IsSuccess.Should().BeFalse();
     }
 }
 

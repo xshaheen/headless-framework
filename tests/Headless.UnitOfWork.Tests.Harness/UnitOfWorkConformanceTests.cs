@@ -593,7 +593,7 @@ public abstract class UnitOfWorkConformanceTests<TFixture>(TFixture fixture) : T
 
         var entry = session.Logs.Should().ContainSingle().Subject;
         entry.Level.Should().Be(LogLevel.Error);
-        entry.Message.Should().Contain("whose commit faulted failed as well");
+        entry.Message.Should().Contain("that could not commit failed as well");
     }
 
     [Fact]

@@ -158,6 +158,14 @@ public sealed class SqlServerReplayContext(
         return factory.RunAsync(connection, operation, isolation, cancellationToken);
     }
 
+    public Task<TResult> RunJoinedAsync<TResult>(
+        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        return factory.RunAsync(connection, operation, cancellationToken);
+    }
+
     private SqlTransaction _Transaction()
     {
         return (SqlTransaction?)(unitOfWork.Resource as IRelationalUnitOfWorkResource)?.Transaction

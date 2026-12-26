@@ -7,11 +7,12 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 namespace Headless.UnitOfWork.Internal;
 
 /// <summary>
-/// Makes every attempt of an owned <c>RunAsync(db, …)</c> block begin on an empty change tracker: refuses a context
-/// that already tracks an entity, and clears what a failed attempt left behind before the block replays. The rollback
-/// undoes the attempt's rows, but not the tracker: a save that succeeded inside the attempt already accepted its
-/// changes, and every entity the block edited keeps the edit in memory. A replay over that tracker reapplies a
-/// relative update to the edited value and skips an absolute one as already saved.
+/// Makes every attempt of an owned <c>RunAsync(db, …)</c> block begin on an empty change tracker, and leaves the
+/// tracker empty when the block did not commit: refuses a context that already tracks an entity, and clears what a
+/// failed attempt left behind, before a replay and before the call returns. The rollback undoes the attempt's rows, but
+/// not the tracker: a save that succeeded inside the attempt already accepted its changes, and every entity the block
+/// edited keeps the edit in memory. A replay over that tracker reapplies a relative update to the edited value and
+/// skips an absolute one as already saved, and the caller's next save would store the failed block's edits.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -23,7 +24,8 @@ namespace Headless.UnitOfWork.Internal;
 /// </para>
 /// <para>
 /// The empty start is an invariant: whatever the context tracks when an attempt ends, that attempt tracked, so
-/// clearing the tracker after a rollback can never drop a change the caller made before the block. Deferring
+/// clearing the tracker after a rollback can never drop a change the caller made before the block. A committed block
+/// keeps its entities: they match the stored rows, and the caller may go on using them. Deferring
 /// <c>AcceptAllChanges</c> to the commit is not enough for a replay, because a block that saves twice would insert the
 /// first save's rows again, and in-memory edits would still survive.
 /// </para>
@@ -46,6 +48,7 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
         "A second DbContext that joined the unit of work still tracks an entity, and a replay cannot clear another context's tracker. Track entities on the second context only inside the block after it joined, or keep its changes out of a block that can replay.";
 
     private bool _attempted;
+    private IUnitOfWork? _lastUnit;
 
     /// <summary>
     /// Refuses a context that already tracks an entity. Runs once per owned call, before the execution strategy, so
@@ -74,6 +77,36 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
         }
 
         _attempted = true;
+    }
+
+    /// <summary>Records the unit an owned attempt began, whose outcome decides what <see cref="AfterRun" /> does.</summary>
+    public IUnitOfWork Began(IUnitOfWork unitOfWork)
+    {
+        _lastUnit = unitOfWork;
+
+        return unitOfWork;
+    }
+
+    /// <summary>
+    /// Runs once when the call ends, whatever its outcome. Clears the tracker unless the last attempt committed: after a
+    /// rollback nothing the context tracks is stored, and after an in-doubt commit nobody knows. A block that joined a
+    /// live unit began no attempt, so its owner's entities stay.
+    /// </summary>
+    public void AfterRun()
+    {
+        if (_lastUnit is null or { State: UnitOfWorkState.Completed })
+        {
+            return;
+        }
+
+        try
+        {
+            db.ChangeTracker.Clear();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The block disposed its own context. Nothing can save through it, and the call's outcome must not be lost.
+        }
     }
 
     /// <summary>Runs the block, marking its fault non-replayable when a second context's tracker cannot be restored.</summary>

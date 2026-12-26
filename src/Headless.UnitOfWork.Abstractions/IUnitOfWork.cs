@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Primitives;
+
 namespace Headless.UnitOfWork;
 
 /// <summary>
@@ -63,7 +65,7 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Registers a callback to run after the unit fails: an explicit rollback, an abandon (dispose without
-    /// complete), or a commit fault.
+    /// complete), a commit fault, or a <see cref="CompleteAsync" /> on a unit marked rollback-only.
     /// </summary>
     /// <remarks>
     /// The justified use case is releasing a non-transactional resource reserved in anticipation of commit. The
@@ -162,6 +164,36 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     string? RetryPreventedReason => null;
 
     /// <summary>
+    /// The error that made this unit rollback-only, or <see langword="null" /> while it may still commit.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A <c>RunAsync</c> block that joins a live unit owns nothing, so it cannot roll back. When it returns a failed
+    /// result, <c>RunAsync</c> calls <see cref="MarkRollbackOnly" /> with its error, and the unit can only roll back.
+    /// </para>
+    /// <para>
+    /// Every owner in the framework checks it before the commit. Check it yourself before you commit a transaction you
+    /// enlisted with <see cref="IUnitOfWorkFactory.Enlist(IUnitOfWorkResource)" />: the unit cannot undo your commit,
+    /// and <see cref="CompleteAsync" /> can then only report the failure.
+    /// </para>
+    /// </remarks>
+    Error? RollbackOnlyError { get; }
+
+    /// <summary>
+    /// Marks this unit rollback-only: it can no longer complete, and <see cref="RollbackOnlyError" /> says why. The
+    /// first error is kept, and the mark never resets.
+    /// </summary>
+    /// <remarks>
+    /// Code that holds the unit but does not own it calls this to refuse the commit; <c>RunAsync</c> does it for a
+    /// joined block that returned a failed result. The unit stays <see cref="UnitOfWorkState.Active" /> until its owner
+    /// ends it.
+    /// </remarks>
+    /// <param name="error">Why the unit must not commit.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="error" /> is <see langword="null" />.</exception>
+    /// <exception cref="InvalidOperationException">The unit is no longer active.</exception>
+    void MarkRollbackOnly(Error error);
+
+    /// <summary>
     /// Completes the unit: owned mode commits the resource's transaction, then drains
     /// <see cref="OnCompleted" /> registrations, then disposes scope-local state; observed mode drains without
     /// committing.
@@ -180,6 +212,10 @@ public interface IUnitOfWork : IDisposable, IAsyncDisposable
     /// <returns>A task that completes when the drain (if any) has finished.</returns>
     /// <exception cref="InvalidOperationException">
     /// The unit is already completing, completed, or failed.
+    /// </exception>
+    /// <exception cref="UnitOfWorkRollbackOnlyException">
+    /// The unit is marked rollback-only. An owned transaction was rolled back, an enlisted one is left to its owner,
+    /// and the <see cref="OnFailed" /> callbacks ran.
     /// </exception>
     ValueTask CompleteAsync(CancellationToken cancellationToken = default);
 

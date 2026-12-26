@@ -114,6 +114,12 @@ internal sealed class UnitOfWorkSessionsFeature(
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+
+                    // The caller answers this refusal with an error, and a block that returns one rolls back. The
+                    // decision to end the session stands without the unit's writes, as it does for a replayed token.
+                    unitOfWork.OnFailed(failure =>
+                        _ReapplyRefusalRevocationAsync(existing.Session.SessionId, decision, failure.Reason)
+                    );
                 }
 
                 return _Refuse(
@@ -358,6 +364,42 @@ internal sealed class UnitOfWorkSessionsFeature(
         if (landed || replayed.FailureReason == SessionRefreshFailureReason.TokenReuseDetected)
         {
             await _NotifyAsync(hook => hook.OnReuseDetectedAsync(session, CancellationToken.None))
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask _ReapplyRefusalRevocationAsync(
+        Guid sessionId,
+        SessionRefreshValidationResult decision,
+        UnitOfWorkFailureReason failure
+    )
+    {
+        var revoked = await store
+            .RevokeAsync(
+                sessionId,
+                decision.RevocationReason,
+                decision.Detail,
+                revokedBySubjectId: null,
+                CancellationToken.None
+            )
+            .ConfigureAwait(false);
+
+        if (!revoked && failure == UnitOfWorkFailureReason.InDoubt)
+        {
+            // A commit reported as failed can still have landed. The session is then already revoked for this refusal,
+            // and the hook that waits for a completed unit never ran.
+            var committed = await store.GetAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            revoked =
+                committed?.Session is { IsRevoked: true } session
+                && session.RevocationReason == decision.RevocationReason
+                && string.Equals(session.RevocationDetail, decision.Detail, StringComparison.Ordinal);
+        }
+
+        if (revoked)
+        {
+            await _NotifyAsync(hook =>
+                    hook.OnRevokedAsync(sessionId, decision.RevocationReason, decision.Detail, CancellationToken.None)
+                )
                 .ConfigureAwait(false);
         }
     }

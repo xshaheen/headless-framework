@@ -3,6 +3,7 @@
 using System.Data;
 using System.Runtime.ExceptionServices;
 using Headless.Checks;
+using Headless.Primitives;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Polly.Retry;
@@ -19,7 +20,14 @@ namespace Headless.UnitOfWork.Internal;
 /// <para>
 /// A joined block runs inside the owner's unit, outside any strategy of its own, and neither commits nor rolls
 /// back: a fault propagates to the owner's block, which is what unwinds (and, under a replaying owner, replays)
-/// the unit, and a joined block that ends the unit itself is refused once it returns.
+/// the unit, and a joined block that ends the unit itself is refused once it returns. A joined block that returns a
+/// failed result marks the unit rollback-only, so the owner can no longer commit what the block wrote.
+/// </para>
+/// <para>
+/// An owned block that returns a failed result is rolled back like one that threw, but the result is the caller's
+/// answer: it is returned, and the strategy never sees a fault to replay. An owned block that returns a success on a
+/// unit marked rollback-only gets the <see cref="UnitOfWorkRollbackOnlyException" /> its
+/// <see cref="IUnitOfWork.CompleteAsync" /> throws, after the rollback and outside the strategy.
 /// </para>
 /// <para>
 /// An owned attempt that faults before its commit starts is rolled back first, so a replay never meets a
@@ -90,6 +98,11 @@ internal static partial class UnitOfWorkRunner
         if (joined.State != UnitOfWorkState.Active)
         {
             throw new InvalidOperationException(JoinedBlockEndedUnitMessage);
+        }
+
+        if (ResultOutcome.TryGetError(result, out var error))
+        {
+            joined.MarkRollbackOnly(error);
         }
 
         return result;
@@ -246,6 +259,14 @@ internal static partial class UnitOfWorkRunner
                 return _EndedByBlock(unitOfWork, result, logger);
             }
 
+            if (ResultOutcome.TryGetError(result, out _))
+            {
+                // Returned, never thrown, so the strategy has no fault to replay: the block already gave its answer.
+                await _RollBackQuietlyAsync(unitOfWork, logger).ConfigureAwait(false);
+
+                return new AttemptOutcome<TResult>(result, Error: null);
+            }
+
             commitStarted = true;
 
             try
@@ -348,8 +369,8 @@ internal static partial class UnitOfWorkRunner
 
     private static async ValueTask _RollBackQuietlyAsync(IUnitOfWork unitOfWork, ILogger logger)
     {
-        // The attempt's own fault is the caller's outcome; a rollback fault must not mask it, but it is still a
-        // real secondary failure, so it is logged rather than dropped.
+        // The attempt's own fault, or the failed result it returned, is the caller's outcome; a rollback fault must not
+        // mask it, but it is still a real secondary failure, so it is logged rather than dropped.
         try
         {
             await unitOfWork.RollbackAsync().ConfigureAwait(false);
@@ -429,7 +450,7 @@ internal static partial class UnitOfWorkRunner
     [LoggerMessage(
         EventId = 10,
         Level = LogLevel.Warning,
-        Message = "Rolling back a unit of work faulted after its operation threw; the enlisted work is discarded and the operation's own exception is rethrown."
+        Message = "Rolling back a unit of work faulted after its operation failed; the enlisted work is discarded and the operation's own exception or failed result reaches the caller."
     )]
     // ReSharper disable once InconsistentNaming
     private static partial void LogRollbackFaulted(ILogger logger, Exception exception);

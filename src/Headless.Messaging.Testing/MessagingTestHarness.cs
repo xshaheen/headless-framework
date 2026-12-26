@@ -11,6 +11,7 @@ using Headless.Messaging.Processor;
 using Headless.Messaging.Storage.InMemory;
 using Headless.Messaging.Testing.Internal;
 using Headless.Messaging.Transport;
+using Headless.Primitives;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -970,7 +971,10 @@ public sealed class MessagingTestHarness : IAsyncDisposable
     /// </summary>
     /// <typeparam name="TResult">The delegate's result type.</typeparam>
     /// <param name="action">The work to run with the scope's <see cref="IServiceProvider"/> and its unit of work.</param>
-    /// <returns>The delegate's result, after the unit of work has completed.</returns>
+    /// <returns>
+    /// The delegate's result, after the unit of work has completed. A failed <see cref="Result"/> or
+    /// <see cref="Result{T}"/> rolls the unit back first, as <c>RunAsync</c> does.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
     public async Task<TResult> RunInUnitOfWorkAsync<TResult>(Func<IServiceProvider, IUnitOfWork, Task<TResult>> action)
     {
@@ -1006,6 +1010,14 @@ public sealed class MessagingTestHarness : IAsyncDisposable
             }
 
             throw;
+        }
+
+        // Same rule as RunAsync: a returned failure rolls the unit back and is the caller's answer.
+        if (ResultOutcome.TryGetError(result, out _))
+        {
+            await unitOfWork.RollbackAsync().ConfigureAwait(false);
+
+            return result;
         }
 
         await unitOfWork.CompleteAsync().ConfigureAwait(false);

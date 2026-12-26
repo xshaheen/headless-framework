@@ -990,6 +990,18 @@ internal static partial class LoggerExtensions
     internal static partial void InboxPostCommitDrainFaulted(this ILogger logger, Exception exception, Guid messageId);
 
     [LoggerMessage(
+        EventId = 4163,
+        EventName = "InboxFlushFaultedAfterRollbackOnly",
+        Level = LogLevel.Warning,
+        Message = "Saving the handler's changes for message {MessageId} faulted after a command it ran returned an error. The attempt ends with that error, and nothing was committed."
+    )]
+    internal static partial void InboxFlushFaultedAfterRollbackOnly(
+        this ILogger logger,
+        Exception exception,
+        Guid messageId
+    );
+
+    [LoggerMessage(
         EventId = 99,
         EventName = "ReceiveMessageSkipped",
         Level = LogLevel.Information,
