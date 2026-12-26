@@ -62,6 +62,7 @@ internal sealed record EndpointGroup(
         };
 
     // The interface runs the Map method of the owner, so one that the type or a base below the owner declares is dead code.
+    // A generic one cannot implement the interface, so it is a helper that only shares the name.
     private static bool _HidesMap(INamedTypeSymbol type, IMethodSymbol map)
     {
         for (
@@ -74,7 +75,7 @@ internal sealed record EndpointGroup(
                 .GetMembers("Map")
                 .OfType<IMethodSymbol>()
                 .Any(method =>
-                    method is { IsStatic: true, Parameters.Length: 1 }
+                    method is { IsStatic: true, Arity: 0, Parameters.Length: 1 }
                     && SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, map.Parameters[0].Type)
                 );
 

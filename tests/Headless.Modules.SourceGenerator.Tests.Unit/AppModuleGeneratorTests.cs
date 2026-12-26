@@ -145,6 +145,30 @@ public sealed class AppModuleGeneratorTests : TestBase
         GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs").Should().Contain("ModuleManifest(1)]");
     }
 
+    [Fact]
+    public void should_state_facts_beside_a_type_named_like_the_module_when_no_section_registers_anything()
+    {
+        // given
+        var compilation = _Compile(
+            "Shop.App",
+            _Plugin,
+            $"namespace Shop {{ {_PluginInterface} }}",
+            "namespace Shop.App { public sealed class AppModule; }"
+        );
+
+        // when
+        var driver = GeneratorTestHelper.Run(
+            compilation,
+            out var output,
+            new AppModuleGenerator([new PluginSection(hasSource: false)])
+        );
+
+        // then
+        driver.GetRunResult().Diagnostics.Should().BeEmpty();
+        GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
+        GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
+    }
+
     [Theory]
     [InlineData("Generated.Clock clock", "Generated.Clock")]
     [InlineData("int count, System.Func<Generated.Clock[]> clocks", "System.Func<Generated.Clock[]>")]

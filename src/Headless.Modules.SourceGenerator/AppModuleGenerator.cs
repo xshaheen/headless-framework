@@ -115,8 +115,9 @@ public sealed class AppModuleGenerator : IIncrementalGenerator
             project
                 .Combine(isNameFree)
                 .Select(
+                    // Without a section there is no module, so a type that has its name cannot clash with the facts.
                     static (source, _) =>
-                        source.Right && (source.Left.Sections.Count > 0 || source.Left.Facts.Count > 0)
+                        (source.Left.Sections.Count > 0 ? source.Right : source.Left.Facts.Count > 0)
                             ? ModuleSource.WriteFacts(
                                 source.Left.AssemblyName,
                                 hasModule: source.Left.Sections.Count > 0,

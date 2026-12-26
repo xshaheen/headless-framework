@@ -142,6 +142,16 @@ printf 'class Section;\n' > src/Headless.Modules.SourceGenerator/Section.cs
   || fail "the module generator should own its files: $(changed_by src/Headless.Modules.SourceGenerator/Section.cs)"
 [[ "$(affected_by src/Headless.Modules.SourceGenerator/Section.cs)" == *demo/Mail.Module/Mail.Module.csproj* ]] \
   || fail "a changed module generator should select a project that generates a module"
+# CI selects dependents of dependents too. Headless.Checks packs the generator and does not run it, so the projects that
+# reach Headless.Checks stay out unless something else in the change selects them.
+transitively_affected_by() { printf '%s\n' "$@" | python3 scripts/project-graph.py affected --base HEAD --files-from - --transitive --list affected | tr '\n' ' '; }
+[ "$(transitively_affected_by src/Headless.Modules.SourceGenerator/Section.cs)" = "demo/Mail.Module/Mail.Module.csproj src/Headless.Checks/Headless.Checks.csproj src/Headless.Modules.SourceGenerator/Headless.Modules.SourceGenerator.csproj " ] \
+  || fail "a changed module generator should not reach the projects that run no generator: $(transitively_affected_by src/Headless.Modules.SourceGenerator/Section.cs)"
+for pair in "src/Headless.Checks/Checks.cs src/Headless.Modules.SourceGenerator/Section.cs" "src/Headless.Analyzers/Rule.cs src/Headless.Modules.SourceGenerator/Section.cs"; do
+  read -r -a both <<< "$pair"
+  [[ "$(transitively_affected_by "${both[@]}")" == *demo/Mail.Demo/Mail.Demo.csproj*src/Headless.Mail/Headless.Mail.csproj* ]] \
+    || fail "a changed generator should not hide what ${both[0]} selects: $(transitively_affected_by "${both[@]}")"
+done
 rm src/Headless.Modules.SourceGenerator/Section.cs
 python3 - <<'PY' || fail "only a project that generates a module should reference the module generator"
 import importlib.util, sys
