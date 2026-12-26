@@ -265,7 +265,8 @@ public interface IProblemDetailsCreator
     /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> when present). Passes every
     /// <see cref="ErrorDescriptor"/> in the <c>error</c> and <c>errors</c> extensions through
     /// <see cref="IErrorDescriptionLocalizer"/> and replaces it with a <see cref="ProblemDetailsError"/>. Adds the
-    /// default <c>error</c> of a 401, 403, 404, 409, 412, 429, or 503 that has neither extension.
+    /// default <c>error</c> of a 401, 403, 404, 409, 412, 429, or 503 that has neither extension; a <c>Detail</c> the
+    /// caller already set becomes its message as written, without the localizer.
     /// Always stamps <c>traceId</c>, <c>buildNumber</c>, <c>commitNumber</c>, and <c>timestamp</c>
     /// extensions, plus <c>Instance</c> from the current request path. Idempotent: existing values
     /// are preserved.
