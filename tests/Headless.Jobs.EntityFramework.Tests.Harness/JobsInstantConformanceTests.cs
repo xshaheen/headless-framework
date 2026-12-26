@@ -22,8 +22,16 @@ public abstract class JobsInstantConformanceTests<TFixture>(TFixture fixture) : 
         _RunAsync(JobsInstantScenarios.ClaimsAJobAtItsInstantAsync);
 
     [Fact]
+    public virtual Task a_released_run_is_claimed_again() =>
+        _RunAsync(JobsInstantScenarios.ClaimsAReleasedRunAgainAsync);
+
+    [Fact]
     public virtual Task runs_filter_and_sort_by_instant() =>
         _RunAsync((store, _, ct) => JobsInstantScenarios.FiltersAndSortsRunsByInstantAsync(store, ct));
+
+    [Fact]
+    public virtual Task recurring_jobs_are_listed_newest_first() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.ListsRecurringJobsNewestFirstAsync(store, ct));
 
     [Fact]
     public virtual Task runs_are_counted_by_instant() =>

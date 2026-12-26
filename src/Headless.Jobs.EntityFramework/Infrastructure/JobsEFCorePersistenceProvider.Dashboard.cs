@@ -470,9 +470,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        // PostgreSQL accepts only offset zero, and ExecutedAt has no converter to supply it.
-        from = from.ToUniversalTime();
-        to = to.ToUniversalTime();
         var lateSeconds = lateAfter.TotalSeconds;
 
         return ExecuteReadWithDeadlockRetryAsync(
@@ -491,20 +488,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     if (JobsAttemptLedger.IsMapped<TimeJobAttemptEntity>(dbContext))
                     {
                         var attempts = dbContext.Set<TimeJobAttemptEntity>();
-                        late = await jobs.Where(x => x.ScheduledAt != null)
-                            .Select(x => new
+                        var started = jobs.Where(x => x.ScheduledAt != null)
+                            .Select(x => new StartedRun
                             {
-                                Due = x.ScheduledAt!.Value,
-                                Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
+                                ScheduledAt = x.ScheduledAt!.Value,
+                                StartedAt = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                             })
-                            .CountAsync(
-                                run =>
-                                    run.Started >= from
-                                    && run.Started < to
-                                    && run.Started > run.Due.AddSeconds(lateSeconds),
-                                ct
-                            )
-                            .ConfigureAwait(false);
+                            .Where(x => x.StartedAt >= from && x.StartedAt < to);
+                        late = await _WhereLate(dbContext, started, lateSeconds).CountAsync(ct).ConfigureAwait(false);
                     }
 
                     return new JobRunWindowFigures(succeeded, failed, late);
@@ -523,19 +514,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 if (JobsAttemptLedger.IsMapped<CronJobOccurrenceAttemptEntity>(dbContext))
                 {
                     var attempts = dbContext.Set<CronJobOccurrenceAttemptEntity>();
-                    occurrencesLate = await occurrences
-                        .Select(x => new
+                    var started = occurrences
+                        .Select(x => new StartedRun
                         {
-                            Due = x.ScheduledAt,
-                            Started = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
+                            ScheduledAt = x.ScheduledAt,
+                            StartedAt = attempts.Where(a => a.RunId == x.Id).Min(a => a.StartedAt),
                         })
-                        .CountAsync(
-                            run =>
-                                run.Started >= from
-                                && run.Started < to
-                                && run.Started > run.Due.AddSeconds(lateSeconds),
-                            ct
-                        )
+                        .Where(x => x.StartedAt >= from && x.StartedAt < to);
+                    occurrencesLate = await _WhereLate(dbContext, started, lateSeconds)
+                        .CountAsync(ct)
                         .ConfigureAwait(false);
                 }
 
@@ -543,6 +530,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             },
             cancellationToken
         );
+    }
+
+    /// <summary>
+    /// Keeps the runs that started more than <paramref name="lateSeconds"/> after they were due. SQLite adds seconds
+    /// only to a <see cref="DateTime"/>, which is what the converted columns hold there; the other providers add them
+    /// to the instant.
+    /// </summary>
+    private static IQueryable<StartedRun> _WhereLate(
+        TDbContext dbContext,
+        IQueryable<StartedRun> runs,
+        double lateSeconds
+    )
+    {
+        return dbContext.Database.ProviderName is JobsSqlDialects.Sqlite
+            ? runs.Where(x =>
+                (DateTime?)(object?)x.StartedAt > ((DateTime)(object)x.ScheduledAt).AddSeconds(lateSeconds)
+            )
+            : runs.Where(x => x.StartedAt > x.ScheduledAt.AddSeconds(lateSeconds));
     }
 
     public Task<IReadOnlyList<JobFunctionStats>> ReadJobFunctionStatsRowsAsync(
@@ -1249,6 +1254,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private sealed class StartedRun
+    {
+        public DateTimeOffset ScheduledAt { get; init; }
+
+        public DateTimeOffset? StartedAt { get; init; }
     }
 
     private sealed class BucketedRun

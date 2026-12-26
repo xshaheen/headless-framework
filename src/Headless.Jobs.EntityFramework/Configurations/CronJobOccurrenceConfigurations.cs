@@ -67,6 +67,11 @@ public sealed class CronJobOccurrenceConfigurations<TCronJob>(
 
         builder.Property(x => x.RecoveredFrom).HasConversion(instantConverter);
 
+        // UpdatedAt is what a claim matches the row by; see TimeJobConfigurations.
+        builder.Property(x => x.ExecutedAt).HasConversion(instantConverter);
+        builder.Property(x => x.CreatedAt).HasConversion(instantConverter);
+        builder.Property(x => x.UpdatedAt).HasConversion(instantConverter);
+
         // Persist enums by name (not ordinal) — see TimeJobConfigurations.
         builder.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
         builder.Property(x => x.OnNodeDeath).HasConversion<string>().HasMaxLength(32);

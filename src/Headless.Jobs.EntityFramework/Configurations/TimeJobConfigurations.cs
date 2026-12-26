@@ -66,6 +66,10 @@ public sealed class TimeJobConfigurations<TTimeJob>(
         var instantConverter = new JobsInstantConverter();
         builder.Property(x => x.ScheduledAt).IsRequired(false).HasConversion(instantConverter);
         builder.Property(x => x.AuthoredScheduledAt).IsRequired(false).HasConversion(instantConverter);
+        builder.Property(x => x.ExecutedAt).IsRequired(false).HasConversion(instantConverter);
+        builder.Property(x => x.CreatedAt).HasConversion(instantConverter);
+        // A claim takes a row only while UpdatedAt is the value it read, so every writer must store one form of it.
+        builder.Property(x => x.UpdatedAt).HasConversion(instantConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
         builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);

@@ -342,6 +342,23 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
+    public virtual Task a_cancel_scope_leaves_out_a_run_created_after_confirm() =>
+        _RunAsync("reads-cancel-created", async (store, _, ct) =>
+        {
+            var existing = await _AddTimeJobAsync(store, JobStatus.Idle, _Minute(-60), ct);
+            var later = _TimeJob(JobStatus.Idle, _Minute(-60));
+            later.CreatedAt = later.UpdatedAt = FixedInstants.LongPast.AddMinutes(2);
+            (await store.AddTimeJobsAsync([later], ct)).Should().Be(1);
+            var scope = _Scope(JobOperationKind.Cancel, (await store.GetLatestChangeMarkerAsync(ct))!.Value);
+
+            var chunk = await store.ReadJobOperationScopeAsync(scope, after: null, chunkSize: 10, ct);
+            var reach = await store.CountJobOperationScopeAsync(scope, cancellationToken: ct);
+
+            chunk.Targets.Select(x => x.Id).Should().Equal(existing);
+            reach.Should().Be(new JobRunCount(1, Capped: false));
+        });
+
+    [Fact]
     public virtual Task a_delete_applies_only_while_the_marker_is_unchanged() =>
         _RunAsync("reads-delete", async (store, _, ct) =>
         {

@@ -87,6 +87,10 @@ public sealed class CronJobConfigurations<TCronJob>(
 
         builder.Property(e => e.NextDueAt).HasConversion(instantConverter);
 
+        builder.Property(e => e.CreatedAt).HasConversion(instantConverter);
+
+        builder.Property(e => e.UpdatedAt).HasConversion(instantConverter);
+
         // The scheduler selects due definitions by this column instead of evaluating every expression on every
         // node, so it carries the dispatch hot path and is indexed alongside the pause flag it is always filtered
         // with. The fingerprint sweep selects on staleness independently of due-ness, hence the second index.

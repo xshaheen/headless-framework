@@ -81,24 +81,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var roots = await _ReadExpiredRootsAsync(status, cutoff, after, rules.MaxBatchSize, cancellationToken)
                 .ConfigureAwait(false);
 
-            // One batch, except on SQLite, which returns every expired root at once.
-            foreach (var batch in roots.Chunk(rules.MaxBatchSize))
+            if (roots.Length == 0)
             {
-                if (chains == maxChains)
-                {
-                    break;
-                }
-
-                var (purgedRows, purgedChains) = await _DeleteFinishedChainsAsync(
-                        [.. batch.Select(static root => root.Id)],
-                        maxChains - chains,
-                        rules,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                rows += purgedRows;
-                chains += purgedChains;
+                break;
             }
+
+            var (purgedRows, purgedChains) = await _DeleteFinishedChainsAsync(
+                    [.. roots.Select(static root => root.Id)],
+                    maxChains - chains,
+                    rules,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            rows += purgedRows;
+            chains += purgedChains;
 
             if (roots.Length < rules.MaxBatchSize)
             {
@@ -141,8 +137,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
     }
 
-    // The page after the given row, oldest first. SQLite returns every remaining row instead, because it has to read
-    // them all for any page.
+    // The page after the given row, oldest first.
     private static async Task<FinishedRow[]> _ReadExpiredPageAsync(
         TDbContext dbContext,
         IQueryable<FinishedRow> finished,
@@ -152,28 +147,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        if (_IsSqlite(dbContext))
-        {
-            // SQLite stores a DateTimeOffset as text that EF neither compares nor orders, so both happen here.
-            var rows = await dbContext
-                .RunStatementAsync(ct => finished.ToArrayAsync(ct), cancellationToken)
-                .ConfigureAwait(false);
-
-            return
-            [
-                .. rows.Where(x =>
-                        x.ExecutedAt <= cutoff
-                        && (
-                            after is null
-                            || x.ExecutedAt > after.ExecutedAt
-                            || (x.ExecutedAt == after.ExecutedAt && x.Id.CompareTo(after.Id) > 0)
-                        )
-                    )
-                    .OrderBy(static x => x.ExecutedAt)
-                    .ThenBy(static x => x.Id),
-            ];
-        }
-
         var expired = finished.Where(x => x.ExecutedAt <= cutoff);
 
         if (after is not null)
@@ -192,9 +165,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             )
             .ConfigureAwait(false);
     }
-
-    private static bool _IsSqlite(TDbContext dbContext) =>
-        string.Equals(dbContext.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
 
     private async Task<(int Rows, int Chains)> _DeleteFinishedChainsAsync(
         Guid[] rootIds,
@@ -250,12 +220,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     resilienceContext.Properties.Set(_TreeDeleteConnectionOpenedKey, value: true);
                     var dbContext = attempt.DbContext;
-                    // SQLite cannot repeat the finish-time check in the delete, but it admits one writer at a time, so
-                    // checking the roots inside this write transaction is as strong.
-                    var currentRootIds = _IsSqlite(dbContext)
-                        ? await _ReadStillExpiredIdsAsync(dbContext, rootIds, rules, ct).ConfigureAwait(false)
-                        : rootIds;
-                    var levels = await _ReadExpiredChainLevelsAsync(dbContext, currentRootIds, maxChains, rules, ct)
+                    var levels = await _ReadExpiredChainLevelsAsync(dbContext, rootIds, maxChains, rules, ct)
                         .ConfigureAwait(false);
 
                     if (levels[0].Length == 0)
@@ -292,32 +257,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 resilienceContext.CancellationToken
             )
             .ConfigureAwait(false);
-    }
-
-    private static async Task<Guid[]> _ReadStillExpiredIdsAsync(
-        TDbContext dbContext,
-        Guid[] ids,
-        FinishedJobRetentionRules rules,
-        CancellationToken cancellationToken
-    )
-    {
-        var rows = await dbContext
-            .Set<TTimeJob>()
-            .AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
-            .Select(x => new
-            {
-                x.Id,
-                x.Status,
-                x.ExecutedAt,
-            })
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var expired = rows.Where(x => rules.IsTimeJobExpired(x.Status, x.ExecutedAt))
-            .Select(static x => x.Id)
-            .ToHashSet();
-
-        return [.. ids.Where(expired.Contains)];
     }
 
     // The ids of the first wholly expired chains, up to the limit, one array per depth. A chain with a member that must
@@ -402,9 +341,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 break;
             }
 
-            // SQLite cannot compare the finish time; the walk checked it inside this same write transaction.
-            var expired = jobs.Where(x => x.Status == status);
-            deleted += await (_IsSqlite(dbContext) ? expired : expired.Where(x => x.ExecutedAt <= cutoff))
+            deleted += await jobs.Where(x => x.Status == status && x.ExecutedAt <= cutoff)
                 .ExecuteDeleteAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -500,11 +437,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         var batch = occurrences.Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id));
 
                         // A requeue may move a candidate back to Idle after the read, so the delete checks it again.
-                        // SQLite cannot compare the finish time, but its write transaction already spans the read.
-                        var expired = batch.Where(x => x.Status == status);
-                        var deletedInBatch = await (
-                            _IsSqlite(attempt.DbContext) ? expired : expired.Where(x => x.ExecutedAt <= cutoff)
-                        )
+                        var deletedInBatch = await batch
+                            .Where(x => x.Status == status && x.ExecutedAt <= cutoff)
                             .ExecuteDeleteAsync(ct)
                             .ConfigureAwait(false);
                         var kept =

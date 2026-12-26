@@ -15,8 +15,8 @@ using Microsoft.Extensions.Time.Testing;
 namespace Tests.Provider;
 
 /// <summary>
-/// Runs the retention scenarios on the portable EF store over SQLite, which stores finish times as text and so filters
-/// and orders them in memory. SQLite does not support keyed jobs, so that scenario is left to the other stores.
+/// Runs the retention scenarios on the portable EF store over SQLite, which stores finish times as text and compares
+/// them as text. SQLite does not support keyed jobs, so that scenario is left to the other stores.
 /// </summary>
 public sealed class JobsSqliteRetentionTests : TestBase
 {
