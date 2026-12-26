@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.CompilerServices;
+using System.Xml;
 using Headless.Checks;
 using Headless.Tabular.Guards;
 using Microsoft.Extensions.Options;
@@ -100,7 +101,7 @@ internal sealed class XlsxTabularReader : ITabularRowReader
             yield return first;
         }
 
-        while (await _reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await XlsxTabularWorkbookSession.ReadNextRowAsync(_reader, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -232,7 +233,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             var names = reader.WorksheetNames.ToArray();
             return new XlsxTabularWorkbookSession(reader, limits, options, names);
         }
-        catch (TabularException)
+        catch (Exception ex)
         {
             if (reader is not null)
             {
@@ -241,22 +242,14 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             else if (ownsStream)
             {
                 await seekable.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (ex is InvalidDataException or FormatException or XmlException)
+            {
+                throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
             }
 
             throw;
-        }
-        catch (Exception ex) when (ex is InvalidDataException or FormatException)
-        {
-            if (reader is not null)
-            {
-                await reader.DisposeAsync().ConfigureAwait(false);
-            }
-            else if (ownsStream)
-            {
-                await seekable.DisposeAsync().ConfigureAwait(false);
-            }
-
-            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
         }
     }
 
@@ -287,7 +280,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         Ensure.NotDisposed(_disposed, this);
         Argument.IsNotNullOrEmpty(sheetName);
 
-        if (!_reader.TryOpenWorksheet(sheetName))
+        if (!_TryOpenWorksheet(sheetName))
         {
             throw new TabularException(TabularErrors.TabularSheetNotFound(sheetName));
         }
@@ -303,11 +296,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     {
         Ensure.NotDisposed(_disposed, this);
 
-        if (
-            sheetIndex < 0
-            || sheetIndex >= _worksheetNames.Length
-            || !_reader.TryOpenWorksheet(_worksheetNames[sheetIndex])
-        )
+        if (sheetIndex < 0 || sheetIndex >= _worksheetNames.Length || !_TryOpenWorksheet(_worksheetNames[sheetIndex]))
         {
             throw new TabularException(
                 TabularErrors.TabularSheetNotFound(sheetIndex.ToString(CultureInfo.InvariantCulture))
@@ -324,30 +313,47 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     {
         if (!string.IsNullOrEmpty(options.SheetName))
         {
-            if (!_reader.TryOpenWorksheet(options.SheetName))
+            if (!_TryOpenWorksheet(options.SheetName))
             {
                 throw new TabularException(TabularErrors.TabularSheetNotFound(options.SheetName));
             }
         }
-        else if (options.SheetIndex != 0)
+        else if (
+            options.SheetIndex < 0
+            || options.SheetIndex >= _worksheetNames.Length
+            || !_TryOpenWorksheet(_worksheetNames[options.SheetIndex])
+        )
         {
-            if (
-                options.SheetIndex < 0
-                || options.SheetIndex >= _worksheetNames.Length
-                || !_reader.TryOpenWorksheet(_worksheetNames[options.SheetIndex])
-            )
-            {
-                throw new TabularException(
-                    TabularErrors.TabularSheetNotFound(options.SheetIndex.ToString(CultureInfo.InvariantCulture))
-                );
-            }
-        }
-        else if (_worksheetNames.Length > 0)
-        {
-            _reader.TryOpenWorksheet(_worksheetNames[0]);
+            throw new TabularException(
+                TabularErrors.TabularSheetNotFound(options.SheetIndex.ToString(CultureInfo.InvariantCulture))
+            );
         }
 
         return _CreateSheetReaderAsync(options, ownsWorkbookSession: true, cancellationToken);
+    }
+
+    private bool _TryOpenWorksheet(string sheetName)
+    {
+        try
+        {
+            return _reader.TryOpenWorksheet(sheetName);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException or XmlException)
+        {
+            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
+        }
+    }
+
+    internal static async ValueTask<bool> ReadNextRowAsync(ExcelDataReader reader, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException or XmlException)
+        {
+            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
+        }
     }
 
     private async ValueTask<ITabularRowReader> _CreateSheetReaderAsync(
@@ -378,7 +384,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         TabularRow? preReadFirstDataRow = null;
         var hasFoundHeaders = !options.HasHeaderRow;
 
-        while (await _reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await ReadNextRowAsync(_reader, cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -393,7 +399,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
                 if (excelRowNumber == headerRowIndex)
                 {
-                    headers = await _ReadHeadersAsync(_reader, limits, options, cancellationToken)
+                    headers = await _ReadHeadersAsync(_reader, excelRowNumber, limits, options, cancellationToken)
                         .ConfigureAwait(false);
                     break;
                 }
@@ -456,6 +462,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
     private static async ValueTask<string[]> _ReadHeadersAsync(
         ExcelDataReader reader,
+        int excelRowNumber,
         TabularLimitsOptions limits,
         TabularReadOptions options,
         CancellationToken cancellationToken
@@ -468,6 +475,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
         }
 
         var headers = new string[fieldCount];
+        long totalChars = 0;
         for (var i = 0; i < fieldCount; i++)
         {
             if (await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false))
@@ -477,6 +485,15 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             else
             {
                 var raw = ReadCellText(reader, i, options.Culture) ?? string.Empty;
+                totalChars += raw.Length;
+                if (totalChars > limits.MaxRecordLength)
+                {
+                    throw new TabularException(
+                        TabularErrors.TabularRecordLengthExceeded(excelRowNumber, limits.MaxRecordLength),
+                        rowNumber: excelRowNumber
+                    );
+                }
+
                 headers[i] = options.TrimWhitespace ? raw.Trim() : raw;
             }
         }
@@ -501,7 +518,7 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
     )
     {
         var values = new string?[width];
-        var totalChars = 0;
+        long totalChars = 0;
         var isEmpty = true;
 
         for (var i = 0; i < width; i++)
@@ -514,9 +531,21 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             else
             {
                 text = ReadCellText(reader, i, options.Culture);
-                if (text is not null && options.TrimWhitespace)
+                if (text is not null)
                 {
-                    text = text.Trim();
+                    totalChars += text.Length;
+                    if (totalChars > limits.MaxRecordLength)
+                    {
+                        throw new TabularException(
+                            TabularErrors.TabularRecordLengthExceeded(excelRowNumber, limits.MaxRecordLength),
+                            rowNumber: excelRowNumber
+                        );
+                    }
+
+                    if (options.TrimWhitespace)
+                    {
+                        text = text.Trim();
+                    }
                 }
             }
 
@@ -526,18 +555,6 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
             {
                 isEmpty = false;
             }
-
-            if (text is not null)
-            {
-                totalChars += text.Length;
-                if (totalChars > limits.MaxRecordLength)
-                {
-                    throw new TabularException(
-                        TabularErrors.TabularRecordLengthExceeded(excelRowNumber, limits.MaxRecordLength),
-                        rowNumber: excelRowNumber
-                    );
-                }
-            }
         }
 
         return (values, isEmpty);
@@ -545,17 +562,24 @@ internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
 
     internal static string? ReadCellText(ExcelDataReader reader, int ordinal, CultureInfo culture)
     {
-        var dataType = reader.GetExcelDataType(ordinal);
-        return dataType switch
+        try
         {
-            ExcelDataType.Null => null,
-            ExcelDataType.String => reader.GetString(ordinal),
-            ExcelDataType.Boolean => reader.GetBoolean(ordinal) ? "true" : "false",
-            ExcelDataType.DateTime => reader.GetDateTime(ordinal).ToString("O", culture),
-            ExcelDataType.Numeric => reader.GetDouble(ordinal).ToString("G17", culture),
-            ExcelDataType.Error => reader.GetFormulaError(ordinal).ToString(),
-            _ => reader.GetString(ordinal),
-        };
+            var dataType = reader.GetExcelDataType(ordinal);
+            return dataType switch
+            {
+                ExcelDataType.Null => null,
+                ExcelDataType.String => reader.GetString(ordinal),
+                ExcelDataType.Boolean => reader.GetBoolean(ordinal) ? "true" : "false",
+                ExcelDataType.DateTime => reader.GetDateTime(ordinal).ToString("O", culture),
+                ExcelDataType.Numeric => reader.GetDouble(ordinal).ToString("G", culture),
+                ExcelDataType.Error => reader.GetFormulaError(ordinal).ToString(),
+                _ => reader.GetString(ordinal),
+            };
+        }
+        catch (Exception ex) when (ex is InvalidDataException or FormatException or XmlException)
+        {
+            throw new TabularException(TabularErrors.TabularInvalidArchive(), ex);
+        }
     }
 
     private static string[] _BuildSyntheticHeaders(int count)

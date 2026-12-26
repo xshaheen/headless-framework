@@ -299,6 +299,94 @@ public sealed class XlsxWorkbookTests : TestBase
         dataRows[1].RowNumber.Should().Be(5);
         dataRows[1].GetString("Name").Should().Be("مُحَمَّدٌ العَرَبِيُّ");
         dataRows[1].GetString("Category").Should().Be("Software");
+        dataRows[1].GetString("UnitPrice").Should().Be("99.95");
+    }
+
+    [Fact]
+    public async Task should_escape_ooxml_xstring_sequences_in_workbook_writer_without_corrupting_formulas()
+    {
+        await using var sp = _BuildServices();
+        var workbookWriter = sp.GetRequiredService<IXlsxWorkbookWriter>();
+        var workbookReader = sp.GetRequiredService<ITabularWorkbookReader>();
+
+        var doc = new XlsxWorkbookDocument
+        {
+            DefinedNames = [new XlsxDefinedName { Name = "List_x0041_Items", Formula = "'Data'!$A$2:$A$2" }],
+            Worksheets =
+            [
+                new XlsxWorksheetDefinition
+                {
+                    Name = "Data",
+                    DataValidations =
+                    [
+                        new XlsxDataValidation
+                        {
+                            Sqref = "A2:A2",
+                            Formula1 = "=List_x0041_Items",
+                            ErrorTitle = "err_x0041_title",
+                            ErrorMessage = "err_x0020_msg",
+                            PromptTitle = "prm_x0041_title",
+                            PromptMessage = "prm_x0020_msg",
+                        },
+                    ],
+                    Rows =
+                    [
+                        XlsxRowDefinition.FromValues(["Code", "Formula", "Price"]),
+                        XlsxRowDefinition.FromValues([
+                            "code_x0041_end",
+                            TabularCellValue.Formula("SUM(a_x0041_b)"),
+                            19.99d,
+                        ]),
+                    ],
+                },
+            ],
+        };
+
+        await using var ms = new MemoryStream();
+        await workbookWriter.WriteAsync(ms, doc, AbortToken);
+
+        ms.Position = 0;
+        using (var spreadsheet = SpreadsheetDocument.Open(ms, isEditable: false))
+        {
+            var validator = new OpenXmlValidator(FileFormatVersions.Office2019);
+            validator.Validate(spreadsheet, AbortToken).Should().BeEmpty();
+        }
+
+        ms.Position = 0;
+        using (var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            await using var wbStream = await zip.GetEntry("xl/workbook.xml")!.OpenAsync(AbortToken);
+            using var wbSr = new StreamReader(wbStream, Encoding.UTF8);
+            var wbXml = await wbSr.ReadToEndAsync(AbortToken);
+            wbXml.Should().Contain("name=\"List_x005F_x0041_Items\"");
+
+            await using var sheetStream = await zip.GetEntry("xl/worksheets/sheet1.xml")!.OpenAsync(AbortToken);
+            using var sheetSr = new StreamReader(sheetStream, Encoding.UTF8);
+            var sheetXml = await sheetSr.ReadToEndAsync(AbortToken);
+
+            sheetXml.Should().Contain("<t>code_x005F_x0041_end</t>");
+            sheetXml.Should().Contain("errorTitle=\"err_x005F_x0041_title\"");
+            sheetXml.Should().Contain("error=\"err_x005F_x0020_msg\"");
+            sheetXml.Should().Contain("promptTitle=\"prm_x005F_x0041_title\"");
+            sheetXml.Should().Contain("prompt=\"prm_x005F_x0020_msg\"");
+            sheetXml.Should().Contain("<formula1>List_x0041_Items</formula1>");
+            sheetXml.Should().Contain("<f>SUM(a_x0041_b)</f>");
+            sheetXml.Should().Contain("<v>19.99</v>");
+            sheetXml.Should().NotContain("19.989999999999998");
+        }
+
+        ms.Position = 0;
+        await using var session = await workbookReader.OpenAsync(ms, cancellationToken: AbortToken);
+        await using var sheetReader = await session.OpenWorksheetAsync("Data", cancellationToken: AbortToken);
+        var readBack = new List<TabularRow>();
+        await foreach (var row in sheetReader.ReadRowsAsync(AbortToken))
+        {
+            readBack.Add(row);
+        }
+
+        readBack.Should().ContainSingle();
+        readBack[0].GetString("Code").Should().Be("code_x0041_end");
+        readBack[0].GetString("Price").Should().Be("19.99");
     }
 
     [Fact]

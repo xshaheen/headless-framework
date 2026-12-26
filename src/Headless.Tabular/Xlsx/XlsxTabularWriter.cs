@@ -324,7 +324,7 @@ internal static class XlsxTabularWriter
         {
             await _Start(xml, "numFmt", _SpreadsheetNs).ConfigureAwait(false);
             await _Attr(xml, "numFmtId", numFmtId.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
-            await _Attr(xml, "formatCode", SanitizeXmlString(formatCode)).ConfigureAwait(false);
+            await _Attr(xml, "formatCode", EncodeXstring(formatCode)).ConfigureAwait(false);
             await xml.WriteEndElementAsync().ConfigureAwait(false);
         }
 
@@ -599,7 +599,7 @@ internal static class XlsxTabularWriter
                                 xml,
                                 i,
                                 rowIndex,
-                                cell.DoubleValue.ToString("G17", CultureInfo.InvariantCulture),
+                                cell.DoubleValue.ToString("G", CultureInfo.InvariantCulture),
                                 customStyle >= 0 ? customStyle : _StyleGeneral
                             )
                             .ConfigureAwait(false);
@@ -677,7 +677,7 @@ internal static class XlsxTabularWriter
         int styleIndex
     )
     {
-        var sanitized = SanitizeXmlString(value);
+        var sanitized = EncodeXstring(value);
 
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
         await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
@@ -857,6 +857,62 @@ internal static class XlsxTabularWriter
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Strips XML 1.0 illegal characters and escapes literal OOXML <c>ST_Xstring</c> escape sequences
+    /// (<c>_xHHHH_</c>) as <c>_x005F_xHHHH_</c> so Excel preserves them verbatim instead of decoding them.
+    /// </summary>
+    internal static string EncodeXstring(string value)
+    {
+        var sanitized = SanitizeXmlString(value);
+        if (sanitized.Length < 7)
+        {
+            return sanitized;
+        }
+
+        var firstEscape = -1;
+        for (var i = 0; i <= sanitized.Length - 7; i++)
+        {
+            if (_IsXstringEscapeAt(sanitized, i))
+            {
+                firstEscape = i;
+                break;
+            }
+        }
+
+        if (firstEscape < 0)
+        {
+            return sanitized;
+        }
+
+        var sb = new StringBuilder(sanitized.Length + 16);
+        sb.Append(sanitized, 0, firstEscape);
+
+        for (var i = firstEscape; i < sanitized.Length; i++)
+        {
+            if (i <= sanitized.Length - 7 && _IsXstringEscapeAt(sanitized, i))
+            {
+                sb.Append("_x005F_");
+            }
+            else
+            {
+                sb.Append(sanitized[i]);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool _IsXstringEscapeAt(string value, int index)
+    {
+        return value[index] == '_'
+            && value[index + 1] == 'x'
+            && value[index + 6] == '_'
+            && char.IsAsciiHexDigit(value[index + 2])
+            && char.IsAsciiHexDigit(value[index + 3])
+            && char.IsAsciiHexDigit(value[index + 4])
+            && char.IsAsciiHexDigit(value[index + 5]);
     }
 
     private static StyleMap _BuildStyleMap(IReadOnlyList<TabularColumn> columns, TabularSheetOptions sheet)

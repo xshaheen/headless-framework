@@ -341,7 +341,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                         Argument.IsNotNullOrWhiteSpace(definedName.Formula);
 
                         await _Start(xml, "definedName", _SpreadsheetNs).ConfigureAwait(false);
-                        await _Attr(xml, "name", XlsxTabularWriter.SanitizeXmlString(definedName.Name.Trim()))
+                        await _Attr(xml, "name", XlsxTabularWriter.EncodeXstring(definedName.Name.Trim()))
                             .ConfigureAwait(false);
 
                         if (definedName.LocalSheetId is { } localSheetId)
@@ -663,7 +663,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
                             xml,
                             colIndex,
                             rowIndex,
-                            value.DoubleValue.ToString("G17", CultureInfo.InvariantCulture),
+                            value.DoubleValue.ToString("G", CultureInfo.InvariantCulture),
                             styleIndex
                         )
                         .ConfigureAwait(false);
@@ -753,7 +753,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         int styleIndex
     )
     {
-        var sanitized = XlsxTabularWriter.SanitizeXmlString(text);
+        var sanitized = XlsxTabularWriter.EncodeXstring(text);
 
         await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
         await _Attr(xml, "r", _CellRef(colIndex, rowIndex)).ConfigureAwait(false);
@@ -855,25 +855,25 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
             if (!string.IsNullOrEmpty(validation.ErrorTitle))
             {
-                await _Attr(xml, "errorTitle", XlsxTabularWriter.SanitizeXmlString(validation.ErrorTitle))
+                await _Attr(xml, "errorTitle", XlsxTabularWriter.EncodeXstring(validation.ErrorTitle))
                     .ConfigureAwait(false);
             }
 
             if (!string.IsNullOrEmpty(validation.ErrorMessage))
             {
-                await _Attr(xml, "error", XlsxTabularWriter.SanitizeXmlString(validation.ErrorMessage))
+                await _Attr(xml, "error", XlsxTabularWriter.EncodeXstring(validation.ErrorMessage))
                     .ConfigureAwait(false);
             }
 
             if (!string.IsNullOrEmpty(validation.PromptTitle))
             {
-                await _Attr(xml, "promptTitle", XlsxTabularWriter.SanitizeXmlString(validation.PromptTitle))
+                await _Attr(xml, "promptTitle", XlsxTabularWriter.EncodeXstring(validation.PromptTitle))
                     .ConfigureAwait(false);
             }
 
             if (!string.IsNullOrEmpty(validation.PromptMessage))
             {
-                await _Attr(xml, "prompt", XlsxTabularWriter.SanitizeXmlString(validation.PromptMessage))
+                await _Attr(xml, "prompt", XlsxTabularWriter.EncodeXstring(validation.PromptMessage))
                     .ConfigureAwait(false);
             }
 

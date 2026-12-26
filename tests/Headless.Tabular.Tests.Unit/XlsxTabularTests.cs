@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Xml;
 using AwesomeAssertions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
@@ -142,7 +143,387 @@ public sealed class XlsxTabularTests : TestBase
         readBack[0].GetString("نشط").Should().Be("true");
         readBack[0].GetString("نص").Should().Be("=HYPERLINK(\"https://example.test\",\"evil\")");
         readBack[1].GetString("الاسم").Should().Be("  منتج ثاني  ");
+        readBack[1].GetString("المبلغ").Should().Be("-99.95");
         readBack[1].GetString("نص").Should().Be("=SUM(A1:A2)");
+    }
+
+    [Fact]
+    public async Task should_format_non_dyadic_numeric_cells_without_floating_point_noise()
+    {
+        var (reader, writer) = _CreateServices();
+
+        TabularColumn[] columns =
+        [
+            new() { Key = "price", Header = "Price" },
+            new() { Key = "discount", Header = "Discount" },
+            new() { Key = "ratio", Header = "Ratio" },
+            new() { Key = "rawDouble", Header = "RawDouble" },
+        ];
+
+        IReadOnlyList<TabularCellValue>[] rows =
+        [
+            [19.99m, 99.95m, 0.10m, 19.99d],
+            [-99.95m, 0.30m, 1234.50m, 0.1d],
+        ];
+
+        await using var xlsx = new MemoryStream();
+        await writer.WriteAsync(xlsx, TabularFormat.Xlsx, columns, rows, cancellationToken: AbortToken);
+
+        // Verify double cells in raw XML also avoid G17 trailing noise.
+        xlsx.Position = 0;
+        using (var zip = new ZipArchive(xlsx, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            await using var entryStream = await zip.GetEntry("xl/worksheets/sheet1.xml")!.OpenAsync(AbortToken);
+            using var sr = new StreamReader(entryStream, Encoding.UTF8);
+            var xmlText = await sr.ReadToEndAsync(AbortToken);
+            xmlText.Should().NotContain("19.989999999999998");
+            xmlText.Should().NotContain("0.10000000000000001");
+        }
+
+        // Invariant culture read-back.
+        xlsx.Position = 0;
+        await using (var rowReader = await reader.OpenAsync(xlsx, TabularFormat.Xlsx, cancellationToken: AbortToken))
+        {
+            var readBack = new List<TabularRow>();
+            await foreach (var row in rowReader.ReadRowsAsync(AbortToken))
+            {
+                readBack.Add(row);
+            }
+
+            readBack.Should().HaveCount(2);
+            readBack[0].GetString("Price").Should().Be("19.99");
+            readBack[0].GetString("Discount").Should().Be("99.95");
+            readBack[0].GetString("Ratio").Should().Be("0.1");
+            readBack[0].GetString("RawDouble").Should().Be("19.99");
+            readBack[1].GetString("Price").Should().Be("-99.95");
+            readBack[1].GetString("Discount").Should().Be("0.3");
+            readBack[1].GetString("Ratio").Should().Be("1234.5");
+            readBack[1].GetString("RawDouble").Should().Be("0.1");
+        }
+
+        // Explicit decimal-comma culture read-back.
+        xlsx.Position = 0;
+        var deCulture = CultureInfo.GetCultureInfo("de-DE");
+        await using (
+            var rowReader = await reader.OpenAsync(
+                xlsx,
+                TabularFormat.Xlsx,
+                new TabularReadOptions { Culture = deCulture },
+                AbortToken
+            )
+        )
+        {
+            var readBack = new List<TabularRow>();
+            await foreach (var row in rowReader.ReadRowsAsync(AbortToken))
+            {
+                readBack.Add(row);
+            }
+
+            readBack[0].GetString("Price").Should().Be("19,99");
+            readBack[0].GetString("Discount").Should().Be("99,95");
+        }
+    }
+
+    [Fact]
+    public async Task should_reject_corrupt_xlsx_xml_with_invalid_archive_error()
+    {
+        var (reader, writer) = _CreateServices();
+
+        await using var validXlsx = new MemoryStream();
+        await writer.WriteAsync(
+            validXlsx,
+            TabularFormat.Xlsx,
+            [new TabularColumn { Key = "a", Header = "A" }],
+            [
+                ["row1"],
+                ["row2"],
+            ],
+            cancellationToken: AbortToken
+        );
+        var validBytes = validXlsx.ToArray();
+
+        // 1. Corrupt xl/workbook.xml on a non-seekable stream (buffered MemoryStream path).
+        var corruptWorkbook = _ReplaceZipEntry(validBytes, "xl/workbook.xml", "<workbook><unclosed");
+        await using (var raw = new MemoryStream(corruptWorkbook))
+        await using (var nonSeekable = new NonSeekableStream(raw))
+        {
+            var act = () => reader.OpenAsync(nonSeekable, TabularFormat.Xlsx, cancellationToken: AbortToken).AsTask();
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+            ex.Which.InnerException.Should().BeOfType<XmlException>();
+        }
+
+        // 2. Corrupt xl/worksheets/sheet1.xml before headers.
+        var corruptSheetStart = _ReplaceZipEntry(
+            validBytes,
+            "xl/worksheets/sheet1.xml",
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><broken"
+        );
+        await using (var s = new MemoryStream(corruptSheetStart))
+        {
+            var act = async () =>
+            {
+                await using var r = await reader.OpenAsync(s, TabularFormat.Xlsx, cancellationToken: AbortToken);
+                await foreach (var _ in r.ReadRowsAsync(AbortToken)) { }
+            };
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+            ex.Which.InnerException.Should().BeOfType<XmlException>();
+        }
+
+        // 3. Corrupt xl/worksheets/sheet1.xml after a valid header row (fails during ReadRowsAsync).
+        var corruptSheetMid = _ReplaceZipEntry(
+            validBytes,
+            "xl/worksheets/sheet1.xml",
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+                + "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>A</t></is></c></row>"
+                + "<row r=\"2\"><c r=\"A2\" t=\"inlineStr\"><is><t>broken"
+        );
+        await using (var s = new MemoryStream(corruptSheetMid))
+        {
+            await using var r = await reader.OpenAsync(s, TabularFormat.Xlsx, cancellationToken: AbortToken);
+            r.Headers.Should().Equal("A");
+            var act = async () =>
+            {
+                await foreach (var _ in r.ReadRowsAsync(AbortToken)) { }
+            };
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularInvalidArchive);
+            ex.Which.InnerException.Should().BeOfType<XmlException>();
+        }
+
+        // 4. Cancellation on a non-seekable stream propagates OperationCanceledException without wrapping.
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using (var raw = new MemoryStream(validBytes))
+        await using (var nonSeekable = new NonSeekableStream(raw))
+        {
+            var act = () => reader.OpenAsync(nonSeekable, TabularFormat.Xlsx, cancellationToken: cts.Token).AsTask();
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+    }
+
+    [Fact]
+    public async Task should_enforce_max_record_length_on_headers_and_before_trimming_whitespace()
+    {
+        var (reader, writer) = _CreateServices();
+
+        // 1. Oversized header row.
+        await using (var xlsx = new MemoryStream())
+        {
+            await writer.WriteAsync(
+                xlsx,
+                TabularFormat.Xlsx,
+                [new TabularColumn { Key = "h", Header = new string('H', 40) }],
+                [
+                    ["ok"],
+                ],
+                cancellationToken: AbortToken
+            );
+
+            xlsx.Position = 0;
+            var act = () =>
+                reader
+                    .OpenAsync(
+                        xlsx,
+                        TabularFormat.Xlsx,
+                        new TabularReadOptions { Limits = new TabularLimitsOptions { MaxRecordLength = 20 } },
+                        AbortToken
+                    )
+                    .AsTask();
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularRecordLengthExceeded);
+            ex.Which.RowNumber.Should().Be(1);
+        }
+
+        // 2. Whitespace-padded header exceeding MaxRecordLength even when TrimWhitespace = true.
+        await using (var xlsx = new MemoryStream())
+        {
+            await writer.WriteAsync(
+                xlsx,
+                TabularFormat.Xlsx,
+                [new TabularColumn { Key = "h", Header = new string(' ', 30) + "H" }],
+                [
+                    ["ok"],
+                ],
+                cancellationToken: AbortToken
+            );
+
+            xlsx.Position = 0;
+            var act = () =>
+                reader
+                    .OpenAsync(
+                        xlsx,
+                        TabularFormat.Xlsx,
+                        new TabularReadOptions
+                        {
+                            TrimWhitespace = true,
+                            Limits = new TabularLimitsOptions { MaxRecordLength = 20 },
+                        },
+                        AbortToken
+                    )
+                    .AsTask();
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularRecordLengthExceeded);
+            ex.Which.RowNumber.Should().Be(1);
+        }
+
+        // 3. Whitespace-padded data cell exceeding MaxRecordLength when TrimWhitespace = true.
+        await using (var xlsx = new MemoryStream())
+        {
+            await writer.WriteAsync(
+                xlsx,
+                TabularFormat.Xlsx,
+                [new TabularColumn { Key = "a", Header = "A" }],
+                [
+                    [new string(' ', 35) + "x"],
+                ],
+                cancellationToken: AbortToken
+            );
+
+            xlsx.Position = 0;
+            await using var rowReader = await reader.OpenAsync(
+                xlsx,
+                TabularFormat.Xlsx,
+                new TabularReadOptions
+                {
+                    TrimWhitespace = true,
+                    Limits = new TabularLimitsOptions { MaxRecordLength = 20 },
+                },
+                AbortToken
+            );
+
+            var act = async () =>
+            {
+                await foreach (var _ in rowReader.ReadRowsAsync(AbortToken)) { }
+            };
+            var ex = await act.Should().ThrowAsync<TabularException>();
+            ex.Which.Code.Should().Be(TabularErrors.Codes.TabularRecordLengthExceeded);
+            ex.Which.RowNumber.Should().Be(2);
+        }
+    }
+
+    [Fact]
+    public async Task should_throw_sheet_not_found_when_opening_zero_worksheet_workbook_with_default_sheet_index()
+    {
+        var (reader, writer) = _CreateServices();
+
+        await using var validXlsx = new MemoryStream();
+        await writer.WriteAsync(
+            validXlsx,
+            TabularFormat.Xlsx,
+            [new TabularColumn { Key = "a", Header = "A" }],
+            [
+                ["1"],
+            ],
+            cancellationToken: AbortToken
+        );
+
+        var zeroSheetXlsx = _ReplaceZipEntry(
+            validXlsx.ToArray(),
+            "xl/workbook.xml",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+                + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+                + "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">"
+                + "<sheets /></workbook>"
+        );
+
+        await using var s = new MemoryStream(zeroSheetXlsx);
+        var act = () => reader.OpenAsync(s, TabularFormat.Xlsx, cancellationToken: AbortToken).AsTask();
+        var ex = await act.Should().ThrowAsync<TabularException>();
+        ex.Which.Code.Should().Be(TabularErrors.Codes.TabularSheetNotFound);
+    }
+
+    [Fact]
+    public async Task should_escape_ooxml_xstring_sequences_in_inline_strings_without_corrupting_formulas()
+    {
+        var (reader, writer) = _CreateServices();
+
+        TabularColumn[] columns =
+        [
+            new() { Key = "code", Header = "hdr_x0041_col" },
+            new() { Key = "file", Header = "File" },
+            new() { Key = "overlap", Header = "Overlap" },
+            new() { Key = "escaped", Header = "Escaped" },
+            new() { Key = "stripped", Header = "Stripped" },
+            new() { Key = "formula", Header = "Formula" },
+        ];
+
+        IReadOnlyList<TabularCellValue>[] rows =
+        [
+            [
+                "code_x0041_end",
+                "img_x0020_1.png",
+                "_x0041_x0042_",
+                "_x005F_x0041_",
+                "_x00\041_",
+                TabularCellValue.Formula("SUM(a_x0041_b)"),
+            ],
+        ];
+
+        await using var xlsx = new MemoryStream();
+        await writer.WriteAsync(xlsx, TabularFormat.Xlsx, columns, rows, cancellationToken: AbortToken);
+
+        // 1. Validate raw XML contains ST_Xstring-escaped text and untouched formula.
+        xlsx.Position = 0;
+        using (var zip = new ZipArchive(xlsx, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            await using var entryStream = await zip.GetEntry("xl/worksheets/sheet1.xml")!.OpenAsync(AbortToken);
+            using var sr = new StreamReader(entryStream, Encoding.UTF8);
+            var xmlText = await sr.ReadToEndAsync(AbortToken);
+
+            xmlText.Should().Contain("<t>hdr_x005F_x0041_col</t>");
+            xmlText.Should().Contain("<t>code_x005F_x0041_end</t>");
+            xmlText.Should().Contain("<t>img_x005F_x0020_1.png</t>");
+            xmlText.Should().Contain("<t>_x005F_x0041_x005F_x0042_</t>");
+            xmlText.Should().Contain("<t>_x005F_x005F_x005F_x0041_</t>");
+            xmlText.Should().Contain("<t>_x005F_x0041_</t>");
+            xmlText.Should().Contain("<f>SUM(a_x0041_b)</f>");
+        }
+
+        // 2. Verify round-trip read back through ITabularReader.
+        xlsx.Position = 0;
+        await using var rowReader = await reader.OpenAsync(xlsx, TabularFormat.Xlsx, cancellationToken: AbortToken);
+        rowReader.Headers[0].Should().Be("hdr_x0041_col");
+        var readBack = new List<TabularRow>();
+        await foreach (var row in rowReader.ReadRowsAsync(AbortToken))
+        {
+            readBack.Add(row);
+        }
+
+        readBack.Should().ContainSingle();
+        readBack[0].GetString(0).Should().Be("code_x0041_end");
+        readBack[0].GetString(1).Should().Be("img_x0020_1.png");
+        readBack[0].GetString(2).Should().Be("_x0041_x0042_");
+        readBack[0].GetString(3).Should().Be("_x005F_x0041_");
+        readBack[0].GetString(4).Should().Be("_x0041_");
+    }
+
+    private static byte[] _ReplaceZipEntry(byte[] sourceZip, string entryName, string newContent)
+    {
+        using var input = new MemoryStream(sourceZip);
+        using var output = new MemoryStream();
+        using (var src = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true))
+        using (var dst = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in src.Entries)
+            {
+                var copy = dst.CreateEntry(entry.FullName);
+                using var destStream = copy.Open();
+                if (string.Equals(entry.FullName, entryName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var bytes = Encoding.UTF8.GetBytes(newContent);
+                    destStream.Write(bytes, 0, bytes.Length);
+                }
+                else
+                {
+                    using var srcStream = entry.Open();
+                    srcStream.CopyTo(destStream);
+                }
+            }
+        }
+
+        return output.ToArray();
     }
 
     [Fact]
