@@ -102,6 +102,13 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
             return false;
         }
 
+        // C# gives an assignment the type of its value, but in a lambda that returns nothing it is a statement, and
+        // '_ =' is the documented way to drop a result on purpose.
+        if (_IsAssignment(syntax.ExpressionBody) && types.IsNothing(lambda.Symbol.ReturnType))
+        {
+            return false;
+        }
+
         var reported = false;
 
         foreach (var expression in _ReturnedExpressions(syntax))
@@ -120,6 +127,16 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
         }
 
         return reported;
+    }
+
+    private static bool _IsAssignment(ExpressionSyntax? expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+        {
+            expression = parenthesized.Expression;
+        }
+
+        return expression is AssignmentExpressionSyntax;
     }
 
     private static IEnumerable<ExpressionSyntax> _ReturnedExpressions(AnonymousFunctionExpressionSyntax lambda)
@@ -176,7 +193,8 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? requestDelegate,
         OutcomeTypes outcomes,
         INamedTypeSymbol? taskOfT,
-        INamedTypeSymbol? valueTaskOfT
+        INamedTypeSymbol? valueTaskOfT,
+        INamedTypeSymbol? plainValueTask
     )
     {
         public INamedTypeSymbol MapExtensions { get; } = mapExtensions;
@@ -205,9 +223,14 @@ public sealed class RawResultEndpointAnalyzer : DiagnosticAnalyzer
                 compilation.GetTypeByMetadataName("Microsoft.AspNetCore.Http.RequestDelegate"),
                 outcomes,
                 compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1"),
-                compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1")
+                compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask`1"),
+                compilation.GetTypeByMetadataName("System.Threading.Tasks.ValueTask")
             );
         }
+
+        /// <summary>Whether a function that returns <paramref name="type"/> gives its caller no value.</summary>
+        public bool IsNothing(ITypeSymbol type) =>
+            type.SpecialType is SpecialType.System_Void || outcomes.IsPlainTask(type) || _Is(type, plainValueTask);
 
         /// <summary>Returns the raw result <paramref name="type"/> is, or holds as a task or a nullable value.</summary>
         public ITypeSymbol? FindRawResult(ITypeSymbol? type)
