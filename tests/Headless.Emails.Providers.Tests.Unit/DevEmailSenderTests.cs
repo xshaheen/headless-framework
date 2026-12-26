@@ -141,7 +141,7 @@ public sealed class DevEmailSenderTests : TestBase
                 bcc: [new EmailRequestAddress("bcc@example.com")]
             );
 
-            await sender.SendAsync(request, AbortToken);
+            _ = await sender.SendAsync(request, AbortToken);
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             contents.Should().Contain("Cc: cc@example.com").And.Contain("Bcc: bcc@example.com");
@@ -160,7 +160,7 @@ public sealed class DevEmailSenderTests : TestBase
 
         try
         {
-            await sender.SendAsync(_Request(), AbortToken);
+            _ = await sender.SendAsync(_Request(), AbortToken);
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             contents.Should().NotContain("Cc:").And.NotContain("Bcc:");
@@ -191,7 +191,7 @@ public sealed class DevEmailSenderTests : TestBase
                 ]
             );
 
-            await sender.SendAsync(request, AbortToken);
+            _ = await sender.SendAsync(request, AbortToken);
 
             // Only the attachment name is recorded — raw bytes would bloat the dev file.
             var contents = await File.ReadAllTextAsync(path, AbortToken);
@@ -212,7 +212,7 @@ public sealed class DevEmailSenderTests : TestBase
 
         try
         {
-            await sender.SendAsync(_Request(text: null, html: "<p>hello html</p>"), AbortToken);
+            _ = await sender.SendAsync(_Request(text: null, html: "<p>hello html</p>"), AbortToken);
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             contents.Should().Contain("<p>hello html</p>");
@@ -231,7 +231,7 @@ public sealed class DevEmailSenderTests : TestBase
 
         try
         {
-            await sender.SendAsync(_Request(text: "plain body", html: "<p>html body</p>"), AbortToken);
+            _ = await sender.SendAsync(_Request(text: "plain body", html: "<p>html body</p>"), AbortToken);
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             contents.Should().Contain("plain body").And.NotContain("<p>html body</p>");
@@ -250,7 +250,7 @@ public sealed class DevEmailSenderTests : TestBase
 
         try
         {
-            await sender.SendAsync(_Request(text: "line1\r\nline2\nline3"), AbortToken);
+            _ = await sender.SendAsync(_Request(text: "line1\r\nline2\nline3"), AbortToken);
 
             // Mixed CRLF/LF input is normalized to the platform newline before being appended.
             var contents = await File.ReadAllTextAsync(path, AbortToken);
@@ -272,7 +272,7 @@ public sealed class DevEmailSenderTests : TestBase
         {
             var request = _Request() with { From = new EmailRequestAddress("from@example.com", "Alice") };
 
-            await sender.SendAsync(request, AbortToken);
+            _ = await sender.SendAsync(request, AbortToken);
 
             var contents = await File.ReadAllTextAsync(path, AbortToken);
             contents.Should().Contain("From: Alice <from@example.com>");

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="IgnoredResultTitle" xml:space="preserve">
+    <value>Result ignored</value>
+  </data>
+  <data name="IgnoredResultMessage" xml:space="preserve">
+    <value>'{0}' returns '{1}', and {2} drops it, so a failure goes unnoticed; return it, check TryGetError, or call {3}, and write '_ =' to ignore it on purpose</value>
+  </data>
+  <data name="IgnoredResultDescription" xml:space="preserve">
+    <value>A Result carries an expected failure as a value, so nothing is thrown when the operation fails. A call whose Result nobody reads hides the failure, and so does a Task&lt;Result&gt; passed on as a plain Task. Return the result, read its error with TryGetError, or throw it with ThrowIfFailed or GetValueOrThrow. Assign it to _ only when the failure does not matter.</value>
+  </data>
+  <data name="IgnoredSendOutcomeTitle" xml:space="preserve">
+    <value>Send outcome ignored</value>
+  </data>
+  <data name="IgnoredSendOutcomeMessage" xml:space="preserve">
+    <value>'{0}' returns '{1}', and {2} drops it, so a message that was not sent goes unnoticed; check the response, and write '_ =' to ignore it on purpose</value>
+  </data>
+  <data name="IgnoredSendOutcomeDescription" xml:space="preserve">
+    <value>Email, SMS, and push senders report a rejected message or a transport fault in the response and do not throw. A send whose response nobody reads loses the message silently. Check the response, or assign it to _ only when a lost message does not matter.</value>
+  </data>
+</root>

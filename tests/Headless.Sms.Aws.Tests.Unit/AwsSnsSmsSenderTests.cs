@@ -44,7 +44,7 @@ public sealed class AwsSnsSmsSenderTests : TestBase
             .PublishAsync(Arg.Any<PublishRequest>(), Arg.Any<CancellationToken>())
             .Returns(new PublishResponse { MessageId = "msg-1", HttpStatusCode = HttpStatusCode.OK });
 
-        await _CreateSender(client).SendAsync(SmsRequests.Single(code: 20, number: "1001234567"), AbortToken);
+        _ = await _CreateSender(client).SendAsync(SmsRequests.Single(code: 20, number: "1001234567"), AbortToken);
         await client
             .Received(1)
             .PublishAsync(Arg.Is<PublishRequest>(r => r.PhoneNumber == "+201001234567"), Arg.Any<CancellationToken>());

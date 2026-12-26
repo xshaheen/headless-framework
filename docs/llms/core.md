@@ -10,12 +10,14 @@ packages: Checks, Domain
 ## Orientation
 
 - **`Headless.Checks`**: guard clauses. `Argument` validates method arguments and throws the BCL argument exceptions. `Ensure` asserts object state and throws `InvalidOperationException` or `ObjectDisposedException`.
+- **Build rules.** `Headless.Checks` also carries the framework's own analyzers. A project that references any package that depends on it, directly or not, gets them with no setup. See [Build rules](#build-rules).
 - **`Headless.Domain`**: DDD base types and contracts: `Entity<TId>`, `AggregateRoot<TId>`, `ValueObject<TSelf>`, the audit interfaces and audited bases, `IHasConcurrencyStamp`, `IMultiTenant`, and the event contracts. An aggregate raises in-process domain events through `AddDomainEvent` and distributed integration events through `AddIntegrationEvent`. To run in-process handlers, register the DI-backed `IDomainEventDispatcher` with `AddHeadlessDomainEventDispatcher()` and implement `IDomainEventHandler<TPayload>`.
 - **Who dispatches events.** With `HeadlessDbContext`, `.AddDomainEvents()` dispatches domain events inside the save transaction, and `.AddIntegrationEventOutbox()` (`Headless.EntityFramework.Messaging`) writes integration events to the outbox. See [ORM](orm.md#headlessentityframework).
 - Strongly typed IDs (`UserId`, `AccountId`) and the result type (`Result<T>` with `Error`) ship in `Headless.Primitives`; see [extensions.md](extensions.md#headlessprimitives). The ambient-context contracts (`ICurrentUser`, `ICurrentLocale`, host identity) ship in `Headless.Context.Abstractions`; see [context.md](context.md).
 
 ## Agent Rules
 
+- When the build reports `HF3001` or `HF3002`, handle the failure: return the result, check it, or throw its error. Write `_ =` only where a lost failure does not matter, never to get past the error.
 - Inherit `Entity<TId>` for entities, `AggregateRoot<TId>` for aggregate roots, and `ValueObject<TSelf>` for value objects.
 - Raise events from the aggregate's own methods: `AddDomainEvent(payload)` for in-process handlers, `AddIntegrationEvent(payload)` for other services. Both are `protected`, so code outside the aggregate cannot raise them.
 - Treat an event payload as immutable after you raise it. The framework does not copy it.
@@ -90,6 +92,30 @@ Every `Argument` method captures the argument expression as `paramName` through 
 | `Ensure.True(condition, message)`, `Ensure.False(...)` | `InvalidOperationException` |
 | `Ensure.NotNull(value)` | `InvalidOperationException`. Returns the value. |
 | `Ensure.NotDisposed(disposed, this)` | `ObjectDisposedException` |
+
+### Build rules
+
+The package adds analyzers to every C# project that reaches it, through any number of packages, once each. A project whose references hold none of a rule's types pays nothing for that rule. They need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with.
+
+| Rule | Reported when | Fix |
+| --- | --- | --- |
+| <a id="hf3001"></a>HF3001 | Nobody reads the `Result` or `Result<T>` a call returns, awaited or not, with or without `ConfigureAwait`. Also when the call's `Task<Result>` is returned or passed as an argument as a plain `Task`, as in `RunAsync(() => orders.CancelAsync(id))` where `RunAsync` takes a `Func<Task>`, or `orders.CancelAsync(id).Forget()`. | Return the result, check `TryGetError`, or throw the error with `ThrowIfFailed()` (`GetValueOrThrow()` on a `Result<T>`). |
+| <a id="hf3002"></a>HF3002 | Nobody reads the response of an email, SMS, or push send, the typed Firebase and APNs sends included. The senders report a rejected message in the response and do not throw. | Check the response: `Success`, `Status` for a push message, or the per-recipient results of a batch. |
+
+Both are errors. To drop an outcome on purpose, assign it: `_ = await orders.CancelAsync(id);`. For a task passed on as a plain `Task`, await it first: `RunAsync(async () => { _ = await orders.CancelAsync(id); })`.
+
+```csharp
+await orders.CancelAsync(id);                      // HF3001: a refused cancel looks like a success
+(await orders.CancelAsync(id)).ThrowIfFailed();    // a job or consumer: the retry policy sees the error
+```
+
+The rules do not see a result stored in a variable, a list, or a tuple, one inside `Task.WhenAll(...)`, a `Task<Result>` stored as a `Task` or waited on with `.Wait()`, a `Func<Task<Result>>` variable passed as a `Func<Task>`, or code in a `.razor` or `.cshtml` file. Check those yourself.
+
+In a test, a lambda that is expected to throw drops its result too. Declare it with `var` (`var act = () => orders.CancelAsync(id);`), so its type keeps the result. An NSubstitute check or setup, such as `await sender.Received(1).SendAsync(...)`, is not reported.
+
+Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
+
+**Verify:** in a project that references `Headless.Primitives`, write `Result.Failure(Error.Conflict("app:probe", "Probe"));` as a statement. The build fails with HF3001.
 
 ### Configuration
 

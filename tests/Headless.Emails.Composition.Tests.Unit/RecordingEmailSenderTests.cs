@@ -143,9 +143,9 @@ public sealed class RecordingEmailSenderTests : TestBase
             Attachments = [new() { Name = "example", File = bytes }],
         };
         var wait = sender.WaitForAttemptAsync(a => a.Request.Headers.ContainsKey("X-Test"), AbortToken);
-        await sender.SendAsync(_Email("other@example.org"), AbortToken);
+        _ = await sender.SendAsync(_Email("other@example.org"), AbortToken);
         wait.IsCompleted.Should().BeFalse();
-        await sender.SendAsync(email, AbortToken);
+        _ = await sender.SendAsync(email, AbortToken);
         recipients.Clear();
         cc.Clear();
         bcc.Clear();

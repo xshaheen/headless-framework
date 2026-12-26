@@ -185,7 +185,7 @@ internal static class DevInboxTestHost
     {
         try
         {
-            await Emails(app)
+            _ = await Emails(app)
                 .SendAsync(
                     new SendSingleEmailRequest
                     {
@@ -222,7 +222,7 @@ internal static class DevInboxTestHost
         CancellationToken cancellationToken
     )
     {
-        await Sms(app)
+        _ = await Sms(app)
             .SendAsync(
                 new SendSingleSmsRequest { Destination = new SmsRequestDestination(20, "1000000001"), Text = text },
                 cancellationToken
@@ -239,7 +239,7 @@ internal static class DevInboxTestHost
         string token = "device-token-1"
     )
     {
-        await Push(app).SendToDeviceAsync(token, request, cancellationToken);
+        _ = await Push(app).SendToDeviceAsync(token, request, cancellationToken);
 
         return PushStore(app).Query(new PushNotificationCaptureQuery { Limit = 1 })[0];
     }

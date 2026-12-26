@@ -83,8 +83,8 @@ public sealed class ApnsSetupTests : TestBase
         // when
         var a = provider.GetRequiredKeyedService<IPushNotificationService>("a");
         var b = provider.GetRequiredKeyedService<IPushNotificationService>("b");
-        await a.SendToDeviceAsync("device-a", PushNotificationRequests.Valid(), AbortToken);
-        await b.SendToDeviceAsync("device-b", PushNotificationRequests.Valid(), AbortToken);
+        _ = await a.SendToDeviceAsync("device-a", PushNotificationRequests.Valid(), AbortToken);
+        _ = await b.SendToDeviceAsync("device-b", PushNotificationRequests.Valid(), AbortToken);
 
         // then
         provider.GetService<IPushNotificationService>().Should().BeNull();
@@ -130,7 +130,7 @@ public sealed class ApnsSetupTests : TestBase
         namedTyped.Should().NotBeSameAs(defaultTyped);
         provider.GetRequiredService<IPushNotificationServiceProvider>().GetService("a").Should().BeSameAs(namedTyped);
 
-        await namedTyped.SendAsync(
+        _ = await namedTyped.SendAsync(
             "device-a",
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken
@@ -161,10 +161,10 @@ public sealed class ApnsSetupTests : TestBase
         await using var provider = services.BuildServiceProvider();
 
         // when
-        await provider
+        _ = await provider
             .GetRequiredService<IPushNotificationService>()
             .SendToDeviceAsync("device-1", PushNotificationRequests.Valid(), AbortToken);
-        await provider
+        _ = await provider
             .GetRequiredKeyedService<IPushNotificationService>("calls")
             .SendToDeviceAsync("device-2", PushNotificationRequests.Valid(), AbortToken);
 

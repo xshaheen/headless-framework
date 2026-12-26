@@ -73,7 +73,7 @@ public sealed class AwsSesEmailSenderTests : TestBase
                 : [],
         };
 
-        await sender.SendAsync(request, AbortToken);
+        _ = await sender.SendAsync(request, AbortToken);
 
         (captured().Content.Raw is not null).Should().Be(withAttachment);
         captured().ConfigurationSetName.Should().Be(configurationSetName);

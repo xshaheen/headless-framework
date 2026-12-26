@@ -342,7 +342,7 @@ public sealed class ApnsFailureClassificationTests : TestBase
         var service = provider.GetRequiredService<IApnsPushNotificationService>();
 
         // when
-        await service.SendAsync(
+        _ = await service.SendAsync(
             _DeviceToken,
             new ApnsAlertNotification { Alert = new ApnsAlert { Body = "Hi" } },
             AbortToken

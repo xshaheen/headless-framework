@@ -211,7 +211,7 @@ public sealed class FcmPushNotificationServiceTests : TestBase
         };
 
         // when
-        await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
+        _ = await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
 
         // then
         await _sender
@@ -298,7 +298,7 @@ public sealed class FcmPushNotificationServiceTests : TestBase
         var request = _Request() with { CollapseKey = "order-42" };
 
         // when
-        await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
+        _ = await _CreateService().SendToDeviceAsync("fid", request, AbortToken);
 
         // then
         await _sender

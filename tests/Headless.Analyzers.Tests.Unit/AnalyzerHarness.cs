@@ -1,0 +1,99 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections.Immutable;
+using Headless.Analyzers;
+using Headless.Emails;
+using Headless.Primitives;
+using Headless.PushNotifications;
+using Headless.Sms;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+
+namespace Tests;
+
+/// <summary>Runs the analyzer over test sources compiled against the real packages.</summary>
+internal static class AnalyzerHarness
+{
+    private const string _Prelude = """
+        using System;
+        using System.Collections.Generic;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Headless.Emails;
+        using Headless.Primitives;
+        using Headless.PushNotifications;
+        using Headless.Sms;
+        using NSubstitute;
+
+        """;
+
+    private static readonly ImmutableArray<MetadataReference> _References =
+        GeneratorCompilation.LoadedAssemblyReferences(
+            typeof(Result).Assembly,
+            typeof(Headless.Checks.Argument).Assembly,
+            typeof(IEmailSender).Assembly,
+            typeof(ISmsSender).Assembly,
+            typeof(IPushNotificationService).Assembly,
+            typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
+            typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
+            typeof(NSubstitute.Substitute).Assembly
+        );
+
+    /// <summary>Compiles <paramref name="source"/>, which must have no errors.</summary>
+    public static CSharpCompilation Compile(string source, CancellationToken cancellationToken)
+    {
+        var compilation = GeneratorCompilation.Create("Tests.Sources", [("Source.cs", _Prelude + source)], _References);
+
+        compilation
+            .GetDiagnostics(cancellationToken)
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Should()
+            .BeEmpty("test sources must compile before the analyzer runs");
+
+        return compilation;
+    }
+
+    /// <summary>
+    /// Runs the analyzer over a class that holds <paramref name="members"/> beside one member per shape the rules cover.
+    /// </summary>
+    public static Task<ImmutableArray<Diagnostic>> AnalyzeMembersAsync(
+        string members,
+        CancellationToken cancellationToken
+    )
+    {
+        return AnalyzeAsync(
+            $$"""
+            public sealed class Order;
+
+            public abstract class Sample
+            {
+                protected abstract Result Cancel();
+                protected abstract Task<Result> CancelAsync();
+                protected abstract Task<Result<Order>> FindAsync();
+                protected abstract ValueTask<Result<Order>> LoadAsync();
+                protected abstract Task SaveAsync();
+                protected abstract Task<int> CountAsync();
+
+                protected static Task RunAsync(Func<Task> operation) => operation();
+                protected static void Run(Action operation) => operation();
+
+                {{members}}
+            }
+            """,
+            cancellationToken
+        );
+    }
+
+    public static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
+        string source,
+        CancellationToken cancellationToken
+    )
+    {
+        var diagnostics = await Compile(source, cancellationToken)
+            .WithAnalyzers([new IgnoredResultAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync(cancellationToken);
+
+        return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];
+    }
+}

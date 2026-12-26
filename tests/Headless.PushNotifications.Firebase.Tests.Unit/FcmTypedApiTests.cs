@@ -152,7 +152,7 @@ public sealed class FcmTypedApiTests : TestBase
         };
 
         // when
-        await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
+        _ = await _rig.CreateService().SendAsync("fid-1", message, AbortToken);
 
         // then
         var body = _rig.Http.Requests.Should().ContainSingle().Subject.Body;
@@ -416,7 +416,7 @@ public sealed class FcmTypedApiTests : TestBase
 
         // when
         IPushNotificationService service = _rig.CreateService();
-        await service.SendToDeviceAsync("fid-1", request, AbortToken);
+        _ = await service.SendToDeviceAsync("fid-1", request, AbortToken);
 
         // then
         var sent = _rig.Http.Requests.Should().ContainSingle().Subject.Body["message"]!.AsObject();
