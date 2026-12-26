@@ -158,10 +158,15 @@ public sealed class AppModuleGeneratorTests : TestBase
         GeneratorTestHelper
             .Source(driver, "AppModule.Facts.g.cs")
             .Should()
-            .Contain("ModuleManifest(1, Module = typeof(global::Shop.App.AppModule))")
-            .And.Contain("ModuleFact(\"endpoint-group\", typeof(global::OrderEndpoints))")
+            .Contain("ModuleManifest(1, Module = typeof(global::Shop.App.AppModule))");
+        GeneratorTestHelper
+            .Facts(driver)
+            .Should()
+            .Contain(
+                """[assembly: global::Headless.Hosting.ModuleFact("plugin", typeof(global::Printer), Identity = "shop.\"printer\"", Related = typeof(int))]"""
+            )
             .And.Contain(
-                """ModuleFact("plugin", typeof(global::Printer), Identity = "shop.\"printer\"", Related = typeof(int))"""
+                """[assembly: global::Headless.Hosting.ModuleFact("endpoint-group", typeof(global::OrderEndpoints))]"""
             );
     }
 

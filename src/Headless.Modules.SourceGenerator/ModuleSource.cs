@@ -100,7 +100,9 @@ internal static class ModuleSource
 
         writer.AppendLine($"[assembly: global::Headless.Hosting.ModuleManifest({FactFormat}{module})]");
 
-        foreach (var fact in facts)
+        // The compiler binds each attribute on its own, and a cold one takes most of the time of this file for that. So the
+        // facts that say nothing but their types share one attribute for each kind, with one fact on each line.
+        foreach (var fact in facts.Where(fact => !_IsPlain(fact)))
         {
             var identity = fact.Identity is null ? "" : $", Identity = {HandlerSource.Literal(fact.Identity)}";
             var related = fact.RelatedTypeName is null ? "" : $", Related = typeof({fact.RelatedTypeName})";
@@ -112,8 +114,37 @@ internal static class ModuleSource
             );
         }
 
+        foreach (var isPair in new[] { false, true })
+        {
+            var ofShape = facts.Where(fact => _IsPlain(fact) && (fact.RelatedTypeName is not null) == isPair);
+
+            foreach (var ofKind in ofShape.GroupBy(fact => fact.Kind, StringComparer.Ordinal))
+            {
+                _WriteTogether(writer, ofKind.Key, isPair, [.. ofKind]);
+            }
+        }
+
         return writer.ToString();
     }
+
+    private static void _WriteTogether(SourceCodeBuilder writer, string kind, bool isPair, List<ModuleFact> facts)
+    {
+        writer.AppendLine($"[assembly: global::Headless.Hosting.{(isPair ? "ModuleFactPairs" : "ModuleFacts")}(");
+        writer.AppendLine($"    {HandlerSource.Literal(kind)},");
+
+        for (var i = 0; i < facts.Count; i++)
+        {
+            var related = isPair ? $", typeof({facts[i].RelatedTypeName})" : "";
+            var separator = i == facts.Count - 1 ? "" : ",";
+
+            writer.AppendLine($"    typeof({facts[i].SubjectTypeName}){related}{separator}");
+        }
+
+        writer.AppendLine(")]");
+    }
+
+    private static bool _IsPlain(ModuleFact fact) =>
+        fact is { Identity: null, Member: null, IsConsumedElsewhere: false };
 
     private static SourceCodeBuilder _Open(string assemblyName)
     {

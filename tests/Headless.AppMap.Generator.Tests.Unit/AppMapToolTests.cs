@@ -56,8 +56,11 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleFact("bus-consumer", typeof(Shop.Orders.OnPlaced), Identity = "orders.on-placed", Related = typeof(Shop.Orders.Placed))]
             [assembly: ModuleFact("queue-consumer", typeof(Shop.Orders.OnPlaced), Identity = "orders.work", Related = typeof(Shop.Orders.Placed))]
             [assembly: ModuleFact("responder", typeof(Shop.Orders.Prices), Identity = "orders.price", Related = typeof(Headless.Messaging.IRespond<int, decimal>))]
-            [assembly: ModuleFact("request-handler", typeof(Shop.Orders.Place), Related = typeof(Headless.Mediator.IRequestHandler<Shop.Orders.Order>))]
-            [assembly: ModuleFact("request-handler", typeof(Shop.Orders.Find), Related = typeof(Headless.Mediator.IRequestHandler<int, Shop.Orders.Order>))]
+            [assembly: ModuleFactPairs(
+                "request-handler",
+                typeof(Shop.Orders.Place), typeof(Headless.Mediator.IRequestHandler<Shop.Orders.Order>),
+                typeof(Shop.Orders.Find), typeof(Headless.Mediator.IRequestHandler<int, Shop.Orders.Order>)
+            )]
             [assembly: ModuleFact("domain-event-handler", typeof(Shop.Orders.Audit<>))]
             [assembly: ModuleFact("validator", typeof(Shop.Orders.OrderRules), Related = typeof(Shop.Orders.Order))]
             [assembly: ModuleFact("permission-definition-provider", typeof(Shop.Orders.Permissions))]
@@ -78,7 +81,7 @@ public sealed class AppMapToolTests : TestBase
             [assembly: ModuleManifest(1)]
             [assembly: ModuleFact("module-added", typeof(Shop.Host.Added))]
             [assembly: ModuleFact("request-sent", typeof(int))]
-            [assembly: ModuleFact("request-handled", typeof(string))]
+            [assembly: ModuleFacts("request-handled", typeof(string), typeof(long))]
             [assembly: ModuleFact("message-declared", typeof(string))]
             [assembly: ModuleFact("message-declared", typeof(Headless.Messaging.Topic<>))]
             [assembly: ModuleFact("message-subscribed", typeof(string))]
@@ -101,6 +104,7 @@ public sealed class AppMapToolTests : TestBase
                       adds module: Shop.Host.Added
                       configures any message: Headless.Messaging.Topic<>
                       configures message: string
+                      handles request, registered by hand: long
                       handles request, registered by hand: string
                       sends request: int
                       subscribes to any message, at run time: Headless.Messaging.Topic<>

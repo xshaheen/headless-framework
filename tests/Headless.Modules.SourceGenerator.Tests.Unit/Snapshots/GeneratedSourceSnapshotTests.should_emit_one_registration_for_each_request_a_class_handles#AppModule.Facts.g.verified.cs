@@ -11,5 +11,8 @@
 #pragma warning disable
 
 [assembly: global::Headless.Hosting.ModuleManifest(1, Module = typeof(global::Orders.Api.AppModule))]
-[assembly: global::Headless.Hosting.ModuleFact("request-handler", typeof(global::Orders.Features.OrderHandler), Related = typeof(global::Headless.Mediator.IRequestHandler<global::Orders.Features.CancelOrder>))]
-[assembly: global::Headless.Hosting.ModuleFact("request-handler", typeof(global::Orders.Features.OrderHandler), Related = typeof(global::Headless.Mediator.IRequestHandler<global::Orders.Features.GetOrder, string>))]
+[assembly: global::Headless.Hosting.ModuleFactPairs(
+    "request-handler",
+    typeof(global::Orders.Features.OrderHandler), typeof(global::Headless.Mediator.IRequestHandler<global::Orders.Features.CancelOrder>),
+    typeof(global::Orders.Features.OrderHandler), typeof(global::Headless.Mediator.IRequestHandler<global::Orders.Features.GetOrder, string>)
+)]

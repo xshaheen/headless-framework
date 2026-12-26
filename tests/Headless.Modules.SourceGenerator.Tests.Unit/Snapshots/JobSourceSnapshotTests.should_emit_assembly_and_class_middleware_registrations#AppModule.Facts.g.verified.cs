@@ -12,6 +12,9 @@
 
 [assembly: global::Headless.Hosting.ModuleManifest(1, Module = typeof(global::Jobs.SourceGenerator.Tests.AppModule))]
 [assembly: global::Headless.Hosting.ModuleFact("job", typeof(global::Demo.Middleware.MiddlewareJob), Identity = "middleware.local")]
-[assembly: global::Headless.Hosting.ModuleFact("service", typeof(global::Demo.Middleware.GlobalExecute))]
-[assembly: global::Headless.Hosting.ModuleFact("service", typeof(global::Demo.Middleware.GlobalSchedule))]
-[assembly: global::Headless.Hosting.ModuleFact("service", typeof(global::Demo.Middleware.LocalExecute))]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "service",
+    typeof(global::Demo.Middleware.GlobalExecute),
+    typeof(global::Demo.Middleware.GlobalSchedule),
+    typeof(global::Demo.Middleware.LocalExecute)
+)]

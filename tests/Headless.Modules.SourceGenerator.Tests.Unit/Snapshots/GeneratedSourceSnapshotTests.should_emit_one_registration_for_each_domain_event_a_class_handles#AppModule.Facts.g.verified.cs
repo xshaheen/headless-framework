@@ -11,6 +11,12 @@
 #pragma warning disable
 
 [assembly: global::Headless.Hosting.ModuleManifest(1, Module = typeof(global::Orders.Api.AppModule))]
-[assembly: global::Headless.Hosting.ModuleFact("domain-event-handler", typeof(global::Orders.Features.EventLog<>))]
-[assembly: global::Headless.Hosting.ModuleFact("domain-event-handler", typeof(global::Orders.Features.Projection), Related = typeof(global::Headless.Domain.EntityDeletedEventData<global::Orders.Features.Order>))]
-[assembly: global::Headless.Hosting.ModuleFact("domain-event-handler", typeof(global::Orders.Features.Projection), Related = typeof(global::Orders.Features.OrderPlaced))]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "domain-event-handler",
+    typeof(global::Orders.Features.EventLog<>)
+)]
+[assembly: global::Headless.Hosting.ModuleFactPairs(
+    "domain-event-handler",
+    typeof(global::Orders.Features.Projection), typeof(global::Headless.Domain.EntityDeletedEventData<global::Orders.Features.Order>),
+    typeof(global::Orders.Features.Projection), typeof(global::Orders.Features.OrderPlaced)
+)]

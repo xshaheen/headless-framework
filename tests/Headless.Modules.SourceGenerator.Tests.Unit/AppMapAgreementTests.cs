@@ -78,6 +78,13 @@ public sealed class AppMapAgreementTests : TestBase
                 [assembly: ModuleFact("service", typeof(((int, int, int, int, int, int), (int, int, int, int, int, int), (int, int, int, int, int, int), string)))]
                 [assembly: ModuleFact("service", null!)]
                 [assembly: ModuleFact("job", typeof(string), Identity = null, Related = null)]
+                [assembly: ModuleFacts("service", typeof(Written.Open<>.Row<,>), typeof(int?[]), null!, typeof(string))]
+                [assembly: ModuleFacts("service")]
+                [assembly: ModuleFacts("service", null!)]
+                [assembly: ModuleFacts("nobody-asks", typeof(string))]
+                [assembly: ModuleFactPairs("request-handler", typeof(Orders.Place), typeof(string), typeof(Orders.Find), typeof(Written.Open<int>))]
+                [assembly: ModuleFactPairs("request-handler", null!, typeof(string), typeof(long), null!)]
+                [assembly: ModuleFactPairs("request-handler", typeof(Orders.Place), typeof(string), typeof(uint))]
                 namespace Written { public class AppModule; public class Open<T> { public class Row<TKey, TValue>; } }
                 """,
                 orders

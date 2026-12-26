@@ -11,5 +11,8 @@
 #pragma warning disable
 
 [assembly: global::Headless.Hosting.ModuleManifest(1, Module = typeof(global::Orders.Api.AppModule))]
-[assembly: global::Headless.Hosting.ModuleFact("endpoint-group", typeof(global::Orders.Features.CheckoutEndpoints))]
-[assembly: global::Headless.Hosting.ModuleFact("endpoint-group", typeof(global::Orders.Features.ReturnEndpoints))]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "endpoint-group",
+    typeof(global::Orders.Features.CheckoutEndpoints),
+    typeof(global::Orders.Features.ReturnEndpoints)
+)]

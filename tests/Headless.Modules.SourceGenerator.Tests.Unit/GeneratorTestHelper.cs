@@ -108,12 +108,39 @@ internal static class GeneratorTestHelper
                 $"{diagnostic.Id} {diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan)}: {diagnostic.GetMessage(CultureInfo.InvariantCulture)}"
             );
 
-    /// <summary>The facts of one kind, as the assembly states them.</summary>
+    /// <summary>The facts of one kind, each as an attribute of its own would state it.</summary>
     public static IEnumerable<string> Facts(GeneratorDriver driver, string kind) =>
-        Source(driver, "AppModule.Facts.g.cs")
-            .Split('\n')
-            .Where(line => line.Contains($"ModuleFact(\"{kind}\"", StringComparison.Ordinal))
-            .Select(line => line.Trim());
+        Facts(driver).Where(fact => fact.Contains($"ModuleFact(\"{kind}\"", StringComparison.Ordinal));
+
+    /// <summary>Every fact, each as an attribute of its own would state it, so that no test depends on how they are grouped.</summary>
+    public static IEnumerable<string> Facts(GeneratorDriver driver)
+    {
+        const string attribute = "[assembly: global::Headless.Hosting.ModuleFact";
+        var lines = Source(driver, "AppModule.Facts.g.cs").Split('\n').Select(line => line.Trim()).ToList();
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (lines[i] is not (attribute + "s(" or attribute + "Pairs("))
+            {
+                if (lines[i].StartsWith(attribute + "(", StringComparison.Ordinal))
+                {
+                    yield return lines[i];
+                }
+
+                continue;
+            }
+
+            var isPair = lines[i].EndsWith("Pairs(", StringComparison.Ordinal);
+            var kind = lines[++i];
+
+            while (lines[++i] is not ")]")
+            {
+                var types = lines[i].TrimEnd(',');
+
+                yield return $"{attribute}({kind} {(isPair ? types.Replace("), typeof(", "), Related = typeof(", StringComparison.Ordinal) : types)})]";
+            }
+        }
+    }
 
     public static IEnumerable<Diagnostic> Errors(IEnumerable<Diagnostic> diagnostics) =>
         diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);

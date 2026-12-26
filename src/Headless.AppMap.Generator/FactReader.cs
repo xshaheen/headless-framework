@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -43,7 +44,11 @@ internal static class FactReader
         }
 
         CustomAttribute? manifest = null;
-        var stated = new List<CustomAttribute>();
+        var stated =
+            new List<(
+                CustomAttribute Attribute,
+                Func<CustomAttributeValue<TypeName?>, IEnumerable<DeclaredFact>> Read
+            )>();
 
         foreach (var handle in assembly.GetAssemblyDefinition().GetCustomAttributes())
         {
@@ -55,7 +60,13 @@ internal static class FactReader
                     manifest ??= attribute;
                     break;
                 case "ModuleFactAttribute":
-                    stated.Add(attribute);
+                    stated.Add((attribute, _ToFact));
+                    break;
+                case "ModuleFactsAttribute":
+                    stated.Add((attribute, _ToFacts));
+                    break;
+                case "ModuleFactPairsAttribute":
+                    stated.Add((attribute, _ToPairs));
                     break;
             }
         }
@@ -80,11 +91,7 @@ internal static class FactReader
         return new DeclaringProject(
             name,
             _ValueOf(values!.Value, "Module") as TypeName,
-            [
-                .. stated
-                    .Select(attribute => _Decode(attribute) is { } fact ? _ToFact(fact) : null)
-                    .OfType<DeclaredFact>(),
-            ]
+            [.. stated.SelectMany(fact => _Decode(fact.Attribute) is { } decoded ? fact.Read(decoded) : [])]
         );
     }
 
@@ -126,23 +133,52 @@ internal static class FactReader
     }
 
     // Anything about a fact but its kind and its subject may be missing.
-    private static DeclaredFact? _ToFact(CustomAttributeValue<TypeName?> fact) =>
+    private static IEnumerable<DeclaredFact> _ToFact(CustomAttributeValue<TypeName?> fact) =>
         fact.FixedArguments is [{ Value: string kind }, { Value: TypeName subject }]
-            ? new DeclaredFact(
-                kind,
-                subject,
-                _ValueOf(fact, "Identity") as string,
-                _ValueOf(fact, "Related") as TypeName,
-                [
-                    .. fact
-                        .NamedArguments.Where(argument =>
-                            argument is { Name: not (null or "Identity" or "Related"), Value: not null }
-                        )
-                        .OrderBy(argument => argument.Name, StringComparer.Ordinal)
-                        .Select(argument => KeyValuePair.Create(argument.Name!, argument.Value!)),
-                ]
-            )
-            : null;
+            ?
+            [
+                new DeclaredFact(
+                    kind,
+                    subject,
+                    _ValueOf(fact, "Identity") as string,
+                    _ValueOf(fact, "Related") as TypeName,
+                    [
+                        .. fact
+                            .NamedArguments.Where(argument =>
+                                argument is { Name: not (null or "Identity" or "Related"), Value: not null }
+                            )
+                            .OrderBy(argument => argument.Name, StringComparer.Ordinal)
+                            .Select(argument => KeyValuePair.Create(argument.Name!, argument.Value!)),
+                    ]
+                ),
+            ]
+            : [];
+
+    private static IEnumerable<DeclaredFact> _ToFacts(CustomAttributeValue<TypeName?> facts) =>
+        _TypesOf(facts, out var kind)
+            .OfType<TypeName>()
+            .Select(subject => new DeclaredFact(kind, subject, Identity: null, Related: null, []));
+
+    private static IEnumerable<DeclaredFact> _ToPairs(CustomAttributeValue<TypeName?> facts) =>
+        _TypesOf(facts, out var kind)
+            .Chunk(2)
+            .Where(pair => pair is [not null, _])
+            .Select(pair => new DeclaredFact(kind, pair[0]!, Identity: null, pair[1], []));
+
+    private static IEnumerable<TypeName?> _TypesOf(CustomAttributeValue<TypeName?> facts, out string kind)
+    {
+        if (
+            facts.FixedArguments
+            is [{ Value: string stated }, { Value: ImmutableArray<CustomAttributeTypedArgument<TypeName?>> types }]
+        )
+        {
+            kind = stated;
+            return types.Select(type => type.Value as TypeName);
+        }
+
+        kind = "";
+        return [];
+    }
 
     private static object? _ValueOf(CustomAttributeValue<TypeName?> attribute, string name) =>
         attribute
@@ -186,7 +222,7 @@ internal static class FactReader
 
         public TypeName? GetPrimitiveType(PrimitiveTypeCode typeCode) => null;
 
-        public TypeName? GetSZArrayType(TypeName? elementType) => null;
+        public TypeName? GetSZArrayType(TypeName? elementType) => elementType?.MakeSZArrayTypeName();
 
         // The attribute does not say how wide an enum is, and nearly every enum is an int.
         public PrimitiveTypeCode GetUnderlyingEnumType(TypeName? type) => PrimitiveTypeCode.Int32;

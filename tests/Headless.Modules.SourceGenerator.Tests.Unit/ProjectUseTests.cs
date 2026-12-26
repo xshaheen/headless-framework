@@ -274,13 +274,11 @@ public sealed class ProjectUseTests : TestBase
         driver.GetRunResult().Diagnostics.Should().BeEmpty();
         GeneratorTestHelper.Errors(output.GetDiagnostics(AbortToken)).Should().BeEmpty();
         GeneratorTestHelper.HintNames(driver).Should().Equal("AppModule.Facts.g.cs");
+        GeneratorTestHelper.Source(driver, "AppModule.Facts.g.cs").Should().Contain(".ModuleManifest(1)]");
         GeneratorTestHelper
-            .Source(driver, "AppModule.Facts.g.cs")
-            .Split('\n')
-            .Where(line => line.StartsWith("[assembly:", StringComparison.Ordinal))
+            .Facts(driver)
             .Should()
             .Equal(
-                "[assembly: global::Headless.Hosting.ModuleManifest(1)]",
                 "[assembly: global::Headless.Hosting.ModuleFact(\"module-added\", typeof(global::Shop.Orders.AppModule))]",
                 "[assembly: global::Headless.Hosting.ModuleFact(\"request-handled\", typeof(global::Order))]",
                 "[assembly: global::Headless.Hosting.ModuleFact(\"request-sent\", typeof(global::Page<int>))]"

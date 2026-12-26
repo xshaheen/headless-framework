@@ -85,30 +85,23 @@ internal static class HostProjectReader
             assembly.Name,
             ModuleFactReader.ValueOf<ITypeSymbol>(manifest, "Module") is { } module ? types.Of(module) : null,
             attributes
-                .Select(attribute =>
-                    ModuleFactReader.FactOf(attribute) is var (kind, subject) && kinds.Contains(kind)
-                        ? _Reduce(kind, subject, attribute, types)
-                        : null
-                )
-                .OfType<HostFact>()
+                .SelectMany(ModuleFactReader.FactsOf)
+                .Where(fact => kinds.Contains(fact.Kind))
+                .Select(fact => _Reduce(fact, types))
                 .ToEquatableArray()
         );
     }
 
-    private static HostFact _Reduce(string kind, ITypeSymbol subject, AttributeData fact, HostTypeNames types)
-    {
-        var related = ModuleFactReader.ValueOf<ITypeSymbol>(fact, "Related");
-
-        return new HostFact(
-            kind,
-            types.Of(subject),
-            ModuleFactReader.ValueOf<string>(fact, "Identity"),
-            related is null ? null : types.Of(related),
-            related is INamedTypeSymbol { IsUnboundGenericType: false, TypeArguments.Length: > 0 } closed
+    private static HostFact _Reduce(ReferencedFact fact, HostTypeNames types) =>
+        new(
+            fact.Kind,
+            types.Of(fact.Subject),
+            fact.Identity,
+            fact.Related is { } related ? types.Of(related) : null,
+            fact.Related is INamedTypeSymbol { IsUnboundGenericType: false, TypeArguments.Length: > 0 } closed
                 ? types.Of(closed.TypeArguments[0])
                 : null,
-            ModuleFactReader.ValueOf<string>(fact, "Member"),
-            ModuleFactReader.ValueOf<object>(fact, "ConsumedElsewhere") is true
+            fact.Member,
+            fact.IsConsumedElsewhere
         );
-    }
 }

@@ -11,10 +11,25 @@
 #pragma warning disable
 
 [assembly: global::Headless.Hosting.ModuleManifest(1, Module = typeof(global::Orders.Api.AppModule))]
-[assembly: global::Headless.Hosting.ModuleFact("validator", typeof(global::Orders.Features.OrderLineRules), Related = typeof(global::Orders.Features.OrderLine))]
-[assembly: global::Headless.Hosting.ModuleFact("validator", typeof(global::Orders.Features.StockRules), Related = typeof(global::Orders.Features.OrderLine))]
-[assembly: global::Headless.Hosting.ModuleFact("permission-definition-provider", typeof(global::Orders.Features.OrderPermissions))]
-[assembly: global::Headless.Hosting.ModuleFact("setting-definition-provider", typeof(global::Orders.Features.OrderSettings))]
-[assembly: global::Headless.Hosting.ModuleFact("feature-definition-provider", typeof(global::Orders.Features.OrderFeatures))]
-[assembly: global::Headless.Hosting.ModuleFact("service", typeof(global::Orders.Features.Stock))]
-[assembly: global::Headless.Hosting.ModuleFact("service", typeof(global::Orders.Features.Warehouses))]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "permission-definition-provider",
+    typeof(global::Orders.Features.OrderPermissions)
+)]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "setting-definition-provider",
+    typeof(global::Orders.Features.OrderSettings)
+)]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "feature-definition-provider",
+    typeof(global::Orders.Features.OrderFeatures)
+)]
+[assembly: global::Headless.Hosting.ModuleFacts(
+    "service",
+    typeof(global::Orders.Features.Stock),
+    typeof(global::Orders.Features.Warehouses)
+)]
+[assembly: global::Headless.Hosting.ModuleFactPairs(
+    "validator",
+    typeof(global::Orders.Features.OrderLineRules), typeof(global::Orders.Features.OrderLine),
+    typeof(global::Orders.Features.StockRules), typeof(global::Orders.Features.OrderLine)
+)]
