@@ -209,7 +209,14 @@ public static class UnitOfWorkFactorySqliteExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
+            return _Driver.RunAsync<VoidBlock, bool>(
+                factory,
+                connection,
+                new VoidBlock(operation),
+                scopeOption,
+                isolation,
+                cancellationToken
+            );
         }
 
         /// <summary>
@@ -307,7 +314,14 @@ public static class UnitOfWorkFactorySqliteExtensions
             Argument.IsNotNull(connection);
             Argument.IsNotNull(operation);
 
-            return _Driver.RunAsync(factory, connection, operation, scopeOption, isolation, cancellationToken);
+            return _Driver.RunAsync<ResultBlock<TResult>, TResult>(
+                factory,
+                connection,
+                new ResultBlock<TResult>(operation),
+                scopeOption,
+                isolation,
+                cancellationToken
+            );
         }
 
         /// <summary>

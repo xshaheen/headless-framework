@@ -65,15 +65,7 @@ internal sealed partial class UnitOfWorkFactory(
     {
         Argument.IsNotNull(operation);
 
-        return RunAsync(
-            async (unit, ct) =>
-            {
-                await operation(unit, ct).ConfigureAwait(false);
-
-                return true;
-            },
-            cancellationToken
-        );
+        return _RunAsync<VoidBlock, bool>(new VoidBlock(operation), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -84,12 +76,15 @@ internal sealed partial class UnitOfWorkFactory(
     {
         Argument.IsNotNull(operation);
 
-        return UnitOfWorkRunner.RunAsync(
-            // No resource carries a binding a second call could find, so the unit is always this call's own.
-            static _ =>
-                ValueTask.FromResult<IUnitOfWork?>(null),
-            BeginAsync,
-            operation,
+        return _RunAsync<ResultBlock<TResult>, TResult>(new ResultBlock<TResult>(operation), cancellationToken);
+    }
+
+    private Task<TResult> _RunAsync<TBlock, TResult>(TBlock block, CancellationToken cancellationToken)
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
+    {
+        return UnitOfWorkRunner.RunAsync<NoResourceSource, TBlock, TResult>(
+            new NoResourceSource(this),
+            block,
             UnitOfWorkScopeOption.JoinIfActive,
             IsolationLevel.ReadCommitted,
             hasReplayPolicy: false,
@@ -101,11 +96,27 @@ internal sealed partial class UnitOfWorkFactory(
         );
     }
 
+    private readonly struct NoResourceSource(UnitOfWorkFactory factory) : IUnitOfWorkSource
+    {
+        // No resource carries a binding a second call could find, so the unit is always this call's own.
+        public ValueTask<IUnitOfWork?> FindJoinedAsync(UnitOfWorkScopeOption scopeOption)
+        {
+            return ValueTask.FromResult<IUnitOfWork?>(null);
+        }
+
+        public ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken)
+        {
+            return factory.BeginAsync(cancellationToken);
+        }
+    }
+
     /// <summary>
     /// Opens a resource-less unit the caller ends by hand. Framework code and tests that hold a unit open across
     /// calls use it; applications run a block through <c>RunAsync</c>.
     /// </summary>
+#pragma warning disable IDE0060 // The begin of every database takes a token; this one has nothing to cancel.
     internal ValueTask<IUnitOfWork> BeginAsync(CancellationToken cancellationToken = default)
+#pragma warning restore IDE0060
     {
 #pragma warning disable CA2000 // The handle is the value being handed out; the caller completes or disposes it.
         return ValueTask.FromResult<IUnitOfWork>(_Open(resource: null));

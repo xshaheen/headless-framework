@@ -113,17 +113,18 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays, bool rehe
     /// Runs the block, marking its fault non-replayable when a second context's tracker cannot be restored. A rehearsing
     /// call checks a block that succeeded too, because the rehearsal rolls it back and runs it again.
     /// </summary>
-    public async Task<TResult> RunAsync<TResult>(
+    public async Task<TResult> RunAsync<TBlock, TResult>(
         IUnitOfWork unitOfWork,
-        Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
+        TBlock block,
         CancellationToken cancellationToken
     )
+        where TBlock : struct, IUnitOfWorkBlock<TResult>
     {
         TResult result;
 
         try
         {
-            result = await operation(unitOfWork, cancellationToken).ConfigureAwait(false);
+            result = await block.InvokeAsync(unitOfWork, cancellationToken).ConfigureAwait(false);
         }
         catch
         {

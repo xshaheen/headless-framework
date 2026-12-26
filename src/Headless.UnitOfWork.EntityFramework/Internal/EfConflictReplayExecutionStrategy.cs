@@ -28,14 +28,16 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
     private readonly ResiliencePipeline _pipeline = new ResiliencePipelineBuilder().AddRetry(retry).Build();
     private int _replays;
 
-    public Task<TResult> ExecuteAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    public Task<TResult> ExecuteAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
         return strategy.ExecuteAsync(
-            (Self: this, Attempt: attempt),
-            static (state, ct) => state.Self._ExecutePolicyAsync(state.Attempt, ct),
+            (Self: this, Attempt: attempt, State: state),
+            static (_, call, ct) => call.Self._ExecutePolicyAsync(call.State, call.Attempt, ct),
+            verifySucceeded: null,
             cancellationToken
         );
     }
@@ -51,8 +53,9 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
             );
     }
 
-    private async Task<TResult> _ExecutePolicyAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> attempt,
+    private async Task<TResult> _ExecutePolicyAsync<TState, TResult>(
+        TState state,
+        Func<TState, CancellationToken, Task<TResult>> attempt,
         CancellationToken cancellationToken
     )
     {
@@ -71,7 +74,7 @@ internal sealed class EfConflictReplayExecutionStrategy(IExecutionStrategy strat
 
                     try
                     {
-                        return (await attempt(ct).ConfigureAwait(false), null);
+                        return (await attempt(state, ct).ConfigureAwait(false), null);
                     }
                     catch (Exception ex) when (_replays >= retry.MaxRetryAttempts)
                     {

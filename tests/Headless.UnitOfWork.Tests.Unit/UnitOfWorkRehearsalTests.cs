@@ -93,10 +93,10 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
         var driver = new DbConnectionUnitOfWorkDriver<SqliteConnection>();
         var passes = 0;
 
-        await driver.RunAsync(
+        await driver.RunAsync<ResultBlock<int>, int>(
             host.Factory,
             connection,
-            (_, _) => Task.FromResult(++passes),
+            new ResultBlock<int>((_, _) => Task.FromResult(++passes)),
             UnitOfWorkScopeOption.JoinIfActive,
             IsolationLevel.Unspecified,
             AbortToken
@@ -330,7 +330,7 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
             CancellationToken cancellationToken
         )
         {
-            return UnitOfWorkRunner.RunAsync(
+            return DelegateRunner.RunAsync(
                 static _ => ValueTask.FromResult<IUnitOfWork?>(null),
                 _ =>
                 {
@@ -357,18 +357,19 @@ public sealed class UnitOfWorkRehearsalTests : TestBase
 
     private sealed class ReplayOnceStrategy(bool everyFault) : IUnitOfWorkExecutionStrategy
     {
-        public async Task<TResult> ExecuteAsync<TResult>(
-            Func<CancellationToken, Task<TResult>> attempt,
+        public async Task<TResult> ExecuteAsync<TState, TResult>(
+            TState state,
+            Func<TState, CancellationToken, Task<TResult>> attempt,
             CancellationToken cancellationToken
         )
         {
             try
             {
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
             }
             catch (Exception exception) when (everyFault || exception is TransientFaultException)
             {
-                return await attempt(cancellationToken);
+                return await attempt(state, cancellationToken);
             }
         }
 
