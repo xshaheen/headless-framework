@@ -3,6 +3,7 @@
 using Headless.Hosting;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -42,6 +43,61 @@ public sealed class HeadlessTestServerDeployStepsTests : TestBase
         resource
             .Purges.Should()
             .Be(1, "the test server's default must not replace the application's ProvisionAndPurge");
+    }
+
+    [Fact]
+    public async Task should_fail_the_start_naming_the_deploy_steps_rule_when_the_test_host_runs_on_staging()
+    {
+        // given
+        var resource = new CountingProvisioner();
+        _server = new HeadlessTestServer<Program>(
+            configureTestServices: services => services.AddResourceProvisioner(_ => resource),
+            configureWebHost: builder => builder.UseEnvironment(Microsoft.Extensions.Hosting.Environments.Staging)
+        );
+
+        // when
+        var initialize = async () => await _server.InitializeAsync();
+
+        // then
+        var failure = await initialize.Should().ThrowAsync<DevelopmentOnlyRuleException>();
+        failure.Which.RuleIds.Should().Equal(DevelopmentOnlyRules.DeployStepsOnStartup);
+        resource.Provisions.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_run_its_deploy_steps_when_the_test_host_runs_as_test()
+    {
+        // given
+        var resource = new CountingProvisioner();
+        _server = new HeadlessTestServer<Program>(
+            configureTestServices: services => services.AddResourceProvisioner(_ => resource),
+            configureWebHost: builder => builder.UseEnvironment(Headless.EnvironmentNames.Test)
+        );
+
+        // when
+        await _server.InitializeAsync();
+
+        // then
+        resource.Provisions.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_start_a_staging_test_host_when_it_runs_no_deploy_steps()
+    {
+        // given
+        var resource = new CountingProvisioner();
+        _server = new HeadlessTestServer<Program>(
+            configureTestServices: services => services.AddResourceProvisioner(_ => resource),
+            configureWebHost: builder => builder.UseEnvironment(Microsoft.Extensions.Hosting.Environments.Staging),
+            setupResources: false,
+            seed: false
+        );
+
+        // when
+        await _server.InitializeAsync();
+
+        // then
+        resource.Provisions.Should().Be(0);
     }
 
     [Fact]

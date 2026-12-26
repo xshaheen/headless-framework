@@ -303,7 +303,7 @@ To follow new notifications live, call `store.WaitForChangeAsync(version, cancel
 // Program.cs
 builder.Services.AddHeadlessPushNotifications(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment();
     }
@@ -319,7 +319,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory) : IClass
     [Fact]
     public async Task notifies_the_customer()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<IPushNotificationCaptureStore>();
         store.Clear(); // the store is a process-wide singleton; clear it so earlier tests do not leak in
 
