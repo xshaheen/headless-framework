@@ -237,7 +237,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
     )
     {
         acquired.Should().OnlyContain(x => x.Lease.Holder == host.OwnerTag);
-        acquired.Select(x => x.Id).Should().OnlyHaveUniqueItems();
+        acquired.Should().OnlyHaveUniqueItems(x => x.Id);
         var counts = await host.Persistence.GetTimeJobStatusCountsAsync(cancellationToken);
         counts
             .Should()
