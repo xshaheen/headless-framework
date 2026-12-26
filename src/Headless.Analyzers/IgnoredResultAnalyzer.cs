@@ -61,21 +61,9 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         }
 
         // An assignment has a type too, so only a call or an await counts. That is also why '_ =' stays silent.
-        if (expression is not (IInvocationOperation or IAwaitOperation))
+        if (expression is IInvocationOperation or IAwaitOperation)
         {
-            return;
-        }
-
-        if (types.GetOutcome(expression.Type) is { } outcome)
-        {
-            if (!_ReturnsItsArgument(expression) && !_IsStillReadable(expression))
-            {
-                _Report(context, types, expression, outcome, "this statement");
-            }
-        }
-        else if (expression is IAwaitOperation { Operation: var awaited } && types.IsPlainTask(awaited.Type))
-        {
-            _AnalyzePlainTask(context, types, awaited);
+            _AnalyzeValue(context, types, expression, Use.Statement);
         }
     }
 
@@ -84,57 +72,104 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
     {
         if (((IReturnOperation)context.Operation).ReturnedValue is { } value && types.IsPlainTask(value.Type))
         {
-            _AnalyzePlainTask(context, types, value);
+            _AnalyzeValue(context, types, value, Use.Return);
         }
     }
 
     /// <summary>
     /// Finds a call whose <c>Task&lt;Result&gt;</c> goes straight into a <c>Task</c> parameter, as in
-    /// <c>CancelAsync().Forget()</c>. A variable stays silent, because the caller can still read it.
+    /// <c>CancelAsync().Forget()</c>.
     /// </summary>
     private static void _AnalyzeArgument(OperationAnalysisContext context, OutcomeTypes types)
     {
-        if (
-            ((IArgumentOperation)context.Operation).Value is IConversionOperation conversion
-            && types.IsPlainTask(conversion.Type)
-            && types.GetOutcome(conversion.Operand.Type) is { } outcome
-            && _GetSource(conversion.Operand) is IInvocationOperation
-        )
+        var value = ((IArgumentOperation)context.Operation).Value;
+
+        if (types.IsPlainTask(value.Type))
         {
-            _Report(context, types, conversion.Operand, outcome, _PassedOn);
+            _AnalyzeValue(context, types, value, Use.Argument);
         }
     }
 
-    private static void _AnalyzePlainTask(OperationAnalysisContext context, OutcomeTypes types, IOperation value)
+    /// <summary>
+    /// Walks from a value that <paramref name="use"/> loses to what produced it, once per arm of a conditional, a
+    /// <c>??</c>, or a switch expression, and reports each outcome that nothing else can read.
+    /// </summary>
+    private static void _AnalyzeValue(OperationAnalysisContext context, OutcomeTypes types, IOperation value, Use use)
     {
-        if (types.GetOutcome(value.Type) is { } outcome)
+        // The outermost node that carries the outcome is the one to report: below it the type can be a task of a task.
+        INamedTypeSymbol? outcome = null;
+        var dropped = value;
+
+        while (true)
         {
-            _Report(context, types, value, outcome, _PassedOn);
-            return;
+            if (outcome is null && types.GetOutcome(value.Type) is { } found)
+            {
+                outcome = found;
+                dropped = value;
+            }
+
+            switch (value)
+            {
+                case ICoalesceOperation coalesce:
+                    _AnalyzeValue(context, types, coalesce.Value, use);
+                    _AnalyzeValue(context, types, coalesce.WhenNull, use);
+                    return;
+                case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
+                    _AnalyzeValue(context, types, conditional.WhenTrue, use);
+                    _AnalyzeValue(context, types, whenFalse, use);
+                    return;
+                case ISwitchExpressionOperation switchExpression:
+                    foreach (var arm in switchExpression.Arms)
+                    {
+                        _AnalyzeValue(context, types, arm.Value, use);
+                    }
+
+                    return;
+            }
+
+            if (_GetInner(value) is not { } inner)
+            {
+                break;
+            }
+
+            value = inner;
         }
 
-        switch (value)
+        if (outcome is not null && !_IsStillReadable(types, value, dropped, use))
         {
-            // Arms with no common type are converted one by one, inside a conversion of the whole expression.
-            case IConversionOperation conversion:
-                _AnalyzePlainTask(context, types, conversion.Operand);
-                break;
-            case ICoalesceOperation coalesce:
-                _AnalyzePlainTask(context, types, coalesce.Value);
-                _AnalyzePlainTask(context, types, coalesce.WhenNull);
-                break;
-            case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
-                _AnalyzePlainTask(context, types, conditional.WhenTrue);
-                _AnalyzePlainTask(context, types, whenFalse);
-                break;
-            case ISwitchExpressionOperation switchExpression:
-                foreach (var arm in switchExpression.Arms)
-                {
-                    _AnalyzePlainTask(context, types, arm.Value);
-                }
-
-                break;
+            _Report(context, types, dropped, value, outcome, use is Use.Statement ? "this statement" : _PassedOn);
         }
+    }
+
+    /// <summary>What <paramref name="operation"/> hands on unchanged, or <see langword="null"/> when it is the source.</summary>
+    private static IOperation? _GetInner(IOperation operation)
+    {
+        return operation switch
+        {
+            IAwaitOperation await => await.Operation,
+            IConversionOperation { OperatorMethod: null } conversion => conversion.Operand,
+            IInvocationOperation { Instance: { } instance } invocation when _IsTaskPlumbing(invocation.TargetMethod) =>
+                instance,
+            IConditionalAccessOperation access => access.WhenNotNull,
+            IConditionalAccessInstanceOperation => _GetReceiver(operation),
+            // The variable or member that now holds the value decides whether it can still be read.
+            IAssignmentOperation assignment => assignment.Target,
+            _ => null,
+        };
+    }
+
+    /// <summary>The <c>a</c> of <c>a?.WaitAsync(...)</c>, for the placeholder that stands for it after the <c>?</c>.</summary>
+    private static IOperation? _GetReceiver(IOperation placeholder)
+    {
+        for (var child = placeholder; child.Parent is { } parent; child = parent)
+        {
+            if (parent is IConditionalAccessOperation access && access.WhenNotNull == child)
+            {
+                return access.Operation;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Finds a method that returns <c>Task&lt;Result&gt;</c> used as a delegate that returns <c>Task</c>.</summary>
@@ -146,7 +181,7 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
             && types.IsPlainTask((creation.Type as INamedTypeSymbol)?.DelegateInvokeMethod?.ReturnType)
         )
         {
-            _Report(context, types, reference, outcome, _PassedOn);
+            _Report(context, types, reference, reference, outcome, _PassedOn);
         }
     }
 
@@ -154,11 +189,12 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         OperationAnalysisContext context,
         OutcomeTypes types,
         IOperation dropped,
+        IOperation source,
         INamedTypeSymbol outcome,
         string how
     )
     {
-        if (_IsMockCall(dropped))
+        if (_IsMockCall(dropped, source))
         {
             return;
         }
@@ -171,67 +207,79 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
                 ? Diagnostic.Create(
                     DiagnosticDescriptors.IgnoredResult,
                     location,
-                    _GetSourceName(dropped),
+                    _GetName(source),
                     typeName,
                     how,
                     outcome.IsGenericType ? "GetValueOrThrow()" : "ThrowIfFailed()"
                 )
-                : Diagnostic.Create(
-                    DiagnosticDescriptors.IgnoredSendOutcome,
-                    location,
-                    _GetSourceName(dropped),
-                    typeName,
-                    how
-                )
+                : Diagnostic.Create(DiagnosticDescriptors.IgnoredSendOutcome, location, _GetName(source), typeName, how)
         );
+    }
+
+    /// <summary>
+    /// Whether other code can still read what <paramref name="source"/> holds, or it holds no outcome at all. When in
+    /// doubt it can: the rule is an error, so a false report costs more than a miss.
+    /// </summary>
+    private static bool _IsStillReadable(OutcomeTypes types, IOperation source, IOperation dropped, Use use)
+    {
+        return source switch
+        {
+            IInvocationOperation invocation => _ReturnsItsArgument(invocation)
+                || (invocation.TargetMethod is { Name: "WhenAny" } method && types.IsPlainTask(method.ContainingType)),
+            // The caller still holds a variable, a member, or anything else it passes to a method.
+            _ when use is Use.Argument => true,
+            IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation => true,
+            IDiscardOperation or ILiteralOperation or IDefaultValueOperation or IThrowOperation => true,
+            // Nothing below a return runs after it.
+            ILocalReferenceOperation or IParameterReferenceOperation => use is Use.Statement
+                && _IsReadBelow(source, dropped),
+            _ => false,
+        };
     }
 
     /// <summary>
     /// Whether the call hands back a value the caller still holds, as a guard clause such as
     /// <c>Argument.IsNotNull(response)</c> does. A value made by a call in the argument itself is held by nobody.
     /// </summary>
-    private static bool _ReturnsItsArgument(IOperation expression)
+    private static bool _ReturnsItsArgument(IInvocationOperation invocation)
     {
-        if (
-            expression is not IInvocationOperation invocation
-            || invocation.TargetMethod.OriginalDefinition.ReturnType is not ITypeParameterSymbol returned
-        )
+        if (invocation.TargetMethod.OriginalDefinition.ReturnType is not ITypeParameterSymbol returned)
         {
             return false;
         }
 
         foreach (var argument in invocation.Arguments)
         {
-            if (SymbolEqualityComparer.Default.Equals(argument.Parameter?.OriginalDefinition.Type, returned))
+            var type = argument.Parameter?.OriginalDefinition.Type;
+
+            // A guard over a value type takes a T? and returns the T.
+            if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
             {
-                return argument.Value is not (IInvocationOperation or IAwaitOperation);
+                type = nullable.TypeArguments[0];
             }
+
+            if (!SymbolEqualityComparer.Default.Equals(type, returned))
+            {
+                continue;
+            }
+
+            var value = argument.Value;
+
+            while (value is IConversionOperation conversion)
+            {
+                value = conversion.Operand;
+            }
+
+            return value is not (IInvocationOperation or IAwaitOperation);
         }
 
         return false;
     }
 
-    /// <summary>
-    /// Whether the statement only waits for a task that other code can still read: one held in a member, one in a
-    /// variable that is used again below, or the tasks given to <c>Task.WhenAny</c>.
-    /// </summary>
-    private static bool _IsStillReadable(IOperation expression)
+    /// <summary>Whether the code after <paramref name="dropped"/> uses the variable again.</summary>
+    private static bool _IsReadBelow(IOperation source, IOperation dropped)
     {
-        var source = _GetSource(expression);
-
-        switch (source)
-        {
-            case IFieldReferenceOperation or IPropertyReferenceOperation:
-                return true;
-            case IInvocationOperation { TargetMethod: { Name: "WhenAny", ContainingType.Name: "Task" } }:
-                return true;
-            case ILocalReferenceOperation or IParameterReferenceOperation:
-                break;
-            default:
-                return false;
-        }
-
-        var root = expression;
+        var root = dropped;
 
         while (root.Parent is { } parent)
         {
@@ -243,7 +291,7 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         foreach (var operation in root.Descendants())
         {
             if (
-                operation.Syntax.SpanStart >= expression.Syntax.Span.End
+                operation.Syntax.SpanStart >= dropped.Syntax.Span.End
                 && SymbolEqualityComparer.Default.Equals(_GetVariable(operation), variable)
             )
             {
@@ -268,12 +316,9 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
     /// Whether the call configures or verifies a substitute, as <c>sender.Received(1).SendAsync(...)</c> and a lambda
     /// passed to <c>When</c> or <c>Received.InOrder</c> do, or a value given to <c>Returns</c>. No operation runs, so its value says nothing.
     /// </summary>
-    private static bool _IsMockCall(IOperation dropped)
+    private static bool _IsMockCall(IOperation dropped, IOperation source)
     {
-        if (
-            _GetSource(dropped) is IInvocationOperation { Instance: IInvocationOperation receiver }
-            && _IsMockApi(receiver)
-        )
+        if (source is IInvocationOperation { Instance: IInvocationOperation receiver } && _IsMockApi(receiver))
         {
             return true;
         }
@@ -304,46 +349,43 @@ public sealed class IgnoredResultAnalyzer : DiagnosticAnalyzer
         return space is { Name: "NSubstitute" } && type.Name is not "Substitute";
     }
 
-    /// <summary>The name of what produced the outcome.</summary>
-    private static string _GetSourceName(IOperation operation)
+    private static string _GetName(IOperation source)
     {
-        return _GetSource(operation) switch
+        return source switch
         {
             IInvocationOperation invocation => invocation.TargetMethod.Name,
             IMethodReferenceOperation reference => reference.Method.Name,
-            var source => source.Syntax.ToString(),
+            _ => source.Syntax.ToString(),
         };
     }
 
-    /// <summary>What produced the outcome, without the task plumbing around it.</summary>
-    private static IOperation _GetSource(IOperation operation)
+    /// <summary>
+    /// Whether the method belongs to the tasks, awaitables, and awaiters of .NET. An application's own
+    /// <c>GetResult()</c> or <c>WaitAsync()</c> is a source like any other call.
+    /// </summary>
+    private static bool _IsTaskPlumbing(IMethodSymbol method)
     {
-        while (true)
-        {
-            switch (operation)
-            {
-                case IAwaitOperation await:
-                    operation = await.Operation;
-                    break;
-                case IInvocationOperation { Instance: { } instance } invocation when _IsTaskPlumbing(invocation):
-                    operation = instance;
-                    break;
-                case IConditionalAccessOperation access:
-                    operation = access.WhenNotNull;
-                    break;
-                default:
-                    return operation;
-            }
-        }
+        return method.Name is "ConfigureAwait" or "WaitAsync" or "AsTask" or "GetAwaiter" or "GetResult"
+            && (
+                _IsSystemNamespace(method.ContainingNamespace, "Threading", "Tasks")
+                || _IsSystemNamespace(method.ContainingNamespace, "Runtime", "CompilerServices")
+            );
     }
 
-    private static bool _IsTaskPlumbing(IInvocationOperation invocation)
+    /// <summary>Whether the namespace is <c>System.{middle}.{last}</c>, compared without building its name.</summary>
+    private static bool _IsSystemNamespace(INamespaceSymbol space, string middle, string last)
     {
-        return invocation.TargetMethod.Name
-            is "ConfigureAwait"
-                or "WaitAsync"
-                or "AsTask"
-                or "GetAwaiter"
-                or "GetResult";
+        return string.Equals(space.Name, last, StringComparison.Ordinal)
+            && space.ContainingNamespace is { } parent
+            && string.Equals(parent.Name, middle, StringComparison.Ordinal)
+            && parent.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+    }
+
+    /// <summary>How the code loses the value.</summary>
+    private enum Use
+    {
+        Statement,
+        Return,
+        Argument,
     }
 }

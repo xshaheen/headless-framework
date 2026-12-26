@@ -6,6 +6,9 @@ namespace Tests;
 
 public sealed class IgnoredResultAnalyzerTests : TestBase
 {
+    private const string _Fire = "static void Fire(Task task) { } ";
+    private const string _Pending = "private Task<Result>? _pending; ";
+
     [Theory]
     [InlineData("void M() { Cancel(); }", "Cancel")]
     [InlineData("void M() => Cancel();", "Cancel")]
@@ -25,6 +28,26 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
     [InlineData("void M() { Run(() => Cancel()); }", "Cancel")]
     [InlineData("Task M() => RunAsync(async () => await CancelAsync());", "CancelAsync")]
     [InlineData("Task M() => RunAsync(async () => { await FindAsync(); });", "FindAsync")]
+    [InlineData("async Task M(bool cancel) { await (cancel ? CancelAsync() : Task.CompletedTask); }", "CancelAsync")]
+    [InlineData(
+        "async Task M(bool cancel) { await (cancel ? CancelAsync() : Task.CompletedTask).ConfigureAwait(false); }",
+        "CancelAsync"
+    )]
+    [InlineData(
+        "async Task M(bool cancel) { await (cancel ? CancelAsync() : Task.CompletedTask).WaitAsync(TimeSpan.Zero); }",
+        "CancelAsync"
+    )]
+    [InlineData("async Task M(bool flag) { var a = CancelAsync(); await (flag ? a : Task.CompletedTask); }", "a")]
+    [InlineData(
+        "async Task M(Task<Result>? pending) { await (pending ?? CancelAsync()); _ = pending; }",
+        "CancelAsync"
+    )]
+    [InlineData("async Task M() { Task<Result> a; await (a = CancelAsync()); }", "a")]
+    [InlineData("static T Same<T>(T value) => value; async Task M() { await Same(CancelAsync()); }", "Same")]
+    [InlineData(
+        "static T Same<T>(T? value) where T : struct => value!.Value; void M() { Same<Result>(Cancel()); }",
+        "Same"
+    )]
     public async Task should_report_a_statement_that_drops_a_result(string member, string source)
     {
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
@@ -49,9 +72,13 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
     [InlineData("Task M(int kind) => kind switch { 0 => CancelAsync(), _ => Task.CompletedTask };")]
     [InlineData("static Task M(Sample? other) => RunAsync(() => other?.CancelAsync() ?? Task.CompletedTask);")]
     [InlineData("static Task M(Sample? other) => other?.CancelAsync() ?? Task.CompletedTask;")]
-    [InlineData("async Task M(bool cancel) { await (cancel ? CancelAsync() : Task.CompletedTask); }")]
     [InlineData("static void Fire(Task task) { } void M() { Fire(CancelAsync()); }")]
     [InlineData("ValueTask M() => new ValueTask(CancelAsync());")]
+    [InlineData("Task M(bool cancel) => (cancel ? CancelAsync() : Task.CompletedTask).WaitAsync(TimeSpan.Zero);")]
+    [InlineData(_Fire + "void M(bool cancel) { Fire(cancel ? CancelAsync() : Task.CompletedTask); }")]
+    [InlineData(_Fire + "static void M(Sample? other) { Fire(other?.CancelAsync() ?? Task.CompletedTask); }")]
+    [InlineData(_Fire + "void M(int kind) { Fire(kind switch { 0 => CancelAsync(), _ => Task.CompletedTask }); }")]
+    [InlineData("ValueTask M(bool cancel) => new ValueTask(cancel ? CancelAsync() : Task.CompletedTask);")]
     public async Task should_report_a_result_task_passed_on_as_a_plain_task(string member)
     {
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
@@ -90,6 +117,19 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
     [InlineData("async Task M(Task<Result> a, Task<Result> b) { await Task.WhenAny(a, b); }")]
     [InlineData("static void Fire(Task task) { } void M() { var a = CancelAsync(); Fire(a); }")]
     [InlineData("Task M(bool save) => save ? SaveAsync() : CountAsync();")]
+    [InlineData(_Pending + "async Task M() { await (_pending ?? Task.CompletedTask); }")]
+    [InlineData(_Pending + "async Task M() { await (_pending ?? Task.CompletedTask).ConfigureAwait(false); }")]
+    [InlineData(_Pending + "async Task M() { await (_pending?.WaitAsync(TimeSpan.Zero) ?? Task.CompletedTask); }")]
+    [InlineData(_Pending + "async Task M() { await (_pending ??= CancelAsync()); }")]
+    [InlineData(_Pending + "Task M() => _pending ?? Task.CompletedTask;")]
+    [InlineData(_Pending + "async Task M(bool a, Task<Result>[] b) { await (a ? b[0] : _pending!); }")]
+    [InlineData(
+        "async Task M(bool flag) { var a = CancelAsync(); await (flag ? a : Task.CompletedTask); if (flag) (await a).ThrowIfFailed(); }"
+    )]
+    [InlineData(_Fire + "void M(bool flag) { var a = CancelAsync(); Fire(flag ? a : Task.CompletedTask); }")]
+    [InlineData("static T Same<T>(T value) => value; async Task M(Task<Result> a) { await Same(a); }")]
+    [InlineData("static void M(Result? result) { Headless.Checks.Argument.IsNotNull(result); }")]
+    [InlineData("static void M(Result<Order>? result) { Headless.Checks.Argument.IsNotNull(result); }")]
     public async Task should_stay_silent_when_the_result_is_read_or_discarded(string member)
     {
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
@@ -105,6 +145,33 @@ public sealed class IgnoredResultAnalyzerTests : TestBase
         var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(member, AbortToken);
 
         diagnostics.Select(diagnostic => diagnostic.Id).Should().Equal("HF3001", "HF3001");
+    }
+
+    [Theory]
+    [InlineData("private readonly Job _job = new(); async Task M() { await _job.GetResult(); }", "GetResult")]
+    [InlineData("static async Task M(Job job) { await job.GetResult(); job.Dispose(); }", "GetResult")]
+    [InlineData("static async Task M(Job job) { await job.WaitAsync().ConfigureAwait(false); }", "WaitAsync")]
+    [InlineData(_Fire + "static void M(Job job) { Fire(job.GetResult()); }", "GetResult")]
+    public async Task should_treat_a_method_named_like_a_task_member_as_any_other_call(string member, string source)
+    {
+        const string job = """
+            public sealed class Job
+            {
+                public Task<Result> GetResult() => Task.FromResult(Result.Success);
+                public Task<Result> WaitAsync() => Task.FromResult(Result.Success);
+                public void Dispose() { }
+            }
+
+            """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeMembersAsync(job + member, AbortToken);
+
+        diagnostics
+            .Should()
+            .ContainSingle()
+            .Which.GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .StartWith($"'{source}' returns 'Result'");
     }
 
     [Fact]
