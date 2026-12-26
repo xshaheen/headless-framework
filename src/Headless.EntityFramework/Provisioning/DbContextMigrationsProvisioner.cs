@@ -108,7 +108,7 @@ internal sealed class DbContextMigrationsProvisioner<TDbContext>(IServiceProvide
         }
         catch
         {
-            await scope.DisposeAsync().ConfigureAwait(false);
+            await HeadlessDbContextRuntime.DisposeOwnedScopeAsync(scope, typeof(TDbContext)).ConfigureAwait(false);
             throw;
         }
     }

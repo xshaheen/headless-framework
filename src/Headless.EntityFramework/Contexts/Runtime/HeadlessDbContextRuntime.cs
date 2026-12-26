@@ -444,7 +444,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
 
         try
         {
-            _DisposeScope(scope, _db.GetType());
+            DisposeOwnedScope(scope, _db.GetType());
         }
         finally
         {
@@ -464,7 +464,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
 
         try
         {
-            await _DisposeScopeAsync(scope, _db.GetType()).ConfigureAwait(false);
+            await DisposeOwnedScopeAsync(scope, _db.GetType()).ConfigureAwait(false);
         }
         finally
         {
@@ -474,9 +474,9 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
 
     /// <summary>
     /// Disposes a scope. A scope-dispose failure is logged rather than thrown, so it never stops the base context's
-    /// disposal that follows, and never masks the primary exception of a fallback rebinding.
+    /// disposal that follows, and never masks the primary exception of a creation failure or fallback rebinding.
     /// </summary>
-    private static void _DisposeScope(IServiceScope? scope, Type contextType)
+    internal static void DisposeOwnedScope(IServiceScope? scope, Type contextType)
     {
         if (scope is null)
         {
@@ -496,8 +496,8 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
     }
 
-    /// <inheritdoc cref="_DisposeScope"/>
-    private static async ValueTask _DisposeScopeAsync(IServiceScope? scope, Type contextType)
+    /// <inheritdoc cref="DisposeOwnedScope"/>
+    internal static async ValueTask DisposeOwnedScopeAsync(IServiceScope? scope, Type contextType)
     {
         if (scope is null)
         {

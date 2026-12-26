@@ -30,7 +30,7 @@ internal sealed class HeadlessDbContextFactory<TDbContext>(IServiceScopeFactory 
         }
         catch
         {
-            scope.Dispose();
+            HeadlessDbContextRuntime.DisposeOwnedScope(scope, typeof(TDbContext));
             throw;
         }
     }
@@ -55,9 +55,9 @@ internal sealed class HeadlessDbContextFactory<TDbContext>(IServiceScopeFactory 
         {
             // AsyncServiceScope.DisposeAsync async-disposes the scope, falling back to sync Dispose only for
             // services that are merely IDisposable — so a scoped service instantiated before the failure that
-            // is async-only-disposable releases correctly instead of throwing (sync Dispose() would), which
-            // would otherwise mask the original resolution exception.
-            await scope.DisposeAsync().ConfigureAwait(false);
+            // is async-only-disposable releases correctly instead of throwing (sync Dispose() would).
+            // Any disposal failure is logged rather than thrown so the original resolution exception always wins.
+            await HeadlessDbContextRuntime.DisposeOwnedScopeAsync(scope, typeof(TDbContext)).ConfigureAwait(false);
             throw;
         }
     }

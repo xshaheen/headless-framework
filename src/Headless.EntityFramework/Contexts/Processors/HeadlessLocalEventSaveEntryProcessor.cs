@@ -21,7 +21,8 @@ namespace Headless.EntityFramework;
 /// retries; failed handler entry has no per-handler checkpoint and must remain replay-safe. Entities that do not implement <c>IDomainEventEmitter</c> are silently skipped.
 /// <para>
 /// <c>EntityUpdatedEventData</c> is only emitted when at least one non-generated, non-foreign-key
-/// property changed to avoid spurious update events on concurrency-stamp-only saves.
+/// property, complex property, or complex collection changed to avoid spurious update events on
+/// concurrency-stamp-only saves.
 /// </para>
 /// </remarks>
 public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryProcessor
@@ -144,7 +145,16 @@ public sealed class HeadlessLocalEventSaveEntryProcessor : IHeadlessSaveEntryPro
 
     private static bool _HasDomainModifiedProperties(EntityEntry entry)
     {
-        return entry.Properties.Any(_IsDomainModified);
+        return entry.Properties.Any(_IsDomainModified)
+            || entry.ComplexProperties.Any(_IsComplexModified)
+            || entry.ComplexCollections.Any(static c => c.IsModified);
+    }
+
+    private static bool _IsComplexModified(ComplexPropertyEntry complex)
+    {
+        return complex.IsModified
+            || complex.ComplexProperties.Any(_IsComplexModified)
+            || complex.ComplexCollections.Any(static c => c.IsModified);
     }
 
     private static bool _IsDomainModified(PropertyEntry property)
