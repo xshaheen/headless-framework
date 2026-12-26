@@ -51,12 +51,12 @@ services.AddMessagingProviderCapabilities(
 
 - **Key.** One row per tenant (the `Headers.TenantId` header of `message.Origin`), message ID (`message.Origin.Id`), `message.Lane`, `name`, `contractVersion`, `consumerIdentity`, and `generation`. Compare every component byte-exactly.
 - **One winner.** Decide and insert in one atomic step, such as a unique constraint over the key, so concurrent admissions of one key yield exactly one `Winner`. A read followed by an insert does not.
-- **Winner.** Commit the row before you return. Store `Content` (serialize `Origin` when it is empty) and `SequenceKey`, set the status to `Scheduled`, and make the row due `RetryPolicy.InitialDispatchGrace` after the store's clock. Return the stored row with its `StorageId`, `InboxKey`, and `InboxGeneration`, and take no lease.
+- **Winner.** Commit the row before you return. Store `Content` (serialize `Origin` when it is empty) and `SequenceKey`, set the status to `Scheduled`, and make the row due `RetryPolicy.InitialDispatchGrace` after the store's clock. Return the stored row, with its `StorageId`, `InboxKey`, and `InboxGeneration`, as a new `MediumMessage`, and take no lease. Never return the `message` argument: it can carry internal lease state that only the built-in storages honor, and Core would then time the attempt's lease renewal from it.
 - **Duplicate.** Write nothing and return the stored row, with `SucceededDuplicate` when it is `Succeeded` with no `NextRetryAt`, `TerminalFailedDuplicate` when it is `Failed` with no `NextRetryAt`, and `InFlightDuplicate` otherwise.
 - **Retention.** Keep `inboxRetention` (30 days when `null`) with the row, and start it when the row ends. The key holds until the expired row is deleted. Throw `ArgumentOutOfRangeException` for a retention that is not a positive whole number of seconds up to `int.MaxValue`.
 - **Field limits.** Validate like the built-in storages:
   - Contract names, consumer identities, and message IDs must be nonblank and at most 200 characters.
-  - Contract versions are at most 100 characters.
+  - Contract versions must be nonblank and at most 100 characters.
   - Generations are not negative.
   - Tenant IDs are at most 200 characters. A blank tenant header normalizes to no tenant.
 
