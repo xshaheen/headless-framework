@@ -2028,6 +2028,206 @@ public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture 
         }
     }
 
+    [Fact]
+    public async Task should_reject_invalid_or_sub_microsecond_durations_before_writing_sessions_impersonations_or_replay_markers()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var impersonation = scope.ServiceProvider.GetRequiredService<IImpersonationManager>();
+        var challengeStore = scope.ServiceProvider.GetRequiredService<IChallengeStore>();
+
+        TimeSpan[] invalidPositiveDurations = [TimeSpan.Zero, TimeSpan.FromSeconds(-1), TimeSpan.FromTicks(1)];
+
+        // 1. Session IssueAsync refuses zero, negative, and sub-microsecond custom idle/absolute lifetimes before writing.
+        foreach (var bad in invalidPositiveDurations)
+        {
+            var badIdle = () =>
+                sessions.IssueAsync(
+                    new SessionIssueRequest
+                    {
+                        Subject = _MakeSubject("bad-issue-subject", "t1", host.TimeProvider.GetUtcNow()),
+                        CustomIdleLifetime = bad,
+                    },
+                    AbortToken
+                );
+            await badIdle.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+            var badAbsolute = () =>
+                sessions.IssueAsync(
+                    new SessionIssueRequest
+                    {
+                        Subject = _MakeSubject("bad-issue-subject", "t1", host.TimeProvider.GetUtcNow()),
+                        CustomAbsoluteLifetime = bad,
+                    },
+                    AbortToken
+                );
+            await badAbsolute.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        (await sessions.ListActiveForSubjectAsync("bad-issue-subject", "t1", cancellationToken: AbortToken))
+            .Should()
+            .BeEmpty();
+
+        // 2. Session RefreshAsync refuses invalid CustomIdleLifetime and out-of-range CustomGraceWindow without rotating or revoking.
+        var issued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("refresh-guard-subject", "t1", host.TimeProvider.GetUtcNow()),
+            },
+            AbortToken
+        );
+
+        foreach (var badIdle in invalidPositiveDurations)
+        {
+            var act = () =>
+                sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = issued.RefreshToken, CustomIdleLifetime = badIdle },
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        TimeSpan[] invalidGraceWindows =
+        [
+            TimeSpan.FromTicks(-1),
+            TimeSpan.FromSeconds(-1),
+            TimeSpan.FromTicks(1),
+            TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1),
+            TimeSpan.MaxValue,
+        ];
+
+        foreach (var badGrace in invalidGraceWindows)
+        {
+            var act = () =>
+                sessions.RefreshAsync(
+                    new SessionRefreshRequest { RefreshToken = issued.RefreshToken, CustomGraceWindow = badGrace },
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        var unchanged = await sessions.GetAsync(issued.Session.SessionId, AbortToken);
+        unchanged.Should().NotBeNull();
+        unchanged!.Generation.Should().Be(1);
+        unchanged.IsRevoked.Should().BeFalse();
+
+        // A valid refresh with the original token still succeeds after all refused attempts.
+        var validRefresh = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = issued.RefreshToken, CustomGraceWindow = TimeSpan.Zero },
+            AbortToken
+        );
+        validRefresh.Succeeded.Should().BeTrue();
+        validRefresh.Session!.Generation.Should().Be(2);
+
+        // 3. Impersonation StartAsync refuses zero, negative, and sub-microsecond Duration before creating any session.
+        foreach (var badDuration in invalidPositiveDurations)
+        {
+            var act = () =>
+                impersonation.StartAsync(
+                    new ImpersonationStartRequest
+                    {
+                        ImpersonatorSessionId = validRefresh.Session.SessionId,
+                        TargetSubject = _MakeSubject("imp-target-guard", "t1", host.TimeProvider.GetUtcNow()),
+                        Reason = "Support",
+                        Duration = badDuration,
+                    },
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        (await sessions.ListActiveForSubjectAsync("imp-target-guard", "t1", cancellationToken: AbortToken))
+            .Should()
+            .BeEmpty();
+
+        // 4. Replay marker acquisition refuses zero, negative, and sub-microsecond windows before storing any marker.
+        var markerId = Guid.NewGuid();
+
+        foreach (var badWindow in invalidPositiveDurations)
+        {
+            var act = () =>
+                challengeStore.TryAcquireReplayMarkerAsync(
+                    markerId,
+                    ChallengePurpose.TotpReplay,
+                    "replay-guard-digest",
+                    "replay-guard-user",
+                    badWindow,
+                    AbortToken
+                );
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        // Because the invalid attempts wrote nothing, a valid acquisition for the same markerId succeeds.
+        (
+            await challengeStore.TryAcquireReplayMarkerAsync(
+                markerId,
+                ChallengePurpose.TotpReplay,
+                "replay-guard-digest",
+                "replay-guard-user",
+                TimeSpan.FromSeconds(30),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_reject_non_positive_batch_size_in_store_purge_without_deleting_expired_rows()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var challenges = scope.ServiceProvider.GetRequiredService<IChallengeService>();
+        var sessionStore = scope.ServiceProvider.GetRequiredService<ISessionStore>();
+        var challengeStore = scope.ServiceProvider.GetRequiredService<IChallengeStore>();
+
+        var issuedSession = await sessions.IssueAsync(
+            new SessionIssueRequest { Subject = _MakeSubject("purge-guard-user", "t1", host.TimeProvider.GetUtcNow()) },
+            AbortToken
+        );
+        (await sessions.RevokeAsync(issuedSession.Session.SessionId, cancellationToken: AbortToken)).Should().BeTrue();
+
+        var issuedChallenge = await challenges.IssueAsync(
+            new ChallengeIssueRequest { Purpose = ChallengePurpose.SignInOtp, Target = "purge-guard@example.test" },
+            AbortToken
+        );
+        (
+            await challenges.RevokeByTargetAsync(
+                ChallengePurpose.SignInOtp,
+                "purge-guard@example.test",
+                cancellationToken: AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(1), AbortToken);
+
+        int[] badBatchSizes = [0, -1];
+
+        foreach (var badBatchSize in badBatchSizes)
+        {
+            var purgeSessions = () => sessionStore.PurgeExpiredAsync(TimeSpan.Zero, badBatchSize, AbortToken);
+            await purgeSessions.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+            var purgeChallenges = () => challengeStore.PurgeExpiredAsync(TimeSpan.Zero, badBatchSize, AbortToken);
+            await purgeChallenges.Should().ThrowAsync<ArgumentOutOfRangeException>();
+        }
+
+        // Neither expired/revoked row was deleted by the refused purge calls.
+        (await sessionStore.GetAsync(issuedSession.Session.SessionId, AbortToken)).Should().NotBeNull();
+        (await challengeStore.GetAsync(issuedChallenge.ChallengeId, AbortToken)).Should().NotBeNull();
+
+        (await sessionStore.PurgeExpiredAsync(TimeSpan.Zero, batchSize: 10, AbortToken))
+            .Should()
+            .BeGreaterThanOrEqualTo(1);
+        (await challengeStore.PurgeExpiredAsync(TimeSpan.Zero, batchSize: 10, AbortToken))
+            .Should()
+            .BeGreaterThanOrEqualTo(1);
+    }
+
     private static string _MakeDifferentSixDigitCode(string validCode, string sharedKey, DateTimeOffset now)
     {
         HashSet<string> accepted =

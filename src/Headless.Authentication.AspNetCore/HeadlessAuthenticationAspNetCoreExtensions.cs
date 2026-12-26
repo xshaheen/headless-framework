@@ -29,6 +29,7 @@ public static class HeadlessAuthenticationPolicyBuilderExtensions
         )
         {
             Argument.IsNotNull(builder);
+            Argument.IsPositive(maxAge);
 
             builder.RequireAuthenticatedUser();
             builder.AddRequirements(

@@ -7,6 +7,7 @@ using Headless.Authentication;
 using Headless.Security;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -417,6 +418,162 @@ public sealed class JwtAndJwksTests : TestBase
             algorithm: "RS256"
         );
         validator.Validate(wrongKindAlg).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_reject_public_only_active_asymmetric_keys_and_allow_public_only_inactive_verification_keys()
+    {
+        using var rsa = RSA.Create(2048);
+        var rsaPrivatePem = rsa.ExportPkcs8PrivateKeyPem();
+        var rsaPublicPem = rsa.ExportSubjectPublicKeyInfoPem();
+
+        using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var ecPublicPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+
+        // Active RSA public-only PEM must fail options validation and name the key id without leaking key material.
+        var rsaServices = new ServiceCollection();
+        rsaServices.AddLogging();
+        rsaServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddRsaPemKey("rsa-pub-active", rsaPublicPem, "RS256", isActive: true);
+            });
+        });
+
+        await using (var rsaSp = rsaServices.BuildServiceProvider())
+        {
+            var act = () => rsaSp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            var ex = act.Should().Throw<OptionsValidationException>().Which;
+            ex.Message.Should().Contain("rsa-pub-active");
+            ex.Message.Should().NotContain("BEGIN PUBLIC KEY");
+            ex.Message.Should().NotContain(rsaPublicPem);
+        }
+
+        // Active ECDSA public-only PEM must also fail options validation and name the key id without leaking key material.
+        var ecServices = new ServiceCollection();
+        ecServices.AddLogging();
+        ecServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddECDsaPemKey("ec-pub-active", ecPublicPem, "ES256", isActive: true);
+            });
+        });
+
+        await using (var ecSp = ecServices.BuildServiceProvider())
+        {
+            var act = () => ecSp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            var ex = act.Should().Throw<OptionsValidationException>().Which;
+            ex.Message.Should().Contain("ec-pub-active");
+            ex.Message.Should().NotContain("BEGIN PUBLIC KEY");
+            ex.Message.Should().NotContain(ecPublicPem);
+        }
+
+        // Inactive public-only RSA and ECDSA keys remain valid for verification alongside an active private key.
+        var verifyOnlyServices = new ServiceCollection();
+        verifyOnlyServices.AddLogging();
+        verifyOnlyServices.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddRsaPemKey("rsa-priv-active", rsaPrivatePem, "RS256", isActive: true);
+                j.AddRsaPemKey("rsa-pub-verify", rsaPublicPem, "PS256", isActive: false);
+                j.AddECDsaPemKey("ec-pub-verify", ecPublicPem, "ES256", isActive: false);
+            });
+        });
+
+        await using var verifySp = verifyOnlyServices.BuildServiceProvider();
+        var options = verifySp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+        options.SigningKeys.Should().HaveCount(3);
+
+        var jwks = await verifySp.GetRequiredService<IJwksProvider>().GetJwksAsync(cancellationToken: AbortToken);
+        jwks.Keys.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task should_report_validation_failures_instead_of_throwing_on_null_option_collections_or_entries()
+    {
+        static async Task AssertJwtValidationFailsAsync(Action<JwtTokenOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.AddJwtTokens(j =>
+                {
+                    j.Issuer = "https://auth.example.test";
+                    j.Audiences = ["api"];
+                    j.AddSymmetricKey("k1", "symmetric-signing-key-at-least-32-characters-long-001");
+                    mutate(j);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<JwtTokenOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        static async Task AssertSessionValidationFailsAsync(Action<SessionOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddSessions(s =>
+                {
+                    s.Pepper = "session-pepper-at-least-32-characters-long-001";
+                    mutate(s);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<SessionOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        static async Task AssertChallengeValidationFailsAsync(Action<ChallengeOptions> mutate)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddChallenges(c =>
+                {
+                    c.Pepper = "challenge-pepper-at-least-32-characters-long-001";
+                    mutate(c);
+                });
+            });
+
+            await using var sp = services.BuildServiceProvider();
+            var act = () => sp.GetRequiredService<IOptions<ChallengeOptions>>().Value;
+            act.Should().Throw<OptionsValidationException>();
+        }
+
+        await AssertJwtValidationFailsAsync(static j => j.Audiences = null!);
+        await AssertJwtValidationFailsAsync(static j => j.SigningKeys = null!);
+        await AssertJwtValidationFailsAsync(static j => j.SigningKeys = [null!]);
+        await AssertJwtValidationFailsAsync(static j => j.AccountTypeAccessTokenLifetimes = null!);
+
+        await AssertSessionValidationFailsAsync(static s => s.AccountTypeLifetimes = null!);
+        await AssertSessionValidationFailsAsync(static s => s.AccountTypeLifetimes["admin"] = null!);
+        await AssertSessionValidationFailsAsync(static s =>
+            s.AccountTypeLifetimes["admin"] = new Dictionary<SessionLifetimeClass, SessionLifetimePolicy>
+            {
+                [SessionLifetimeClass.Standard] = null!,
+            }
+        );
+        await AssertSessionValidationFailsAsync(static s => s.PreviousPeppers = null!);
+
+        await AssertChallengeValidationFailsAsync(static c => c.PreviousPeppers = null!);
     }
 
     private sealed class SpoofingTestClaimsEnricher : IClaimsEnricher

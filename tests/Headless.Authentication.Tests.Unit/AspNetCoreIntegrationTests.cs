@@ -917,6 +917,90 @@ public sealed class AspNetCoreIntegrationTests : TestBase
     }
 
     [Fact]
+    public async Task should_handle_large_step_up_max_age_without_overflow_in_inline_step_up_handler()
+    {
+        using var rsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddAuthorization();
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://inline-maxage.test";
+                j.Audiences = ["api"];
+                j.AccessTokenLifetime = TimeSpan.FromMinutes(10);
+                j.AddRsaPemKey("k1", rsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddAspNetCore(a => a.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly);
+        });
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemes.Bearer).AddHeadlessJwtBearer();
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/inline-maxvalue", () => Results.Ok())
+            .RequireStepUp(AssuranceLevel.Aal1, maxAge: TimeSpan.MaxValue);
+        await app.StartAsync(AbortToken);
+
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var key = new RsaSecurityKey(rsa) { KeyId = "k1" };
+
+        var validJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://inline-maxage.test",
+                Audience = "api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "user-1",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal1",
+                    [JwtClaimTypes.AuthenticationMethod] = new[] { AuthenticationMethodNames.Password },
+                    [JwtClaimTypes.AuthenticationTime] = clock.GetUtcNow().AddMinutes(-1).ToUnixTimeSeconds(),
+                },
+                SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+            }
+        );
+
+        var missingAuthTimeJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://inline-maxage.test",
+                Audience = "api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "user-1",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal1",
+                    [JwtClaimTypes.AuthenticationMethod] = new[] { AuthenticationMethodNames.Password },
+                },
+                SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+            }
+        );
+
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", validJwt);
+        (await client.GetAsync("/inline-maxvalue", AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", missingAuthTimeJwt);
+        (await client.GetAsync("/inline-maxvalue", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var badZero = () => new AuthorizationPolicyBuilder().RequireStepUp(AssuranceLevel.Aal1, maxAge: TimeSpan.Zero);
+        badZero.Should().Throw<ArgumentOutOfRangeException>();
+
+        var badMinValue = () =>
+            new AuthorizationPolicyBuilder().RequireStepUp(AssuranceLevel.Aal1, maxAge: TimeSpan.MinValue);
+        badMinValue.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
     public async Task should_return_403_session_inactive_instead_of_500_when_step_up_session_realm_is_not_configured()
     {
         using var adminRsa = RSA.Create(2048);

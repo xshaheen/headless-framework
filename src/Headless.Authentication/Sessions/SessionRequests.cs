@@ -50,6 +50,20 @@ internal static class SessionRequests
         // Built before anything is stored: unusable key options must not leave behind a session nobody holds a token for.
         var keyRing = CreateKeyRing(options);
 
+        if (request.CustomIdleLifetime is { } customIdle)
+        {
+            _ = RequirePositiveDuration(customIdle, nameof(request.CustomIdleLifetime), "Session CustomIdleLifetime");
+        }
+
+        if (request.CustomAbsoluteLifetime is { } customAbsolute)
+        {
+            _ = RequirePositiveDuration(
+                customAbsolute,
+                nameof(request.CustomAbsoluteLifetime),
+                "Session CustomAbsoluteLifetime"
+            );
+        }
+
         var (idle, absolute) = options.ResolveLifetimes(
             request.LifetimeClass,
             request.Subject.AccountType,
@@ -57,8 +71,12 @@ internal static class SessionRequests
             request.CustomAbsoluteLifetime
         );
 
-        idle = SqlPortable.Truncate(idle);
-        absolute = SqlPortable.Truncate(absolute);
+        idle = RequirePositiveDuration(idle, nameof(request.CustomIdleLifetime), "Session idle lifetime");
+        absolute = RequirePositiveDuration(
+            absolute,
+            nameof(request.CustomAbsoluteLifetime),
+            "Session absolute lifetime"
+        );
 
         var sessionId = guidGenerator.Create();
         var sessionSalt = RandomNumberGenerator.GetBytes(32);
@@ -132,6 +150,11 @@ internal static class SessionRequests
         long presentedGeneration
     )
     {
+        if (request.CustomIdleLifetime is { } customIdle)
+        {
+            _ = RequirePositiveDuration(customIdle, nameof(request.CustomIdleLifetime), "Session CustomIdleLifetime");
+        }
+
         // Preserve the lifetime class and account type chosen at sign-in across every rotation.
         var (idle, _) = options.ResolveLifetimes(
             session.LifetimeClass,
@@ -140,12 +163,18 @@ internal static class SessionRequests
             customAbsolute: null
         );
 
+        idle = RequirePositiveDuration(idle, nameof(request.CustomIdleLifetime), "Session idle lifetime");
+        var graceWindow = _ValidateGraceWindow(
+            request.CustomGraceWindow ?? options.GraceWindow,
+            nameof(request.CustomGraceWindow)
+        );
+
         return new SessionStoreRotateRequest
         {
             SessionId = session.SessionId,
             PresentedGeneration = presentedGeneration,
-            IdleLifetime = SqlPortable.Truncate(idle),
-            GraceWindow = SqlPortable.Truncate(request.CustomGraceWindow ?? options.GraceWindow),
+            IdleLifetime = idle,
+            GraceWindow = graceWindow,
             GracePolicy = options.GracePolicy,
             // The validators, the guard, and the idle lifetime above all depend on the scope that was read.
             ExpectedScope = new SessionStoreExpectedScope
@@ -161,6 +190,46 @@ internal static class SessionRequests
                 ? null
                 : new Dictionary<string, string>(request.MetadataUpdates, StringComparer.Ordinal),
         };
+    }
+
+    public static TimeSpan RequirePositiveDuration(TimeSpan duration, string paramName, string label)
+    {
+        Argument.IsPositive(duration, paramName: paramName);
+        var truncated = SqlPortable.Truncate(duration);
+
+        if (truncated <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(paramName, $"{label} must be at least 1 microsecond.");
+        }
+
+        return truncated;
+    }
+
+    private static TimeSpan _ValidateGraceWindow(TimeSpan graceWindow, string paramName)
+    {
+        var maxGraceWindow = TimeSpan.FromMinutes(5);
+
+        if (graceWindow < TimeSpan.Zero || graceWindow > maxGraceWindow)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                graceWindow,
+                "Session CustomGraceWindow must be between 0 and 5 minutes."
+            );
+        }
+
+        var truncated = SqlPortable.Truncate(graceWindow);
+
+        if (graceWindow > TimeSpan.Zero && truncated <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                graceWindow,
+                "Session CustomGraceWindow must be zero or at least 1 microsecond."
+            );
+        }
+
+        return truncated;
     }
 
     public static (SessionStoreScopeUpdate Update, string? Realm) PrepareScopeUpdate(SessionScopeUpdateRequest request)

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Authentication;
 
@@ -11,6 +12,9 @@ namespace Headless.Authentication;
 internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvider timeProvider)
     : ICredentialVerifier<RecoveryCodeCredential>
 {
+    internal static readonly Func<IServiceProvider, ICredentialVerifier<RecoveryCodeCredential>> DefaultFactory =
+        static sp => sp.GetRequiredService<RecoveryCodeCredentialVerifier>();
+
     private readonly ITotpStore _store = Argument.IsNotNull(store);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
 

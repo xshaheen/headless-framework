@@ -293,11 +293,15 @@ internal sealed class StepUpAuthorizationHandler(
         TimeProvider timeProvider
     )
     {
+        Argument.IsPositive(effectiveMaxAge);
+
         var proofs = session?.FactorProofs ?? subject?.Proofs ?? [];
         var cutoff = effectiveMaxAge.HasValue
-            ? timeProvider.GetUtcNow() - effectiveMaxAge.Value
+            ? timeProvider.GetUtcNow().SafeAdd(-effectiveMaxAge.Value)
             : (DateTimeOffset?)null;
-        var eligible = cutoff.HasValue ? proofs.Where(p => p.ProvedAt >= cutoff.Value).ToArray() : proofs;
+        var eligible = cutoff.HasValue
+            ? proofs.Where(p => p.ProvedAt > DateTimeOffset.MinValue && p.ProvedAt >= cutoff.Value).ToArray()
+            : proofs;
 
         if (VerifiedSubject.ComputeAssuranceLevel(eligible) < requirement.MinimumAssurance)
         {

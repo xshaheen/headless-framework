@@ -715,7 +715,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
         Argument.IsNotEmpty(markerId);
         Argument.IsNotNullOrWhiteSpace(purpose);
         Argument.IsNotNullOrWhiteSpace(target);
-        Argument.IsPositive(window);
+        var truncatedWindow = ChallengeRequests.ValidateReplayMarkerWindow(window);
 
         return _RunAsync(
             "auth.challenge.acquire_replay_marker",
@@ -748,7 +748,7 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
                     SqlColumnType.KeyText(ChallengeFieldLimits.KeyIdMaxLength),
                     "replay"
                 );
-                _dialect.AddDuration(command, "Window", SqlPortable.Truncate(window));
+                _dialect.AddDuration(command, "Window", truncatedWindow);
 
                 var scalar = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
                 var outcome = (SqlUpsertOutcome)Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
@@ -760,6 +760,8 @@ internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 
     public Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken)
     {
+        Argument.IsPositive(batchSize);
+
         return _RunAsync(
             "auth.challenge.purge",
             async (connection, transaction, ct) =>

@@ -19,6 +19,8 @@ public sealed class IdentityVerifiersTests : TestBase
 {
     private sealed class TestIdentityUser : IdentityUser<Guid>;
 
+    private sealed class SecondIdentityUser : IdentityUser<Guid>;
+
     private sealed class TestIdentityRole : IdentityRole<Guid>;
 
     private sealed class TestIdentityDbContext(DbContextOptions<TestIdentityDbContext> options)
@@ -1077,6 +1079,357 @@ public sealed class IdentityVerifiersTests : TestBase
         );
         locked.FailureReason.Should().Be(CredentialVerificationFailureReason.LockedOut);
         locked.RetryAfter.Should().Be(TimeSpan.FromMinutes(5));
+    }
+
+    private sealed class CustomTotpVerifier : ICredentialVerifier<TotpCredential>
+    {
+        public Task<CredentialVerificationResult> VerifyAsync(
+            TotpCredential credential,
+            CredentialVerificationContext context,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials)
+            );
+    }
+
+    private sealed class CustomRecoveryCodeVerifier : ICredentialVerifier<RecoveryCodeCredential>
+    {
+        public Task<CredentialVerificationResult> VerifyAsync(
+            RecoveryCodeCredential credential,
+            CredentialVerificationContext context,
+            CancellationToken cancellationToken
+        ) =>
+            Task.FromResult(
+                CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials)
+            );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_wrap_encrypted_totp_and_recovery_verifiers_and_keep_password_failure_count_regardless_of_registration_order(
+        bool identityFirst
+    )
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>(o =>
+            {
+                o.Lockout.MaxFailedAccessAttempts = 3;
+                o.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+                o.Password.RequireNonAlphanumeric = false;
+                o.Password.RequireUppercase = false;
+            })
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>()
+            .AddTokenProvider<AuthenticatorTokenProvider<TestIdentityUser>>(TokenOptions.DefaultAuthenticatorProvider);
+
+        if (identityFirst)
+        {
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.AddIdentityVerifiers<TestIdentityUser>();
+                auth.AddIdentityVerifiers<TestIdentityUser>("admin");
+            });
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+        }
+        else
+        {
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.AddIdentityVerifiers<TestIdentityUser>();
+                auth.AddIdentityVerifiers<TestIdentityUser>("admin");
+            });
+        }
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<TestIdentityDbContext>();
+        await db.Database.EnsureCreatedAsync(AbortToken);
+
+        var userManager = scope.ServiceProvider.GetRequiredService<UserManager<TestIdentityUser>>();
+        var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<TestIdentityRole>>();
+        (await roleManager.CreateAsync(new TestIdentityRole { Name = "operator" })).Succeeded.Should().BeTrue();
+
+        var user = new TestIdentityUser
+        {
+            Id = Guid.NewGuid(),
+            UserName = "split-reg-user",
+            LockoutEnabled = true,
+        };
+        (await userManager.CreateAsync(user, "Password123")).Succeeded.Should().BeTrue();
+        (await userManager.AddToRoleAsync(user, "operator")).Succeeded.Should().BeTrue();
+
+        var totpService = scope.ServiceProvider.GetRequiredService<ITotpService>();
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        var recoveryVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        var keyedTotpVerifier = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<TotpCredential>>(
+            "admin"
+        );
+        var keyedRecoveryVerifier = scope.ServiceProvider.GetRequiredKeyedService<
+            ICredentialVerifier<RecoveryCodeCredential>
+        >("admin");
+        var pwdVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasswordCredential>>();
+        var keyedPwdVerifier = scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<PasswordCredential>>(
+            "admin"
+        );
+
+        totpVerifier.GetType().Name.Should().StartWith("IdentityEncryptedTotpCredentialVerifier");
+        keyedTotpVerifier.GetType().Name.Should().StartWith("IdentityEncryptedTotpCredentialVerifier");
+        recoveryVerifier.GetType().Name.Should().StartWith("IdentityRecoveryCodeCredentialVerifier");
+        keyedRecoveryVerifier.GetType().Name.Should().StartWith("IdentityRecoveryCodeCredentialVerifier");
+
+        // Enroll and confirm encrypted TOTP (no ASP.NET Identity authenticator key is set on the user).
+        var setup = await totpService.BeginSetupAsync(
+            new TotpSetupRequest { SubjectId = user.Id.ToString(), AccountLabel = "split@example.com" },
+            AbortToken
+        );
+        var confirmCode = TotpAlgorithm.ComputeCode(setup.SharedKey, clock.GetUtcNow());
+        var confirmed = await totpService.ConfirmSetupAsync(user.Id.ToString(), confirmCode, AbortToken);
+        confirmed.Succeeded.Should().BeTrue();
+
+        // Advance one step and verify encrypted TOTP through both default and keyed verifiers.
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var step1Code = TotpAlgorithm.ComputeCode(setup.SharedKey, clock.GetUtcNow());
+        var totpOk = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = step1Code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        totpOk.Succeeded.Should().BeTrue();
+        totpOk.Subject!.Roles.Should().Contain("operator");
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var step2Code = TotpAlgorithm.ComputeCode(setup.SharedKey, clock.GetUtcNow());
+        var keyedTotpOk = await keyedTotpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = step2Code },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        keyedTotpOk.Succeeded.Should().BeTrue();
+        keyedTotpOk.Subject!.Roles.Should().Contain("operator");
+
+        // Recovery codes through both default and keyed verifiers map Identity roles.
+        var recoveryOk = await recoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = user.Id.ToString(), Code = confirmed.RecoveryCodes[0] },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        recoveryOk.Succeeded.Should().BeTrue();
+        recoveryOk.Subject!.Roles.Should().Contain("operator");
+
+        var keyedRecoveryOk = await keyedRecoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = user.Id.ToString(), Code = confirmed.RecoveryCodes[1] },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        keyedRecoveryOk.Succeeded.Should().BeTrue();
+        keyedRecoveryOk.Subject!.Roles.Should().Contain("operator");
+
+        // A valid password preserves AccessFailedCount when encrypted TOTP is confirmed, for both default and keyed realms.
+        await userManager.AccessFailedAsync(user);
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        (
+            await pwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "split-reg-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+
+        (
+            await keyedPwdVerifier.VerifyAsync(
+                new PasswordCredential { Identifier = "split-reg-user", Password = "Password123" },
+                CredentialVerificationContext.Empty,
+                AbortToken
+            )
+        )
+            .Succeeded.Should()
+            .BeTrue();
+        (await userManager.GetAccessFailedCountAsync(user)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_preserve_custom_verifiers_regardless_of_identity_and_totp_registration_order(
+        bool identityFirst
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddVerifier<TotpCredential, CustomTotpVerifier>();
+            auth.AddVerifier<RecoveryCodeCredential, CustomRecoveryCodeVerifier>();
+        });
+
+        if (identityFirst)
+        {
+            services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+        }
+        else
+        {
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+            services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+        }
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+
+        scope
+            .ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>()
+            .Should()
+            .BeOfType<CustomTotpVerifier>();
+        scope
+            .ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>()
+            .Should()
+            .BeOfType<CustomRecoveryCodeVerifier>();
+    }
+
+    [Fact]
+    public async Task should_throw_clear_error_naming_add_totp_when_resolving_recovery_code_verifier_without_add_totp()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services.AddIdentityCore<TestIdentityUser>().AddEntityFrameworkStores<TestIdentityDbContext>();
+
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddIdentityVerifiers<TestIdentityUser>();
+            auth.AddIdentityVerifiers<TestIdentityUser>("admin");
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+
+        var unkeyedAct = () => scope.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+        unkeyedAct.Should().Throw<InvalidOperationException>().WithMessage("*AddTotp*");
+
+        var keyedAct = () =>
+            scope.ServiceProvider.GetRequiredKeyedService<ICredentialVerifier<RecoveryCodeCredential>>("admin");
+        keyedAct.Should().Throw<InvalidOperationException>().WithMessage("*AddTotp*");
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("identity-first")]
+    [InlineData("totp-first")]
+    public async Task should_preserve_factory_registered_custom_verifiers_with_or_without_add_totp(string mode)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
+        services.AddScoped<ICredentialVerifier<TotpCredential>>(static _ => new CustomTotpVerifier());
+        services.AddScoped<ICredentialVerifier<RecoveryCodeCredential>>(static _ => new CustomRecoveryCodeVerifier());
+
+        if (string.Equals(mode, "none", StringComparison.Ordinal))
+        {
+            services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+        }
+        else if (string.Equals(mode, "identity-first", StringComparison.Ordinal))
+        {
+            services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+        }
+        else
+        {
+            services.AddHeadlessAuthentication(auth =>
+            {
+                auth.UseInMemory();
+                auth.AddTotp();
+            });
+            services.AddHeadlessAuthentication(auth => auth.AddIdentityVerifiers<TestIdentityUser>());
+        }
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+
+        scope
+            .ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>()
+            .Should()
+            .BeOfType<CustomTotpVerifier>();
+        scope
+            .ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>()
+            .Should()
+            .BeOfType<CustomRecoveryCodeVerifier>();
+    }
+
+    [Fact]
+    public async Task should_keep_first_user_type_for_all_unkeyed_verifiers_when_two_user_types_are_registered()
+    {
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddDataProtection();
+        services.AddDbContext<TestIdentityDbContext>(o => o.UseSqlite(connection));
+        services
+            .AddIdentityCore<TestIdentityUser>()
+            .AddRoles<TestIdentityRole>()
+            .AddEntityFrameworkStores<TestIdentityDbContext>();
+
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddIdentityVerifiers<TestIdentityUser>();
+            auth.AddIdentityVerifiers<SecondIdentityUser>();
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+
+        var pwd = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasswordCredential>>();
+        var totp = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        var passkey = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<PasskeyCredential>>();
+
+        pwd.GetType().GenericTypeArguments.Should().ContainSingle().Which.Should().Be<TestIdentityUser>();
+        totp.GetType().GenericTypeArguments.Should().ContainSingle().Which.Should().Be<TestIdentityUser>();
+        passkey.GetType().GenericTypeArguments.Should().ContainSingle().Which.Should().Be<TestIdentityUser>();
     }
 
     private static async Task<string> _ComputeCurrentIdentityTotpCodeAsync(
