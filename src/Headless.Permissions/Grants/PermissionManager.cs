@@ -985,11 +985,18 @@ internal sealed class PermissionManager(
         }
 
         // Assume all permissions are not granted
-        var result = permissions.Select(x => new GrantedPermissionResult(x.Name, isGranted: false)).ToList();
+        var result = new List<GrantedPermissionResult>(permissions.Count);
+        var checkNeededPermissions = new List<PermissionDefinition>(permissions.Count);
 
-        var checkNeededPermissions = permissions
-            .Where(x => x.IsEnabled && (providerName is null || _AllowsProvider(x, providerName)))
-            .ToList();
+        foreach (var permission in permissions)
+        {
+            result.Add(new GrantedPermissionResult(permission.Name, isGranted: false));
+
+            if (permission.IsEnabled && (providerName is null || _AllowsProvider(permission, providerName)))
+            {
+                checkNeededPermissions.Add(permission);
+            }
+        }
 
         if (checkNeededPermissions.Count == 0)
         {
@@ -1007,57 +1014,57 @@ internal sealed class PermissionManager(
             )
             .ConfigureAwait(false);
 
-        // First pass: check for explicit denials (Prohibited)
-        // AWS IAM-style: explicit deny overrides all grants
-        var explicitDenials = new HashSet<string>(StringComparer.Ordinal);
-        var decisionsByName = permissions
-            .Zip(result)
-            .ToDictionary(
-                pair => pair.First.Name,
-                pair => (Definition: pair.First, Result: pair.Second),
-                StringComparer.Ordinal
-            );
+        // Looking each permission up in the answers, not the other way round, leaves out the statuses a custom provider
+        // returns for names it was not asked about.
+        var index = 0;
 
-        foreach (var (name, providerGrants) in providerGrantsList)
+        foreach (var permission in permissions)
         {
-            foreach (var (permissionName, providerResult) in providerGrants.Statuses)
+            var decision = result[index++];
+
+            // AWS IAM-style: an explicit denial from any provider overrides every grant, so all of them are asked for a
+            // denial before any grant counts.
+            if (!permission.IsEnabled || _IsDenied(permission, providerGrantsList))
             {
-                if (
-                    providerResult.Status is PermissionGrantStatus.Prohibited
-                    && decisionsByName.TryGetValue(permissionName, out var decision)
-                    && decision.Definition.IsEnabled
-                    && _AllowsProvider(decision.Definition, name)
-                )
-                {
-                    explicitDenials.Add(permissionName);
-                }
+                continue;
             }
-        }
 
-        // Custom providers can return additional statuses, so only eligible definitions can decide access.
-        foreach (var (grantProviderName, providerGrants) in providerGrantsList)
-        {
-            foreach (var (permissionName, providerResult) in providerGrants.Statuses)
+            foreach (var (grantProviderName, providerGrants) in providerGrantsList)
             {
                 if (
-                    providerResult.Status is not PermissionGrantStatus.Granted
-                    || explicitDenials.Contains(permissionName)
-                    || !decisionsByName.TryGetValue(permissionName, out var decision)
-                    || !decision.Definition.IsEnabled
-                    || !_AllowsProvider(decision.Definition, grantProviderName)
+                    _AllowsProvider(permission, grantProviderName)
+                    && providerGrants.Statuses.TryGetValue(permission.Name, out var status)
+                    && status.Status is PermissionGrantStatus.Granted
                 )
                 {
-                    continue;
+                    decision.IsGranted = true;
+                    decision.AddProvider(new GrantPermissionProvider(grantProviderName, status.ProviderKeys));
                 }
-
-                decision.Result.IsGranted = true;
-                decision.Result.AddProvider(
-                    new GrantPermissionProvider(grantProviderName, providerResult.ProviderKeys)
-                );
             }
         }
 
         return result;
+    }
+
+    /// <summary>Whether any provider <paramref name="permission"/> accepts prohibits it.</summary>
+    private static bool _IsDenied(
+        PermissionDefinition permission,
+        List<(string ProviderName, MultiplePermissionGrantStatusResult Grants)> providerGrantsList
+    )
+    {
+        foreach (var (name, providerGrants) in providerGrantsList)
+        {
+            if (
+                _AllowsProvider(permission, name)
+                && providerGrants.Statuses.TryGetValue(permission.Name, out var status)
+                && status.Status is PermissionGrantStatus.Prohibited
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     #endregion
