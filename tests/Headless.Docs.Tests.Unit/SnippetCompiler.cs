@@ -105,7 +105,13 @@ internal static partial class SnippetCompiler
         {
             diagnostics.AddRange(
                 await compilation
-                    .WithAnalyzers([.. family.Analyzers.Select(create => create())])
+                    .WithAnalyzers(
+                        [.. family.Analyzers.Select(create => create())],
+                        new AnalyzerOptions(
+                            _Catalogs(blocks),
+                            new ConsumerOptionsProvider(_ItemMetadata(blocks), _Properties(blocks))
+                        )
+                    )
                     .GetAnalyzerDiagnosticsAsync(cancellationToken)
             );
         }
@@ -330,9 +336,9 @@ internal static partial class SnippetCompiler
                 SeesRootNamespace: true
             ),
             ['H', 'R', 'E', 'S', 'X', ..] => new(
-                ["Headless.Primitives"],
+                ["Headless.Mediator", "Headless.Primitives", "FluentValidation"],
                 () => new ResourceCatalogGenerator().AsSourceGenerator(),
-                [() => new ErrorCodeLiteralAnalyzer()],
+                [() => new ErrorCodeLiteralAnalyzer(), () => new ValidationTextAnalyzer()],
                 SeesRootNamespace: true
             ),
             _ => throw new InvalidOperationException($"Add the generator or analyzer that reports {id}."),

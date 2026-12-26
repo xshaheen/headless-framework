@@ -21,3 +21,4 @@ HRESX016 | Headless.Generator.Resources | Error | Error entry in the neutral cat
 HRESX017 | Headless.Generator.Resources | Error | Error kind contains a group or another kind
 HRESX018 | Headless.Generator.Resources | Error | Translation file repeats the kind level of the neutral catalog
 HRESX100 | Headless.Generator.Resources | Warning | Raw string literal passed as an error code instead of a catalog constant
+HRESX101 | Headless.Generator.Resources | Warning | Text of a request's validation rule written in WithMessage instead of a catalog

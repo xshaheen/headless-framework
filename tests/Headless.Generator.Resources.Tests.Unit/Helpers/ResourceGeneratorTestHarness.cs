@@ -4,9 +4,11 @@ using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
+using FluentValidation;
 using Headless.Api;
 using Headless.Generator.Resources;
 using Headless.Generator.Resources.Diagnostics;
+using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -23,6 +25,8 @@ internal static class ResourceGeneratorTestHarness
                 typeof(Error).Assembly,
                 typeof(IErrorDescriptionLocalizer).Assembly,
                 typeof(HeadlessWireContract).Assembly,
+                typeof(IRequest).Assembly,
+                typeof(IValidator).Assembly,
                 typeof(ResourceCatalogGenerator).Assembly
             )
         );
@@ -138,11 +142,20 @@ internal static class ResourceGeneratorTestHarness
     internal static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(
         IEnumerable<(string Path, string Source)> csharpSources,
         IEnumerable<(string Path, string Content)>? additionalFiles = null,
+        Dictionary<string, Dictionary<string, string>>? perFileMetadata = null,
         CancellationToken cancellationToken = default
     )
     {
-        var (_, outputCompilation, _) = RunGenerator(additionalFiles ?? [], csharpSources);
-        var withAnalyzers = outputCompilation.WithAnalyzers([new ErrorCodeLiteralAnalyzer()]);
+        var files = additionalFiles?.ToList() ?? [];
+        var (_, outputCompilation, _) = RunGenerator(files, csharpSources, perFileMetadata: perFileMetadata);
+        var options = new AnalyzerOptions(
+            [.. files.Select(file => new InMemoryAdditionalText(file.Path, file.Content))],
+            new InMemoryAnalyzerConfigOptionsProvider([], perFileMetadata ?? [])
+        );
+        var withAnalyzers = outputCompilation.WithAnalyzers(
+            [new ErrorCodeLiteralAnalyzer(), new ValidationTextAnalyzer()],
+            options
+        );
         return await withAnalyzers.GetAnalyzerDiagnosticsAsync(cancellationToken);
     }
 

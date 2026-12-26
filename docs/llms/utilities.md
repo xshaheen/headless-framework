@@ -463,7 +463,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 
 ### Diagnostics
 
-The catalog generator reports `HRESX001`–`HRESX018`, and its analyzer reports `HRESX100` for a string literal used as an error code. [Headless diagnostics](diagnostics.md#hresx001) explains each one.
+The catalog generator reports `HRESX001`–`HRESX018`, and its analyzers report `HRESX100` for a string literal used as an error code and `HRESX101` for a validation message of a request that is not in a catalog with two or more languages. [Headless diagnostics](diagnostics.md#hresx001) explains each one.
 
 ---
 

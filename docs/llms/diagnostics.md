@@ -18,7 +18,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3007` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
-| `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
+| `HRESX001`–`HRESX101` | `Headless.Generator.Resources` | `Headless.Mediator`, `Headless.Primitives`, `FluentValidation`, and the project's root namespace, where a catalog's classes are generated |
 
 The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments. Where a rule is about several projects, the first line of each block names the project and the file.
 
@@ -4301,3 +4301,60 @@ public static class OrderFailures
 ```
 
 **Suppress:** fair when the code belongs to another system and you pass it through unchanged. Give that reason in the pragma.
+
+## HRESX101
+
+**Warning.** A validation rule of a request has its text in `WithMessage`, and the catalogs of the project have two or more languages. Every client reads that text in the one language it was written in. The rule covers a literal, a constant, an interpolated string, and a lambda that returns one.
+
+It looks at the validators of `Headless.Mediator` requests, and in the same project at the shared rules they call, the nested validators they create, and their base validators. It says nothing about a validator of options, whose text is for the person who runs the host, or about a rule that also calls `WithErrorCode`, because an [`IErrorDescriptionLocalizer`](api/errors-and-localization.md#what-clients-branch-on-and-what-is-localized) can translate by that code.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "validation": { "name_too_long": "The name is too long." } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "name_too_long": "الاسم طويل جدا." } }
+```
+
+```csharp
+public sealed record CreateOrder(string Name) : IRequest;
+
+public sealed class CreateOrderValidator : AbstractValidator<CreateOrder>
+{
+    public CreateOrderValidator() => RuleFor(x => x.Name).MaximumLength(100).WithMessage("The name is too long.");
+}
+```
+
+**Right**
+
+Attach the entry of the catalog, which also gives the client a code.
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "validation": { "name_too_long": "The name is too long." } } }
+```
+
+```json
+// Orders.ar.res.json
+{ "errors": { "name_too_long": "الاسم طويل جدا." } }
+```
+
+```csharp
+public sealed record CreateOrder(string Name) : IRequest;
+
+public sealed class CreateOrderValidator : AbstractValidator<CreateOrder>
+{
+    public CreateOrderValidator() =>
+        RuleFor(x => x.Name).MaximumLength(100).WithError(() => OrderErrors.NameTooLong());
+}
+```
+
+Pass a lambda, never the string itself: a validator is built once, so `WithMessage(OrderText.NameHint())` keeps the language of the first request.
+
+The rule cannot see a shared rule in a project that has no catalog of its own, or a nested validator that arrives through the constructor as `IValidator<T>`. Check that text by hand.
+
+**Suppress:** fair when only your own code sends the request, such as a job, so no client reads the text. Give that reason in the pragma.

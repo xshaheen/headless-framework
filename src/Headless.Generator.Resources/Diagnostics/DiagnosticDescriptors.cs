@@ -253,6 +253,19 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    // Reported at the end of the compilation, which the tag tells the IDE.
+    public static readonly DiagnosticDescriptor ValidationTextLiteral = new(
+        "HRESX101",
+        _Resource("ValidationTextLiteralTitle"),
+        _Resource("ValidationTextLiteralMessage"),
+        _Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true,
+        description: _Resource("ValidationTextLiteralMessage"),
+        helpLinkUri: _HelpLinkBase + "hresx101",
+        customTags: [.. _CustomTags, WellKnownDiagnosticTags.CompilationEnd]
+    );
+
     private static LocalizableResourceString _Resource(string resourceName) =>
         new(resourceName, _Resources, typeof(DiagnosticDescriptors));
 }

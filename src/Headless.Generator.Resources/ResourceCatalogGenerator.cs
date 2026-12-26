@@ -39,7 +39,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         var globalOptions = context
-            .AnalyzerConfigOptionsProvider.Select(static (provider, _) => _ReadGlobalOptions(provider))
+            .AnalyzerConfigOptionsProvider.Select(static (provider, _) => ReadGlobalOptions(provider))
             .WithTrackingName(TrackingNames.GlobalOptions);
 
         var compilationEnv = context
@@ -159,7 +159,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         context.RegisterDiagnosticsOutput(allDiagnostics);
     }
 
-    private static ResourceCatalogGlobalOptions _ReadGlobalOptions(AnalyzerConfigOptionsProvider provider)
+    internal static ResourceCatalogGlobalOptions ReadGlobalOptions(AnalyzerConfigOptionsProvider provider)
     {
         var global = provider.GlobalOptions;
         global.TryGetValue("build_property.RootNamespace", out var rootNamespace);
@@ -187,37 +187,39 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         );
     }
 
+    /// <summary>Whether the build compiles the file as a catalog, by its name or by its item metadata.</summary>
+    internal static bool IsCatalog(AdditionalText additionalText, AnalyzerConfigOptionsProvider optionsProvider)
+    {
+        if (!additionalText.Path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var fileOptions = optionsProvider.GetOptions(additionalText);
+
+        return (
+                additionalText.Path.EndsWith(".res.json", StringComparison.OrdinalIgnoreCase)
+                || _IsMarkedTrue(fileOptions, "HeadlessResource")
+            ) && !_IsMarkedTrue(fileOptions, "SkipFile");
+    }
+
+    private static bool _IsMarkedTrue(AnalyzerConfigOptions fileOptions, string metadata) =>
+        fileOptions.TryGetValue("build_metadata.AdditionalFiles." + metadata, out var value)
+        && string.Equals(value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
     private static CatalogFileInput? _ReadCatalogFile(
         AdditionalText additionalText,
         AnalyzerConfigOptionsProvider optionsProvider,
         CancellationToken cancellationToken
     )
     {
+        if (!IsCatalog(additionalText, optionsProvider))
+        {
+            return null;
+        }
+
         var path = additionalText.Path;
-        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
         var fileOptions = optionsProvider.GetOptions(additionalText);
-        var isResJson = path.EndsWith(".res.json", StringComparison.OrdinalIgnoreCase);
-        var isExplicit =
-            fileOptions.TryGetValue("build_metadata.AdditionalFiles.HeadlessResource", out var explicitRaw)
-            && string.Equals(explicitRaw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-
-        if (!isResJson && !isExplicit)
-        {
-            return null;
-        }
-
-        var skipFile =
-            fileOptions.TryGetValue("build_metadata.AdditionalFiles.SkipFile", out var skipRaw)
-            && string.Equals(skipRaw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-
-        if (skipFile)
-        {
-            return null;
-        }
 
         fileOptions.TryGetValue("build_metadata.AdditionalFiles.Namespace", out var ns);
         fileOptions.TryGetValue("build_metadata.AdditionalFiles.ClassName", out var className);
@@ -232,7 +234,7 @@ public sealed class ResourceCatalogGenerator : IIncrementalGenerator
         return new CatalogFileInput(
             Path: path,
             Text: sourceText?.ToString(),
-            IsExplicitResource: isExplicit,
+            IsExplicitResource: _IsMarkedTrue(fileOptions, "HeadlessResource"),
             SkipFile: false,
             Namespace: string.IsNullOrWhiteSpace(ns) ? null : ns,
             ClassName: string.IsNullOrWhiteSpace(className) ? null : className,
