@@ -80,12 +80,8 @@ public sealed class FromParametersTests : TestBase
     public async Task should_run_a_route_only_or_empty_message_and_ignore_any_body_sent_with_it()
     {
         // given
-        _sender
-            .Send(Arg.Any<RevokeRequest<Result<Success>>>(), Arg.Any<CancellationToken>())
-            .Returns((Result<Success>)Result.Success);
-        _sender
-            .Send(Arg.Any<RevokeCommand<Result<Success>>>(), Arg.Any<CancellationToken>())
-            .Returns((Result<Success>)Result.Success);
+        _sender.Send(Arg.Any<RevokeRequest<Result>>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
+        _sender.Send(Arg.Any<RevokeCommand<Result>>(), Arg.Any<CancellationToken>()).Returns(Result.Success);
         await using var app = await _StartAsync(static app =>
         {
             app.MapPostRequestFromParameters<RevokeRequest<Unit>>("/plain/request/{id}");
@@ -94,12 +90,12 @@ public sealed class FromParametersTests : TestBase
             app.MapPostCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
             app.MapPutCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
             app.MapPatchCommandFromParameters<RevokeCommand<Unit>>("/plain/command/{id}");
-            app.MapPostRequestFromParameters<RevokeRequest<Result<Success>>>("/result/request/{id}");
-            app.MapPutRequestFromParameters<RevokeRequest<Result<Success>>>("/result/request/{id}");
-            app.MapPatchRequestFromParameters<RevokeRequest<Result<Success>>>("/result/request/{id}");
-            app.MapPostCommandFromParameters<RevokeCommand<Result<Success>>>("/result/command/{id}");
-            app.MapPutCommandFromParameters<RevokeCommand<Result<Success>>>("/result/command/{id}");
-            app.MapPatchCommandFromParameters<RevokeCommand<Result<Success>>>("/result/command/{id}");
+            app.MapPostRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
+            app.MapPutRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
+            app.MapPatchRequestFromParameters<RevokeRequest<Result>>("/result/request/{id}");
+            app.MapPostCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
+            app.MapPutCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
+            app.MapPatchCommandFromParameters<RevokeCommand<Result>>("/result/command/{id}");
             app.MapPostCommandFromParameters<SignOut>("/empty/command/any");
             app.MapPutCommandFromParameters<SignOut>("/empty/command/any");
             app.MapPatchCommandFromParameters<SignOut>("/empty/command/any");
@@ -130,8 +126,8 @@ public sealed class FromParametersTests : TestBase
 
         await _sender.Received(6).Send(new RevokeRequest<Unit>("a1"), Arg.Any<CancellationToken>());
         await _sender.Received(6).Send(new RevokeCommand<Unit>("a1"), Arg.Any<CancellationToken>());
-        _ = await _sender.Received(6).Send(new RevokeRequest<Result<Success>>("a1"), Arg.Any<CancellationToken>());
-        _ = await _sender.Received(6).Send(new RevokeCommand<Result<Success>>("a1"), Arg.Any<CancellationToken>());
+        _ = await _sender.Received(6).Send(new RevokeRequest<Result>("a1"), Arg.Any<CancellationToken>());
+        _ = await _sender.Received(6).Send(new RevokeCommand<Result>("a1"), Arg.Any<CancellationToken>());
         await _sender.Received(6).Send(new SignOut(), Arg.Any<CancellationToken>());
     }
 

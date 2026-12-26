@@ -67,7 +67,7 @@ public sealed class RequestContractDocumentTests : TestBase
     [Fact]
     public async Task should_document_the_missing_body_400_on_dispatched_request_endpoints()
     {
-        // The Result<Success> result types publish no 400, so a dispatched endpoint relies on this transformer alone for
+        // The result types publish no 400, so a dispatched endpoint relies on this transformer alone for
         // the 400 it answers when the body is missing or a parameter does not bind.
         var document = await OpenApiTestHost.GetDocumentAsync(
             builder => builder.Services.AddHeadlessOpenApi(),

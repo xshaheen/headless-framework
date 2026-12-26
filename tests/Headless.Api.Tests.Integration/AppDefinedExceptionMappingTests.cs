@@ -188,7 +188,7 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
         app.MapGet("/parity/minimal/{kind}", (string kind) => ResultParityController.BuildResult(kind).ToHttpResult());
         app.MapGet("/parity/unwrap/{kind}", (string kind) =>
         {
-            ResultParityController.BuildResult(kind).GetValueOrThrow();
+            ResultParityController.BuildResult(kind).ThrowIfFailed();
         });
 
         await app.StartAsync(AbortToken);
@@ -275,9 +275,9 @@ public sealed class AppDefinedExceptionMappingTests : TestBase
 public sealed class ResultParityController(IProblemDetailsCreator creator) : ControllerBase
 {
     [HttpGet("{kind}")]
-    public ApiActionResult<Success> Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
+    public ApiActionResult Get(string kind) => BuildResult(kind).ToActionResult(this, creator);
 
-    internal static Result<Success> BuildResult(string kind) =>
+    internal static Result BuildResult(string kind) =>
         kind switch
         {
             "not_found" => Error.NotFound("Order", 7),

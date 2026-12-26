@@ -40,7 +40,9 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
                 jobs.MapPost("/valued-location", () =>
                     ((Result<JobView>)new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
                 );
-                jobs.MapPost("/unit", () => ((Result<Success>)Result.Success).ToAcceptedHttpResult());
+                jobs.MapPost("/unit", () => Result.Success.ToAcceptedHttpResult());
+                jobs.MapPost("/finished", () => Result.Success.ToHttpResult());
+                jobs.MapPostRequest<StopJob>("/mapped");
                 jobs.MapPost(
                     "/dispatched",
                     (StartJob request, [FromServices] Mediator.ISender sender, CancellationToken cancellationToken) =>
@@ -97,6 +99,21 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
         _ProblemSchemaRef(responses["404"]!).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
     }
 
+    [Theory]
+    [InlineData("/minimal/jobs/finished")]
+    [InlineData("/minimal/jobs/mapped")]
+    [InlineData("/mvc/jobs/finish")]
+    public async Task should_document_a_result_without_a_value_as_a_bodyless_204(string path)
+    {
+        var document = await _GetDocumentAsync();
+
+        var responses = document.Operation(path, "post")["responses"]!;
+
+        responses.ExactStatusCodes().Should().Contain("204").And.NotContain(["200", "202"]);
+        responses["204"]!["content"].Should().BeNull();
+        _ProblemSchemaRef(responses["404"]!).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
+    }
+
     [Fact]
     public async Task should_not_leak_the_result_wrappers_as_schemas()
     {
@@ -106,8 +123,9 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
             .AsObject()
             .Select(x => x.Key)
             .Should()
-            .NotContain(key => key.StartsWith("ResultOf", StringComparison.Ordinal))
+            .NotContain(key => key == "Result" || key.StartsWith("ResultOf", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiHttp", StringComparison.Ordinal))
+            .And.NotContain(key => key.StartsWith("ApiAction", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiCreated", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiAccepted", StringComparison.Ordinal));
     }
@@ -120,7 +138,7 @@ public sealed record JobView(string Id);
 
 public sealed record StartJob(string Name) : Mediator.IRequest<Result<JobView>>;
 
-public sealed record StopJob(string Id) : Mediator.IRequest<Result<Success>>;
+public sealed record StopJob(string Id) : Mediator.IRequest<Result>;
 
 [NonController]
 [ApiController]
@@ -142,11 +160,12 @@ public sealed class JobsController(IProblemDetailsCreator problems) : Controller
             ((Result<JobView>)new JobView("j1")).ToAcceptedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}")
         );
 
+    [HttpPost("finish")]
+    public ApiActionResult Finish() => Result.Success.ToActionResult(this, problems);
+
     [HttpPost("stop")]
-    public ApiAcceptedActionResult<Success> Stop() =>
-        ((Result<Success>)Result.Success).ToAcceptedActionResult(this, problems);
+    public ApiAcceptedActionResult Stop() => Result.Success.ToAcceptedActionResult(this, problems);
 
     [HttpPost("stop-tracked")]
-    public ApiAcceptedActionResult<Success> StopTracked() =>
-        ((Result<Success>)Result.Success).ToAcceptedActionResult(this, problems, "/mvc/jobs");
+    public ApiAcceptedActionResult StopTracked() => Result.Success.ToAcceptedActionResult(this, problems, "/mvc/jobs");
 }

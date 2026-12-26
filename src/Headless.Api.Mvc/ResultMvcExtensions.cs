@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Headless.Api;
 
 /// <summary>
-/// Extensions to convert a <see cref="Result{T}"/> to an MVC <see cref="ActionResult"/> response. The action picks the
+/// Extensions to convert a <see cref="Result"/> or a <see cref="Result{T}"/> to an MVC <see cref="ActionResult"/> response. The action picks the
 /// success status: 200 or 204, 201, or 202. Errors are mapped to HTTP status codes as follows:
 /// <list type="bullet">
 ///   <item><see cref="NotFoundError"/> → 404 Not Found</item>
@@ -29,8 +29,27 @@ namespace Headless.Api;
 public static class ResultMvcExtensions
 {
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an MVC action result: 200 OK with the value on success, 204 No Content for
-    /// <see cref="Success"/>, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result"/> to an MVC action result: 204 No Content on success, or the appropriate
+    /// problem-details response on failure.
+    /// </summary>
+    /// <param name="result">The result to convert.</param>
+    /// <param name="controller">The controller instance used to create action results.</param>
+    /// <param name="creator">The problem-details creator used to build error responses.</param>
+    /// <returns>An OpenAPI-aware action result representing the HTTP response.</returns>
+    /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
+    public static ApiActionResult ToActionResult(
+        this Result result,
+        ControllerBase controller,
+        IProblemDetailsCreator creator
+    )
+    {
+        return new ApiActionResult(
+            result.TryGetError(out var error) ? error.ToActionResult(controller, creator) : controller.NoContent()
+        );
+    }
+
+    /// <summary>
+    /// Converts a <see cref="Result{T}"/> to an MVC action result: 200 OK with the value on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <typeparam name="T">The success value type.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -51,12 +70,12 @@ public static class ResultMvcExtensions
             return new ApiActionResult<T>(error.ToActionResult(controller, creator));
         }
 
-        return new ApiActionResult<T>(typeof(T) == typeof(Success) ? controller.NoContent() : controller.Ok(value));
+        return new ApiActionResult<T>(controller.Ok(value));
     }
 
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an MVC action result: 201 Created with a <c>Location</c> field on success, with
-    /// the value unless it is <see cref="Success"/>, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result{T}"/> to an MVC action result: 201 Created with the value and a <c>Location</c> field
+    /// on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <typeparam name="T">The created resource type.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -78,14 +97,13 @@ public static class ResultMvcExtensions
 
         return new ApiCreatedActionResult<T>(
             result.TryGetValue(out var value, out var error)
-                ? controller.Created(location(value), _BodyOf(value))
+                ? controller.Created(location(value), value)
                 : error.ToActionResult(controller, creator)
         );
     }
 
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an MVC action result: 202 Accepted on success, with the value unless it is
-    /// <see cref="Success"/>, or the appropriate problem-details response on failure. Use it when the work continues after
+    /// Converts a <see cref="Result{T}"/> to an MVC action result: 202 Accepted with the value on success, or the appropriate problem-details response on failure. Use it when the work continues after
     /// the response.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
@@ -104,14 +122,14 @@ public static class ResultMvcExtensions
         return new ApiAcceptedActionResult<T>(
             result.TryGetValue(out var value, out var error)
                 // Pass the URI explicitly: Accepted(value) binds to Accepted(string uri) when T is string.
-                ? controller.Accepted(uri: (string?)null, _BodyOf(value))
+                ? controller.Accepted(uri: (string?)null, value)
                 : error.ToActionResult(controller, creator)
         );
     }
 
     /// <summary>
-    /// Converts a <see cref="Result{T}"/> to an MVC action result: 202 Accepted with a <c>Location</c> field on success,
-    /// with the value unless it is <see cref="Success"/>, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result{T}"/> to an MVC action result: 202 Accepted with the value and a <c>Location</c> field
+    /// on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
     /// <param name="result">The result to convert.</param>
@@ -133,14 +151,34 @@ public static class ResultMvcExtensions
 
         return new ApiAcceptedActionResult<T>(
             result.TryGetValue(out var value, out var error)
-                ? controller.Accepted(location(value), _BodyOf(value))
+                ? controller.Accepted(location(value), value)
                 : error.ToActionResult(controller, creator)
         );
     }
 
     /// <summary>
-    /// Converts a <c>Result&lt;Success&gt;</c> to an MVC action result: 202 Accepted without a body and with a
-    /// <c>Location</c> field on success, or the appropriate problem-details response on failure.
+    /// Converts a <see cref="Result"/> to an MVC action result: 202 Accepted without a body on success, or the
+    /// appropriate problem-details response on failure. Use it when the work continues after the response.
+    /// </summary>
+    /// <param name="result">The result to convert.</param>
+    /// <param name="controller">The controller instance used to create action results.</param>
+    /// <param name="creator">The problem-details creator used to build error responses.</param>
+    /// <returns>An OpenAPI-aware action result representing the HTTP response.</returns>
+    /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
+    public static ApiAcceptedActionResult ToAcceptedActionResult(
+        this Result result,
+        ControllerBase controller,
+        IProblemDetailsCreator creator
+    )
+    {
+        return new ApiAcceptedActionResult(
+            result.TryGetError(out var error) ? error.ToActionResult(controller, creator) : controller.Accepted()
+        );
+    }
+
+    /// <summary>
+    /// Converts a <see cref="Result"/> to an MVC action result: 202 Accepted without a body and with a <c>Location</c>
+    /// field on success, or the appropriate problem-details response on failure.
     /// </summary>
     /// <param name="result">The result to convert.</param>
     /// <param name="controller">The controller instance used to create action results.</param>
@@ -149,8 +187,8 @@ public static class ResultMvcExtensions
     /// <returns>An OpenAPI-aware action result representing the HTTP response.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="location"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="result"/> was never assigned.</exception>
-    public static ApiAcceptedActionResult<Success> ToAcceptedActionResult(
-        this Result<Success> result,
+    public static ApiAcceptedActionResult ToAcceptedActionResult(
+        this Result result,
         ControllerBase controller,
         IProblemDetailsCreator creator,
         string location
@@ -158,7 +196,11 @@ public static class ResultMvcExtensions
     {
         Argument.IsNotNull(location);
 
-        return result.ToAcceptedActionResult(controller, creator, _ => location);
+        return new ApiAcceptedActionResult(
+            result.TryGetError(out var error)
+                ? error.ToActionResult(controller, creator)
+                : controller.Accepted(uri: location)
+        );
     }
 
     /// <summary>
@@ -194,7 +236,4 @@ public static class ResultMvcExtensions
             _ => new ObjectResult(problemDetails) { StatusCode = problemDetails.Status },
         };
     }
-
-    // Success stands for "nothing to return", so it is never written as a body.
-    private static object? _BodyOf<T>(T value) => typeof(T) == typeof(Success) ? null : value;
 }

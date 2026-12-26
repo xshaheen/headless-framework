@@ -11,21 +11,66 @@ using Microsoft.AspNetCore.Http.Metadata;
 namespace Headless.Api;
 
 /// <summary>
+/// Executes a <see cref="Result"/> as 204 No Content, or as the error's problem-details response, and publishes the
+/// success response to endpoint metadata.
+/// </summary>
+/// <remarks>
+/// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
+/// endpoints never inject the creator.
+/// </remarks>
+[PublicAPI]
+public sealed class ApiHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult
+{
+    // A success carries nothing, so every request shares it.
+    internal static readonly ApiHttpResult NoContent = new();
+
+    private readonly Error? _error;
+
+    private ApiHttpResult() { }
+
+    internal ApiHttpResult(Error error)
+    {
+        _error = error;
+    }
+
+    int? IStatusCodeHttpResult.StatusCode =>
+        _error is null ? StatusCodes.Status204NoContent : ErrorProblemResponse.GetStatusCode(_error);
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
+    public Task ExecuteAsync(HttpContext httpContext)
+    {
+        Argument.IsNotNull(httpContext);
+
+        return _error is not null
+            ? ErrorProblemResponse.ExecuteAsync(httpContext, _error)
+            : TypedResults.NoContent().ExecuteAsync(httpContext);
+    }
+
+    /// <summary>Publishes the success response for OpenAPI discovery.</summary>
+    /// <param name="method">The endpoint method that returns this result.</param>
+    /// <param name="builder">The endpoint builder receiving response metadata.</param>
+    public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
+    {
+        Argument.IsNotNull(method);
+        Argument.IsNotNull(builder);
+        SuccessResponseMetadata.PopulateBodyless(builder, StatusCodes.Status204NoContent);
+    }
+}
+
+/// <summary>
 /// Executes a <see cref="Result{T}"/> as 200 OK with its value, or as the error's problem-details response, and
-/// publishes the success response to endpoint metadata. A <c>Result&lt;Success&gt;</c> answers 204 No Content.
+/// publishes the success response to endpoint metadata. <see cref="ApiHttpResult"/> is the form without a value.
 /// </summary>
 /// <typeparam name="T">The success value type.</typeparam>
 /// <remarks>
 /// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
-/// <see langword="null"/> for a failure or for <see cref="Success"/>.
+/// <see langword="null"/> for a failure.
 /// </remarks>
 [PublicAPI]
 public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult, IValueHttpResult
 {
-    private static int SuccessStatusCode =>
-        typeof(T) == typeof(Success) ? StatusCodes.Status204NoContent : StatusCodes.Status200OK;
-
     private readonly T? _value;
     private readonly Error? _error;
 
@@ -41,9 +86,9 @@ public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStat
     }
 
     int? IStatusCodeHttpResult.StatusCode =>
-        _error is null ? SuccessStatusCode : ErrorProblemResponse.GetStatusCode(_error);
+        _error is null ? StatusCodes.Status200OK : ErrorProblemResponse.GetStatusCode(_error);
 
-    object? IValueHttpResult.Value => _error is not null || typeof(T) == typeof(Success) ? null : _value;
+    object? IValueHttpResult.Value => _error is not null ? null : _value;
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -56,9 +101,7 @@ public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStat
             return ErrorProblemResponse.ExecuteAsync(httpContext, _error);
         }
 
-        return typeof(T) == typeof(Success)
-            ? TypedResults.NoContent().ExecuteAsync(httpContext)
-            : TypedResults.Ok(_value).ExecuteAsync(httpContext);
+        return TypedResults.Ok(_value).ExecuteAsync(httpContext);
     }
 
     /// <summary>Publishes the success response for OpenAPI discovery.</summary>
@@ -68,20 +111,19 @@ public sealed class ApiHttpResult<T> : IResult, IEndpointMetadataProvider, IStat
     {
         Argument.IsNotNull(method);
         Argument.IsNotNull(builder);
-        SuccessResponseMetadata.Populate(builder, SuccessStatusCode, typeof(T));
+        SuccessResponseMetadata.Populate(builder, StatusCodes.Status200OK, typeof(T));
     }
 }
 
 /// <summary>
 /// Executes a <see cref="Result{T}"/> as 201 Created with its value and a <c>Location</c> field, or as the error's
-/// problem-details response, and publishes the success response to endpoint metadata. A <c>Result&lt;Success&gt;</c>
-/// answers without a body.
+/// problem-details response, and publishes the success response to endpoint metadata.
 /// </summary>
 /// <typeparam name="T">The created resource type.</typeparam>
 /// <remarks>
 /// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
-/// <see langword="null"/> for a failure or for <see cref="Success"/>.
+/// <see langword="null"/> for a failure.
 /// </remarks>
 [PublicAPI]
 public sealed class ApiCreatedHttpResult<T>
@@ -113,7 +155,7 @@ public sealed class ApiCreatedHttpResult<T>
     int? IStatusCodeHttpResult.StatusCode =>
         _error is null ? StatusCodes.Status201Created : ErrorProblemResponse.GetStatusCode(_error);
 
-    object? IValueHttpResult.Value => _error is not null || typeof(T) == typeof(Success) ? null : _value;
+    object? IValueHttpResult.Value => _error is not null ? null : _value;
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -126,9 +168,7 @@ public sealed class ApiCreatedHttpResult<T>
             return ErrorProblemResponse.ExecuteAsync(httpContext, _error);
         }
 
-        return typeof(T) == typeof(Success)
-            ? TypedResults.Created(Location).ExecuteAsync(httpContext)
-            : TypedResults.Created(Location, _value).ExecuteAsync(httpContext);
+        return TypedResults.Created(Location, _value).ExecuteAsync(httpContext);
     }
 
     /// <summary>Publishes the success response for OpenAPI discovery.</summary>
@@ -143,9 +183,64 @@ public sealed class ApiCreatedHttpResult<T>
 }
 
 /// <summary>
+/// Executes a <see cref="Result"/> as 202 Accepted without a body, and with a <c>Location</c> field when one was given,
+/// or as the error's problem-details response, and publishes the success response to endpoint metadata.
+/// </summary>
+/// <remarks>
+/// Use it when the work continues after the response, such as an enqueued job or published message; the
+/// <c>Location</c> field tells the client where to follow it.
+/// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
+/// endpoints never inject the creator.
+/// </remarks>
+[PublicAPI]
+public sealed class ApiAcceptedHttpResult : IResult, IEndpointMetadataProvider, IStatusCodeHttpResult
+{
+    private readonly Error? _error;
+
+    internal ApiAcceptedHttpResult(string? location)
+    {
+        Location = location;
+    }
+
+    internal ApiAcceptedHttpResult(Error error)
+    {
+        _error = error;
+    }
+
+    /// <summary>
+    /// The <c>Location</c> of the response, or <see langword="null"/> for a failure or when none was given.
+    /// </summary>
+    public string? Location { get; }
+
+    int? IStatusCodeHttpResult.StatusCode =>
+        _error is null ? StatusCodes.Status202Accepted : ErrorProblemResponse.GetStatusCode(_error);
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
+    public Task ExecuteAsync(HttpContext httpContext)
+    {
+        Argument.IsNotNull(httpContext);
+
+        return _error is not null
+            ? ErrorProblemResponse.ExecuteAsync(httpContext, _error)
+            : TypedResults.Accepted(Location).ExecuteAsync(httpContext);
+    }
+
+    /// <summary>Publishes the success response for OpenAPI discovery.</summary>
+    /// <param name="method">The endpoint method that returns this result.</param>
+    /// <param name="builder">The endpoint builder receiving response metadata.</param>
+    public static void PopulateMetadata(MethodInfo method, EndpointBuilder builder)
+    {
+        Argument.IsNotNull(method);
+        Argument.IsNotNull(builder);
+        SuccessResponseMetadata.PopulateBodyless(builder, StatusCodes.Status202Accepted);
+    }
+}
+
+/// <summary>
 /// Executes a <see cref="Result{T}"/> as 202 Accepted with its value, and a <c>Location</c> field when one was given, or
-/// as the error's problem-details response, and publishes the success response to endpoint metadata. A
-/// <c>Result&lt;Success&gt;</c> answers without a body.
+/// as the error's problem-details response, and publishes the success response to endpoint metadata.
+/// <see cref="ApiAcceptedHttpResult"/> is the form without a value.
 /// </summary>
 /// <typeparam name="T">The accepted value type, typically a status or tracking resource.</typeparam>
 /// <remarks>
@@ -153,7 +248,7 @@ public sealed class ApiCreatedHttpResult<T>
 /// <c>Location</c> field tell the client where to follow it.
 /// The problem body is built when the result executes, from the request's <see cref="IProblemDetailsCreator"/>, so
 /// endpoints never inject the creator. <see cref="IValueHttpResult.Value"/> is the success value, and
-/// <see langword="null"/> for a failure or for <see cref="Success"/>.
+/// <see langword="null"/> for a failure.
 /// </remarks>
 [PublicAPI]
 public sealed class ApiAcceptedHttpResult<T>
@@ -185,7 +280,7 @@ public sealed class ApiAcceptedHttpResult<T>
     int? IStatusCodeHttpResult.StatusCode =>
         _error is null ? StatusCodes.Status202Accepted : ErrorProblemResponse.GetStatusCode(_error);
 
-    object? IValueHttpResult.Value => _error is not null || typeof(T) == typeof(Success) ? null : _value;
+    object? IValueHttpResult.Value => _error is not null ? null : _value;
 
     /// <inheritdoc/>
     /// <exception cref="InvalidOperationException">The result is a failure and no <see cref="IProblemDetailsCreator"/> is registered.</exception>
@@ -198,9 +293,7 @@ public sealed class ApiAcceptedHttpResult<T>
             return ErrorProblemResponse.ExecuteAsync(httpContext, _error);
         }
 
-        return typeof(T) == typeof(Success)
-            ? TypedResults.Accepted(Location).ExecuteAsync(httpContext)
-            : TypedResults.Accepted(Location, _value).ExecuteAsync(httpContext);
+        return TypedResults.Accepted(Location, _value).ExecuteAsync(httpContext);
     }
 
     /// <summary>Publishes the success response for OpenAPI discovery.</summary>

@@ -12,12 +12,9 @@ namespace Headless.Primitives;
 /// container that honors generic constraints skips the behavior for it.
 /// </remarks>
 [PublicAPI]
-public interface IResultFactory<TSelf>
+public interface IResultFactory<TSelf> : IResultOutcome
     where TSelf : IResultFactory<TSelf>
 {
-    /// <summary><see langword="true"/> when the operation succeeded.</summary>
-    bool IsSuccess { get; }
-
     /// <summary>Creates a failed result.</summary>
     /// <param name="error">The reason the operation failed.</param>
     /// <returns>A failed result carrying <paramref name="error"/>.</returns>

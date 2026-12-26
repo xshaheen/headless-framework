@@ -22,14 +22,14 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 ## Agent Rules
 
 - Describe every expected failure (not found, conflict, validation) with a factory on `Error`, and let the signature decide how to report it. In a method that returns `Result<T>`, return it: `return Error.NotFound("Order", id);`. In any other method, throw it: `throw Error.NotFound("Order", id);`. An endpoint answers both the same way. See [Return, throw, or validate](#return-throw-or-validate).
-- Give a new method a `Result<T>` return type, or `Result<Success>` when it has no value, when its caller handles the failure or is an endpoint. Otherwise return the plain value and throw.
+- Give a new method a `Result<T>` return type, or `Result` when it has no value, when its caller handles the failure or is an endpoint. Otherwise return the plain value and throw.
 - Never catch an exception only to turn it into a `Result<T>`. Let it reach the exception handler or the retry policy, which already know it.
 - Throw .NET's own exceptions for a bug (`ArgumentException`, `InvalidOperationException`), never an `Error`: a client must not read a defect as a business answer.
-- Return the value or the error itself: `return user;`, `return Error.NotFound("User", id);`, or `return Result.Success;`. `Result<T>` is a C# union of `T` and `Error`, so either converts. Never use a `default` `Result<T>`: it is neither outcome, and reading it throws `InvalidOperationException`.
+- Return the value or the error itself: `return user;`, `return Error.NotFound("User", id);`, or `return Result.Success;`. A value or an `Error` converts to `Result<T>`, and an `Error` to `Result`. Never use a `default` result of either type: it is neither outcome, and reading it throws `InvalidOperationException`.
 - Read a result with `TryGetValue(out var value, out var error)`, a `switch` over the value and the error kinds, or `Match`. There is no `.Value` or `.Error` property. In a job, message consumer, or hosted service, whose retry policy acts on exceptions, call `GetValueOrThrow()`.
-- Never drop a result: `await orders.CancelAsync(id);` loses the failure. Read it, return it, or call `GetValueOrThrow()`. `Headless.NET.Sdk` reports that statement as `EPC13`, a build error in CI and only a suggestion in test projects. Nothing reports a result dropped by an expression body (`async Task RunAsync() => await orders.CancelAsync(id);`) or by returning a `Task<Result<T>>` as a `Task`.
+- Never drop a result: `await orders.CancelAsync(id);` loses the failure. Read it, return it, or throw its error with `GetValueOrThrow()`, or `ThrowIfFailed()` on a `Result`. `Headless.NET.Sdk` reports that statement as `EPC13`, a build error in CI and only a suggestion in test projects. Nothing reports a result dropped by an expression body (`async Task RunAsync() => await orders.CancelAsync(id);`) or by returning a `Task<Result<T>>` as a `Task`.
 - Derive your own errors from `CustomError`, and only for a failure no framework kind describes. A broken business rule is a `ConflictError` with your own code. `Error` is `closed`, so no other base compiles, and a `switch` that handles every framework kind plus `CustomError` needs no default arm.
-- Never serialize a `Result<T>` or put one in a cache, message, or response body: `System.Text.Json` throws `NotSupportedException`. Serialize the value, or convert the result to an HTTP response.
+- Never serialize a `Result<T>` or a `Result`, or put one in a cache, message, or response body: `System.Text.Json` throws `NotSupportedException`. Serialize the value, or convert the result to an HTTP response.
 - Scale `Money` only by a `decimal`: `price * 1.15m`. `*` and `/` never take another `Money`. `+` and `-` take a `Money` and throw `InvalidOperationException` when the currency codes differ.
 - Use `Money` when an amount travels with its currency code. `MoneyAmount` is a `decimal` primitive with no currency code; `GetRounded()` rounds it to 2 decimal places with banker's rounding (`MidpointRounding.ToEven`).
 - Treat a `null` bound of `Range<T>` as infinity: a `null` `From` is unbounded below and a `null` `To` is unbounded above. Never use `null` as a concrete point value.
@@ -93,7 +93,7 @@ public void Ship()
 
 ### Results and errors
 
-`Result<T>` holds either a value or an `Error`. A result never carries an HTTP success status: the endpoint picks 200, 201, 202, or 204 when it converts the result. `Error` is a closed `record`, and each kind exposes a machine-readable `Code` and a human `Message`:
+`Result<T>` holds either a value or an `Error`. `Result` is the form for an operation with nothing to return: `Result.Success` or an `Error`. A result never carries an HTTP success status: the endpoint picks 200, 201, 202, or 204 when it converts the result. `Error` is a closed `record`, and each kind exposes a machine-readable `Code` and a human `Message`:
 
 | Factory | Error kind | Thrown as | HTTP |
 | --- | --- | --- | --- |
@@ -111,9 +111,25 @@ An error without a code of its own takes one from `CommonErrorCodes`: `g:conflic
 
 To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. An error without a descriptor uses its code, message, and metadata.
 
+`Result<T>` is a C# union, so `result switch { Order order => ..., NotFoundError missing => ..., Error error => ... }` works on it. `Result` has no value to match on and is not a union: a `switch` over error kinds does not work on the result itself. Take the error first:
+
+```csharp
+public async Task<Result> CancelAsync(Guid id, CancellationToken ct)
+{
+    var refund = await payments.RefundAsync(id, ct); // Result
+
+    if (refund.TryGetError(out var error))
+    {
+        return error is NotFoundError ? Result.Success : error; // never paid, so nothing to refund
+    }
+
+    return Result.Success;
+}
+```
+
 ### Thrown errors
 
-`throw Error.X(...)` raises the exception in the table, because an `Error` converts to it. `GetValueOrThrow()` throws the same exception for a failed result.
+`throw Error.X(...)` raises the exception in the table, because an `Error` converts to it. `GetValueOrThrow()` on a `Result<T>` and `ThrowIfFailed()` on a `Result` throw the same exception for a failed result.
 
 - **Catch by kind.** `catch (NotFoundException)` catches every thrown `NotFoundError`, and `catch (ErrorException)` every thrown error. The framework's refusals join the kind they answer with: `MissingTenantContextException` and `TenantMismatchException` are `ForbiddenException`s, `CrossTenantWriteException` and `VersionMismatchException` are `ConflictException`s, and `AttemptLimiterUnavailableException` is a `ServiceUnavailableException`. When you retry on a conflict, exclude `CrossTenantWriteException` first.
 - **Read the error.** `exception.Error` is the `Error` that was thrown. Match on its kind for what the kind adds: `if (exception.Error is ConflictError { Errors: var errors })`.
@@ -404,7 +420,7 @@ var amount = new MoneyAmount(9.875m).GetRounded(); // 9.88 (MidpointRounding.ToE
 
 ### API
 
-- **Results:** `Result<T>` (`IsSuccess`, `TryGetValue`, `TryGetError`, `Match`, `Map`, and `Failure(error)`), `Success` with `Result.Success`, `Error` with its factories and kinds, `CustomError`, `ErrorDescriptor`, and `CommonErrorCodes`. `IResultFactory<TSelf>` lets generic code, such as a pipeline behavior, create a failed result of the response type.
+- **Results:** `Result<T>` (`IsSuccess`, `TryGetValue`, `TryGetError`, `Match`, `Map`, and `Failure(error)`), `Result` (`Success`, `IsSuccess`, `TryGetError`, `Match`, `ThrowIfFailed`, and `Failure(error)`), `Error` with its factories and kinds, `CustomError`, `ErrorDescriptor`, and `CommonErrorCodes`. `IResultFactory<TSelf>` lets generic code, such as a pipeline behavior, create a failed result of the response type. `IResultOutcome` (`IsSuccess`, `TryGetError`) lets code that receives any value ask whether it is a failed `Result` or `Result<T>`: `value is IResultOutcome outcome && outcome.TryGetError(out var error)`.
 - **Exceptions:** `ErrorException` and one derived type per error kind ([Results and errors](#results-and-errors)), `VersionMismatchException` (a `ConflictException` for a stale optimistic-concurrency write: 412 `g:precondition_failed` when the endpoint accepted the request's `If-Match` tag, else 409), and `IHasError` for an exception that carries an error over a base class of its own. Each constructor takes the error, an optional log message, and an optional inner exception. `Error.NotFound(entity, key)` takes any key, so pass a typed ID as it is.
 - **Generated primitives** (`IPrimitive<T>`): `UserId`, `AccountId`, `MoneyAmount`, and `Month` (1 to 12).
 - **Value objects:** `Money`, `PhoneNumber` (country calling code and national number), `GeoCoordinate` and `FullGeoCoordinate` (range-checked latitude and longitude, Haversine distance), `Range<T>` (inclusive and exclusive containment, overlap), `PreferredLocale`, `LocalizedText` (immutable `culture -> value` map for translated entity fields), and `TimeUnit` (duration strings).
@@ -417,7 +433,7 @@ None. You construct the types directly; there is no DI registration or options.
 
 ### Design and runtime behavior
 
-- **Results.** The `Error` factories copy the error collections you pass. Reading the value or the error of a `default` `Result<T>` throws `InvalidOperationException`; equality, `GetHashCode()`, and `ToString()` do not. A pattern tests the content, not the result: `result is User` asks whether it succeeded. Reading a result with `TryGetValue` allocates nothing.
+- **Results.** The `Error` factories copy the error collections you pass. Reading a `default` `Result<T>` or `Result` throws `InvalidOperationException`; equality, `GetHashCode()`, and `ToString()` do not. On a `Result<T>`, a pattern tests the content, not the result: `result is User` asks whether it succeeded. `Result.Success` and reading either type with its `TryGet` methods allocate nothing.
 - **`ErrorDescriptor`.** It is immutable: constructors copy `(Key, Value)` tuples or `ReadOnlySpan<(string Key, object? Value)>` into a case-insensitive camelCase parameter bag, and `WithParam`/`WithParams` return a new instance without mutating `this`, so parameterless descriptors can be safely cached as static singletons.
 - **`MessageDescriptor`.** Construct with an explicit machine-readable `Code` and localized `Description` (or generate via `Headless.Generator.Resources`).
 - **`BidiText`.** Wrap LTR tokens (dates, negative amounts, hyphenated codes) with `BidiText.IsolateLtrIfRtl(value, uiCulture)` when interpolating into Arabic/RTL prose; it is a no-op for LTR cultures and empty strings. Use `BidiText.IsolateLtr(value)` to wrap unconditionally.

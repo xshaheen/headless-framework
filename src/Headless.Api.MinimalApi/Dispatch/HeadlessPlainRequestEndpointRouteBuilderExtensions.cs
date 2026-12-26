@@ -14,7 +14,7 @@ namespace Headless.Api;
 
 /// <summary>
 /// Maps a route whose whole handler is "bind the mediator request, send it, return its value", for a request whose
-/// handler returns the value itself rather than a <see cref="Result{T}"/>.
+/// handler returns the value itself rather than a <see cref="Result"/> or a <see cref="Result{T}"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -50,7 +50,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapGetRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -89,7 +89,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapDeleteRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -128,7 +128,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -149,7 +149,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostRequestFromParameters<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -174,7 +174,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="location">Builds the created resource's URI from the handler's value.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern,
@@ -218,7 +218,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="location">Builds the created resource's URI from the handler's value.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostRequestFromParameters<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern,
@@ -289,7 +289,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPutRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -310,7 +310,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPutRequestFromParameters<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -367,7 +367,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPatchRequest<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -388,7 +388,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPatchRequestFromParameters<TRequest, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -445,7 +445,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapGetQuery<TQuery, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -484,7 +484,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostQuery<TQuery, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -505,7 +505,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapDeleteCommand<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -544,7 +544,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostCommand<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -565,7 +565,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostCommandFromParameters<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -590,7 +590,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="location">Builds the created resource's URI from the handler's value.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostCommand<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern,
@@ -634,7 +634,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="location">Builds the created resource's URI from the handler's value.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPostCommandFromParameters<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern,
@@ -705,7 +705,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPutCommand<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -726,7 +726,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPutCommandFromParameters<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -783,7 +783,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPatchCommand<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -804,7 +804,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     /// <param name="pattern">The route pattern.</param>
     /// <returns>The endpoint builder for further conventions.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result{T}"/>.</exception>
+    /// <exception cref="InvalidOperationException"><typeparamref name="TResponse"/> is a <see cref="Result"/> or a <see cref="Result{T}"/>.</exception>
     public static RouteHandlerBuilder MapPatchCommandFromParameters<TCommand, TResponse>(
         this IEndpointRouteBuilder endpoints,
         [StringSyntax("Route")] string pattern
@@ -854,16 +854,23 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return endpoints.MapPatch(pattern, _CommandFromParameters<TCommand>);
     }
 
-    // A message whose handler returns Result<T> also meets IRequest<TResponse> when the caller names Result<T>
+    // A message whose handler returns a result also meets IRequest<TResponse> when the caller names the result type
     // as TResponse, which would serialize the wrapper instead of converting it. Fail at mapping, where the call is.
     private static void _EnsurePlainResponse<TResponse>()
     {
         var type = typeof(TResponse);
 
+        if (type == typeof(Result))
+        {
+            throw new InvalidOperationException(
+                "The response type is a Result, which has no success value. Use the <TMessage> overload for a handler that returns Result."
+            );
+        }
+
         if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Result<>))
         {
             throw new InvalidOperationException(
-                $"The response type {type} is a Result<T>. Name the success type instead: <TMessage, T> for a handler that returns Result<T>, or the <TMessage> overload for Result<Success>."
+                $"The response type {type} is a Result<T>. Name the success type instead: <TMessage, T>."
             );
         }
     }
@@ -884,7 +891,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiHttpResult<TResponse>(response);
     }
 
-    private static async Task<ApiHttpResult<Success>> _RequestFromParameters<TRequest>(
+    private static async Task<ApiHttpResult> _RequestFromParameters<TRequest>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -893,7 +900,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-        return new ApiHttpResult<Success>(Result.Success);
+        return ApiHttpResult.NoContent;
     }
 
     // EmptyBodyBehavior.Allow binds an empty body as null so the handler answers it with a problem-details 400; the
@@ -915,7 +922,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiHttpResult<TResponse>(response);
     }
 
-    private static async Task<ApiHttpResult<Success>> _RequestFromBody<TRequest>(
+    private static async Task<ApiHttpResult> _RequestFromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -924,12 +931,12 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         if (request is null)
         {
-            return new ApiHttpResult<Success>(MalformedRequestError.Instance);
+            return new ApiHttpResult(MalformedRequestError.Instance);
         }
 
         await sender.Send(request, cancellationToken).ConfigureAwait(false);
 
-        return new ApiHttpResult<Success>(Result.Success);
+        return ApiHttpResult.NoContent;
     }
 
     private static async Task<ApiHttpResult<TResponse>> _QueryFromParameters<TQuery, TResponse>(
@@ -944,7 +951,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiHttpResult<TResponse>(response);
     }
 
-    private static async Task<ApiHttpResult<Success>> _QueryFromParameters<TQuery>(
+    private static async Task<ApiHttpResult> _QueryFromParameters<TQuery>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -953,7 +960,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         await sender.Send(query, cancellationToken).ConfigureAwait(false);
 
-        return new ApiHttpResult<Success>(Result.Success);
+        return ApiHttpResult.NoContent;
     }
 
     private static async Task<ApiHttpResult<TResponse>> _QueryFromBody<TQuery, TResponse>(
@@ -985,7 +992,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiHttpResult<TResponse>(response);
     }
 
-    private static async Task<ApiHttpResult<Success>> _CommandFromParameters<TCommand>(
+    private static async Task<ApiHttpResult> _CommandFromParameters<TCommand>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -994,7 +1001,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         await sender.Send(command, cancellationToken).ConfigureAwait(false);
 
-        return new ApiHttpResult<Success>(Result.Success);
+        return ApiHttpResult.NoContent;
     }
 
     private static async Task<ApiHttpResult<TResponse>> _CommandFromBody<TCommand, TResponse>(
@@ -1014,7 +1021,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiHttpResult<TResponse>(response);
     }
 
-    private static async Task<ApiHttpResult<Success>> _CommandFromBody<TCommand>(
+    private static async Task<ApiHttpResult> _CommandFromBody<TCommand>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -1023,11 +1030,11 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         if (command is null)
         {
-            return new ApiHttpResult<Success>(MalformedRequestError.Instance);
+            return new ApiHttpResult(MalformedRequestError.Instance);
         }
 
         await sender.Send(command, cancellationToken).ConfigureAwait(false);
 
-        return new ApiHttpResult<Success>(Result.Success);
+        return ApiHttpResult.NoContent;
     }
 }

@@ -116,7 +116,7 @@ public sealed class StandardProblemResponseDocumentTests : TestBase
     public async Task should_document_a_plain_result_action_and_an_api_result_endpoint_alike()
     {
         // given an authenticated MVC action that binds a body and returns a plain value, and the same route on Minimal
-        // API returning an Result<Success>
+        // API returning a Result
         var document = await _GetDocumentAsync(app =>
             app.MapPost("/minimal/compare/{id:int}", (int id, ComparePayload payload) =>
                     ((Result<int>)(id + payload.Count)).ToHttpResult()

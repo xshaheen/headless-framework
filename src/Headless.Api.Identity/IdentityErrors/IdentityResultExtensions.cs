@@ -7,7 +7,7 @@ namespace Headless.Api.Identity;
 
 /// <summary>
 /// Extension methods for converting between <see cref="IdentityError"/>/<see cref="IdentityResult"/>
-/// and the framework's <see cref="ErrorDescriptor"/>/<see cref="Result{T}"/> types.
+/// and the framework's <see cref="ErrorDescriptor"/>/<see cref="Result"/> types.
 /// </summary>
 [PublicAPI]
 public static class IdentityResultExtensions
@@ -47,7 +47,7 @@ public static class IdentityResultExtensions
     }
 
     /// <summary>
-    /// Converts an <see cref="IdentityResult"/> to a <see cref="Result{T}"/> with no value.
+    /// Converts an <see cref="IdentityResult"/> to a <see cref="Result"/>.
     /// </summary>
     /// <param name="result">The identity result to convert.</param>
     /// <returns>
@@ -55,7 +55,7 @@ public static class IdentityResultExtensions
     /// otherwise a <see cref="ConflictError"/> that carries every converted <see cref="ErrorDescriptor"/>, or the
     /// unknown-error descriptor when Identity reports a failure without any error.
     /// </returns>
-    public static Result<Success> ToResult(this IdentityResult result)
+    public static Result ToResult(this IdentityResult result)
     {
         if (result.Succeeded)
         {

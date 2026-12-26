@@ -225,7 +225,6 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         {
             () => endpoints.MapGetRequest<FindResultItem, Result<ItemView>>("/items/{id}"),
             () => endpoints.MapPostRequest<FindResultItem, Result<ItemView>>("/items", _ => "/items/a1"),
-            () => endpoints.MapGetQuery<CheckResultQuery, Result<Success>>("/items/{id}"),
             () => endpoints.MapPatchCommand<MutateResultCommand, Result<ItemView>>("/items/{id}"),
         };
 
@@ -237,6 +236,9 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             // then
             act.Should().Throw<InvalidOperationException>().WithMessage("*Result<T>*");
         }
+
+        var mapPlain = () => endpoints.MapGetQuery<CheckResultQuery, Result>("/items/{id}");
+        mapPlain.Should().Throw<InvalidOperationException>().WithMessage("*Use the <TMessage> overload*");
 
         endpoints.DataSources.Should().BeEmpty();
     }
@@ -388,7 +390,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
 
     public sealed record CheckItemQuery(string Id) : IQuery<Unit>;
 
-    public sealed record CheckResultQuery(string Id) : IQuery<Result<Success>>;
+    public sealed record CheckResultQuery(string Id) : IQuery<Result>;
 
     public sealed record MutateResultCommand(string Id) : ICommand<Result<ItemView>>;
 }

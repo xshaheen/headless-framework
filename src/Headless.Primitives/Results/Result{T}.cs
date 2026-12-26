@@ -11,7 +11,7 @@ namespace Headless.Primitives;
 /// <summary>
 /// The outcome of an operation that can fail for an expected reason: either a value or an <see cref="Error"/>.
 /// </summary>
-/// <typeparam name="T">The value type. Use <see cref="Success"/> for an operation with nothing to return.</typeparam>
+/// <typeparam name="T">The value type. Use <see cref="Result"/> for an operation with nothing to return.</typeparam>
 /// <remarks>
 /// <para>
 /// The type is a C# union of <typeparamref name="T"/> and <see cref="Error"/>, so a method returns either one directly:
@@ -203,8 +203,8 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
 }
 
 /// <summary>
-/// Refuses to serialize a <see cref="Result{T}"/> with a message that says what to do instead of the serializer's own
-/// error about union cases. Not meant to be used by application code.
+/// Refuses to serialize a <see cref="Result"/> or a <see cref="Result{T}"/> with a message that says what to do, instead
+/// of the serializer's own error about union cases. Not meant to be used by application code.
 /// </summary>
 /// <remarks>
 /// It is public because the JSON source generator constructs it from the application's own assembly.
@@ -216,16 +216,18 @@ public sealed class ResultJsonConverter : JsonConverterFactory
     /// <inheritdoc/>
     public override bool CanConvert(Type typeToConvert)
     {
-        return typeToConvert.IsGenericType && typeToConvert.GetGenericTypeDefinition() == typeof(Result<>);
+        return typeToConvert == typeof(Result)
+            || (typeToConvert.IsGenericType && typeToConvert.GetGenericTypeDefinition() == typeof(Result<>));
     }
 
     /// <inheritdoc/>
     /// <exception cref="NotSupportedException">Always: a result is not a JSON contract.</exception>
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
     {
+        var fix = typeToConvert == typeof(Result) ? "." : ", or serialize the value inside it.";
+
         throw new NotSupportedException(
-            $"'{typeToConvert}' is not a JSON contract. Return it through a Headless endpoint helper or "
-                + "ToHttpResult(), or serialize the value inside it."
+            $"'{typeToConvert}' is not a JSON contract. Return it through a Headless endpoint helper or ToHttpResult(){fix}"
         );
     }
 }

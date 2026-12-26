@@ -76,7 +76,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await ((Result<Success>)Result.Success).ToHttpResult().ExecuteAsync(httpContext);
+        await Result.Success.ToHttpResult().ExecuteAsync(httpContext);
 
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status204NoContent);
@@ -91,7 +91,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result<Success>.Failure(Error.NotFound("Item", "a1")).ToHttpResult().ExecuteAsync(httpContext);
+        await Result.Failure(Error.NotFound("Item", "a1")).ToHttpResult().ExecuteAsync(httpContext);
 
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
@@ -103,7 +103,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // given
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
-        var result = Result<Success>.Failure(Error.Conflict("Taken.")).ToHttpResult();
+        var result = Result.Failure(Error.Conflict("Taken.")).ToHttpResult();
 
         // when
         var action = () => result.ExecuteAsync(httpContext);
@@ -133,24 +133,6 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         httpContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("id").GetString().Should().Be("a1");
-    }
-
-    [Fact]
-    public async Task should_write_a_bodyless_201_for_a_unit_created_success()
-    {
-        // given
-        await using var services = MinimalApiTestHost.CreateServices();
-        var httpContext = MinimalApiTestHost.CreateHttpContext(services);
-        var result = ((Result<Success>)Result.Success).ToCreatedHttpResult(_ => "/items/a1");
-
-        // when
-        await result.ExecuteAsync(httpContext);
-
-        // then
-        ((IValueHttpResult)result).Value.Should().BeNull();
-        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
-        httpContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
-        httpContext.Response.Body.Length.Should().Be(0);
     }
 
     [Fact]
@@ -291,8 +273,8 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var locatedContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await ((Result<Success>)Result.Success).ToAcceptedHttpResult().ExecuteAsync(bareContext);
-        var located = ((Result<Success>)Result.Success).ToAcceptedHttpResult("/jobs/j1");
+        await Result.Success.ToAcceptedHttpResult().ExecuteAsync(bareContext);
+        var located = Result.Success.ToAcceptedHttpResult("/jobs/j1");
         await located.ExecuteAsync(locatedContext);
 
         // then
@@ -311,7 +293,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // given
         await using var services = MinimalApiTestHost.CreateServices();
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
-        var result = Result<Success>.Failure(Error.NotFound("Job", "j1")).ToAcceptedHttpResult("/jobs/j1");
+        var result = Result.Failure(Error.NotFound("Job", "j1")).ToAcceptedHttpResult("/jobs/j1");
 
         // when
         await result.ExecuteAsync(httpContext);
@@ -328,9 +310,9 @@ public sealed class ApiHttpResultExecutionTests : TestBase
     {
         // when
         var nullLocation = () => ((Result<Item>)new Item("j1", "Export")).ToAcceptedHttpResult(null!);
-        var nullUnitLocation = () => ((Result<Success>)Result.Success).ToAcceptedHttpResult((string)null!);
+        var nullUnitLocation = () => Result.Success.ToAcceptedHttpResult((string)null!);
         var defaultResult = () => default(Result<Item>).ToAcceptedHttpResult();
-        var defaultUnitResult = () => default(Result<Success>).ToAcceptedHttpResult();
+        var defaultUnitResult = () => default(Result).ToAcceptedHttpResult();
 
         // then
         nullLocation.Should().Throw<ArgumentNullException>();
@@ -352,7 +334,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
             new RequestDelegateFactoryOptions { EndpointBuilder = valued }
         );
         _ = RequestDelegateFactory.Create(
-            (Func<ApiAcceptedHttpResult<Success>>)_AcceptedUnitEndpoint,
+            (Func<ApiAcceptedHttpResult>)_AcceptedUnitEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = unit }
         );
 
@@ -385,9 +367,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         ];
 
         // when
-        var statuses = errors.Select(error =>
-            ((IStatusCodeHttpResult)Result<Success>.Failure(error).ToHttpResult()).StatusCode
-        );
+        var statuses = errors.Select(error => ((IStatusCodeHttpResult)Result.Failure(error).ToHttpResult()).StatusCode);
 
         // then - an error the framework does not know reports no status before it executes: the application may map
         // it to another status, and only the request's services can say which
@@ -403,11 +383,11 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var unavailableContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result<Success>
+        await Result
             .Failure(Error.TooManyRequests(TimeSpan.FromSeconds(15)))
             .ToHttpResult()
             .ExecuteAsync(rateLimitedContext);
-        await Result<Success>.Failure(Error.ServiceUnavailable()).ToHttpResult().ExecuteAsync(unavailableContext);
+        await Result.Failure(Error.ServiceUnavailable()).ToHttpResult().ExecuteAsync(unavailableContext);
 
         // then
         rateLimitedContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
@@ -431,7 +411,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result<Success>.Failure(new QuotaExceededError()).ToHttpResult().ExecuteAsync(httpContext);
+        await Result.Failure(new QuotaExceededError()).ToHttpResult().ExecuteAsync(httpContext);
 
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
@@ -449,7 +429,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result<Success>.Failure(new QuotaExceededError()).ToHttpResult().ExecuteAsync(httpContext);
+        await Result.Failure(new QuotaExceededError()).ToHttpResult().ExecuteAsync(httpContext);
 
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
@@ -466,7 +446,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
     private static ApiAcceptedHttpResult<Item> _AcceptedEndpoint() => throw new NotSupportedException();
 
-    private static ApiAcceptedHttpResult<Success> _AcceptedUnitEndpoint() => throw new NotSupportedException();
+    private static ApiAcceptedHttpResult _AcceptedUnitEndpoint() => throw new NotSupportedException();
 
     public sealed record Item(string Id, string Name);
 }

@@ -18,7 +18,7 @@ namespace Tests.Extensions;
 public sealed class ResultMvcExtensionsTests : TestBase
 {
     // PopulateMetadata ignores the method; any method stands in for the action.
-    private static readonly MethodInfo _ActionMethod = ((Func<ApiActionResult<Success>?>)_Action).Method;
+    private static readonly MethodInfo _ActionMethod = ((Func<ApiActionResult?>)_Action).Method;
 
     #region OpenAPI metadata
 
@@ -49,7 +49,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
                 ApiActionResult<string>.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "unit":
-                ApiActionResult<Success>.PopulateMetadata(_ActionMethod, builder);
+                ApiActionResult.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "created":
                 ApiCreatedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
@@ -58,7 +58,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
                 ApiAcceptedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "accepted-unit":
-                ApiAcceptedActionResult<Success>.PopulateMetadata(_ActionMethod, builder);
+                ApiAcceptedActionResult.PopulateMetadata(_ActionMethod, builder);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null);
@@ -107,7 +107,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
     #endregion
 
-    #region Result<T> and Result<Success> Tests
+    #region Result<T> and Result Tests
 
     [Fact]
     public void should_return_ok_with_value_when_valued_result_succeeds()
@@ -132,10 +132,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
     public void should_return_no_content_when_unit_result_succeeds()
     {
         // when
-        var actionResult = ((Result<Success>)Result.Success).ToActionResult(
-            _CreateController(),
-            _CreateProblemDetailsCreator()
-        );
+        var actionResult = Result.Success.ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
 
         // then
         var noContentResult = actionResult.Result.Should().BeOfType<NoContentResult>().Subject;
@@ -156,7 +153,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
         // when
         var innerResult = hasValue
             ? Result<string>.Failure(error).ToActionResult(controller, creator).Result
-            : Result<Success>.Failure(error).ToActionResult(controller, creator).Result;
+            : Result.Failure(error).ToActionResult(controller, creator).Result;
 
         // then
         _AssertProblemResult<ConflictObjectResult>(innerResult, StatusCodes.Status409Conflict);
@@ -174,7 +171,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
         // when
         Action action = hasValue
             ? () => _ = default(Result<string>).ToActionResult(controller, creator)
-            : () => _ = default(Result<Success>).ToActionResult(controller, creator);
+            : () => _ = default(Result).ToActionResult(controller, creator);
 
         // then
         action.Should().Throw<InvalidOperationException>();
@@ -200,23 +197,6 @@ public sealed class ResultMvcExtensionsTests : TestBase
         created.Location.Should().Be("/items/a1");
         created.Value.Should().Be("a1");
         ((IConvertToActionResult)actionResult).Convert().Should().BeSameAs(created);
-    }
-
-    [Fact]
-    public void should_return_created_without_a_body_for_a_unit_success()
-    {
-        // when
-        var actionResult = ((Result<Success>)Result.Success).ToCreatedActionResult(
-            _CreateController(),
-            _CreateProblemDetailsCreator(),
-            _ => "/items/a1"
-        );
-
-        // then
-        var created = actionResult.Result.Should().BeOfType<CreatedResult>().Subject;
-        created.StatusCode.Should().Be(StatusCodes.Status201Created);
-        created.Location.Should().Be("/items/a1");
-        created.Value.Should().BeNull();
     }
 
     [Fact]
@@ -257,10 +237,8 @@ public sealed class ResultMvcExtensionsTests : TestBase
             (true, not null) => ((Result<string>)"job-1")
                 .ToAcceptedActionResult(controller, creator, id => $"/jobs/{id}")
                 .Result,
-            (false, null) => ((Result<Success>)Result.Success).ToAcceptedActionResult(controller, creator).Result,
-            (false, not null) => ((Result<Success>)Result.Success)
-                .ToAcceptedActionResult(controller, creator, expectedLocation)
-                .Result,
+            (false, null) => Result.Success.ToAcceptedActionResult(controller, creator).Result,
+            (false, not null) => Result.Success.ToAcceptedActionResult(controller, creator, expectedLocation).Result,
         };
 
         // then
@@ -280,7 +258,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
         // when
         var valued = Result<string>.Failure(error).ToAcceptedActionResult(controller, creator);
-        var unit = Result<Success>.Failure(error).ToAcceptedActionResult(controller, creator, "/jobs/x");
+        var unit = Result.Failure(error).ToAcceptedActionResult(controller, creator, "/jobs/x");
 
         // then
         valued.Result.Should().BeOfType<ConflictObjectResult>();
@@ -298,7 +276,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
         var created = () => ((Result<string>)"a1").ToCreatedActionResult(controller, creator, null!);
         var accepted = () =>
             ((Result<string>)"a1").ToAcceptedActionResult(controller, creator, (Func<string, string>)null!);
-        var unit = () => ((Result<Success>)Result.Success).ToAcceptedActionResult(controller, creator, (string)null!);
+        var unit = () => Result.Success.ToAcceptedActionResult(controller, creator, (string)null!);
 
         // then
         created.Should().Throw<ArgumentNullException>();
@@ -559,7 +537,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
-    private static ApiActionResult<Success>? _Action() => null;
+    private static ApiActionResult? _Action() => null;
 
     private static TestController _CreateController()
     {

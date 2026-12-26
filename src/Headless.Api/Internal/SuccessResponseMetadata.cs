@@ -8,8 +8,8 @@ using Microsoft.AspNetCore.Http.Metadata;
 namespace Headless.Api;
 
 /// <summary>
-/// The success response an endpoint that returns a <see cref="Result{T}"/> publishes, shared by the Minimal API and
-/// MVC result types.
+/// The success response an endpoint that returns a <see cref="Result"/> or a <see cref="Result{T}"/> publishes, shared by the
+/// Minimal API and MVC result types.
 /// </summary>
 /// <remarks>
 /// Error responses are not published here: Headless.OpenApi documents the problem responses on every operation, so an
@@ -17,18 +17,15 @@ namespace Headless.Api;
 /// </remarks>
 internal static class SuccessResponseMetadata
 {
+    // A bodyless response is typeof(void), as the native NoContent result declares it: MVC's API Explorer drops a
+    // response type whose Type is null.
+    public static void PopulateBodyless(EndpointBuilder builder, int successStatusCode)
+    {
+        builder.Metadata.Add(new ProducesResponseTypeMetadata(successStatusCode, typeof(void), []));
+    }
+
     public static void Populate(EndpointBuilder builder, int successStatusCode, Type valueType)
     {
-        var hasBody = valueType != typeof(Success);
-
-        // A bodyless response is typeof(void), as the native NoContent result declares it: MVC's API Explorer drops a
-        // response type whose Type is null.
-        builder.Metadata.Add(
-            new ProducesResponseTypeMetadata(
-                successStatusCode,
-                hasBody ? valueType : typeof(void),
-                hasBody ? ["application/json"] : []
-            )
-        );
+        builder.Metadata.Add(new ProducesResponseTypeMetadata(successStatusCode, valueType, ["application/json"]));
     }
 }

@@ -34,7 +34,7 @@ public sealed class ResultExtensionsTests : TestBase
         Delegate endpoint = endpointKind switch
         {
             "valued" => (Func<ApiHttpResult<string>>)_GenericEndpoint,
-            "unit" => (Func<ApiHttpResult<Success>>)_UnitEndpoint,
+            "unit" => (Func<ApiHttpResult>)_UnitEndpoint,
             "async-valued" => (Func<Task<ApiHttpResult<string>>>)_GenericAsyncEndpoint,
             _ => throw new ArgumentOutOfRangeException(nameof(endpointKind), endpointKind, message: null),
         };
@@ -98,7 +98,7 @@ public sealed class ResultExtensionsTests : TestBase
 
     #endregion
 
-    #region Result<T> and Result<Success> Tests
+    #region Result<T> and Result Tests
 
     [Theory]
     [InlineData(true, true, StatusCodes.Status200OK)]
@@ -115,12 +115,12 @@ public sealed class ResultExtensionsTests : TestBase
         {
             (true, true) => ((Result<string>)"test-value").ToHttpResult(),
             (true, false) => Result<string>.Failure(error).ToHttpResult(),
-            (false, true) => ((Result<Success>)Result.Success).ToHttpResult(),
-            (false, false) => Result<Success>.Failure(error).ToHttpResult(),
+            (false, true) => Result.Success.ToHttpResult(),
+            (false, false) => Result.Failure(error).ToHttpResult(),
         };
 
         // then
-        httpResult.Should().BeOfType(hasValue ? typeof(ApiHttpResult<string>) : typeof(ApiHttpResult<Success>));
+        httpResult.Should().BeOfType(hasValue ? typeof(ApiHttpResult<string>) : typeof(ApiHttpResult));
         ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(expectedStatus);
 
         if (hasValue && isSuccess)
@@ -137,7 +137,7 @@ public sealed class ResultExtensionsTests : TestBase
         // when
         Action action = hasValue
             ? () => _ = default(Result<string>).ToHttpResult()
-            : () => _ = default(Result<Success>).ToHttpResult();
+            : () => _ = default(Result).ToHttpResult();
 
         // then
         action.Should().Throw<InvalidOperationException>();
@@ -416,7 +416,7 @@ public sealed class ResultExtensionsTests : TestBase
 
     private static Task<ApiHttpResult<string>> _GenericAsyncEndpoint() => throw new NotSupportedException();
 
-    private static ApiHttpResult<Success> _UnitEndpoint() => throw new NotSupportedException();
+    private static ApiHttpResult _UnitEndpoint() => throw new NotSupportedException();
 
     #endregion
 

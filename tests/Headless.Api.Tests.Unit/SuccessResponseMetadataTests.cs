@@ -37,7 +37,7 @@ public sealed class SuccessResponseMetadataTests : TestBase
         var builder = _CreateEndpointBuilder();
 
         // when
-        SuccessResponseMetadata.Populate(builder, StatusCodes.Status204NoContent, typeof(Success));
+        SuccessResponseMetadata.PopulateBodyless(builder, StatusCodes.Status204NoContent);
 
         // then
         var success = builder.Metadata.OfType<IProducesResponseTypeMetadata>().First();
