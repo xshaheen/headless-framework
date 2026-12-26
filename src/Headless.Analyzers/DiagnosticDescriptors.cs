@@ -48,6 +48,30 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor LiteralKey = new(
+        "HF3004",
+        _Resource("LiteralKeyTitle"),
+        _Resource("LiteralKeyMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("LiteralKeyDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3004",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor InvalidKeyDeclaration = new(
+        "HF3005",
+        _Resource("InvalidKeyDeclarationTitle"),
+        _Resource("InvalidKeyDeclarationMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("InvalidKeyDeclarationDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3005",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor HiddenBlockFailure = new(
         "HF3003",
         _Resource("HiddenBlockFailureTitle"),

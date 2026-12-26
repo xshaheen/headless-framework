@@ -18,14 +18,23 @@
     <ProjectReference Include="..\..\src\Headless.Api\Headless.Api.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.Mvc\Headless.Api.Mvc.csproj" />
     <ProjectReference Include="..\..\src\Headless.Api.ServiceDefaults\Headless.Api.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.Bcl\Headless.Caching.Bcl.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.DistributedLocks\Headless.Caching.DistributedLocks.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.Hybrid\Headless.Caching.Hybrid.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.Hybrid.Messaging\Headless.Caching.Hybrid.Messaging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.InMemory\Headless.Caching.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Caching.OutputCache\Headless.Caching.OutputCache.csproj" />
     <ProjectReference Include="..\..\src\Headless.Caching.Redis\Headless.Caching.Redis.csproj" />
     <ProjectReference Include="..\..\src\Headless.Cluster.Dashboard\Headless.Cluster.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Coordination.PostgreSql\Headless.Coordination.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Coordination.SqlServer\Headless.Coordination.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.Dashboard\Headless.Idempotency.Dashboard.csproj" />
     <ProjectReference Include="..\..\src\Headless.Idempotency.InMemory\Headless.Idempotency.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.InMemory\Headless.DistributedLocks.InMemory.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.Messaging\Headless.DistributedLocks.Messaging.csproj" />
     <ProjectReference Include="..\..\src\Headless.DistributedLocks.PostgreSql\Headless.DistributedLocks.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.Redis\Headless.DistributedLocks.Redis.csproj" />
+    <ProjectReference Include="..\..\src\Headless.DistributedLocks.SqlServer\Headless.DistributedLocks.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Fencing.PostgreSql\Headless.Fencing.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\Headless.Jobs\Headless.Jobs.csproj" />
     <ProjectReference Include="..\..\src\Headless.DevInbox.Dashboard\Headless.DevInbox.Dashboard.csproj" />
@@ -89,6 +98,12 @@
       Link="Docs\unit-of-work.md"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <None Include="..\..\docs\llms\caching.md" Link="Docs\caching.md" CopyToOutputDirectory="PreserveNewest" />
+    <None
+      Include="..\..\docs\llms\distributed-locks.md"
+      Link="Docs\distributed-locks.md"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <None Include="..\..\docs\llms\mediator.md" Link="Docs\mediator.md" CopyToOutputDirectory="PreserveNewest" />
     <None
       Include="..\..\docs\llms\api\errors-and-localization.md"
@@ -109,6 +124,11 @@
     <None
       Include="..\..\docs\llms\dashboards\*.md"
       Link="Docs\dashboards\%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <None
+      Include="..\..\docs\llms\caching\*.md"
+      Link="Docs\caching\%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
     <Compile Remove="Preludes\**" />

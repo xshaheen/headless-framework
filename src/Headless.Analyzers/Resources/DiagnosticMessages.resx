@@ -30,6 +30,24 @@
   <data name="IgnoredSendOutcomeDescription" xml:space="preserve">
     <value>Email, SMS, and push senders report a rejected message or a transport fault in the response and do not throw. A send whose response nobody reads loses the message silently. Check the response, or assign it to _ only when a lost message does not matter.</value>
   </data>
+  <data name="LiteralKeyTitle" xml:space="preserve">
+    <value>Literal cache key or lock resource</value>
+  </data>
+  <data name="LiteralKeyMessage" xml:space="preserve">
+    <value>'{0}' takes the literal {1} "{2}", which no other caller can check; declare it once as 'static readonly {3} Name = new("{4}")', or with a key type when part of it varies, and pass the field, or the string it forms where a member takes only strings</value>
+  </data>
+  <data name="LiteralKeyDescription" xml:space="preserve">
+    <value>A key written as a string at the call site can differ by a letter between the reader and the writer, and nothing says so: the cache misses, or two callers hold one lock at the same time. Declare the key once in a static readonly CacheEntry or LockKey field, which also fixes the type of the cached value, and pass the field. A key that takes no value cannot contain ':'. A computed string is not reported.</value>
+  </data>
+  <data name="InvalidKeyDeclarationTitle" xml:space="preserve">
+    <value>Key declaration that always throws</value>
+  </data>
+  <data name="InvalidKeyDeclarationMessage" xml:space="preserve">
+    <value>'{0}' cannot be created: {1}</value>
+  </data>
+  <data name="InvalidKeyDeclarationDescription" xml:space="preserve">
+    <value>The constructor of a CacheEntry or LockKey refuses a declaration that could not form a unique key, and in a static readonly field that failure appears only when the field is first used. A key that takes no value cannot contain ':', because it would be the same string as another key with a value. A key type must be a string, an ISpanFormattable, or a generated ID, or the declaration must pass a function that formats it.</value>
+  </data>
   <data name="HiddenBlockFailureTitle" xml:space="preserve">
     <value>Unit-of-work block hides its failure</value>
   </data>
@@ -43,10 +61,10 @@
     <value>Typed key declared outside a static readonly field</value>
   </data>
   <data name="UndeclaredKeyMessage" xml:space="preserve">
-    <value>This '{0}' is created {1}; declare it once in a 'static readonly' field with a constant name, or call '{2}.FromRuntimeName' when the name exists only at run time</value>
+    <value>This '{0}' is created {1}; declare it once in a 'static readonly' field with a constant name, or {2}</value>
   </data>
   <data name="UndeclaredKeyDescription" xml:space="preserve">
-    <value>A permission, setting, or feature is a name that its definition, its readers, and its writers share. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. Call FromRuntimeName for a name that comes from data, such as one an administrator picks from a list.</value>
+    <value>A permission, setting, feature, cache entry, or lock is a name that everything that defines, reads, or writes it shares. Declared once in a static readonly field, the name and the value type cannot differ between them. A key made where it is used is a second copy of the name that nothing compares with the first. For a permission, setting, or feature whose name comes from data, such as one an administrator picks from a list, call FromRuntimeName. A cache entry or lock takes the part that varies as its key.</value>
   </data>
   <data name="RawResultEndpointTitle" xml:space="preserve">
     <value>Endpoint returns a raw Result</value>

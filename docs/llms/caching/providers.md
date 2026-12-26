@@ -136,6 +136,8 @@ dotnet add package Headless.Caching.Redis
 ```
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 

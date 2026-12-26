@@ -26,6 +26,10 @@ public static class SandboxLeases
     // Long enough for a one-second lease to pass its expiry on the store's clock.
     private static readonly TimeSpan _PastExpiry = TimeSpan.FromMilliseconds(1500);
 
+    private static readonly LockKey<string> _RebuildOrders = new("orders:rebuild");
+    private static readonly LockKey<string> _DailyReports = new("reports:daily");
+    private static readonly LockKey<string> _CloseInvoices = new("invoices:close");
+    private static readonly LockKey<string> _ApplyMigrations = new("migrations:apply");
     private static readonly TimeSpan _LockTtl = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan _LockRenewEvery = TimeSpan.FromSeconds(30);
 
@@ -133,11 +137,12 @@ public static class SandboxLeases
         var suffix = _Suffix(services.GetRequiredService<TimeProvider>());
         var held = new List<IDistributedLease>();
 
-        foreach (var resource in new[] { "orders:rebuild", "reports:daily", "invoices:close" })
+        foreach (var renewed in (LockKey<string>[])[_RebuildOrders, _DailyReports, _CloseInvoices])
         {
             held.Add(
                 await locks.AcquireAsync(
-                    $"{resource}-{suffix}",
+                    renewed,
+                    suffix,
                     new DistributedLockAcquireOptions { TimeUntilExpires = _LockTtl, ReleaseOnDispose = false },
                     cancellationToken
                 )
@@ -145,7 +150,8 @@ public static class SandboxLeases
         }
 
         var forever = await locks.AcquireAsync(
-            $"migrations:apply-{suffix}",
+            _ApplyMigrations,
+            suffix,
             new DistributedLockAcquireOptions { TimeUntilExpires = Timeout.InfiniteTimeSpan, ReleaseOnDispose = false },
             cancellationToken
         );

@@ -35,6 +35,7 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
         , global::System.Numerics.IDivisionOperators<Amount, Amount, Amount>
         , global::System.Numerics.IModulusOperators<Amount, Amount, Amount>
         , global::System.Numerics.IComparisonOperators<Amount, Amount, bool>
+        , global::System.ISpanFormattable
         , global::System.ISpanParsable<Amount>
         , global::System.IConvertible
         , global::System.Xml.Serialization.IXmlSerializable
@@ -204,6 +205,21 @@ public readonly partial struct Amount : global::System.IEquatable<Amount>
 
     /// <inheritdoc/>
     public static bool TryParse([NotNullWhen(true)] string? s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out Amount result) => TryParse(s is null ? [] : s.AsSpan(), provider, out result);
+
+    #endregion
+
+    #region IFormattable Implementation
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public string ToString([global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]string? format, global::System.IFormatProvider? formatProvider) => _valueOrThrow.ToString(format, formatProvider);
+
+    /// <inheritdoc/>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public bool TryFormat(global::System.Span<char> destination, out int charsWritten, [global::System.Diagnostics.CodeAnalysis.StringSyntax(global::System.Diagnostics.CodeAnalysis.StringSyntaxAttribute.NumericFormat)]global::System.ReadOnlySpan<char> format, global::System.IFormatProvider? provider)
+    {
+        return ((global::System.ISpanFormattable)_valueOrThrow).TryFormat(destination, out charsWritten, format, provider);
+    }
 
     #endregion
 

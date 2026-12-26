@@ -54,6 +54,38 @@ public sealed class HF2003HF2004HF2005ReceiverTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_typed_lock_key_acquisition_as_its_string_form()
+    {
+        const string source =
+            _Prelude
+            + """
+                public sealed class Handler(
+                    IDistributedLock locks,
+                    IDistributedReadWriteLock readWrite,
+                    IUnitOfWorkFactory factory
+                )
+                {
+                    private static readonly LockKey<int> _Order = new("orders");
+                    private static readonly LockKey _Seed = new("seed");
+
+                    public Task Handle(DbContext db, CancellationToken ct) =>
+                        factory.RunAsync(db, async (unit, token) =>
+                        {
+                            await using var lease = await locks.AcquireAsync(_Order, 1, cancellationToken: token);
+                            await using var seed = await locks.TryAcquireAsync(_Seed, cancellationToken: token);
+                            await using var read = await readWrite.AcquireReadLockAsync(_Order, 1, cancellationToken: token);
+                            await unit.TransactionLocks.AcquireAsync(_Order, 2, cancellationToken: token);
+                        }, cancellationToken: ct);
+                }
+                """;
+
+        var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
+
+        diagnostics.Should().HaveCount(3);
+        diagnostics.Should().AllSatisfy(diagnostic => diagnostic.Id.Should().Be("HF2003"));
+    }
+
+    [Fact]
     public async Task should_report_multi_key_and_reader_writer_lock_acquisition_without_a_fix()
     {
         const string source =

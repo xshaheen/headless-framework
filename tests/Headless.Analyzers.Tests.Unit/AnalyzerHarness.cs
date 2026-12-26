@@ -4,6 +4,8 @@ using System.Collections.Immutable;
 using System.Data.Common;
 using Headless.Analyzers;
 using Headless.Api;
+using Headless.Caching;
+using Headless.DistributedLocks;
 using Headless.Emails;
 using Headless.Features;
 using Headless.Permissions;
@@ -33,6 +35,8 @@ internal static class AnalyzerHarness
         using System.Collections.Generic;
         using System.Threading;
         using System.Threading.Tasks;
+        using Headless.Caching;
+        using Headless.DistributedLocks;
         using Headless.Emails;
         using Headless.Features;
         using Headless.Permissions;
@@ -48,6 +52,13 @@ internal static class AnalyzerHarness
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(Result).Assembly,
             typeof(Headless.Checks.Argument).Assembly,
+            typeof(Headless.Generator.Primitives.IPrimitive<>).Assembly,
+            typeof(ICache).Assembly,
+            typeof(IDistributedLock).Assembly,
+            typeof(DistributedLockExtensions).Assembly,
+            typeof(Headless.DistributedLocks.SqlServer.SqlServerDistributedLock).Assembly,
+            typeof(Microsoft.Data.SqlClient.SqlTransaction).Assembly,
+            typeof(Headless.UnitOfWork.IUnitOfWork).Assembly,
             typeof(IEmailSender).Assembly,
             typeof(ISmsSender).Assembly,
             typeof(IPushNotificationService).Assembly,
@@ -129,7 +140,13 @@ internal static class AnalyzerHarness
         var diagnostics = await Compile(source, cancellationToken)
             .WithAnalyzers(
                 analyzer is null
-                    ? [new IgnoredResultAnalyzer(), new HiddenBlockFailureAnalyzer(), new RawResultEndpointAnalyzer()]
+                    ?
+                    [
+                        new IgnoredResultAnalyzer(),
+                        new HiddenBlockFailureAnalyzer(),
+                        new RawResultEndpointAnalyzer(),
+                        new TypedKeyAnalyzer(),
+                    ]
                     : [analyzer]
             )
             .GetAnalyzerDiagnosticsAsync(cancellationToken);

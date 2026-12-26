@@ -156,12 +156,16 @@ Use the overload that takes a `CacheFactoryContext<T>` factory when the origin c
 - Conditional factories get the same timeout, fail-safe, soft-timeout, and eager-refresh behavior as the plain factory.
 
 ```csharp
+using System.Net;
+
 public sealed class FeedService(ICache cache, HttpClient httpClient)
 {
+    private static readonly CacheEntry<string> _Feed = new("feed.latest");
+
     public async Task<string?> GetFeedAsync(CancellationToken ct)
     {
-        var cached = await cache.GetOrAddAsync<string>(
-            "feed:latest",
+        var cached = await cache.GetOrAddAsync(
+            _Feed,
             async (context, token) =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.com/feed");
@@ -218,6 +222,8 @@ dotnet add package Headless.Caching.DistributedLocks
 Register any `Headless.DistributedLocks.*` provider, then call `setup.UseDistributedFactoryLock()` inside `AddHeadlessCaching`:
 
 ```csharp
+using StackExchange.Redis;
+
 var builder = WebApplication.CreateBuilder(args);
 var redis = ConnectionMultiplexer.Connect("localhost:6379");
 
@@ -237,10 +243,12 @@ Opt in per entry:
 ```csharp
 public sealed class ReportService(ICache cache, IReportRepository repository)
 {
+    private static readonly CacheEntry<Report> _Daily = new("report.daily");
+
     public async Task<Report?> GetDailyReportAsync(CancellationToken ct)
     {
         var cached = await cache.GetOrAddAsync(
-            "report:daily",
+            _Daily,
             token => repository.BuildExpensiveReportAsync(token),
             new CacheEntryOptions
             {

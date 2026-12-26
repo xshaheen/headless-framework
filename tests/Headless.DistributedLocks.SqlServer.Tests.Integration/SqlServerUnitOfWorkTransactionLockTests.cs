@@ -18,6 +18,8 @@ namespace Tests;
 [Collection<SqlServerDistributedLockFixture>]
 public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributedLockFixture fixture) : TestBase
 {
+    private static readonly LockKey<Guid> _Wallet = new("wallet");
+
     [Fact]
     public async Task should_hold_the_lock_inside_the_unit_and_release_it_on_complete()
     {
@@ -427,17 +429,21 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await using var provider = _BuildProvider();
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var lockProvider = provider.GetRequiredService<IDistributedLock>();
-        var resource = LockKey.For<SqlServerUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var id = Guid.NewGuid();
 
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await using var unit = await factory.BeginAsync(connection, AbortToken);
 
         // when
-        await unit.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
+        var handle = await unit.TransactionLocks.AcquireAsync(_Wallet, id, cancellationToken: AbortToken);
 
-        // then — the session provider encodes the same typed name onto the same @Resource
+        // then
+        handle.Resource.Should().Be($"wallet:{id}");
+
+        // the session provider encodes the same typed name onto the same @Resource
         var lease = await lockProvider.TryAcquireAsync(
-            resource,
+            _Wallet,
+            id,
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
             AbortToken
         );
@@ -537,7 +543,7 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         var factory = provider.GetRequiredService<IUnitOfWorkFactory>();
         var lockProvider = provider.GetRequiredService<IDistributedLock>();
         var readWriteLockProvider = provider.GetRequiredService<IDistributedReadWriteLock>();
-        var resource = LockKey.For<SqlServerUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        var resource = _Wallet.GetResource(Guid.NewGuid());
 
         await using var sharedConnection = new SqlConnection(fixture.ConnectionString);
         await using var exclusiveConnection = new SqlConnection(fixture.ConnectionString);

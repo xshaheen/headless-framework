@@ -8,6 +8,9 @@ namespace Tests;
 
 public sealed class UnitOfWorkTransactionLocksTests : TestBase
 {
+    private static readonly LockKey<int> _Wallet = new("wallet");
+    private static readonly LockKey _Seed = new("seed");
+
     private readonly IUnitOfWorkTransactionLocks _feature = Substitute.For<IUnitOfWorkTransactionLocks>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
 
@@ -80,6 +83,34 @@ public sealed class UnitOfWorkTransactionLocksTests : TestBase
                 timeout,
                 AbortToken
             );
+    }
+
+    [Fact]
+    public async Task should_forward_the_resource_a_typed_key_names_through_every_member()
+    {
+        // given
+        _Grant(true);
+        var locks = _unit.TransactionLocks;
+
+        // when
+        TransactionLockHandle?[] keyed =
+        [
+            await locks.AcquireAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.TryAcquireAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.AcquireSharedAsync(_Wallet, 7, cancellationToken: AbortToken),
+            await locks.TryAcquireSharedAsync(_Wallet, 7, cancellationToken: AbortToken),
+        ];
+        TransactionLockHandle?[] keyless =
+        [
+            await locks.AcquireAsync(_Seed, cancellationToken: AbortToken),
+            await locks.TryAcquireAsync(_Seed, cancellationToken: AbortToken),
+            await locks.AcquireSharedAsync(_Seed, cancellationToken: AbortToken),
+            await locks.TryAcquireSharedAsync(_Seed, cancellationToken: AbortToken),
+        ];
+
+        // then
+        keyed.Should().OnlyContain(handle => handle == new TransactionLockHandle("wallet:7"));
+        keyless.Should().OnlyContain(handle => handle == new TransactionLockHandle("seed"));
     }
 
     [Fact]
