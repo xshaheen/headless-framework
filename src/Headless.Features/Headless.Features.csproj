@@ -5,6 +5,7 @@
     <RootNamespace>Headless.Features</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Features.Storage.EntityFramework" />
     <InternalsVisibleTo Include="Headless.Features.Storage.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Features.Storage.SqlServer" />

@@ -150,4 +150,16 @@ public class MediumMessage
     /// the same statement; <see langword="null"/> on a row that has not failed.
     /// </summary>
     public string? FailureFingerprint { get; set; }
+
+    /// <summary>
+    /// Names <paramref name="exception"/> in the headers of a received row whose attempt failed, on a new
+    /// <see cref="Origin"/>. The failed attempt's context reads the old headers in place, and code it left running can
+    /// still hold them, so they must not change.
+    /// </summary>
+    internal void RecordReceiveFailure(Exception exception)
+    {
+        Origin = new Message(new Dictionary<string, string?>(Origin.Headers, StringComparer.Ordinal), Origin.Value);
+        Origin.AddOrUpdateException(exception);
+        HasUnpersistedOriginChanges = true;
+    }
 }

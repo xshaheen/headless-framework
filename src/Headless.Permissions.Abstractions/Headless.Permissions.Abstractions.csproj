@@ -11,6 +11,7 @@
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Permissions" />
     <InternalsVisibleTo Include="Headless.Permissions.Composition.Tests.Unit" />
   </ItemGroup>

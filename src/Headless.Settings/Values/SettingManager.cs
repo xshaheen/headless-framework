@@ -1091,22 +1091,7 @@ internal sealed class SettingManager(
     )
     {
         var settingName = definition.Name;
-        IEnumerable<ISettingValueReadProvider> providers = valueProviderManager.Providers;
-
-        if (providerName is not null)
-        {
-            providers = providers.SkipWhile(c => !string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        // A non-inherited setting does not fall back below a provider the caller names. With no provider named the
-        // read resolves the whole chain, as the batch read does; narrowing to "providers named null" would always
-        // read nothing.
-        if (!fallback || (!definition.IsInherited && providerName is not null))
-        {
-            providers = providers.TakeWhile(c => string.Equals(c.Name, providerName, StringComparison.Ordinal));
-        }
-
-        var chain = providers.Where(provider => _AllowsProvider(definition, provider.Name)).ToArray();
+        var chain = _GetChain(definition, valueProviderManager.Providers, providerName, fallback);
         tenantKey ??= await _ResolveUserTenantAsync(providerName, providerKey, chain, cancellationToken)
             .ConfigureAwait(false);
         var cached = await _ReadCachedChainAsync(
@@ -1119,7 +1104,7 @@ internal sealed class SettingManager(
             )
             .ConfigureAwait(false);
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             var provider = chain[i];
             var pk = _KeyFor(provider.Name, providerName, providerKey, tenantKey);
@@ -1147,6 +1132,62 @@ internal sealed class SettingManager(
     }
 
     /// <summary>
+    /// The providers a read of <paramref name="definition"/> asks, in order: from the one the caller names, or from the
+    /// first, leaving out those the definition does not accept.
+    /// </summary>
+    /// <remarks>
+    /// Returns <paramref name="providers"/> itself when the read uses all of them, which is the usual read and so the one
+    /// that must not copy. The result is not kept per definition, because a definition's rules can change in place.
+    /// </remarks>
+    private static IReadOnlyList<ISettingValueReadProvider> _GetChain(
+        SettingDefinition definition,
+        IReadOnlyList<ISettingValueReadProvider> providers,
+        string? providerName,
+        bool fallback
+    )
+    {
+        // A non-inherited setting does not fall back below a provider the caller names. With no provider named the
+        // read resolves the whole chain, as the batch read does; narrowing to "providers named null" would always
+        // read nothing.
+        var namedOnly = !fallback || (!definition.IsInherited && providerName is not null);
+        var start = 0;
+
+        if (providerName is not null)
+        {
+            while (
+                start < providers.Count && !string.Equals(providers[start].Name, providerName, StringComparison.Ordinal)
+            )
+            {
+                start++;
+            }
+        }
+
+        if (start == 0 && !namedOnly && definition.Providers.Count == 0)
+        {
+            return providers;
+        }
+
+        var chain = new List<ISettingValueReadProvider>(providers.Count - start);
+
+        for (var i = start; i < providers.Count; i++)
+        {
+            var name = providers[i].Name;
+
+            if (namedOnly && !string.Equals(name, providerName, StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (_AllowsProvider(definition, name))
+            {
+                chain.Add(providers[i]);
+            }
+        }
+
+        return chain;
+    }
+
+    /// <summary>
     /// Reads the cached entry of every store-backed provider in <paramref name="chain"/> in one cache call, indexed
     /// like the chain; <see langword="null"/> when fewer than two providers read the default store's cache, or that
     /// cache is known to have an in-process tier.
@@ -1157,7 +1198,7 @@ internal sealed class SettingManager(
     /// read returns, so the walk keeps its order and results and calls a provider only for a miss.
     /// </remarks>
     private static async Task<CacheValue<SettingValueCacheItem>[]?> _ReadCachedChainAsync(
-        ISettingValueReadProvider[] chain,
+        IReadOnlyList<ISettingValueReadProvider> chain,
         string settingName,
         string? providerName,
         string? providerKey,
@@ -1169,7 +1210,7 @@ internal sealed class SettingManager(
         string?[]? cacheKeys = null;
         var count = 0;
 
-        for (var i = 0; i < chain.Length; i++)
+        for (var i = 0; i < chain.Count; i++)
         {
             if (chain[i] is not StoreSettingValueProvider { Store: SettingValueStore store } storeProvider)
             {
@@ -1191,7 +1232,7 @@ internal sealed class SettingManager(
 
             sharedStore = store;
             var pk = _KeyFor(storeProvider.Name, providerName, providerKey, tenantKey);
-            cacheKeys ??= new string?[chain.Length];
+            cacheKeys ??= new string?[chain.Count];
             cacheKeys[i] = SettingValueCacheItem.CalculateCacheKey(
                 settingName,
                 storeProvider.Name,
@@ -1209,7 +1250,7 @@ internal sealed class SettingManager(
             .GetCachedAsync(cacheKeys.OfType<string>(), cancellationToken)
             .ConfigureAwait(false);
 
-        var result = new CacheValue<SettingValueCacheItem>[chain.Length];
+        var result = new CacheValue<SettingValueCacheItem>[chain.Count];
 
         for (var i = 0; i < cacheKeys.Length; i++)
         {

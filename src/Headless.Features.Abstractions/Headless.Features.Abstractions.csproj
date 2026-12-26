@@ -10,6 +10,7 @@
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Management.Benchmarks" />
     <InternalsVisibleTo Include="Headless.Features" />
     <!-- FeatureValueStoreTests constructs FeatureDefinition (internal ctor) to exercise the read-through cache path. -->
     <InternalsVisibleTo Include="Headless.Features.Tests.Unit" />

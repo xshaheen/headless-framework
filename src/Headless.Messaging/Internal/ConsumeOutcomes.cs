@@ -123,8 +123,7 @@ internal sealed class ConsumeOutcomes(
         var originalInlineAttempts = message.InlineAttempts;
         var originalRetries = message.Retries;
 
-        message.Origin.AddOrUpdateException(exception);
-        message.HasUnpersistedOriginChanges = true;
+        message.RecordReceiveFailure(exception);
         message.ExceptionInfo = telemetry.ExceptionInfoOf(exception);
         // The fingerprint comes from the live exception: the stored text keeps too little of it to derive one later.
         // An expired deadline is not the consumer's failure, so it groups under the fixed expiry cause.
