@@ -71,7 +71,7 @@ Restore, then ask the project where the guides are:
 dotnet msbuild <project> -getProperty:HeadlessDocsPath
 ```
 
-Start at `index.md` in that folder. For a build error or warning from Headless, search `diagnostics.md` for its ID. Tell your agent once, in your application's `AGENTS.md`:
+A project that lists several target frameworks prints nothing until you add `-p:TargetFramework=net11.0`. Start at `index.md` in that folder. For a build error or warning from Headless, search `diagnostics.md` for its ID. Tell your agent once, in your application's `AGENTS.md`:
 
 ```text
 Headless guides: run `dotnet msbuild <project> -getProperty:HeadlessDocsPath` and start at `index.md` in that folder.

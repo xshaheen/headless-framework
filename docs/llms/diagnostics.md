@@ -20,7 +20,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HM001`–`HM015` | `Headless.Messaging.SourceGenerator` | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
 
-The snippets also assume implicit usings.
+The snippets also assume implicit usings. The first line of a `json` block names its file: leave that line out of the file, because a catalog takes no comments.
 
 `Headless.Checks` reaches every C# project that references a Headless package with these rules, also through another package. A project whose references hold none of a rule's types pays nothing for that rule. These rules need Roslyn 5.12 or later, the compiler of the .NET 11 SDK or Visual Studio 2026 18.12, which a `net11.0` project already builds with. Change a rule's severity per ID in `.editorconfig`: `dotnet_diagnostic.HF3002.severity = warning`.
 
@@ -1170,7 +1170,7 @@ public sealed class ExportOrders : IJob
 
 ## HF024
 
-**Error.** `TimeoutSeconds` is negative or above 2,592,000 (30 days). Zero or unset means the scheduler's default.
+**Error.** `TimeoutSeconds` is negative or above 2,592,000 (30 days). `0` turns off any timeout the host sets by default, and leaving the property unset inherits that default.
 
 **Wrong**
 
@@ -2474,7 +2474,7 @@ public sealed class GetOrderSummaryResponder : IRespond<GetOrderSummary, OrderSu
 
 ## HM014
 
-**Warning.** `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` names a response type that none of the responders the build can see returns for that request. The call would fail or time out.
+**Warning.** `RequestAsync<TRequest, TResponse>` or `GetReplyAsync<TRequest, TResponse>` names a response type that none of the responders the build can see returns for that request. When such a reply arrives under another message contract name or version, the call throws `ResponseContractMismatchException`.
 
 **Wrong**
 
@@ -2524,7 +2524,7 @@ public sealed class OrderReader(IRequestClient client)
 }
 ```
 
-**Suppress:** fair when the call reaches a responder this project does not reference, in another service, that returns your response type. Give that reason in the pragma.
+**Suppress:** fair when the call deliberately reads the reply into another type registered under the same message contract name and version, or reaches a responder in a project this one does not reference that returns your response type. Give that reason in the pragma.
 
 ## HM015
 
@@ -2563,7 +2563,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX001
 
-**Error.** A resource catalog file is not valid JSON, or a value has the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, and `separator`.
+**Error.** A resource catalog file is not valid JSON, or a value has the wrong shape: a section must be an object, and a key must be a string, a plural object, or a nested object. The only root properties are `errors`, `messages`, `text`, `name`, `prefix`, `namespace`, `visibility`, `separator`, and `$schema`.
 
 **Wrong**
 
@@ -2579,7 +2579,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 { "errors": { "checkout": { "conflict": { "paid": "Order is paid.", "closed": "Order is closed." } } } }
 ```
 
-**Suppress:** never. The file is not read.
+**Suppress:** never. What is wrong in the file is left out of the generated code.
 
 ## HRESX002
 
@@ -2714,7 +2714,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 { "errors": { "checkout": { "validation": { "limit": "At most {maxItems} items." } } } }
 ```
 
-**Suppress:** never. No method is generated for the entry.
+**Suppress:** never. The entry is skipped: a neutral entry gets no method, and a locale entry gets no translation.
 
 ## HRESX007
 
@@ -2754,7 +2754,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 { "messages": { "shipped": "Order {orderNumber} shipped." } }
 ```
 
-**Suppress:** never. No method is generated for the entry.
+**Suppress:** never. The entry is skipped: a neutral entry gets no method, and a locale entry gets no translation.
 
 ## HRESX009
 
@@ -2774,11 +2774,11 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 { "text": { "items": { "$plural": "count", "one": "1 item.", "other": "{count} items." } } }
 ```
 
-**Suppress:** never. No method is generated for the entry.
+**Suppress:** never. The entry is skipped: a neutral entry gets no method, and a locale entry gets no translation.
 
 ## HRESX010
 
-**Error.** Two entries produce the same wire code, from two catalogs or from a catalog and a hand-written `*ErrorCodes` class. Clients could not tell the two errors apart.
+**Error.** Two entries produce the same wire code: from two catalogs, from the same key under `errors` and `messages`, from a catalog and a hand-written `*ErrorCodes` class, or from two hand-written constants. Clients could not tell the two errors apart.
 
 **Wrong**
 
@@ -2844,13 +2844,13 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ```xml
 <ItemGroup>
-  <AdditionalFiles Update="Orders.ar.res.json" Prefix="sales" />
+  <AdditionalFiles Include="Orders.ar.res.json" Prefix="sales" />
 </ItemGroup>
 ```
 
 **Right**
 
-Set the value on the neutral file, or in that file's JSON.
+Set the value in the neutral file's JSON, or with `Include` on the neutral file's item. The package adds the other catalog files during the build, so `<AdditionalFiles Update="…">` matches nothing and changes nothing.
 
 ```json
 // Orders.en.res.json
