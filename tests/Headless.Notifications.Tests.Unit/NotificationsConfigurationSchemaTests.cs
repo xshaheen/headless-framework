@@ -69,6 +69,7 @@ public sealed class NotificationsConfigurationSchemaTests : TestBase
                     ["Headless:Notifications:SweepBatchSize"] = "30",
                     ["Headless:Notifications:MaxAttempts"] = "7",
                     ["Custom:Notifications:MaxAttempts"] = "9",
+                    ["Custom:Factor"] = "2",
                 }
             )
             .Build();
@@ -80,7 +81,10 @@ public sealed class NotificationsConfigurationSchemaTests : TestBase
             setup.ConfigureOptions();
             setup.ConfigureOptions(configuration.GetSection("Custom:Notifications"));
             setup.ConfigureOptions(static o => o.SweepBatchSize += 1);
-            setup.ConfigureOptions(static (o, _) => o.SweepBatchSize *= 2);
+            setup.ConfigureOptions(
+                static (o, sp) =>
+                    o.SweepBatchSize *= sp.GetRequiredService<IConfiguration>().GetValue<int>("Custom:Factor")
+            );
         });
         var options = provider.GetRequiredService<IOptions<NotificationsOptions>>().Value;
 

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using System.Text.Json;
 using Headless.Tabular;
 using Headless.Testing.Tests;
@@ -96,6 +97,23 @@ public sealed class TabularImportsConfigurationSchemaTests : TestBase
         // then - each call starts from the value the call before it left
         options.ChunkSize.Should().Be(62);
         options.SweepBatchSize.Should().Be(9);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("\"\"")]
+    public void should_turn_the_sweep_off_when_configuration_clears_its_interval(string value)
+    {
+        // given - JSON writes null, and an environment variable can only write an empty value
+        var json = $$"""{ "Headless": { "Tabular": { "Imports": { "SweepInterval": {{value}} } } } }""";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(json));
+        var configuration = new ConfigurationBuilder().AddJsonStream(stream).Build();
+
+        // when
+        using var provider = _Provider(configuration, static tabular => tabular.ConfigureOptions());
+
+        // then
+        provider.GetRequiredService<IOptions<TabularImportsOptions>>().Value.SweepInterval.Should().BeNull();
     }
 
     [Fact]

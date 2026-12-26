@@ -33,6 +33,7 @@ public sealed class HeadlessSequencesSetupBuilder
     /// <returns>This builder to support method chaining.</returns>
     public HeadlessSequencesSetupBuilder ConfigureOptions()
     {
+        _CopyPolicies();
         Services.AddOptions<SequencesOptions>().BindSection(SequencesOptions.SectionPath);
 
         return this;
@@ -50,6 +51,7 @@ public sealed class HeadlessSequencesSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
+        _CopyPolicies();
         Services.BindOptions<SequencesOptions>(configuration);
 
         return this;
@@ -92,8 +94,7 @@ public sealed class HeadlessSequencesSetupBuilder
     {
         Argument.IsNotNull(policy);
 
-        // A section bound later writes into the stored policy, so store a copy and leave the caller's policy unchanged.
-        return ConfigureOptions(options => options.DefaultPolicy = policy with { });
+        return ConfigureOptions(options => options.DefaultPolicy = policy);
     }
 
     /// <summary>Sets the policy of one counter name, replacing any earlier policy for that name.</summary>
@@ -112,8 +113,7 @@ public sealed class HeadlessSequencesSetupBuilder
         Argument.IsPortableKey(name);
         Argument.IsNotNull(policy);
 
-        // Copied for the same reason as the default policy; one policy object may also serve several names.
-        return ConfigureOptions(options => options.Policies[name] = policy with { });
+        return ConfigureOptions(options => options.Policies[name] = policy);
     }
 
     /// <summary>
@@ -126,5 +126,27 @@ public sealed class HeadlessSequencesSetupBuilder
     {
         Argument.IsNotNull(extension);
         Extensions.Add(extension);
+    }
+
+    // Binding a section writes into the policy objects already stored. The application may still hold one, or use it
+    // for several names, so give every name its own copy first. A missing policy stays missing, for validation to
+    // report.
+    private void _CopyPolicies()
+    {
+        Services.Configure<SequencesOptions>(static options =>
+        {
+            if (options.DefaultPolicy is { } defaultPolicy)
+            {
+                options.DefaultPolicy = defaultPolicy with { };
+            }
+
+            foreach (var (name, policy) in options.Policies.ToArray())
+            {
+                if (policy is not null)
+                {
+                    options.Policies[name] = policy with { };
+                }
+            }
+        });
     }
 }
