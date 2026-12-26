@@ -233,6 +233,141 @@ public sealed class PermissionManagerTests : TestBase
         result.Providers.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task should_refuse_a_denied_permission_when_the_denying_provider_runs_first_or_last(
+        bool denyFirst,
+        bool readAll
+    )
+    {
+        // given
+        var currentUser = Substitute.For<ICurrentUser>();
+        var grant = _Provider(
+            currentUser,
+            "Role",
+            ("Orders.Delete", _Granted("admin")),
+            ("Orders.Read", _Granted("admin"))
+        );
+        var deny = _Provider(
+            currentUser,
+            "User",
+            ("Orders.Delete", _Prohibited("u1")),
+            ("Orders.Read", _Granted("u1"))
+        );
+        IPermissionGrantProvider[] providers = denyFirst ? [deny, grant] : [grant, deny];
+        _grantProviderManager.ValueProviders.Returns(providers);
+        _Define(_CreatePermission("Orders.Delete"), _CreatePermission("Orders.Read"));
+
+        // when
+        var results = readAll
+            ? await _sut.GetAllAsync(currentUser, cancellationToken: AbortToken)
+            :
+            [
+                await _sut.GetAsync("Orders.Delete", currentUser, cancellationToken: AbortToken),
+                await _sut.GetAsync("Orders.Read", currentUser, cancellationToken: AbortToken),
+            ];
+
+        // then: the denied permission names no provider, and the granted one names each in provider order
+        results.Select(x => x.Name).Should().Equal("Orders.Delete", "Orders.Read");
+        results[0].IsGranted.Should().BeFalse();
+        results[0].Providers.Should().BeEmpty();
+        results[1].IsGranted.Should().BeTrue();
+        results[1].Providers.Select(x => x.Name).Should().Equal(providers.Select(x => x.Name));
+        results[1].Providers.SelectMany(x => x.Keys).Should().Equal(denyFirst ? ["u1", "admin"] : ["admin", "u1"]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_ignore_a_status_for_a_name_that_was_not_asked_when_deciding(bool readAll)
+    {
+        // given: a custom provider that answers for names beyond the request, one differing only by case
+        var currentUser = Substitute.For<ICurrentUser>();
+        var custom = _Provider(
+            currentUser,
+            "Custom",
+            ("ORDERS.READ", _Prohibited("k")),
+            ("Orders.Other", _Prohibited("k")),
+            ("Orders.Read", _Granted("k"))
+        );
+        _grantProviderManager.ValueProviders.Returns([custom]);
+        _Define(_CreatePermission("Orders.Read"));
+
+        // when
+        var result = readAll
+            ? (await _sut.GetAllAsync(currentUser, cancellationToken: AbortToken)).Should().ContainSingle().Which
+            : await _sut.GetAsync("Orders.Read", currentUser, cancellationToken: AbortToken);
+
+        // then
+        result.IsGranted.Should().BeTrue();
+        result.Providers.Should().ContainSingle().Which.Keys.Should().Equal("k");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_not_grant_from_a_differently_cased_name(bool readAll)
+    {
+        // given
+        var currentUser = Substitute.For<ICurrentUser>();
+        var custom = _Provider(currentUser, "Custom", ("orders.read", _Granted("k")));
+        _grantProviderManager.ValueProviders.Returns([custom]);
+        _Define(_CreatePermission("Orders.Read"));
+
+        // when
+        var result = readAll
+            ? (await _sut.GetAllAsync(currentUser, cancellationToken: AbortToken)).Should().ContainSingle().Which
+            : await _sut.GetAsync("Orders.Read", currentUser, cancellationToken: AbortToken);
+
+        // then
+        result.IsGranted.Should().BeFalse();
+        result.Providers.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_ignore_a_denial_from_a_provider_the_permission_excludes(bool readAll)
+    {
+        // given: both permissions go to both providers, and only one of them accepts the denying provider
+        var currentUser = Substitute.For<ICurrentUser>();
+        var restricted = _CreatePermission("Orders.Read");
+        restricted.Providers.Add("Role");
+        var open = _CreatePermission("Orders.Delete");
+        var deny = _Provider(
+            currentUser,
+            "User",
+            ("Orders.Read", _Prohibited("u1")),
+            ("Orders.Delete", _Prohibited("u1"))
+        );
+        var grant = _Provider(
+            currentUser,
+            "Role",
+            ("Orders.Read", _Granted("admin")),
+            ("Orders.Delete", _Granted("admin"))
+        );
+        _grantProviderManager.ValueProviders.Returns([deny, grant]);
+        _Define(restricted, open);
+
+        // when
+        var results = readAll
+            ? await _sut.GetAllAsync(currentUser, cancellationToken: AbortToken)
+            :
+            [
+                await _sut.GetAsync("Orders.Read", currentUser, cancellationToken: AbortToken),
+                await _sut.GetAsync("Orders.Delete", currentUser, cancellationToken: AbortToken),
+            ];
+
+        // then
+        results[0].IsGranted.Should().BeTrue();
+        results[0].Providers.Select(x => x.Name).Should().Equal("Role");
+        results[1].IsGranted.Should().BeFalse();
+        results[1].Providers.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task should_return_granted_when_any_provider_grants()
     {
@@ -965,6 +1100,43 @@ public sealed class PermissionManagerTests : TestBase
     #endregion
 
     #region Helpers
+
+    private void _Define(params PermissionDefinition[] permissions)
+    {
+        _definitionManager.GetPermissionsAsync(AbortToken).Returns(permissions);
+
+        foreach (var permission in permissions)
+        {
+            _definitionManager.FindAsync(permission.Name, AbortToken).Returns(permission);
+        }
+    }
+
+    /// <summary>A provider that answers with every given status, whatever it was asked.</summary>
+    private static IPermissionGrantProvider _Provider(
+        ICurrentUser currentUser,
+        string name,
+        params (string Permission, PermissionGrantResult Result)[] statuses
+    )
+    {
+        var answer = new MultiplePermissionGrantStatusResult();
+
+        foreach (var (permission, status) in statuses)
+        {
+            answer.Add(permission, status);
+        }
+
+        var provider = Substitute.For<IPermissionGrantProvider>();
+        provider.Name.Returns(name);
+        provider
+            .CheckAsync(Arg.Any<IReadOnlyCollection<PermissionDefinition>>(), currentUser, Arg.Any<CancellationToken>())
+            .Returns(answer);
+
+        return provider;
+    }
+
+    private static PermissionGrantResult _Granted(string key) => PermissionGrantResult.Granted([key]);
+
+    private static PermissionGrantResult _Prohibited(string key) => PermissionGrantResult.Prohibited([key]);
 
     private static PermissionDefinition _CreatePermission(string name, bool isEnabled = true)
     {
