@@ -158,6 +158,14 @@ internal static class PermissionsStorageOptionsRules
     /// </summary>
     private const int _ColumnMaxLength = 4000;
 
+    /// <summary>The option that sets the length of each key column of the scopes table, in primary-key order.</summary>
+    public static readonly string[] ScopeLengthOptions =
+    [
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsTenantIdMaxLength)}",
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsProviderNameMaxLength)}",
+        $"{nameof(PermissionsStorageOptions)}.{nameof(PermissionsStorageOptions.PermissionGrantsProviderKeyMaxLength)}",
+    ];
+
     public static void AddColumnLengthRules(this AbstractValidator<PermissionsStorageOptions> validator)
     {
         validator.RuleFor(x => x.PermissionGrantsNameMaxLength).InclusiveBetween(1, _ColumnMaxLength);

@@ -662,8 +662,13 @@ public abstract class FeaturesStorageConformanceTests<TFixture>(TFixture fixture
         // when
         var act = () => repository.InsertAsync(record, AbortToken);
 
-        // then
-        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeAssignableTo(fixture.ProviderExceptionType);
+        // then the refusal names the option, which the database cannot do
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith(
+                "A key of 72 characters does not fit its column, which holds 64. Raise "
+                    + "`FeaturesStorageOptions.FeatureValuesProviderKeyMaxLength`, and widen the column in a database that already has the table."
+            );
     }
 
     [Fact]

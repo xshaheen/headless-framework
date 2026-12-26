@@ -328,6 +328,9 @@ internal sealed class RelationalFeatureValueRecordRepository(
     )
     {
         _ValidateInsertedScopes(inserted);
+        _EnsureScopesFit(inserted);
+        _EnsureScopesFit(updated);
+        _EnsureScopesFit(deleted);
 
         var (connection, transaction) = _Enlist(unitOfWork);
 
@@ -375,6 +378,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
         Argument.IsNotNull(expectedVersion);
         _ValidateScope(providerName, providerKey);
         _ValidateInsertedScopes(inserted);
+        _EnsureScopeFits(providerName, providerKey);
 
         var (connection, transaction) = _Enlist(unitOfWork);
 
@@ -425,14 +429,7 @@ internal sealed class RelationalFeatureValueRecordRepository(
         if (holdScope)
         {
             // Before the read, so at read committed the read sees what the transaction it waited for committed.
-            await _HoldAsync(
-                    connection,
-                    transaction,
-                    [
-                        [providerName, providerKey],
-                    ],
-                    cancellationToken
-                )
+            await _HoldAsync(connection, transaction, [_Scope(providerName, providerKey)], cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -530,13 +527,43 @@ internal sealed class RelationalFeatureValueRecordRepository(
         );
     }
 
-    private static IEnumerable<string?[]> _Scopes(
+    private IEnumerable<string?[]> _Scopes(
         IReadOnlyCollection<FeatureValueRecord> inserted,
         IReadOnlyCollection<FeatureValueRecord> updated,
         IReadOnlyCollection<FeatureValueRecord> deleted
     )
     {
-        return inserted.Concat(updated).Concat(deleted).Select(x => new[] { x.ProviderName, x.ProviderKey });
+        return inserted.Concat(updated).Concat(deleted).Select(x => _Scope(x.ProviderName, x.ProviderKey));
+    }
+
+    private string?[] _Scope(string providerName, string? providerKey)
+    {
+        _EnsureScopeFits(providerName, providerKey);
+
+        return [providerName, providerKey];
+    }
+
+    /// <summary>
+    /// Refuses the records before a caller's unit is marked as one that cannot be replayed, which building their scopes
+    /// is too late for.
+    /// </summary>
+    private void _EnsureScopesFit(IReadOnlyCollection<FeatureValueRecord> records)
+    {
+        foreach (var record in records)
+        {
+            _EnsureScopeFits(record.ProviderName, record.ProviderKey);
+        }
+    }
+
+    /// <summary>
+    /// Refuses a value its column cannot hold, before the first statement of the write, so a caller's transaction stays
+    /// usable and the message names the option to raise.
+    /// </summary>
+    private void _EnsureScopeFits(string providerName, string? providerKey)
+    {
+        var names = FeaturesStorageOptionsRules.ScopeLengthOptions;
+        RelationalColumnLength.EnsureFits(providerName, _lengths.FeatureValuesProviderNameMaxLength, names[0]);
+        RelationalColumnLength.EnsureFits(providerKey ?? "", _lengths.FeatureValuesProviderKeyMaxLength, names[1]);
     }
 
     private async Task _WriteAsync(

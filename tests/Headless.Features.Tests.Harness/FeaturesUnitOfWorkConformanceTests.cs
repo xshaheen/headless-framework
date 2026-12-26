@@ -312,6 +312,35 @@ public abstract class FeaturesUnitOfWorkConformanceTests<TFixture>(TFixture fixt
         (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_leave_an_observed_unit_replayable_and_usable_when_a_key_does_not_fit(bool entityFramework)
+    {
+        // given a transaction the caller commits itself
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = fixture.EnlistUnitOfWork(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            transaction
+        );
+
+        // when
+        var act = () =>
+            unit.Features.SetForTenantAsync(_FeatureKey, "10", new string('t', 65), cancellationToken: AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*FeatureValuesProviderKeyMaxLength*");
+        unit.IsRetryPrevented.Should().BeFalse();
+        await unit.Features.SetForTenantAsync(_FeatureKey, "10", "t1", cancellationToken: AbortToken);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+        (await _StoredAsync(host, FeatureValueProviderNames.Tenant, "t1")).Should().ContainSingle();
+    }
+
     [Fact]
     public async Task should_refuse_a_unit_on_another_database_before_writing()
     {

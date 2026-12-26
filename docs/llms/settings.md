@@ -560,6 +560,7 @@ setup.ConfigureStorage(o => o.SettingValuesProviderKeyMaxLength = 128);
 
 - Each value must be between 1 and 4000. Anything else throws when the options are first read.
 - One option sizes the EF Core model (`HasMaxLength`), the raw providers' tables, and their query parameters. Set it before the tables are created.
+- A provider key or provider name that does not fit throws `ArgumentException` before the write, and the message names the option to raise. The check runs on every database, so EF Core on SQLite refuses the key too, although SQLite would store it. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
 - A definition that does not fit throws `ArgumentOutOfRangeException` when definitions are saved, not at the database.
 - The values table's unique indexes cover `Name`, `ProviderName`, and `ProviderKey`, and the definitions table indexes `Name`. SQL Server limits an index key to 1,700 bytes (850 `nvarchar` characters), so the three values lengths together, and the definitions `Name` length, must each total at most 850. The registration refuses a wider configuration when the options are first read, on every provider, so one configuration stays valid on each database. `Value` is not indexed.
 - `SettingDefinitionsDefaultValueMaxLength` is separate from `SettingValuesValueMaxLength`. Raise both when values and defaults grow together.

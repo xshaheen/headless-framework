@@ -280,6 +280,39 @@ public abstract class PermissionsUnitOfWorkConformanceTests<TFixture>(TFixture f
         (await _CountGrantsAsync()).Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_leave_an_observed_unit_replayable_and_usable_when_a_key_does_not_fit(bool entityFramework)
+    {
+        // given a transaction the caller commits itself
+        using var provisioned = await _StartHostAsync();
+        using var host = await _StartStoreHostAsync(entityFramework);
+        await using var connection = await _OpenAsync(fixture.ConnectionString);
+        await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+        await using var unit = fixture.EnlistUnitOfWork(
+            host.Services.GetRequiredService<IUnitOfWorkFactory>(),
+            connection,
+            transaction
+        );
+
+        // when
+        var act = () =>
+            unit.Permissions.GrantToRoleAsync(
+                Permission.FromRuntimeName("Users.Create"),
+                new string('r', 65),
+                AbortToken
+            );
+
+        // then
+        await act.Should().ThrowAsync<ArgumentException>().WithMessage("*PermissionGrantsProviderKeyMaxLength*");
+        unit.IsRetryPrevented.Should().BeFalse();
+        await unit.Permissions.GrantToRoleAsync(Permission.FromRuntimeName("Users.Create"), "admin", AbortToken);
+        await transaction.CommitAsync(AbortToken);
+        await unit.CompleteAsync(AbortToken);
+        (await _CountGrantsAsync()).Should().Be(1);
+    }
+
     [Fact]
     public async Task should_refuse_a_unit_on_another_database_before_writing()
     {

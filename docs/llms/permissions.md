@@ -637,6 +637,7 @@ setup.ConfigureStorage(o => o.PermissionGrantsProviderKeyMaxLength = 128);
 
 - Each value must be between 1 and 4000. The registration refuses any other value when the options are first read.
 - One option sets the EF Core model, the raw providers' `CREATE TABLE`, and their query parameter sizes. Set it before the tables are created.
+- A provider key, provider name, or tenant id that does not fit throws `ArgumentException` before the write, and the message names the option to raise. The check runs on every database, so EF Core on SQLite refuses the key too, although SQLite would store it. SQL Server counts an emoji as two characters, so its database, not this check, refuses a key that is too long only by that count. Reading or deleting such a key finds nothing and does not throw.
 - A definition whose name or display name exceeds its length throws `ArgumentOutOfRangeException` when the seeder saves it.
 - The grants unique indexes cover `TenantId`, `Name`, `ProviderName`, and `ProviderKey`; the definitions table indexes `Name` and `GroupName`, and the group definitions table `Name`. SQL Server limits a nonclustered index key to 1,700 bytes (850 `nvarchar` characters), so the four grants lengths together, and each indexed name length, must total at most 850. The registration refuses a wider configuration when the options are first read, on every provider, so one configuration stays valid on each database.
 

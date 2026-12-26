@@ -303,6 +303,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var records = _Materialize(permissionGrants, cancellationToken);
+        _EnsureScopesFit(records);
         var (connection, transaction) = _EnlistWrite(unitOfWork);
 
         await _HoldAsync(connection, transaction, _Scopes(records), cancellationToken).ConfigureAwait(false);
@@ -357,6 +358,7 @@ internal sealed class RelationalPermissionGrantRepository(
     )
     {
         var owned = permissionGrants.Count == 0 ? [] : _OwnedBy(_GetTenantId(), permissionGrants);
+        _EnsureScopesFit(owned);
         var (connection, transaction) = _EnlistWrite(unitOfWork);
 
         await _HoldAsync(connection, transaction, _Scopes(owned), cancellationToken).ConfigureAwait(false);
@@ -455,6 +457,7 @@ internal sealed class RelationalPermissionGrantRepository(
         var tenantId = _ValidateReadScope(providerName, providerKey);
         var records = _Materialize(inserted, cancellationToken);
         var owned = _OwnedBy(tenantId, deleted);
+        _EnsureScopeFits(tenantId, providerName, providerKey);
 
         // Even an unchanged save prevents a replay: one that does not run the caller's code again would skip the
         // version check.
@@ -501,14 +504,7 @@ internal sealed class RelationalPermissionGrantRepository(
         if (holdScope)
         {
             // Before the read, so at read committed the read sees what the transaction it waited for committed.
-            await _HoldAsync(
-                    connection,
-                    transaction,
-                    [
-                        [tenantId, providerName, providerKey],
-                    ],
-                    cancellationToken
-                )
+            await _HoldAsync(connection, transaction, [_Scope(tenantId, providerName, providerKey)], cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -594,9 +590,40 @@ internal sealed class RelationalPermissionGrantRepository(
         );
     }
 
-    private static IEnumerable<string?[]> _Scopes(IEnumerable<PermissionGrantRecord> records)
+    private IEnumerable<string?[]> _Scopes(IEnumerable<PermissionGrantRecord> records)
     {
-        return records.Select(x => new[] { x.TenantId, x.ProviderName, x.ProviderKey });
+        return records.Select(x => _Scope(x.TenantId, x.ProviderName, x.ProviderKey));
+    }
+
+    private string?[] _Scope(string? tenantId, string providerName, string providerKey)
+    {
+        _EnsureScopeFits(tenantId, providerName, providerKey);
+
+        return [tenantId, providerName, providerKey];
+    }
+
+    /// <summary>
+    /// Refuses the records before a caller's unit is marked as one that cannot be replayed, which building their scopes
+    /// is too late for.
+    /// </summary>
+    private void _EnsureScopesFit(List<PermissionGrantRecord> records)
+    {
+        foreach (var record in records)
+        {
+            _EnsureScopeFits(record.TenantId, record.ProviderName, record.ProviderKey);
+        }
+    }
+
+    /// <summary>
+    /// Refuses a value its column cannot hold, before the first statement of the write, so a caller's transaction stays
+    /// usable and the message names the option to raise.
+    /// </summary>
+    private void _EnsureScopeFits(string? tenantId, string providerName, string providerKey)
+    {
+        var names = PermissionsStorageOptionsRules.ScopeLengthOptions;
+        RelationalColumnLength.EnsureFits(tenantId ?? "", _lengths.PermissionGrantsTenantIdMaxLength, names[0]);
+        RelationalColumnLength.EnsureFits(providerName, _lengths.PermissionGrantsProviderNameMaxLength, names[1]);
+        RelationalColumnLength.EnsureFits(providerKey, _lengths.PermissionGrantsProviderKeyMaxLength, names[2]);
     }
 
     /// <summary>

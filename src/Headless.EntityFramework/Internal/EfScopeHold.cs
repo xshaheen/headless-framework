@@ -42,13 +42,20 @@ internal static class EfScopeHold
     /// <typeparam name="TScope">The mapped scope entity, whose primary key holds only text columns.</typeparam>
     /// <param name="context">The context, with a transaction open.</param>
     /// <param name="scopes">The key values of each scope, in primary-key order; null means empty.</param>
+    /// <param name="lengthOptions">The option that sets the length of each key column, in primary-key order.</param>
+    /// <param name="beforeFirstStatement">
+    /// What the caller does once every key fits its column, so a refused key leaves the caller's unit as it was.
+    /// </param>
     /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <exception cref="ArgumentException">A key value does not fit its column. No statement ran.</exception>
     /// <exception cref="DBConcurrencyException">
     /// Another transaction created the scope's row after the current transaction's snapshot.
     /// </exception>
     public static async Task TakeAsync<TScope>(
         DbContext context,
         IEnumerable<string?[]> scopes,
+        IReadOnlyList<string> lengthOptions,
+        Action? beforeFirstStatement,
         CancellationToken cancellationToken
     )
         where TScope : class
@@ -64,6 +71,14 @@ internal static class EfScopeHold
         }
 
         var statements = new Statements(context, typeof(TScope));
+
+        // Before the first statement, so a caller's transaction stays usable.
+        foreach (var scope in ordered)
+        {
+            statements.EnsureFits(scope, lengthOptions);
+        }
+
+        beforeFirstStatement?.Invoke();
 
         foreach (var scope in ordered)
         {
@@ -207,6 +222,21 @@ internal static class EfScopeHold
             ELSE
                 {Insert};
             """;
+
+        // The mapped length rather than the option's value: an application may map its column wider. A column type the
+        // application names replaces the length, and the type mapping then holds the size, if the type has one.
+        public void EnsureFits(string[] scope, IReadOnlyList<string> lengthOptions)
+        {
+            for (var i = 0; i < scope.Length; i++)
+            {
+                var hasOwnType = _key[i].Property.FindAnnotation(RelationalAnnotationNames.ColumnType) is not null;
+
+                if ((hasOwnType ? _key[i].TypeMapping.Size : _key[i].Property.GetMaxLength()) is int maxLength)
+                {
+                    RelationalColumnLength.EnsureFits(scope[i], maxLength, lengthOptions[i]);
+                }
+            }
+        }
 
         public async Task<bool> ExecuteAsync(string sql, string[] scope, CancellationToken cancellationToken)
         {

@@ -13,8 +13,11 @@ namespace Tests;
 /// <summary>The hold on a provider without an upsert of its own here, which updates the row or inserts it.</summary>
 public sealed class EfScopeHoldTests : TestBase
 {
+    private static readonly string[] _LengthOptions = ["ScopeOptions.NameLength", "ScopeOptions.KeyLength"];
+
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private readonly RecordingInterceptor _commands = new();
+    private readonly List<int> _statementsWhenKeysFit = [];
 
     public override async ValueTask InitializeAsync()
     {
@@ -77,6 +80,42 @@ public sealed class EfScopeHoldTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_a_key_longer_than_its_column_before_the_first_statement()
+    {
+        // when: the scope that fits comes first in the order
+        var act = () => _HoldAsync(["Role", "a"], ["Role", "b12345678"]);
+
+        // then
+        (await act.Should().ThrowAsync<ArgumentException>())
+            .Which.Message.Should()
+            .StartWith("A key of 9 characters does not fit its column, which holds 8. Raise `ScopeOptions.KeyLength`");
+        _commands.Scopes.Should().BeEmpty();
+        _statementsWhenKeysFit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_tell_the_caller_once_that_every_key_fits_before_the_first_statement()
+    {
+        await _HoldAsync(["Role", "a"], ["Role", "b"]);
+
+        _statementsWhenKeysFit.Should().Equal(0);
+        _commands.Scopes.Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public async Task should_hold_a_key_that_fills_its_column_and_a_name_whose_column_type_has_no_length()
+    {
+        // given
+        var name = new string('n', 500);
+
+        // when
+        await _HoldAsync([name, "12345678"]);
+
+        // then
+        (await _ReadAsync()).Should().Equal((name, "12345678", 1));
+    }
+
+    [Fact]
     public async Task should_hold_a_row_another_writer_created_after_the_update_found_none()
     {
         // given: the row appears between the update and the insert
@@ -92,6 +131,8 @@ public sealed class EfScopeHoldTests : TestBase
             [
                 ["Role", "admin"],
             ],
+            _LengthOptions,
+            beforeFirstStatement: null,
             AbortToken
         );
         await transaction.CommitAsync(AbortToken);
@@ -116,6 +157,8 @@ public sealed class EfScopeHoldTests : TestBase
                 [
                     ["Role", "admin"],
                 ],
+                _LengthOptions,
+                beforeFirstStatement: null,
                 AbortToken
             );
 
@@ -138,6 +181,8 @@ public sealed class EfScopeHoldTests : TestBase
                 [
                     ["Role", "admin"],
                 ],
+                _LengthOptions,
+                beforeFirstStatement: null,
                 AbortToken
             );
 
@@ -159,6 +204,8 @@ public sealed class EfScopeHoldTests : TestBase
             [
                 ["Role", "admin"],
             ],
+            _LengthOptions,
+            beforeFirstStatement: null,
             AbortToken
         );
 
@@ -171,7 +218,13 @@ public sealed class EfScopeHoldTests : TestBase
     {
         await using var context = _CreateContext();
         await using var transaction = await context.Database.BeginTransactionAsync(AbortToken);
-        await EfScopeHold.TakeAsync<Scope>(context, scopes, AbortToken);
+        await EfScopeHold.TakeAsync<Scope>(
+            context,
+            scopes,
+            _LengthOptions,
+            beforeFirstStatement: () => _statementsWhenKeysFit.Add(_commands.Scopes.Count),
+            AbortToken
+        );
         await transaction.CommitAsync(AbortToken);
     }
 
@@ -197,7 +250,14 @@ public sealed class EfScopeHoldTests : TestBase
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.Entity<Scope>().ToTable("Scopes").HasKey(x => new { x.ProviderName, x.ProviderKey });
+            modelBuilder.Entity<Scope>(scope =>
+            {
+                scope.ToTable("Scopes").HasKey(x => new { x.ProviderName, x.ProviderKey });
+                scope.Property(x => x.ProviderKey).HasMaxLength(8);
+
+                // The type of the column wins over the length, so any name fits.
+                scope.Property(x => x.ProviderName).HasMaxLength(4).HasColumnType("TEXT");
+            });
         }
     }
 
