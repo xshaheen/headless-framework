@@ -102,7 +102,7 @@ public static class SetupK8sDiscovery
         {
             Argument.IsNotNull(configuration);
 
-            dashboard.Services.BindOptions<K8sDiscoveryOptions>(configuration);
+            dashboard.Services.Configure<K8sDiscoveryOptions>(configuration);
 
             return _AddK8sDiscovery(dashboard);
         }
