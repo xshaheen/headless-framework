@@ -358,10 +358,10 @@ public sealed class ApiHttpResultExecutionTests : TestBase
             new NotFoundError { Entity = "Item", Key = "a1" },
             ValidationError.FromFields(("name", "Name is required")),
             new ForbiddenError(new ErrorDescriptor("item:locked", "Locked.")),
-            UnauthorizedError.Instance,
+            UnauthenticatedError.Instance,
             PreconditionFailedError.Instance,
-            new TooManyRequestsError(TimeSpan.FromSeconds(5)),
-            ServiceUnavailableError.Instance,
+            new RateLimitedError(TimeSpan.FromSeconds(5)),
+            UnavailableError.Instance,
             new ConflictError("item:taken", "Taken."),
             new QuotaExceededError(),
         ];
@@ -384,10 +384,10 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // when
         await Result
-            .Failure(Error.TooManyRequests(TimeSpan.FromSeconds(15)))
+            .Failure(Error.RateLimited(TimeSpan.FromSeconds(15)))
             .ToHttpResult()
             .ExecuteAsync(rateLimitedContext);
-        await Result.Failure(Error.ServiceUnavailable()).ToHttpResult().ExecuteAsync(unavailableContext);
+        await Result.Failure(Error.Unavailable()).ToHttpResult().ExecuteAsync(unavailableContext);
 
         // then
         rateLimitedContext.Response.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);

@@ -35,7 +35,7 @@ public class ErrorException(Error error, string? message = null, Exception? inne
     /// <summary>The error that was thrown.</summary>
     /// <remarks>
     /// The exceptions of the common kinds expose what the kind adds, such as <see cref="ConflictException.Errors"/>. Match on
-    /// the error's type to read the rest: <c>exception.Error is TooManyRequestsError { Limit: var limit }</c>.
+    /// the error's type to read the rest: <c>exception.Error is RateLimitedError { Limit: var limit }</c>.
     /// </remarks>
     // Declared as Error on every derived type too: a narrower override named Error would hide the Error class there, and
     // a derived exception could not call Error.Conflict(...) in its constructor.

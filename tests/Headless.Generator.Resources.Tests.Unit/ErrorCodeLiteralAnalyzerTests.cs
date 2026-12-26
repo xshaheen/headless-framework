@@ -27,14 +27,14 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
                     _ = new ErrorDescriptor("sample:raw_1", "Raw description");
                     _ = new ConflictError("sample:raw_2", "Raw conflict");
                     _ = Error.Conflict("sample:raw_3", "Raw conflict");
-                    _ = Error.Unauthorized("Raw unauthorized", "sample:raw_4");
+                    _ = Error.Unauthenticated("Raw unauthenticated", "sample:raw_4");
                     _ = Error.PreconditionFailed("Raw precondition", "sample:raw_5");
 
                     // Valid: constant references, default code arguments, and lookups by code should not be flagged.
                     _ = new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok");
                     _ = Error.Conflict(SampleErrorCodes.Duplicate, "Ok");
                     _ = Error.Conflict(new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok"));
-                    _ = Error.Unauthorized("Default unauthorized code");
+                    _ = Error.Unauthenticated("Default unauthenticated code");
                     _ = Error.Conflict("Taken.").FindDescriptor("sample:lookup");
                 }
             }

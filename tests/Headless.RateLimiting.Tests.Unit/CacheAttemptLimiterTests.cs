@@ -206,7 +206,7 @@ public sealed class CacheAttemptLimiterTests : TestBase
     }
 
     [Fact]
-    public async Task should_throw_too_many_requests_with_retry_after_when_rejected()
+    public async Task should_throw_rate_limited_with_retry_after_when_rejected()
     {
         // given
         var limiter = _CreateLimiter();
@@ -219,8 +219,8 @@ public sealed class CacheAttemptLimiterTests : TestBase
         var act = () => rejected.ThrowIfRejected(error);
 
         // then
-        var exception = act.Should().ThrowExactly<TooManyRequestsException>().Which;
-        exception.Error.Should().Be(Error.TooManyRequests(TimeSpan.FromSeconds(50), error));
+        var exception = act.Should().ThrowExactly<RateLimitedException>().Which;
+        exception.Error.Should().Be(Error.RateLimited(TimeSpan.FromSeconds(50), error));
     }
 
     [Fact]
@@ -285,8 +285,8 @@ public sealed class CacheAttemptLimiterTests : TestBase
         thrown.Purpose.Should().Be(_Purpose);
         thrown.InnerException.Should().BeSameAs(failure);
         thrown.Message.Should().NotContain("redis-prod-01");
-        thrown.Should().BeAssignableTo<ServiceUnavailableException>();
-        thrown.Error.Should().Be(Error.ServiceUnavailable());
+        thrown.Should().BeAssignableTo<UnavailableException>();
+        thrown.Error.Should().Be(Error.Unavailable());
 
         var failures = new List<AttemptStoreFailureContext>();
         var policy = new AttemptAcquireOptions

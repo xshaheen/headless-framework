@@ -151,7 +151,7 @@ public sealed class ResultExtensionsTests : TestBase
     [InlineData("not-found", StatusCodes.Status404NotFound)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
-    [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
+    [InlineData("unauthenticated", StatusCodes.Status401Unauthorized)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
     public void should_map_error_to_problem_http_result_with_expected_status(string errorCase, int expectedStatus)
@@ -194,12 +194,12 @@ public sealed class ResultExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = Error.Unauthorized("Session expired").ToHttpResult(_RequestFor(creator));
+        _ = Error.Unauthenticated("Session expired").ToHttpResult(_RequestFor(creator));
         _ = Error.Forbidden("Only owners can edit").ToHttpResult(_RequestFor(creator));
         _ = Error.Conflict("Email already exists").ToHttpResult(_RequestFor(creator));
 
         // then
-        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthorized"));
+        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
         creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
         creator
             .Received(1)
@@ -207,14 +207,14 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_preserve_unauthorized_descriptor_when_mapping_to_401()
+    public void should_preserve_unauthenticated_descriptor_when_mapping_to_401()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
         var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
 
         // when
-        _ = new UnauthorizedError(descriptor).ToHttpResult(_RequestFor(creator));
+        _ = new UnauthenticatedError(descriptor).ToHttpResult(_RequestFor(creator));
 
         // then
         creator.Received(1).Unauthorized(error: descriptor);
@@ -318,7 +318,7 @@ public sealed class ResultExtensionsTests : TestBase
             "not-found" => new NotFoundError { Entity = "User", Key = "123" },
             "validation" => ValidationError.FromFields(("Name", "Name is required")),
             "forbidden" => new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
-            "unauthorized" => UnauthorizedError.Instance,
+            "unauthenticated" => UnauthenticatedError.Instance,
             "conflict" => new ConflictError("duplicate:email", "Email already exists"),
             "unknown" => new UnmappedError(),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),

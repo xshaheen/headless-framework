@@ -21,10 +21,10 @@ public sealed class ErrorProblemDetailsTests : TestBase
             new NotFoundError { Entity = "Order", Key = "1" },
             ValidationError.FromFields(("name", "Name is required")),
             new ForbiddenError(new ErrorDescriptor("app:no_access", "No access.")),
-            UnauthorizedError.Instance,
+            UnauthenticatedError.Instance,
             PreconditionFailedError.Instance,
-            new TooManyRequestsError(TimeSpan.FromSeconds(10)),
-            ServiceUnavailableError.Instance,
+            new RateLimitedError(TimeSpan.FromSeconds(10)),
+            UnavailableError.Instance,
             new ConflictError("app:taken", "Taken."),
         ];
 
@@ -110,11 +110,11 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public void should_use_a_carried_unauthorized_description_as_the_detail()
+    public void should_use_a_carried_unauthenticated_description_as_the_detail()
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        var error = new UnauthorizedError(new ErrorDescriptor("auth:expired", "Session expired."));
+        var error = new UnauthenticatedError(new ErrorDescriptor("auth:expired", "Session expired."));
 
         // when
         var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
@@ -125,13 +125,13 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public void should_keep_the_default_detail_for_an_unauthorized_error_without_a_descriptor()
+    public void should_keep_the_default_detail_for_an_unauthenticated_error_without_a_descriptor()
     {
         // given
         var creator = _CreateCreator(localizer: null);
 
         // when
-        var problem = ErrorProblemDetails.Create(UnauthorizedError.Instance, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(UnauthenticatedError.Instance, creator, mappings: null);
 
         // then
         problem.Detail.Should().Be(creator.Unauthorized().Detail);
@@ -139,18 +139,18 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
-    public void should_compute_headers_for_too_many_requests_and_service_unavailable_errors()
+    public void should_compute_headers_for_rate_limited_and_unavailable_errors()
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        var rateLimit = new TooManyRequestsError(
+        var rateLimit = new RateLimitedError(
             TimeSpan.FromMilliseconds(1500),
             new ErrorDescriptor("app:otp_limit", "Wait before requesting another code."),
             limit: 5,
             windowSeconds: 60
         );
-        var unavailableWithoutRetry = ServiceUnavailableError.Instance;
-        var unavailableWithRetry = new ServiceUnavailableError(
+        var unavailableWithoutRetry = UnavailableError.Instance;
+        var unavailableWithRetry = new UnavailableError(
             new ErrorDescriptor("app:cache_down", "Cache is down."),
             TimeSpan.FromMilliseconds(2100)
         );

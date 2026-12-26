@@ -12,7 +12,7 @@ public static class HeadlessRateLimiterOptionsExtensions
 {
     /// <summary>
     /// Rejects rate-limited requests with the framework's 429 ProblemDetails: <c>error.code</c>
-    /// <c>g:rate_limit_exceeded</c>, <c>retryAfter</c> (and optional <c>limit</c> and <c>windowSeconds</c> when the
+    /// <c>g:rate_limited</c>, <c>retryAfter</c> (and optional <c>limit</c> and <c>windowSeconds</c> when the
     /// rejected lease publishes them) in the body, a <c>Retry-After</c> header in whole seconds (rounded up, at least
     /// 1), and <c>Cache-Control: no-store</c>.
     /// </summary>

@@ -57,25 +57,25 @@ public sealed class ErrorTests
         var conflictB = new ConflictError("user:duplicate", "User already exists");
         var forbiddenA = new ForbiddenError(new ErrorDescriptor("permission:missing", "Permission is required"));
         var forbiddenB = new ForbiddenError(new ErrorDescriptor("permission:missing", "Permission is required"));
-        var unauthorizedA = new UnauthorizedError(new ErrorDescriptor("auth:expired", "Session expired"));
-        var unauthorizedB = new UnauthorizedError(new ErrorDescriptor("auth:expired", "Session expired"));
+        var unauthenticatedA = new UnauthenticatedError(new ErrorDescriptor("auth:expired", "Session expired"));
+        var unauthenticatedB = new UnauthenticatedError(new ErrorDescriptor("auth:expired", "Session expired"));
 
         // then
         conflictA.Should().Be(conflictB);
         conflictA.GetHashCode().Should().Be(conflictB.GetHashCode());
         forbiddenA.Should().Be(forbiddenB);
         forbiddenA.GetHashCode().Should().Be(forbiddenB.GetHashCode());
-        unauthorizedA.Should().Be(unauthorizedB);
-        unauthorizedA.GetHashCode().Should().Be(unauthorizedB.GetHashCode());
+        unauthenticatedA.Should().Be(unauthenticatedB);
+        unauthenticatedA.GetHashCode().Should().Be(unauthenticatedB.GetHashCode());
     }
 
     [Fact]
-    public void should_distinguish_generic_unauthorized_error_from_structured_descriptor()
+    public void should_distinguish_generic_unauthenticated_error_from_structured_descriptor()
     {
         // given
-        var generic = UnauthorizedError.Instance;
-        var structured = new UnauthorizedError(
-            new ErrorDescriptor(CommonErrorCodes.Unauthorized, "Authentication required.")
+        var generic = UnauthenticatedError.Instance;
+        var structured = new UnauthenticatedError(
+            new ErrorDescriptor(CommonErrorCodes.Unauthenticated, "Authentication required.")
         );
 
         // then
@@ -142,38 +142,38 @@ public sealed class ErrorTests
     }
 
     [Fact]
-    public void should_preserve_structured_forbidden_and_unauthorized_descriptors()
+    public void should_preserve_structured_forbidden_and_unauthenticated_descriptors()
     {
         // given
         var forbidden = new ErrorDescriptor("permission:missing", "Permission is required");
-        var unauthorized = new ErrorDescriptor("auth:expired", "Session expired");
+        var unauthenticated = new ErrorDescriptor("auth:expired", "Session expired");
 
         // when
         var forbiddenError = new ForbiddenError(forbidden);
-        var unauthorizedError = new UnauthorizedError(unauthorized);
+        var unauthenticatedError = new UnauthenticatedError(unauthenticated);
 
         // then
         forbiddenError.Descriptor.Should().BeSameAs(forbidden);
         forbiddenError.Code.Should().Be("permission:missing");
-        unauthorizedError.Descriptor.Should().BeSameAs(unauthorized);
-        unauthorizedError.Code.Should().Be("auth:expired");
+        unauthenticatedError.Descriptor.Should().BeSameAs(unauthenticated);
+        unauthenticatedError.Code.Should().Be("auth:expired");
     }
 
     [Fact]
-    public void should_reuse_unauthorized_error_instance()
+    public void should_reuse_unauthenticated_error_instance()
     {
         // when
-        var error1 = UnauthorizedError.Instance;
-        var error2 = UnauthorizedError.Instance;
+        var error1 = UnauthenticatedError.Instance;
+        var error2 = UnauthenticatedError.Instance;
 
         // then
         error1.Should().BeSameAs(error2);
-        error1.Code.Should().Be(CommonErrorCodes.Unauthorized);
+        error1.Code.Should().Be(CommonErrorCodes.Unauthenticated);
         error1.Message.Should().Be("Authentication required.");
     }
 
     [Fact]
-    public void should_create_and_compare_precondition_failed_too_many_requests_and_service_unavailable_errors()
+    public void should_create_and_compare_precondition_failed_rate_limited_and_unavailable_errors()
     {
         // given
         var preconditionDescriptor = new ErrorDescriptor("app:stale", "The document changed.");
@@ -183,15 +183,15 @@ public sealed class ErrorTests
         // when
         var preconditionDefault = PreconditionFailedError.Instance;
         var preconditionStructured = new PreconditionFailedError(preconditionDescriptor);
-        var tooManyA = new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 60);
-        var tooManyB = new TooManyRequestsError(
+        var rateLimitedA = new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 60);
+        var rateLimitedB = new RateLimitedError(
             TimeSpan.FromSeconds(30),
             new ErrorDescriptor("app:otp_limit", "Too many OTP attempts."),
             limit: 5,
             windowSeconds: 60
         );
-        var unavailableDefault = ServiceUnavailableError.Instance;
-        var unavailableStructured = new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(15));
+        var unavailableDefault = UnavailableError.Instance;
+        var unavailableStructured = new UnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(15));
 
         // then
         preconditionDefault.Code.Should().Be(CommonErrorCodes.PreconditionFailed);
@@ -213,56 +213,56 @@ public sealed class ErrorTests
         preconditionStructured.Code.Should().Be("app:stale");
         preconditionStructured.Message.Should().Be("The document changed.");
 
-        tooManyA.Should().Be(tooManyB);
-        tooManyA.GetHashCode().Should().Be(tooManyB.GetHashCode());
-        tooManyA.Equals((TooManyRequestsError?)null).Should().BeFalse();
-        tooManyA
+        rateLimitedA.Should().Be(rateLimitedB);
+        rateLimitedA.GetHashCode().Should().Be(rateLimitedB.GetHashCode());
+        rateLimitedA.Equals((RateLimitedError?)null).Should().BeFalse();
+        rateLimitedA
             .Should()
-            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(31), rateDescriptor, limit: 5, windowSeconds: 60));
-        tooManyA
+            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(31), rateDescriptor, limit: 5, windowSeconds: 60));
+        rateLimitedA
             .Should()
-            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 6, windowSeconds: 60));
-        tooManyA
+            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 6, windowSeconds: 60));
+        rateLimitedA
             .Should()
-            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 61));
-        tooManyA
+            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 61));
+        rateLimitedA
             .Should()
-            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), descriptor: null, limit: 5, windowSeconds: 60));
-        tooManyA
+            .NotBe(new RateLimitedError(TimeSpan.FromSeconds(30), descriptor: null, limit: 5, windowSeconds: 60));
+        rateLimitedA
             .Should()
             .NotBe(
-                new TooManyRequestsError(
+                new RateLimitedError(
                     TimeSpan.FromSeconds(30),
                     new ErrorDescriptor("app:other", "Too many OTP attempts."),
                     limit: 5,
                     windowSeconds: 60
                 )
             );
-        tooManyA
+        rateLimitedA
             .Should()
             .NotBe(
-                new TooManyRequestsError(
+                new RateLimitedError(
                     TimeSpan.FromSeconds(30),
                     new ErrorDescriptor("app:otp_limit", "Other."),
                     limit: 5,
                     windowSeconds: 60
                 )
             );
-        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Code.Should().Be(CommonErrorCodes.RateLimitExceeded);
-        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Message.Should().Be("Too many requests. Try again later.");
-        tooManyA.Code.Should().Be("app:otp_limit");
-        tooManyA.Limit.Should().Be(5);
-        tooManyA.WindowSeconds.Should().Be(60);
+        new RateLimitedError(TimeSpan.FromSeconds(10)).Code.Should().Be(CommonErrorCodes.RateLimited);
+        new RateLimitedError(TimeSpan.FromSeconds(10)).Message.Should().Be("Too many requests. Try again later.");
+        rateLimitedA.Code.Should().Be("app:otp_limit");
+        rateLimitedA.Limit.Should().Be(5);
+        rateLimitedA.WindowSeconds.Should().Be(60);
 
-        unavailableDefault.Code.Should().Be(CommonErrorCodes.ServiceUnavailable);
+        unavailableDefault.Code.Should().Be(CommonErrorCodes.Unavailable);
         unavailableDefault.Message.Should().Be("The service is temporarily unavailable. Try again later.");
         unavailableDefault.RetryAfter.Should().BeNull();
-        unavailableDefault.GetHashCode().Should().Be(ServiceUnavailableError.Instance.GetHashCode());
-        unavailableDefault.Equals((ServiceUnavailableError?)null).Should().BeFalse();
+        unavailableDefault.GetHashCode().Should().Be(UnavailableError.Instance.GetHashCode());
+        unavailableDefault.Equals((UnavailableError?)null).Should().BeFalse();
         unavailableStructured
             .Should()
             .Be(
-                new ServiceUnavailableError(
+                new UnavailableError(
                     new ErrorDescriptor("app:redis_down", "Cache unavailable."),
                     TimeSpan.FromSeconds(15)
                 )
@@ -271,28 +271,21 @@ public sealed class ErrorTests
             .GetHashCode()
             .Should()
             .Be(
-                new ServiceUnavailableError(
+                new UnavailableError(
                     new ErrorDescriptor("app:redis_down", "Cache unavailable."),
                     TimeSpan.FromSeconds(15)
                 ).GetHashCode()
             );
-        unavailableStructured
-            .Should()
-            .NotBe(new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(20)));
-        unavailableStructured.Should().NotBe(new ServiceUnavailableError(descriptor: null, TimeSpan.FromSeconds(15)));
-        unavailableStructured
-            .Should()
-            .NotBe(
-                new ServiceUnavailableError(
-                    new ErrorDescriptor("app:other", "Cache unavailable."),
-                    TimeSpan.FromSeconds(15)
-                )
-            );
+        unavailableStructured.Should().NotBe(new UnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(20)));
+        unavailableStructured.Should().NotBe(new UnavailableError(descriptor: null, TimeSpan.FromSeconds(15)));
         unavailableStructured
             .Should()
             .NotBe(
-                new ServiceUnavailableError(new ErrorDescriptor("app:redis_down", "Other."), TimeSpan.FromSeconds(15))
+                new UnavailableError(new ErrorDescriptor("app:other", "Cache unavailable."), TimeSpan.FromSeconds(15))
             );
+        unavailableStructured
+            .Should()
+            .NotBe(new UnavailableError(new ErrorDescriptor("app:redis_down", "Other."), TimeSpan.FromSeconds(15)));
         unavailableStructured.Code.Should().Be("app:redis_down");
         unavailableStructured.RetryAfter.Should().Be(TimeSpan.FromSeconds(15));
         unavailableDefault.Should().NotBe(unavailableStructured);
@@ -303,13 +296,13 @@ public sealed class ErrorTests
     [InlineData(-1, 60, "limit")]
     [InlineData(5, 0, "windowSeconds")]
     [InlineData(5, -2, "windowSeconds")]
-    public void should_reject_non_positive_quota_metadata_on_too_many_requests_error(
+    public void should_reject_non_positive_quota_metadata_on_rate_limited_error(
         int limit,
         int windowSeconds,
         string expectedParam
     )
     {
-        var act = () => new TooManyRequestsError(TimeSpan.FromSeconds(10), limit: limit, windowSeconds: windowSeconds);
+        var act = () => new RateLimitedError(TimeSpan.FromSeconds(10), limit: limit, windowSeconds: windowSeconds);
 
         act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName(expectedParam);
     }
@@ -412,23 +405,20 @@ public sealed class ErrorTests
         Error.Validation(("email", "Required.")).Should().Be(ValidationError.FromFields(("email", "Required.")));
         Error.Forbidden("No.").Code.Should().Be(CommonErrorCodes.Forbidden);
         Error.Forbidden(descriptor).Descriptor.Should().BeSameAs(descriptor);
-        Error.Unauthorized().Should().BeSameAs(UnauthorizedError.Instance);
-        Error.Unauthorized("Expired.").Code.Should().Be(CommonErrorCodes.Unauthorized);
-        Error.Unauthorized("Expired.", "auth:expired").Code.Should().Be("auth:expired");
-        Error.Unauthorized(descriptor).Descriptor.Should().BeSameAs(descriptor);
+        Error.Unauthenticated().Should().BeSameAs(UnauthenticatedError.Instance);
+        Error.Unauthenticated("Expired.").Code.Should().Be(CommonErrorCodes.Unauthenticated);
+        Error.Unauthenticated("Expired.", "auth:expired").Code.Should().Be("auth:expired");
+        Error.Unauthenticated(descriptor).Descriptor.Should().BeSameAs(descriptor);
         Error.PreconditionFailed().Should().BeSameAs(PreconditionFailedError.Instance);
         Error.PreconditionFailed("Changed.").Code.Should().Be(CommonErrorCodes.PreconditionFailed);
         Error.PreconditionFailed("Changed.", "app:stale").Code.Should().Be("app:stale");
         Error.PreconditionFailed(descriptor).Descriptor.Should().BeSameAs(descriptor);
         Error
-            .TooManyRequests(retryAfter, descriptor, limit: 3, windowSeconds: 60)
+            .RateLimited(retryAfter, descriptor, limit: 3, windowSeconds: 60)
             .Should()
-            .Be(new TooManyRequestsError(retryAfter, descriptor, limit: 3, windowSeconds: 60));
-        Error.ServiceUnavailable().Should().BeSameAs(ServiceUnavailableError.Instance);
-        Error
-            .ServiceUnavailable(descriptor, retryAfter)
-            .Should()
-            .Be(new ServiceUnavailableError(descriptor, retryAfter));
+            .Be(new RateLimitedError(retryAfter, descriptor, limit: 3, windowSeconds: 60));
+        Error.Unavailable().Should().BeSameAs(UnavailableError.Instance);
+        Error.Unavailable(descriptor, retryAfter).Should().Be(new UnavailableError(descriptor, retryAfter));
     }
 
     [Fact]
@@ -477,10 +467,10 @@ public sealed class ErrorTests
         Error[] errors =
         [
             Error.Forbidden(descriptor),
-            Error.Unauthorized(descriptor),
+            Error.Unauthenticated(descriptor),
             Error.PreconditionFailed(descriptor),
-            Error.TooManyRequests(TimeSpan.FromSeconds(5), descriptor),
-            Error.ServiceUnavailable(descriptor),
+            Error.RateLimited(TimeSpan.FromSeconds(5), descriptor),
+            Error.Unavailable(descriptor),
         ];
 
         foreach (var error in errors)
@@ -496,10 +486,10 @@ public sealed class ErrorTests
         Error[] errors =
         [
             Error.NotFound("User", 1),
-            Error.Unauthorized(),
+            Error.Unauthenticated(),
             Error.PreconditionFailed(),
-            Error.TooManyRequests(TimeSpan.FromSeconds(5)),
-            Error.ServiceUnavailable(),
+            Error.RateLimited(TimeSpan.FromSeconds(5)),
+            Error.Unavailable(),
             new AppError(),
         ];
 
@@ -522,13 +512,13 @@ public sealed class ErrorTests
             error switch
             {
                 NotFoundError => 404,
-                UnauthorizedError => 401,
+                UnauthenticatedError => 401,
                 ForbiddenError => 403,
                 ConflictError => 409,
                 PreconditionFailedError => 412,
                 ValidationError => 422,
-                TooManyRequestsError => 429,
-                ServiceUnavailableError => 503,
+                RateLimitedError => 429,
+                UnavailableError => 503,
                 CustomError => 400,
             };
 
