@@ -113,8 +113,15 @@ public static class HeadlessOrderExtensions
                 throw new InvalidOrderPropertyException($"'{propertyName}' is invalid sorting property.", e);
             }
 
-            return comparer is not null
-                ? (IOrderedQueryable<T>)
+            if (comparer is not null)
+            {
+                var comparerType = typeof(IComparer<>).MakeGenericType(body.Type);
+                // Generic contravariance on IComparer<in T> does not apply to value types, so adapt IComparer<object>.
+                var adaptedComparer = body.Type.IsValueType
+                    ? Activator.CreateInstance(typeof(ObjectComparerAdapter<>).MakeGenericType(body.Type), comparer)
+                    : comparer;
+
+                return (IOrderedQueryable<T>)
                     source.Provider.CreateQuery(
                         Expression.Call(
                             typeof(Queryable),
@@ -122,19 +129,26 @@ public static class HeadlessOrderExtensions
                             [typeof(T), body.Type],
                             source.Expression,
                             Expression.Lambda(body, parameterExpression),
-                            Expression.Constant(comparer)
-                        )
-                    )
-                : (IOrderedQueryable<T>)
-                    source.Provider.CreateQuery(
-                        Expression.Call(
-                            typeof(Queryable),
-                            methodName,
-                            [typeof(T), body.Type],
-                            source.Expression,
-                            Expression.Lambda(body, parameterExpression)
+                            Expression.Constant(adaptedComparer, comparerType)
                         )
                     );
+            }
+
+            return (IOrderedQueryable<T>)
+                source.Provider.CreateQuery(
+                    Expression.Call(
+                        typeof(Queryable),
+                        methodName,
+                        [typeof(T), body.Type],
+                        source.Expression,
+                        Expression.Lambda(body, parameterExpression)
+                    )
+                );
         }
+    }
+
+    private sealed class ObjectComparerAdapter<TKey>(IComparer<object> inner) : IComparer<TKey>
+    {
+        public int Compare(TKey? x, TKey? y) => inner.Compare(x, y);
     }
 }

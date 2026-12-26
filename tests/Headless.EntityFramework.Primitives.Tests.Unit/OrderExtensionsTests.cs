@@ -61,4 +61,30 @@ public sealed class OrderExtensionsTests
         // does not change order but its presence must not throw or discard the prior two
         result.Should().Equal("alpha/2/1", "alpha/1/4", "beta/2/2", "beta/1/3");
     }
+
+    [Fact]
+    public void should_apply_custom_comparer_when_ordering_by_value_type_property()
+    {
+        var reverseIntComparer = Comparer<object>.Create(
+            (left, right) => Comparer<int>.Default.Compare((int)right, (int)left)
+        );
+
+        var ordered = _items
+            .AsQueryable()
+            .OrderBy("Priority", reverseIntComparer)
+            .ThenBy("Month", reverseIntComparer)
+            .Select(x => $"{x.Priority}/{x.Month}")
+            .ToList();
+
+        ordered.Should().Equal("2/2", "2/1", "1/4", "1/3");
+
+        var orderedDesc = _items
+            .AsQueryable()
+            .OrderByDescending("Priority", reverseIntComparer)
+            .ThenByDescending("Month", reverseIntComparer)
+            .Select(x => $"{x.Priority}/{x.Month}")
+            .ToList();
+
+        orderedDesc.Should().Equal("1/3", "1/4", "2/1", "2/2");
+    }
 }
