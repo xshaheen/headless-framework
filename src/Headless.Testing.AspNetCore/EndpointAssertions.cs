@@ -31,7 +31,7 @@ namespace Headless.Testing.AspNetCore;
 /// <c>{id:long}</c>, are not reported.
 /// </para>
 /// <para>
-/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports Mediator messages without a validator.
+/// With <see cref="EndpointAssertionOptions.RequireValidators"/>, it also reports mediator requests without a validator.
 /// </para>
 /// <para>It reports these declarations of a Minimal API request:</para>
 /// <list type="bullet">

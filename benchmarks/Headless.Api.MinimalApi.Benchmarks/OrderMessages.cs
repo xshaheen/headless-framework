@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Mediator;
+using Headless.Mediator;
 
 namespace Headless.Api.MinimalApi.Benchmarks;
 
@@ -27,50 +27,8 @@ internal sealed class StubSender : ISender
         return ValueTask.FromResult((TResponse)(object)_Order);
     }
 
-    public ValueTask<TResponse> Send<TResponse>(
-        ICommand<TResponse> command,
-        CancellationToken cancellationToken = default
-    )
+    public ValueTask Send(IRequest request, CancellationToken cancellationToken = default)
     {
-        return ValueTask.FromResult((TResponse)(object)_Order);
-    }
-
-    public ValueTask<TResponse> Send<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
-    {
-        return ValueTask.FromResult((TResponse)(object)_Order);
-    }
-
-    public ValueTask<object?> Send(object message, CancellationToken cancellationToken = default)
-    {
-        return ValueTask.FromResult<object?>(_Order);
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamQuery<TResponse> query,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException();
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamRequest<TResponse> request,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException();
-    }
-
-    public IAsyncEnumerable<TResponse> CreateStream<TResponse>(
-        IStreamCommand<TResponse> command,
-        CancellationToken cancellationToken = default
-    )
-    {
-        throw new NotSupportedException();
-    }
-
-    public IAsyncEnumerable<object?> CreateStream(object message, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException();
+        return ValueTask.CompletedTask;
     }
 }

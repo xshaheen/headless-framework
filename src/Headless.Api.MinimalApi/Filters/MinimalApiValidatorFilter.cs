@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using Headless.Api.Resources;
+using Headless.Mediator;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,7 +16,8 @@ namespace Headless.Api;
 /// <typeparam name="TRequest">The request type to validate.</typeparam>
 /// <remarks>
 /// <para>
-/// If no validators are registered the request is passed through unchanged.
+/// If no validators are registered the request is passed through unchanged. The validators of a mediator request
+/// (<see cref="IBaseRequest"/>) do not run here, because sending it runs them.
 /// Multiple validators run one after another, each with its own validation context, so validators that share scoped
 /// services never run concurrently and each failure is reported once.
 /// </para>
@@ -31,6 +33,8 @@ namespace Headless.Api;
 /// </remarks>
 public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 {
+    private static readonly bool _IsSentRequest = typeof(TRequest).IsAssignableTo(typeof(IBaseRequest));
+
     /// <summary>
     /// Validates the <typeparamref name="TRequest"/> argument and either returns a problem-details
     /// response or invokes <paramref name="next"/>.
@@ -87,6 +91,11 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 
             // The body is not at fault here, so the generic bad-request detail would contradict the error.
             return TypedResults.Problem(creator.BadRequest(detail: error.Message, error: error));
+        }
+
+        if (_IsSentRequest)
+        {
+            return await next(context).ConfigureAwait(false);
         }
 
         var failures = await ArgumentValidation

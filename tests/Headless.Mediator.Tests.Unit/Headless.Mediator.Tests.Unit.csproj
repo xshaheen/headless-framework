@@ -2,6 +2,7 @@
   <PropertyGroup>
     <RootNamespace>Tests</RootNamespace>
     <OutputType>Exe</OutputType>
+    <GenerateHeadlessAppModule>true</GenerateHeadlessAppModule>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="FluentValidation" />
@@ -13,5 +14,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Logging.Redaction\Headless.Logging.Redaction.csproj" />
     <ProjectReference Include="..\..\src\Headless.Mediator\Headless.Mediator.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
 </Project>

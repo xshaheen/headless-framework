@@ -1,21 +1,24 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 using Headless.Checks;
 using Headless.Jobs.SourceGenerator;
 using Headless.Messaging.SourceGenerator;
+using Headless.Modules.SourceGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Tests;
 
 /// <summary>
-/// Compiles one guide example on its own, against the guide's prelude, with the Messaging and Jobs source generators
-/// running, and returns the diagnostics that make it wrong.
+/// Compiles one guide example on its own, against the guide's prelude, with the Messaging, Jobs, and module source
+/// generators running, and returns the diagnostics that make it wrong.
 /// </summary>
 /// <remarks>
 /// An example may mix using directives, assembly attributes, type declarations, loose class members, and statements
@@ -130,8 +133,10 @@ public static partial class ExampleCompiler
                 [
                     new MessagingIncrementalSourceGenerator().AsSourceGenerator(),
                     new JobsIncrementalSourceGenerator().AsSourceGenerator(),
+                    new AppModuleGenerator().AsSourceGenerator(),
                 ],
-                parseOptions: _ParseOptions
+                parseOptions: _ParseOptions,
+                optionsProvider: new BuildOptionsProvider()
             )
             .RunGeneratorsAndUpdateCompilation(
                 compilation,
@@ -283,16 +288,25 @@ public static partial class ExampleCompiler
 
     private static string _Stub((string Namespace, string FullName, string Kind) module)
     {
-        var (contract, catalog) = string.Equals(module.Kind, "MessagingModule", StringComparison.Ordinal)
-            ? ("global::Headless.Messaging.IMessagingModule", "global::Headless.Messaging.MessagingCatalogBuilder")
-            : ("global::Headless.Jobs.IJobsModule", "global::Headless.Jobs.JobsCatalogBuilder");
+        var (contract, parameter) = module.Kind switch
+        {
+            "MessagingModule" => (
+                "global::Headless.Messaging.IMessagingModule",
+                "global::Headless.Messaging.MessagingCatalogBuilder catalog"
+            ),
+            "JobsModule" => ("global::Headless.Jobs.IJobsModule", "global::Headless.Jobs.JobsCatalogBuilder catalog"),
+            _ => (
+                "global::Headless.Hosting.IModule",
+                "global::Microsoft.Extensions.DependencyInjection.IServiceCollection services"
+            ),
+        };
 
         return $$"""
             namespace {{module.Namespace}}
             {
                 public sealed class {{module.Kind}} : {{contract}}
                 {
-                    static void {{contract}}.Register({{catalog}} catalog) { }
+                    static void {{contract}}.Register({{parameter}}) { }
                 }
             }
             """;
@@ -308,9 +322,31 @@ public static partial class ExampleCompiler
     private static partial Regex _UsingDeclaration { get; }
 
     [GeneratedRegex(
-        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule)\b",
+        @"\b(?<ns>[A-Za-z_][\w.]*)\.(?<kind>MessagingModule|JobsModule|AppModule)\b",
         RegexOptions.ExplicitCapture,
         matchTimeoutMilliseconds: 1000
     )]
     private static partial Regex _ModuleReference { get; }
+
+    // What the build of an application hands the generators: the package turns the module of the project on.
+    private sealed class BuildOptionsProvider : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new BuildOptions();
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => GlobalOptions;
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => GlobalOptions;
+    }
+
+    private sealed class BuildOptions : AnalyzerConfigOptions
+    {
+        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+        {
+            value = string.Equals(key, "build_property.GenerateHeadlessAppModule", StringComparison.Ordinal)
+                ? "true"
+                : null;
+
+            return value is not null;
+        }
+    }
 }

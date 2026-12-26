@@ -290,7 +290,7 @@ Foundational building blocks shared across the framework — domain primitives, 
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Argon2id secret hashing, the default `ISecretHasher` algorithm |
 | [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses, argument validation, the generated application module, and the build rules every Headless project gets |
 | [Headless.Domain](src/Headless.Domain/README.md) | Domain entities and events, and the `IDomainEventDispatcher` that runs in-process handlers |
-| [Headless.Mediator](src/Headless.Mediator/README.md) | Mediator pipeline behaviors (FluentValidation, request/response logging) |
+| [Headless.Mediator](src/Headless.Mediator/README.md) | Requests with one handler each, validation on every send, and behaviors around them |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | Tenant-context contracts plus the optional tenant catalog's store SPI and models |
 | [Headless.MultiTenancy](src/Headless.MultiTenancy/README.md) | Composition surface for tenant posture across Headless packages |
 | [Headless.MultiTenancy.Storage.EntityFramework](src/Headless.MultiTenancy.Storage.EntityFramework/README.md) | EF Core `ITenantStore` for the optional tenant catalog |

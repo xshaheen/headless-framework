@@ -4,11 +4,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
-namespace Headless.Mediator.Behaviors;
+namespace Headless.Mediator.Internal;
 
-/// <summary>Whether the logging behaviors write whole message and response objects into their Debug entries.</summary>
+/// <summary>Whether the Debug entries of the mediator carry the whole request and response.</summary>
 /// <remarks>
-/// A message or response carries whatever the caller put in it: passwords, tokens, personal data. Logging it whole is a
+/// A request or response carries whatever the caller put in it: passwords, tokens, personal data. Logging it whole is a
 /// debugging aid, so it is on only when the host runs in the Development environment. A host with no
 /// <see cref="IHostEnvironment"/> registered counts as Production.
 /// </remarks>

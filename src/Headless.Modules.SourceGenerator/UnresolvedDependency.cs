@@ -22,7 +22,7 @@ internal static class UnresolvedDependency
 
         var parameter = type
             .InstanceConstructors.SelectMany(constructor => constructor.Parameters)
-            .FirstOrDefault(parameter => _HasErrorType(parameter.Type));
+            .FirstOrDefault(parameter => HasErrorType(parameter.Type));
 
         return parameter is null
             ? null
@@ -34,12 +34,13 @@ internal static class UnresolvedDependency
             );
     }
 
-    private static bool _HasErrorType(ITypeSymbol type) =>
+    /// <summary>Whether <paramref name="type"/> is, or contains, a type that does not exist at this point.</summary>
+    public static bool HasErrorType(ITypeSymbol type) =>
         type switch
         {
             IErrorTypeSymbol => true,
-            IArrayTypeSymbol array => _HasErrorType(array.ElementType),
-            INamedTypeSymbol named => named.TypeArguments.Any(_HasErrorType),
+            IArrayTypeSymbol array => HasErrorType(array.ElementType),
+            INamedTypeSymbol named => named.TypeArguments.Any(HasErrorType),
             _ => false,
         };
 }

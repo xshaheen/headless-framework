@@ -20,12 +20,6 @@
         "resolved": "12.2.0",
         "contentHash": "DR3lFbdnKucaaj1/8zMNOACMz/64igzox1yVZSFVsLxYB5mxAB+wFP1WZ8fjwrZnbU1KA1DoMzHKYKxUfuZ4wQ=="
       },
-      "Mediator.Abstractions": {
-        "type": "Direct",
-        "requested": "[3.0.2, )",
-        "resolved": "3.0.2",
-        "contentHash": "TytjnyN8gLObZBxkM7HHPFJF3LHtk6Y8mHW56ONuXRuVEK6Fmed3f0z79H9TpmoZQP2zQAIS4/0O9R2w0v02qw=="
-      },
       "Meziantou.Analyzer": {
         "type": "Direct",
         "requested": "[3.0.359, )",
@@ -373,6 +367,13 @@
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[11.0.1, )",
           "Microsoft.Extensions.Options.DataAnnotations": "[11.0.1, )",
           "OpenTelemetry.Api": "[1.22.0, )"
+        }
+      },
+      "headless.mediator": {
+        "type": "Project",
+        "dependencies": {
+          "FluentValidation": "[12.2.0, )",
+          "Headless.Context.Abstractions": "[1.0.0, )"
         }
       },
       "headless.multitenancy.abstractions": {

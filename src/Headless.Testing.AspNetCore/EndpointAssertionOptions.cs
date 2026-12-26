@@ -15,14 +15,14 @@ public sealed class EndpointAssertionOptions
     internal HashSet<Type> AllowedTypes { get; } = [];
 
     /// <summary>
-    /// Requires a registered <c>IValidator&lt;T&gt;</c> for each Mediator request, command, and query that
-    /// <paramref name="assemblies"/> declare with at least one public property.
+    /// Requires a registered <c>IValidator&lt;T&gt;</c> for each mediator request that <paramref name="assemblies"/>
+    /// declare with at least one public property.
     /// </summary>
     /// <param name="assemblies">The assemblies that declare the messages.</param>
     /// <returns>These options.</returns>
     /// <remarks>
-    /// Notifications, stream messages, and abstract, open generic, private nested, or file-local types are left out. An assembly is named instead of
-    /// read from the endpoints, because a request that a handler creates itself appears in no endpoint.
+    /// Abstract, open generic, private nested, and file-local types are left out. An assembly is named instead of read
+    /// from the endpoints, because a request that a handler creates itself appears in no endpoint.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="assemblies"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="assemblies"/> has a <see langword="null"/> element.</exception>

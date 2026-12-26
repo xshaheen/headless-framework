@@ -2,9 +2,9 @@
 
 using Headless;
 using Headless.Api;
+using Headless.Mediator;
 using Headless.Primitives;
 using Headless.Testing.Tests;
-using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -154,11 +154,10 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
     }
 
     [Fact]
-    public async Task should_answer_204_for_unit_requests_on_every_verb()
+    public async Task should_answer_204_for_requests_that_return_nothing_on_every_verb()
     {
         // given
         await using var services = _CreateServices();
-        _sender.Send(Arg.Any<ArchiveItem>(), Arg.Any<CancellationToken>()).Returns(Unit.Value);
         var cases = new (string Method, Action<IEndpointRouteBuilder> Map)[]
         {
             (HttpMethods.Get, static e => e.MapGetRequest<ArchiveItem>("/items/{id}")),

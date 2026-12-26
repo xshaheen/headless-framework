@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Mediator;
 using Headless.Primitives;
-using Mediator;
 
 namespace Headless.Api;
 

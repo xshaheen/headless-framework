@@ -1,11 +1,15 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Mediator pipeline helpers and registrations for Headless Framework applications.</Description>
+    <Description>Requests, handlers, and pipeline behaviors for Headless Framework applications, dispatched without reflection or allocation.</Description>
     <PackageTags>headless;mediator;dotnet</PackageTags>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Api.MinimalApi" />
+    <InternalsVisibleTo Include="Headless.Api.Mvc" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="FluentValidation" />
-    <PackageReference Include="Mediator.Abstractions" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />

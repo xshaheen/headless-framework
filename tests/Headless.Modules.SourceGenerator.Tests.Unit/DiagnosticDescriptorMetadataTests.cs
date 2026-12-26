@@ -44,9 +44,12 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
     public async Task should_link_to_the_rule_row_in_the_guide_of_its_feature(string id)
     {
         var anchor = id.ToLowerInvariant();
-        var guide = id.StartsWith("HE", StringComparison.Ordinal)
-            ? "docs/llms/api/minimal-api.md"
-            : "docs/llms/core.md";
+        var guide = id switch
+        {
+            "HA001" or "HA002" => "docs/llms/core.md",
+            "HA003" or "HA004" or "HA005" or "HA006" => "docs/llms/mediator.md",
+            _ => "docs/llms/api/minimal-api.md",
+        };
 
         _Descriptor(id).HelpLinkUri.Should().Be($"{_Guides}{guide}#{anchor}");
         (await File.ReadAllTextAsync(RepositoryFiles.FullPath(guide), AbortToken))

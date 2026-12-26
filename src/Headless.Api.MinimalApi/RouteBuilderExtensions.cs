@@ -149,8 +149,9 @@ public static class RouteBuilderExtensions
     /// before the endpoint handler is invoked.
     /// </summary>
     /// <remarks>
-    /// Headless.OpenApi documents the 400 the filter writes for a missing body and the 422 it writes for validation
-    /// errors on every operation, so the filter adds no response metadata.
+    /// A mediator request passes through, because sending it validates it. Headless.OpenApi documents the 400 the filter
+    /// writes for a missing body and the 422 it writes for validation errors on every operation, so the filter adds no
+    /// response metadata.
     /// </remarks>
     /// <typeparam name="TArgument">The request type whose validators should be applied.</typeparam>
     /// <param name="builder">The route handler builder to add the filter to.</param>
@@ -174,6 +175,10 @@ public static class RouteBuilderExtensions
     /// parameter gets no filter. All failures of all validated arguments return together as one 422 response; the
     /// handler does not run. Headless.OpenApi documents that 422 on every operation, so the filter adds no response
     /// metadata.
+    /// </para>
+    /// <para>
+    /// A mediator request is left out, because sending it validates it. An endpoint that takes one and never sends it
+    /// is therefore not validated.
     /// </para>
     /// <para>
     /// Do not also apply <see cref="Validate{TArgument}"/> for the same argument, or its validators run twice.

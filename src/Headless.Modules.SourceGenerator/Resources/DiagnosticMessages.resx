@@ -24,6 +24,30 @@
   <data name="UnresolvedDependencyMessage" xml:space="preserve">
     <value>The constructor of '{0}' takes '{1}', which does not exist while the module is generated, so the build can neither check nor register it; fix the type name, or register it by hand and suppress this warning if another source generator writes it</value>
   </data>
+  <data name="DuplicateRequestHandlerTitle" xml:space="preserve">
+    <value>Two handlers for one request</value>
+  </data>
+  <data name="DuplicateRequestHandlerMessage" xml:space="preserve">
+    <value>The request '{1}' already has the handler '{2}' in this project, so '{0}' cannot handle it too; delete one of them, make it abstract if it is only a base class, or give it a request of its own</value>
+  </data>
+  <data name="GenericRequestHandlerTitle" xml:space="preserve">
+    <value>Generic request handler</value>
+  </data>
+  <data name="GenericRequestHandlerMessage" xml:space="preserve">
+    <value>The request handler '{0}' is generic or nested in a generic type and no class in this project derives from it, so generated code has no type arguments to register it with; make it non-generic, or make it abstract and derive one non-generic handler from it for each request</value>
+  </data>
+  <data name="InaccessibleRequestHandlerTitle" xml:space="preserve">
+    <value>Inaccessible request handler</value>
+  </data>
+  <data name="InaccessibleRequestHandlerMessage" xml:space="preserve">
+    <value>The request handler '{0}' cannot be registered by generated code, which cannot name '{1}'; make '{1}' and every type that contains it public or internal, and not file-local, or set the MSBuild property GenerateHeadlessAppModule to false if this project registers its handlers by hand</value>
+  </data>
+  <data name="StructRequestTitle" xml:space="preserve">
+    <value>Struct as a request or a request handler</value>
+  </data>
+  <data name="StructRequestMessage" xml:space="preserve">
+    <value>The request handler '{0}' cannot be registered, because '{1}' is a struct; declare '{1}' as a class or a record class</value>
+  </data>
   <data name="AbstractEndpointGroupTitle" xml:space="preserve">
     <value>Abstract endpoint group</value>
   </data>

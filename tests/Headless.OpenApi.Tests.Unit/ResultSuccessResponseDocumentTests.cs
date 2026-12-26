@@ -45,13 +45,19 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
                 jobs.MapPostRequest<StopJob>("/mapped");
                 jobs.MapPost(
                     "/dispatched",
-                    (StartJob request, [FromServices] Mediator.ISender sender, CancellationToken cancellationToken) =>
-                        sender.DispatchAcceptedAsync(request, cancellationToken)
+                    (
+                        StartJob request,
+                        [FromServices] Headless.Mediator.ISender sender,
+                        CancellationToken cancellationToken
+                    ) => sender.DispatchAcceptedAsync(request, cancellationToken)
                 );
                 jobs.MapPost(
                     "/dispatched-unit",
-                    (StopJob request, [FromServices] Mediator.ISender sender, CancellationToken cancellationToken) =>
-                        sender.DispatchAcceptedAsync(request, "/jobs", cancellationToken)
+                    (
+                        StopJob request,
+                        [FromServices] Headless.Mediator.ISender sender,
+                        CancellationToken cancellationToken
+                    ) => sender.DispatchAcceptedAsync(request, "/jobs", cancellationToken)
                 );
             },
             ["v1"],
@@ -136,9 +142,9 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
 
 public sealed record JobView(string Id);
 
-public sealed record StartJob(string Name) : Mediator.IRequest<Result<JobView>>;
+public sealed record StartJob(string Name) : Headless.Mediator.IRequest<Result<JobView>>;
 
-public sealed record StopJob(string Id) : Mediator.IRequest<Result>;
+public sealed record StopJob(string Id) : Headless.Mediator.IRequest<Result>;
 
 [NonController]
 [ApiController]

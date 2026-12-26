@@ -329,7 +329,7 @@ Building blocks مشتركة عبر الـ framework: domain primitives، وbase
 | [Headless.Hashing.Argon2](src/Headless.Hashing.Argon2/README.md) | Secret hashing بـ Argon2id، وهو الـ algorithm الافتراضي لـ `ISecretHasher` |
 | [Headless.Checks](src/Headless.Checks/README.md) | Guard clauses وvalidation للـ arguments، والـ application module اللي بيتولّد وقت الـ build، والـ build rules اللي بتوصل لكل project بيستخدم Headless |
 | [Headless.Domain](src/Headless.Domain/README.md) | Entities وevents بتاعة الـ domain، و`IDomainEventDispatcher` بيشغّل الـ handlers بتاعتها جوه نفس الـ process |
-| [Headless.Mediator](src/Headless.Mediator/README.md) | Pipeline behaviors للـ mediator (FluentValidation، وlogging للـ request والـ response) |
+| [Headless.Mediator](src/Headless.Mediator/README.md) | Requests لكل واحد فيها handler واحد، مع validation في كل send، وbehaviors حواليها |
 | [Headless.MultiTenancy.Abstractions](src/Headless.MultiTenancy.Abstractions/README.md) | الـ contracts بتاعة الـ tenant context، ومعاها الـ store SPI والـ models بتاعة الـ tenant catalog الاختياري |
 | [Headless.MultiTenancy](src/Headless.MultiTenancy/README.md) | تركيب الـ tenant posture عبر packages الـ Headless |
 | [Headless.MultiTenancy.Storage.EntityFramework](src/Headless.MultiTenancy.Storage.EntityFramework/README.md) | `ITenantStore` على EF Core للـ tenant catalog الاختياري |
