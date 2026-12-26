@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Net;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Headless.Dashboard;
@@ -11,6 +12,12 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ActionConstraints;
+using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Controllers;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Matching;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -32,6 +39,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
     private const string _OtherPath = "/dashboard-b/api/data";
     private const string _HostProbePath = "/host-probe";
     private const string _HandlerCategory = "Headless.Dashboard.DashboardAuthenticationHandler";
+    private const string _PolicyCategory = "Headless.Dashboard.DashboardModeChangePolicy";
 
     private readonly RecordingLoggerProvider _logs = new();
 
@@ -329,6 +337,360 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
         (await _SendAsync(client, _Path, "Bearer secret")).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
+    [Theory]
+    [InlineData(DashboardAuthenticationMode.Anonymous, DashboardAuthenticationMode.Basic)]
+    [InlineData(DashboardAuthenticationMode.Basic, DashboardAuthenticationMode.Anonymous)]
+    [InlineData(DashboardAuthenticationMode.Basic, DashboardAuthenticationMode.ApiKey)]
+    [InlineData(DashboardAuthenticationMode.Basic, DashboardAuthenticationMode.Host)]
+    [InlineData(DashboardAuthenticationMode.ApiKey, DashboardAuthenticationMode.Basic)]
+    [InlineData(DashboardAuthenticationMode.Host, DashboardAuthenticationMode.Anonymous)]
+    [InlineData(DashboardAuthenticationMode.Host, DashboardAuthenticationMode.Basic)]
+    public async Task answers_no_request_while_the_mode_differs_from_the_one_the_host_started_with(
+        DashboardAuthenticationMode started,
+        DashboardAuthenticationMode changed
+    )
+    {
+        var configuration = _ValidInEveryMode(started);
+        await using var app = await _StartAsync(
+            services =>
+            {
+                services.AddSignalR();
+                _AddHostSignIn(services);
+                // A host policy for every endpoint without a rule must not answer in the dashboard's place.
+                services
+                    .AddAuthorizationBuilder()
+                    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+                services.AddDashboardAuthentication(_Name, configuration);
+            },
+            endpoints =>
+            {
+                endpoints.MapGroup("/dashboard-a").MapDashboardAuthEndpoints(_Name);
+                endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+                endpoints
+                    .MapPost(_Path, _UserName)
+                    .RequireDashboardAuthentication(_Name)
+                    .RequireDashboardOperation(_Name);
+                endpoints.MapHub<Hub>("/dashboard-a/hub").RequireDashboardAuthentication(_Name);
+            }
+        );
+        using var client = _HttpsClient(app);
+        // Host mode opens the dashboard only to a session, and no other mode issues one.
+        var session =
+            started is DashboardAuthenticationMode.Host ? await _SessionAsync(client, "Token operator") : null;
+        var atStart = await _AnswersToEveryCallerAsync(client, session);
+
+        _SwitchMode(configuration, changed);
+        var afterTheChange = await _AnswersToEveryCallerAsync(client, session);
+        _SwitchMode(configuration, started);
+        var afterTheMoveBack = await _AnswersToEveryCallerAsync(client, session);
+
+        atStart
+            .Should()
+            .Contain(answer =>
+                answer.StartsWith($"GET {_Path} ", StringComparison.Ordinal)
+                && answer.EndsWith(": 200", StringComparison.Ordinal)
+            );
+        afterTheChange.Should().OnlyContain(answer => answer.EndsWith(": 503", StringComparison.Ordinal));
+        afterTheMoveBack.Should().Equal(atStart);
+    }
+
+    [Fact]
+    public async Task keeps_the_rule_of_the_start_mode_on_endpoints_built_again_after_the_mode_changed()
+    {
+        // Routing builds every endpoint again when any data source of the host changes, as a reverse proxy's reload
+        // does. A rule built from the changed mode would leave the dashboard open once the old mode is back.
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        using var hostEndpoints = new ChangingEndpointDataSource();
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints =>
+            {
+                endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+                ((IEndpointRouteBuilder)endpoints).DataSources.Add(hostEndpoints);
+            }
+        );
+        using var client = app.GetTestClient();
+        var readsAtStart = hostEndpoints.Reads;
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Anonymous);
+        hostEndpoints.RaiseChanged();
+
+        (await _SendAsync(client, _Path, authorization: null))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+        hostEndpoints.Reads.Should().BeGreaterThan(readsAtStart);
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Basic);
+
+        (await _SendAsync(client, _Path, authorization: null)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task answers_no_sign_in_request_when_the_mode_changed_before_the_first_one()
+    {
+        // The auth endpoints carry no access rule, so no endpoint of this host reads the mode while the host starts.
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints => endpoints.MapGroup("/dashboard-a").MapDashboardAuthEndpoints(_Name)
+        );
+        using var client = app.GetTestClient();
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Anonymous);
+
+        (await _SendAsync(client, "/dashboard-a/api/auth/info", authorization: null))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
+    public async Task keeps_the_rule_of_the_start_mode_on_an_endpoint_first_published_after_the_mode_changed()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        using var hostEndpoints = new ChangingEndpointDataSource();
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints => ((IEndpointRouteBuilder)endpoints).DataSources.Add(hostEndpoints)
+        );
+        using var client = app.GetTestClient();
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Anonymous);
+        app.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+        hostEndpoints.RaiseChanged();
+
+        (await _SendAsync(client, _Path, authorization: null))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Basic);
+
+        (await _SendAsync(client, _Path, authorization: null)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task answers_no_request_that_another_policy_sends_to_an_endpoint_of_the_changed_dashboard()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        await using var app = await _StartAsync(
+            services =>
+            {
+                services.AddDashboardAuthentication(_Name, configuration);
+                services.AddSingleton<MatcherPolicy, ForwardedRoutePolicy>();
+            },
+            endpoints =>
+            {
+                endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+                endpoints.MapGet("/forwarded", () => "never runs").WithMetadata(new ForwardedRoute());
+            }
+        );
+        using var client = app.GetTestClient();
+        using var atStart = await _SendAsync(client, "/forwarded", "Basic " + "admin:pass".ToBase64());
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Anonymous);
+        using var afterTheChange = await _SendAsync(client, "/forwarded", authorization: null);
+
+        (await atStart.Content.ReadAsStringAsync(AbortToken)).Should().Be("admin");
+        afterTheChange.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
+    public async Task refuses_only_the_endpoints_that_action_constraints_choose()
+    {
+        // MVC compares the constraints of equal matches later than other policies choose. A refusal put in before that
+        // has none to compare, so the request would fail with an error for two equal matches.
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Anonymous);
+        await using var app = await _StartAsync(
+            services =>
+            {
+                services.AddDashboardAuthentication(_Name, configuration);
+                services
+                    .AddControllers()
+                    .ConfigureApplicationPartManager(manager =>
+                        manager.FeatureProviders.Add(new VersionedControllerProvider())
+                    );
+            },
+            endpoints =>
+            {
+                endpoints.MapControllers().RequireDashboardAuthentication(_Name);
+                endpoints.MapGet(_Path, () => "host");
+            }
+        );
+        using var client = app.GetTestClient();
+        (await client.GetStringAsync(_Path + "?version=1", AbortToken)).Should().Be("first");
+        (await client.GetStringAsync(_Path + "?version=2", AbortToken)).Should().Be("second");
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.Basic);
+
+        (await _SendAsync(client, _Path + "?version=1", authorization: null))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+        (await _SendAsync(client, _Path + "?version=2", authorization: null))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+        (await client.GetStringAsync(_Path, AbortToken)).Should().Be("host");
+    }
+
+    [Fact]
+    public async Task keeps_serving_a_host_page_that_outranks_the_catch_all_of_a_changed_dashboard()
+    {
+        // Routing finds both endpoints for the page's path and takes the page, so the dashboard has no say in it.
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Anonymous);
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints =>
+            {
+                endpoints.MapGet("/dashboard-a/{**rest}", (string rest) => rest).RequireDashboardAuthentication(_Name);
+                endpoints.MapGet("/dashboard-a/health", () => "healthy");
+            }
+        );
+        using var client = app.GetTestClient();
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.ApiKey);
+
+        (await client.GetStringAsync("/dashboard-a/health", AbortToken)).Should().Be("healthy");
+        _logs.Entries.Should().NotContain(entry => entry.Category == _PolicyCategory);
+        (await _SendAsync(client, "/dashboard-a/runs", "Bearer secret"))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.ServiceUnavailable);
+
+        configuration["ApiKey"] = "";
+        configuration.Invoking(root => root.Reload()).Should().Throw<AggregateException>();
+
+        (await client.GetStringAsync("/dashboard-a/health", AbortToken)).Should().Be("healthy");
+    }
+
+    [Fact]
+    public async Task fails_every_request_when_the_changed_mode_lacks_its_settings()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Mode"] = nameof(DashboardAuthenticationMode.Anonymous),
+                }
+            )
+            .Build();
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints => endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name)
+        );
+        using var client = app.GetTestClient();
+        (await _SendAsync(client, _Path, authorization: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var reload = () => _SwitchMode(configuration, DashboardAuthenticationMode.Basic);
+        var request = () => client.GetAsync(_Path, AbortToken);
+
+        reload.Should().Throw<AggregateException>().WithInnerException<OptionsValidationException>();
+        await request.Should().ThrowAsync<OptionsValidationException>();
+    }
+
+    [Fact]
+    public async Task asks_for_a_restart_without_naming_the_modes_and_logs_them_when_the_mode_changed()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints => endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name)
+        );
+        using var client = app.GetTestClient();
+        _SwitchMode(configuration, DashboardAuthenticationMode.ApiKey);
+
+        using var response = await _SendAsync(client, _Path, authorization: null);
+
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+        (await response.Content.ReadAsStringAsync(AbortToken))
+            .Should()
+            .Contain("Restart the host")
+            .And.NotContainAny("Basic", "ApiKey");
+        _logs
+            .Entries.Should()
+            .ContainSingle(entry => entry.Category == _PolicyCategory)
+            .Which.Message.Should()
+            .Contain("'dashboard-a' changed from Basic to ApiKey");
+    }
+
+    [Fact]
+    public async Task keeps_serving_the_host_and_its_other_dashboard_when_one_dashboards_mode_changed()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        await using var app = await _StartAsync(
+            services =>
+            {
+                services.AddDashboardAuthentication(_Name, configuration);
+                services.AddDashboardAuthentication(_OtherName, _ApiKey("secret"));
+            },
+            endpoints =>
+            {
+                endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+                endpoints.MapGet(_OtherPath, _UserName).RequireDashboardAuthentication(_OtherName);
+            }
+        );
+        using var client = app.GetTestClient();
+
+        _SwitchMode(configuration, DashboardAuthenticationMode.ApiKey);
+
+        (await _SendAsync(client, _Path, "Bearer secret")).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        (await _SendAsync(client, _OtherPath, "Bearer secret")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await _SendAsync(client, _HostProbePath, authorization: null)).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task checks_a_changed_credential_at_once_when_the_mode_stays_the_same()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Basic);
+        await using var app = await _StartAsync(
+            services => services.AddDashboardAuthentication(_Name, configuration),
+            endpoints => endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name)
+        );
+        using var client = app.GetTestClient();
+
+        configuration["BasicCredentials"] = "admin:changed".ToBase64();
+        configuration.Reload();
+
+        (await _SendAsync(client, _Path, "Basic " + "admin:pass".ToBase64()))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.Unauthorized);
+        (await _SendAsync(client, _Path, "Basic " + "admin:changed".ToBase64()))
+            .StatusCode.Should()
+            .Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task checks_a_changed_host_policy_at_once_when_the_mode_stays_the_same()
+    {
+        var configuration = _ValidInEveryMode(DashboardAuthenticationMode.Host);
+        configuration["Host:ViewPolicy"] = null;
+        await using var app = await _StartAsync(
+            services =>
+            {
+                _AddHostSignIn(services);
+                services.AddDashboardAuthentication(_Name, configuration);
+            },
+            endpoints =>
+            {
+                endpoints.MapGroup("/dashboard-a").MapDashboardAuthEndpoints(_Name);
+                endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
+                endpoints
+                    .MapPost(_Path, _UserName)
+                    .RequireDashboardAuthentication(_Name)
+                    .RequireDashboardOperation(_Name);
+            }
+        );
+        using var client = _HttpsClient(app);
+        var session = await _SessionAsync(client, "Token viewer");
+        (await _ViewAndOperateAsync(client, session)).Should().Equal(HttpStatusCode.OK, HttpStatusCode.OK);
+
+        configuration["Host:OperatePolicy"] = TokenHandler.Policy;
+        configuration.Reload();
+        (await _ViewAndOperateAsync(client, session)).Should().Equal(HttpStatusCode.OK, HttpStatusCode.Forbidden);
+
+        configuration["Host:ViewPolicy"] = TokenHandler.Policy;
+        configuration.Reload();
+        (await _ViewAndOperateAsync(client, session))
+            .Should()
+            .Equal(HttpStatusCode.Forbidden, HttpStatusCode.Forbidden);
+    }
+
     [Fact]
     public async Task refuses_to_build_an_endpoint_for_an_unregistered_name()
     {
@@ -368,12 +730,7 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
         return _StartAsync(
             services =>
             {
-                services
-                    .AddAuthentication(TokenHandler.SchemeName)
-                    .AddScheme<AuthenticationSchemeOptions, TokenHandler>(TokenHandler.SchemeName, _ => { });
-                services
-                    .AddAuthorizationBuilder()
-                    .AddPolicy(TokenHandler.Policy, builder => builder.RequireRole("operator"));
+                _AddHostSignIn(services);
                 services.AddDashboardAuthentication(_Name, auth =>
                 {
                     auth.Mode = DashboardAuthenticationMode.Host;
@@ -390,6 +747,82 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
                 endpoints.MapGet(_Path, _UserName).RequireDashboardAuthentication(_Name);
             }
         );
+    }
+
+    private static void _AddHostSignIn(IServiceCollection services)
+    {
+        services
+            .AddAuthentication(TokenHandler.SchemeName)
+            .AddScheme<AuthenticationSchemeOptions, TokenHandler>(TokenHandler.SchemeName, _ => { });
+        services.AddAuthorizationBuilder().AddPolicy(TokenHandler.Policy, builder => builder.RequireRole("operator"));
+    }
+
+    /// <summary>The dashboard's settings for every mode at once, so a reload can change nothing but the mode.</summary>
+    private static IConfigurationRoot _ValidInEveryMode(DashboardAuthenticationMode mode)
+    {
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Mode"] = mode.ToString(),
+                    ["BasicCredentials"] = "admin:pass".ToBase64(),
+                    ["ApiKey"] = "secret",
+                    ["Host:ViewPolicy"] = TokenHandler.Policy,
+                }
+            )
+            .Build();
+    }
+
+    private static void _SwitchMode(IConfigurationRoot configuration, DashboardAuthenticationMode mode)
+    {
+        configuration["Mode"] = mode.ToString();
+        configuration.Reload();
+    }
+
+    /// <summary>Sends every kind of caller to every kind of dashboard endpoint and returns one line per answer.</summary>
+    private async Task<List<string>> _AnswersToEveryCallerAsync(HttpClient client, string? session)
+    {
+        (HttpMethod Method, string Path)[] endpoints =
+        [
+            (HttpMethod.Get, _Path),
+            (HttpMethod.Post, _Path),
+            (HttpMethod.Post, "/dashboard-a/hub/negotiate?negotiateVersion=1"),
+            (HttpMethod.Get, "/dashboard-a/api/auth/info"),
+            (HttpMethod.Post, "/dashboard-a/api/auth/session"),
+            (HttpMethod.Post, "/dashboard-a/api/auth/sign-out"),
+            (HttpMethod.Get, "/dashboard-a/auth/sign-in"),
+        ];
+        string?[] callers =
+        [
+            null,
+            "Basic " + "admin:pass".ToBase64(),
+            "Bearer secret",
+            "Token viewer",
+            "Token operator",
+        ];
+        var answers = new List<string>();
+
+        foreach (var (method, path) in endpoints)
+        {
+            foreach (var caller in callers)
+            {
+                using var response = await _SendAsync(client, path, caller, method);
+                answers.Add($"{method} {path} from '{caller ?? "nobody"}': {(int)response.StatusCode}");
+            }
+
+            using var toSession = await _SendAsync(client, path, authorization: null, method, session);
+            answers.Add($"{method} {path} from the session: {(int)toSession.StatusCode}");
+        }
+
+        return answers;
+    }
+
+    private async Task<HttpStatusCode[]> _ViewAndOperateAsync(HttpClient client, string session)
+    {
+        using var view = await _SendAsync(client, _Path, authorization: null, HttpMethod.Get, session);
+        using var operate = await _SendAsync(client, _Path, authorization: null, HttpMethod.Post, session);
+
+        return [view.StatusCode, operate.StatusCode];
     }
 
     private static HttpClient _HttpsClient(WebApplication app)
@@ -545,6 +978,71 @@ public sealed class RequireDashboardAuthenticationTests : TestBase
             var identity = new ClaimsIdentity([new(ClaimTypes.Name, role), new(ClaimTypes.Role, role)], SchemeName);
 
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new(identity), SchemeName)));
+        }
+    }
+
+    private sealed class ForwardedRoute : IDynamicEndpointMetadata
+    {
+        public bool IsDynamic => true;
+    }
+
+    /// <summary>
+    /// Sends the request of a <see cref="ForwardedRoute"/> to the dashboard's endpoint while routing chooses, the way a
+    /// dynamic page or controller route picks its endpoint for each request.
+    /// </summary>
+    private sealed class ForwardedRoutePolicy(EndpointDataSource host) : MatcherPolicy, IEndpointSelectorPolicy
+    {
+        // As late as a policy can run and still leave the last word to the dashboard's.
+        public override int Order => int.MaxValue - 1;
+
+        public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints)
+        {
+            return endpoints.Any(endpoint => endpoint.Metadata.GetMetadata<ForwardedRoute>() is not null);
+        }
+
+        public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
+        {
+            var target = host
+                .Endpoints.OfType<RouteEndpoint>()
+                .Single(endpoint => string.Equals(endpoint.RoutePattern.RawText, _Path, StringComparison.Ordinal));
+            candidates.ReplaceEndpoint(0, target, candidates[0].Values);
+
+            return Task.CompletedTask;
+        }
+    }
+
+    // MVC finds no nested controller by itself, so only the test that adds this provider maps it.
+    private sealed class VersionedControllerProvider : IApplicationFeatureProvider<ControllerFeature>
+    {
+        public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
+        {
+            feature.Controllers.Add(typeof(VersionedController).GetTypeInfo());
+        }
+    }
+
+    public sealed class VersionedController : ControllerBase
+    {
+        [HttpGet(_Path)]
+        [Version("1")]
+        public string First() => "first";
+
+        [HttpGet(_Path)]
+        [Version("2")]
+        public string Second() => "second";
+    }
+
+    [AttributeUsage(AttributeTargets.Method)]
+    private sealed class VersionAttribute(string version) : Attribute, IActionConstraint
+    {
+        public int Order => 0;
+
+        public bool Accept(ActionConstraintContext context)
+        {
+            return string.Equals(
+                context.RouteContext.HttpContext.Request.Query["version"],
+                version,
+                StringComparison.Ordinal
+            );
         }
     }
 }

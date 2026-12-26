@@ -93,7 +93,7 @@
             "Host",
             null
           ],
-          "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
+          "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start. A changed mode needs a restart: a running host refuses every request to the dashboard until then."
         }
       },
       "additionalProperties": false
@@ -199,7 +199,7 @@
                     "Host",
                     null
                   ],
-                  "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start."
+                  "description": "Gets or sets the authentication mode. Required: it has no default, and a host that sets none does not start. A changed mode needs a restart: a running host refuses every request to the dashboard until then."
                 }
               },
               "additionalProperties": {

@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Headless.Api;
+using Headless.Dashboard;
 using Headless.Serializer;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
@@ -248,6 +249,25 @@ public sealed class EndpointClashTests : TestBase
             .And.Contain("POST /body; POST /body")
             .And.Contain("GET /enum; GET /enum")
             .And.Contain("PUT /tagged; PUT /tagged");
+    }
+
+    [Fact]
+    public async Task should_report_a_dashboard_route_mapped_twice()
+    {
+        await using var app = await _StartAsync(
+            static app =>
+            {
+                app.MapGet("/ops/runs", static () => "a").RequireDashboardAuthentication("Ops");
+                app.MapGet("/ops/runs", static () => "b").RequireDashboardAuthentication("Ops");
+            },
+            static services =>
+                services.AddDashboardAuthentication("Ops", static auth =>
+                    auth.Mode = DashboardAuthenticationMode.Anonymous
+                )
+        );
+
+        await _ShouldBeAmbiguousAsync(app, HttpMethod.Get, "/ops/runs");
+        _Failure(app).Should().Contain("GET /ops/runs; GET /ops/runs");
     }
 
     [Fact]
