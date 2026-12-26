@@ -10,7 +10,7 @@ namespace Headless.UnitOfWork;
 /// </summary>
 /// <remarks>
 /// The factory is a <b>singleton</b> that holds no state about the units it opens: there is no ambient
-/// "current" unit, no per-scope slot, and no <see cref="System.Threading.AsyncLocal{T}" /> anywhere. A unit of
+/// "current" unit, no per-scope slot, and no unit in an <see cref="System.Threading.AsyncLocal{T}" />. A unit of
 /// work is the handle <see cref="BeginAsync(CancellationToken)" /> returns, and anything that
 /// must take part in it — an enlisted publish, an enlisted job write, a save on a context the unit was begun on —
 /// receives that handle explicitly, as an argument or through the resource it was begun on. Because nothing is
@@ -18,9 +18,10 @@ namespace Headless.UnitOfWork;
 /// <para>
 /// The developer opens the unit of work explicitly, on the line they choose, by calling
 /// <see cref="BeginAsync(CancellationToken)" /> (resource-less) or a provider extension such
-/// as <c>BeginAsync(db)</c>. No middleware, filter, or consumer runtime opens one on the developer's behalf, and
-/// no begin joins another: two calls open two independent units, and a resource that already carries a live unit
-/// refuses a second begin — the callee is handed the unit instead.
+/// as <c>BeginAsync(db)</c>. No mediator behavior, middleware, or endpoint filter opens one on the developer's
+/// behalf. The transactional messaging inbox does: it opens one unit per consume attempt and hands it to the handler
+/// on the consume context. No begin joins another: two calls open two independent units, and a resource that already
+/// carries a live unit refuses a second begin — the callee is handed the unit instead.
 /// </para>
 /// <para>
 /// A unit left neither completed nor disposed is the caller's leak: the factory does not observe scope disposal,

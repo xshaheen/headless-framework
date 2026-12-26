@@ -207,6 +207,16 @@ internal abstract class InboxTransactionRunner(
     /// <summary>Begins the attempt's transaction and enlists an observed-mode unit of work over it.</summary>
     protected abstract ValueTask<InboxAttemptTransaction> BeginAttemptAsync(CancellationToken cancellationToken);
 
+    /// <summary>Runs the handler inside the attempt's open transaction, once per attempt.</summary>
+    protected virtual Task InvokeHandlerAsync(
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        IUnitOfWork unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        return handler(unitOfWork, cancellationToken);
+    }
+
     /// <summary>Throws when the attempt would nest inside a transaction its resources already carry.</summary>
     protected virtual void EnsureNoAmbientTransaction() { }
 
@@ -248,7 +258,7 @@ internal abstract class InboxTransactionRunner(
             }
 
             handlerEntered = true;
-            await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
+            await InvokeHandlerAsync(handler, unitOfWork, cancellationToken).ConfigureAwait(false);
 
             // The runner commits the transaction itself, so it checks the mark that a failed joined block (a command the
             // consumer called) left on the unit. It checks before the flush: the block's entities are still tracked, and

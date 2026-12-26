@@ -9,6 +9,7 @@ using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.DependencyInjection;
@@ -144,6 +145,43 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
             : _RunUnderScopeValidationAsync<ApplicationContext>(services =>
                 services.AddDbContext<ApplicationContext>(fixture.ConfigureStore)
             );
+
+    // A schedule that joins no unit commits alone by contract, so a consumer on a raw-connection inbox may call it even
+    // when the store runs on the application's Headless context, whose own save is refused there.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public virtual async Task headless_application_context_schedules_alone_inside_a_raw_inbox(bool pooled)
+    {
+        await using var host = await _StartApplicationHostAsync<HeadlessApplicationContext>(
+            "application-raw-inbox",
+            services =>
+            {
+                if (pooled)
+                {
+                    services.AddHeadlessDbContextPool<HeadlessApplicationContext>(fixture.ConfigureStore);
+                }
+                else
+                {
+                    services.AddHeadlessDbContext<HeadlessApplicationContext>(fixture.ConfigureStore);
+                }
+            }
+        );
+        await using var scope = host.Services.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<HeadlessApplicationContext>();
+
+        using (RawInboxAttempt.Enter())
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IJobScheduler>()
+                .ScheduleAsync(new CoordinatedFacadeRequest(Guid.NewGuid(), "raw inbox"), _DueAt, AbortToken);
+
+            var command = () => context.SaveChangesAsync(AbortToken);
+            await command.Should().ThrowAsync<InvalidOperationException>().WithMessage(RawInboxAttempt.RefusalMessage);
+        }
+
+        (await fixture.CountTimeJobsAsync(AbortToken)).Should().Be(1);
+    }
 
     // Scoped options are resolved once, from a scope Jobs holds for the host's lifetime. A HeadlessDbContext built from
     // them must still open its own scope per context, so its save pipeline's scoped collaborators are not shared by

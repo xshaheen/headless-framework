@@ -35,7 +35,7 @@ No per-call value, per-type policy, or host default moves a publish from one rec
 Use `unit.Outbox` when the message must commit or roll back with the application's own writes:
 
 1. Install `Headless.Messaging.Storage.PostgreSql.EntityFramework` or `Headless.Messaging.Storage.SqlServer.EntityFramework`, and select `setup.UsePostgreSqlEntityFramework<TContext>()` or `setup.UseSqlServerEntityFramework<TContext>()`. The raw `UsePostgreSql(...)` and `UseSqlServer(...)` storages join a raw-ADO unit of work the same way.
-2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or a manual `BeginAsync` / `CompleteAsync` pair. Nothing opens it for you.
+2. Open the unit of work yourself: `factory.RunAsync(db, ...)` from `Headless.UnitOfWork.EntityFramework`, or a manual `BeginAsync` / `CompleteAsync` pair. Only a consumer under the `Transactional` inbox guarantee already has one: `context.GetRequiredUnitOfWork()` (see [Publish from a consumer](storage.md#publish-from-a-consumer)).
 3. Publish through that unit: `unit.Outbox.PublishAsync(...)` (Bus) or `unit.Outbox.EnqueueAsync(...)` (Queue).
 
 An `IBus.PublishAsync` inside the same block still writes a standalone row that survives a rollback. A `HeadlessDbContext` save pipeline enlists its own unit around each `SaveChangesAsync()` for domain and integration events; a plain `DbContext` gets no such wrapping. The outbox is an atomicity guarantee for the write, not exactly-once delivery: delivery stays at-least-once, so consumers deduplicate by business key or message id.

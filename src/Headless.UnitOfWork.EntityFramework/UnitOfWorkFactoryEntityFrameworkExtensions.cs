@@ -50,6 +50,13 @@ namespace Headless.UnitOfWork;
 /// An owned block that does not commit, for whatever reason, leaves the context tracking nothing, so a later save on it
 /// cannot store what the block rolled back. A committed block keeps its entities tracked.
 /// </para>
+/// <para>
+/// Inside a durable message consumer under the transactional inbox guarantee, <c>RunAsync(db, …)</c> on the scoped
+/// context of an EF messaging storage joins the consume attempt, so the command commits with the inbox record. Inside
+/// the transactional inbox of a raw-connection messaging storage, an owned block would commit apart from that record,
+/// so it throws <see cref="InvalidOperationException" /> before it runs. The message names the EF storage and the
+/// setting that turns the transactional inbox off.
+/// </para>
 /// </remarks>
 public static class UnitOfWorkFactoryEntityFrameworkExtensions
 {
@@ -601,6 +608,7 @@ public static class UnitOfWorkFactoryEntityFrameworkExtensions
                         if (joined is null)
                         {
                             _ThrowIfInTransaction(db);
+                            RawInboxAttempt.ThrowIfRunning();
                             replayGuard.ThrowIfTracksEntities();
                         }
 

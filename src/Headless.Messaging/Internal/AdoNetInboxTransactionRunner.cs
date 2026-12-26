@@ -4,6 +4,7 @@ using System.Data;
 using System.Data.Common;
 using Headless.Messaging.Persistence;
 using Headless.UnitOfWork;
+using Headless.UnitOfWork.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -66,6 +67,18 @@ internal sealed class AdoNetInboxTransactionRunner(
             await connection.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+    }
+
+    // A DbContext opens its own connection, so a command on one would commit apart from the inbox row. Only the handler is
+    // marked: the unit's after-commit callbacks run once the row is durable, and may save on their own.
+    protected override async Task InvokeHandlerAsync(
+        Func<IUnitOfWork, CancellationToken, Task> handler,
+        IUnitOfWork unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        using var attempt = RawInboxAttempt.Enter();
+        await handler(unitOfWork, cancellationToken).ConfigureAwait(false);
     }
 
     private sealed class Attempt(DbConnection connection, DbTransaction transaction, IUnitOfWork unitOfWork)

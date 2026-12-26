@@ -33,6 +33,8 @@ internal static class EfStoreSave
         // The save must not join the caller's TransactionScope: the caller's rollback would undo rows the store already
         // reported as saved.
         using var _ = new TransactionScope(TransactionScopeOption.Suppress, TransactionScopeAsyncFlowOption.Enabled);
+        // The store commits alone by contract, so a consumer on a raw-connection inbox may still reach it.
+        using var exemption = RawInboxAttempt.ExemptStoreSave();
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var strategy = context.Database.CreateExecutionStrategy();
 
