@@ -41,6 +41,10 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
     [InlineData("app.MapGet(\"/\", {|FromContextAsync|});", "Result")]
     [InlineData("app.MapFallback(async (HttpContext context) => {|await PlainAsync()|});", "Result")]
     [InlineData("app.MapFallback(\"/{*path}\", {|FromContextAsync|});", "Result")]
+    // The delegate returns the value of the assignment.
+    [InlineData("app.MapGet(\"/\", () => {|_ = Plain()|});", "Result")]
+    [InlineData("app.MapGet(\"/\", () => {|(_ = Plain())|});", "Result")]
+    [InlineData("app.MapGet(\"/\", async (int id) => {|_ = await ValuedAsync()|});", "Result<Order>")]
     public async Task should_report_a_handler_that_returns_a_raw_result(string statement, string resultType)
     {
         // given
@@ -79,6 +83,14 @@ public sealed class RawResultEndpointAnalyzerTests : TestBase
     [InlineData("app.MapGet(\"/\", (HttpContext context) => context.Response.WriteAsync(\"x\"));")]
     [InlineData("app.MapGetRequest<GetOrder, Order>(\"/{id}\");")]
     [InlineData("app.MapDeleteRequest<DeleteOrder>(\"/{id}\");")]
+    // The delegate returns nothing, so the assignment is a statement: the result is stored or discarded on purpose.
+    [InlineData("app.MapGet(\"/\", async (HttpContext context) => _ = await PlainAsync());")]
+    [InlineData("app.MapGet(\"/\", async (HttpContext context) => context.Items[\"r\"] = await PlainAsync());")]
+    [InlineData("app.MapGet(\"/\", (HttpContext context) => _ = PlainAsync());")]
+    [InlineData("app.MapGet(\"/\", (HttpContext context) => (_ = PlainAsync()));")]
+    [InlineData("app.MapGet(\"/\", (Action)(() => _ = Plain()));")]
+    [InlineData("app.MapGet(\"/\", (Func<Task>)(async () => _ = await PlainAsync()));")]
+    [InlineData("app.MapGet(\"/\", (Func<ValueTask>)(async () => _ = await ValuedAsync()));")]
     // The functions inside the handler return to the handler.
     [InlineData(
         "app.MapGet(\"/\", () => { Func<Result> inner = () => { return Plain(); }; return inner().IsSuccess; });"
