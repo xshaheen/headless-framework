@@ -25,16 +25,22 @@ public static class DisposableFactory
     /// <summary>Creates an <see cref="IAsyncDisposable"/> that awaits <paramref name="action"/> when disposed.</summary>
     /// <param name="action">The asynchronous callback to invoke on disposal.</param>
     /// <returns>An <see cref="IAsyncDisposable"/> wrapping <paramref name="action"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="action"/> is <see langword="null"/>.</exception>
     public static IAsyncDisposable Create(Func<Task> action)
     {
+        Argument.IsNotNull(action);
+
         return new AsyncDisposable(async () => await action().ConfigureAwait(false));
     }
 
     /// <summary>Creates an <see cref="IAsyncDisposable"/> that awaits <paramref name="dispose"/> when disposed.</summary>
     /// <param name="dispose">The asynchronous callback to invoke on disposal.</param>
     /// <returns>An <see cref="IAsyncDisposable"/> wrapping <paramref name="dispose"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="dispose"/> is <see langword="null"/>.</exception>
     public static IAsyncDisposable Create(Func<ValueTask> dispose)
     {
+        Argument.IsNotNull(dispose);
+
         return new AsyncDisposable(dispose);
     }
 
@@ -46,6 +52,7 @@ public static class DisposableFactory
     /// <param name="state">The state passed to <paramref name="dispose"/> on disposal.</param>
     /// <param name="dispose">The callback to invoke exactly once on disposal.</param>
     /// <returns>An <see cref="IDisposable"/> invoking <paramref name="dispose"/> with <paramref name="state"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="dispose"/> is <see langword="null"/>.</exception>
     public static IDisposable Create<TState>(TState state, Action<TState> dispose)
     {
         Argument.IsNotNull(dispose);
@@ -61,6 +68,7 @@ public static class DisposableFactory
     /// <param name="state">The state passed to <paramref name="dispose"/> on disposal.</param>
     /// <param name="dispose">The asynchronous callback to invoke exactly once on disposal.</param>
     /// <returns>An <see cref="IAsyncDisposable"/> awaiting <paramref name="dispose"/> with <paramref name="state"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="dispose"/> is <see langword="null"/>.</exception>
     public static IAsyncDisposable Create<TState>(TState state, Func<TState, ValueTask> dispose)
     {
         Argument.IsNotNull(dispose);
