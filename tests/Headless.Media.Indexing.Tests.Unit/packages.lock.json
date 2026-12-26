@@ -164,14 +164,14 @@
       },
       "Verify.XunitV3": {
         "type": "Direct",
-        "requested": "[33.9.0, )",
-        "resolved": "33.9.0",
-        "contentHash": "OXdbcxnpUOYrpU7/3cMzsgmbmfUgg2otTwTEVA+4RId9FAXS+ZwxaIg8exZa5fihMsXfxYcGjR2Z8nYQphrDgw==",
+        "requested": "[33.9.4, )",
+        "resolved": "33.9.4",
+        "contentHash": "5/MmeptJWF+2iy+Hwg3pvlUNSvq0ph/UkG333OsnmCiNogMMLTh7EnCWibn3TFIOpP6KW1vMk1aT00S8TCu7rQ==",
         "dependencies": {
-          "Argon": "0.38.2",
-          "DiffEngine": "21.2.2",
+          "Argon": "0.41.0",
+          "DiffEngine": "21.2.4",
           "SimpleInfoName": "3.2.1",
-          "Verify": "33.9.0",
+          "Verify": "33.9.4",
           "xunit.v3.extensibility.core": "4.0.4"
         }
       },
@@ -188,8 +188,8 @@
       },
       "Argon": {
         "type": "Transitive",
-        "resolved": "0.38.2",
-        "contentHash": "9VbAuN/j1KX0E2OVibwK1kZCIBul6Oa2K7VFE2UNVBLHD290HTpiF9T3sbEUH0u+iBipK/6VQE8lpGDC6g8cWA=="
+        "resolved": "0.41.0",
+        "contentHash": "jrWZaf4JFtxFuUQJ7h2/kLTs3pRvlw1uFPQ+Btk0SQKR5U7kYh1482qjv2eTR2QPqZyih0k0bqWZyPSLANcu/A=="
       },
       "Castle.Core": {
         "type": "Transitive",
@@ -201,8 +201,8 @@
       },
       "DiffEngine": {
         "type": "Transitive",
-        "resolved": "21.2.2",
-        "contentHash": "+CDFdqMQ1bSowQ7d8Voi0aOvA6+9R1EIFSqrfzUvMvG/DXijFZW1mtFXnnrShEJ8Q29ER5jyG+j7S/WBaj3e2Q==",
+        "resolved": "21.2.4",
+        "contentHash": "Ay8kIIdaMM3FtRKEBZ3XdvFVtO3CjYqnOKO6AyGecb6gTSGuYiYHRkawHVZSz9VLLYzuDGaFw6xYXyMgM0WOAQ==",
         "dependencies": {
           "EmptyFiles": "8.20.1"
         }
@@ -361,11 +361,11 @@
       },
       "Verify": {
         "type": "Transitive",
-        "resolved": "33.9.0",
-        "contentHash": "na7ddFBmDy0mJPSXoqjRmfIRg7JbyqUcWN3QtmS3mXSFt/ROKan/eEeSjUkcGr3dt83U0FS/+W7gSkUXhyXd3g==",
+        "resolved": "33.9.4",
+        "contentHash": "JITHFsyXk4L7H3aJBJ//Os7RRawehltwqMb+5MrKWC3xv34ILTXpb2MkQjMxiIMhtGuQrgWBTPme31ykl2xG9w==",
         "dependencies": {
-          "Argon": "0.38.2",
-          "DiffEngine": "21.2.2",
+          "Argon": "0.41.0",
+          "DiffEngine": "21.2.4",
           "SimpleInfoName": "3.2.1"
         }
       },
@@ -479,7 +479,7 @@
           "Headless.Extensions": "[1.0.0, )",
           "Headless.Hashing.Abstractions": "[1.0.0, )",
           "Headless.MultiTenancy.Abstractions": "[1.0.0, )",
-          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.12, )",
+          "Meziantou.Extensions.Logging.Xunit.v3": "[3.0.14, )",
           "Microsoft.Extensions.Logging": "[11.0.1, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
@@ -496,11 +496,11 @@
       },
       "Meziantou.Extensions.Logging.Xunit.v3": {
         "type": "CentralTransitive",
-        "requested": "[3.0.12, )",
-        "resolved": "3.0.12",
-        "contentHash": "tZlH1+mlRR3bBqC7tcpPzCvvacwJ3bixPPwFz4SRr0n33h3ueYyVNa4N2Lk8V/LWQboTKnwdcY+QXJizlrWp8A==",
+        "requested": "[3.0.14, )",
+        "resolved": "3.0.14",
+        "contentHash": "OMdLupE5mudjp9lgNIcNbThna74I+t42QLwoxRjI0w0G47iQpsK0PbXP6NokNsXAS/t88j/IG29MjeW5qnEjeQ==",
         "dependencies": {
-          "xunit.v3.extensibility.core": "4.0.2"
+          "xunit.v3.extensibility.core": "4.0.4"
         }
       },
       "Microsoft.Extensions.DependencyInjection": {

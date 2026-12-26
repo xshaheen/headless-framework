@@ -370,20 +370,24 @@ public sealed class RabbitMqConsumerClientFactoryTests : TestBase
                 Password = "guest",
             }
         );
+        var dialing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var pool = new ConnectionChannelPool(
             NullLogger<ConnectionChannelPool>.Instance,
             rabbitOptions,
             async cancellationToken =>
             {
+                dialing.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 return null!;
             }
         );
         var factory = new RabbitMqConsumerClientFactory(rabbitOptions, pool, Substitute.For<IServiceProvider>());
-        var hostShutdownTimeout = TimeSpan.FromSeconds(1);
-        using var hostCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        var hostShutdownTimeout = TimeSpan.FromSeconds(10);
+        using var hostCts = new CancellationTokenSource();
 
         var startup = factory.CreateAsync(new ConsumerClientRequest("test-group", 1, MessageLane.Queue), hostCts.Token);
+        await dialing.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        await hostCts.CancelAsync();
         var act = async () => await startup.WaitAsync(hostShutdownTimeout, AbortToken);
 
         await act.Should().ThrowAsync<OperationCanceledException>();
