@@ -300,7 +300,7 @@ public sealed class StockLevelProjection(AppDbContext db) : IConsumeBatch<StockC
             db.Add(new StockLevel { Sku = message.Message.Sku, Quantity = message.Message.Quantity });
         }
 
-        // One save for the whole batch. Under the Transactional inbox it commits with every message's inbox row.
+        // One save for the whole batch. On an EF Core storage over AppDbContext it commits with every message's inbox row.
         await db.SaveChangesAsync(cancellationToken);
     }
 }

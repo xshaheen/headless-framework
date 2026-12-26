@@ -74,7 +74,7 @@ builder.Services.AddHeadlessMessaging(setup =>
 builder.Services.AddOrders();
 ```
 
-This is the production default: `Headless.Messaging.RabbitMq` for the transport and `Headless.Messaging.Storage.PostgreSql.EntityFramework` for storage over the application's `DbContext`. The consumer identity (`orders.projection`) is the consumer's durable name: the Bus subscription name, and the key of its inbox rows, circuit breaker, metrics, and tuning. A host without EF Core uses the raw `UsePostgreSql(...)` or `UseSqlServer(...)` storage, which declares the same `Transactional` inbox guarantee; see [Raw storage handlers](messaging/storage.md#raw-storage-handlers).
+This is the production default: `Headless.Messaging.RabbitMq` for the transport and `Headless.Messaging.Storage.PostgreSql.EntityFramework` for storage over the application's `DbContext`. The consumer identity (`orders.projection`) is the consumer's durable name: the Bus subscription name, and the key of its inbox rows, circuit breaker, metrics, and tuning. A host without EF Core uses the raw `UsePostgreSql(...)` or `UseSqlServer(...)` storage, which declares the same `Transactional` inbox guarantee for writes on the attempt's own connection and refuses a command on a `DbContext`; see [Run a command from a consumer](messaging/storage.md#run-a-command-from-a-consumer) and [Raw storage handlers](messaging/storage.md#raw-storage-handlers).
 
 Deploy the RabbitMQ topology and the storage tables with `resources provision` before the host serves traffic. The running host only checks that they exist.
 

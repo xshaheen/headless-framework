@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.UnitOfWork.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -92,9 +93,16 @@ internal static class JobsChangeMarker
             }
         }
 
-        // The single-argument overload, so an application context that overrides only that overload still runs its save
-        // pipeline.
-        var affected = await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        int affected;
+
+        // A schedule that joins no unit commits alone by contract, so a consumer on a raw-connection inbox may still
+        // schedule a job when the store runs on the application's own context.
+        using (RawInboxAttempt.ExemptStoreSave())
+        {
+            // The single-argument overload, so an application context that overrides only that overload still runs its
+            // save pipeline.
+            affected = await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         if (timeJobs is not null)
         {

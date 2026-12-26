@@ -883,7 +883,7 @@ builder
 builder.Services.AddHeadlessMessaging(setup =>
 {
     setup.UseInMemory(); // broker
-    setup.UsePostgreSql(connectionString); // outbox storage
+    setup.UsePostgreSqlEntityFramework<AppDbContext>(); // outbox storage; a consumer's save commits with its inbox record
 });
 ```
 

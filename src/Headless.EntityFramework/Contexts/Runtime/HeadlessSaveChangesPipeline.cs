@@ -107,6 +107,8 @@ internal sealed class HeadlessSaveChangesPipeline(
         CancellationToken cancellationToken = default
     )
     {
+        _ThrowIfSaveLeavesRawInbox(context);
+
         // Materialize once — the framework processors don't add new ChangeTracker entries during
         // _ProcessEntries, so a single snapshot is correct for the audit capture too.
         var trackedEntries = _SnapshotEntries(context);
@@ -158,6 +160,8 @@ internal sealed class HeadlessSaveChangesPipeline(
 
     public int SaveChanges(DbContext context, Func<bool, int> baseSaveChanges, bool acceptAllChangesOnSuccess)
     {
+        _ThrowIfSaveLeavesRawInbox(context);
+
         var trackedEntries = _SnapshotEntries(context);
         var saveContext = _ProcessEntries(context, trackedEntries);
 
@@ -198,6 +202,24 @@ internal sealed class HeadlessSaveChangesPipeline(
         var saved = context.Database.CreateExecutionStrategy().Execute(state, _ExecuteWithNewTransaction);
         saveContext.NonRetryableFailure?.Throw();
         return saved;
+    }
+
+    // A save with no transaction commits alone, exactly as a RunAsync block does. It is refused before a processor stamps
+    // an entity, and with nothing to write too, so the outcome does not depend on what the message changed.
+    private static void _ThrowIfSaveLeavesRawInbox(DbContext context)
+    {
+        if (!RawInboxAttempt.IsRunning)
+        {
+            return;
+        }
+
+        // Adopts a sibling context's unit first, whose transaction this save then runs in.
+        _ = context.UnitOfWork();
+
+        if (context.Database.CurrentTransaction is null)
+        {
+            RawInboxAttempt.ThrowIfRunning();
+        }
     }
 
     // Resolved per recollection pass rather than cached: the pipeline instance is shared by every context in the
