@@ -38,16 +38,9 @@ public static class CoordinationFixtureExtensions
     // Time at which a dead node's retained state is fully pruned (DeadThreshold + DeadRetentionWindow).
     public static TimeSpan PruneThreshold => DeadThreshold + DeadRetentionWindow;
 
-    // Comfortably inside the suspicion band (between SuspicionThreshold and DeadThreshold) for "node is suspected"
-    // assertions.
-    public static TimeSpan SuspectedWait => (SuspicionThreshold + DeadThreshold) / 2;
-
     // Comfortably inside the dead-but-retained window (between DeadThreshold and PruneThreshold) for "node is dead
     // but its retained state still exists" assertions.
     public static TimeSpan DeadButRetainedWait => (DeadThreshold + PruneThreshold) / 2;
-
-    // Comfortably past the prune threshold for "retained state has been fully pruned" assertions.
-    public static TimeSpan AfterPruneWait => PruneThreshold + (PruneThreshold / 2);
 
     // Prune threshold of a node made by CreateShortRetentionNodeAsync, for a test that only waits for the node's
     // retained state to pass the threshold and needs nothing from the node in any band on the way. Such a wait has
@@ -57,6 +50,13 @@ public static class CoordinationFixtureExtensions
     // Past ShortPruneThreshold with a 3x margin for the store clock's resolution and for a container clock whose
     // rate differs slightly from the host's.
     public static TimeSpan AfterShortPruneWait => ShortPruneThreshold * 3;
+
+    // The threshold a node with UseSuspectedBandThresholds or UseDeadBandThresholds crosses to reach its state, and a
+    // wait past it with the same margin. Neither state has a far edge a run can reach, so a stall of any realistic
+    // length only ages the node further into the same state.
+    public static TimeSpan BandThreshold => TimeSpan.FromMilliseconds(200);
+
+    public static TimeSpan AfterBandWait => BandThreshold * 3;
 
     public static async ValueTask<CoordinationNodeHandle> CreateNodeAsync(
         this ICoordinationFixture fixture,
@@ -79,8 +79,8 @@ public static class CoordinationFixtureExtensions
     /// <summary>
     /// Creates a node whose retained state passes the prune threshold <see cref="ShortPruneThreshold"/> after its
     /// last beat. A node that must still be alive when the test reads it comes from
-    /// <see cref="CreateLongLivedNodeAsync"/> instead, and one the test ages into the suspected or dead-but-retained
-    /// band takes the default thresholds.
+    /// <see cref="CreateLongLivedNodeAsync"/> instead, and one the test reads as suspected or dead-but-retained takes
+    /// <see cref="UseSuspectedBandThresholds"/> or <see cref="UseDeadBandThresholds"/>.
     /// </summary>
     public static ValueTask<CoordinationNodeHandle> CreateShortRetentionNodeAsync(
         this ICoordinationFixture fixture,
@@ -116,6 +116,29 @@ public static class CoordinationFixtureExtensions
         options.SuspicionThreshold = TimeSpan.FromMinutes(1);
         options.DeadThreshold = TimeSpan.FromMinutes(2);
         options.DeadRetentionWindow = TimeSpan.FromMinutes(2);
+    }
+
+    /// <summary>
+    /// Sets thresholds under which a node is suspected once <see cref="AfterBandWait"/> has passed, and stays so.
+    /// </summary>
+    public static void UseSuspectedBandThresholds(CoordinationOptions options)
+    {
+        options.HeartbeatInterval = BandThreshold / 4;
+        options.SuspicionThreshold = BandThreshold;
+        options.DeadThreshold = TimeSpan.FromHours(1);
+        options.DeadRetentionWindow = TimeSpan.FromHours(1);
+    }
+
+    /// <summary>
+    /// Sets thresholds under which a node is dead by beat age, and still retained, once <see cref="AfterBandWait"/> has
+    /// passed.
+    /// </summary>
+    public static void UseDeadBandThresholds(CoordinationOptions options)
+    {
+        options.HeartbeatInterval = BandThreshold / 8;
+        options.SuspicionThreshold = BandThreshold / 2;
+        options.DeadThreshold = BandThreshold;
+        options.DeadRetentionWindow = TimeSpan.FromHours(1);
     }
 
     /// <summary>

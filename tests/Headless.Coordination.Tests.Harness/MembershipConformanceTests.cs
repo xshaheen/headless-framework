@@ -70,12 +70,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_keep_node_alive_after_heartbeat()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
 
-        // Stay below the suspicion threshold so the node is unambiguously still alive when we beat.
-        // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.SuspicionThreshold * 0.8, AbortToken);
         var accepted = await node.Membership.HeartbeatAsync(AbortToken);
         var live = await node.Membership.GetLiveNodesAsync(AbortToken);
 
@@ -113,18 +110,16 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     [Fact]
     public virtual async Task should_return_dead_snapshot_before_retention_prune()
     {
-        var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
-        var identity = await node.Membership.RegisterAsync(AbortToken);
+        await using var node = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseDeadBandThresholds);
 
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.DeadButRetainedWait, AbortToken);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterBandWait, AbortToken);
 
-        var live = await node.Membership.GetLiveNodesAsync(AbortToken);
-        var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
+        var live = await node.Handle.Membership.GetLiveNodesAsync(AbortToken);
+        var snapshot = await node.Handle.Membership.GetLivenessSnapshotAsync(AbortToken);
 
-        live.Should().NotContain(identity);
-        snapshot.Should().ContainSingle(x => x.Identity == identity && x.State == NodeLivenessState.Dead);
+        live.Should().NotContain(node.Identity);
+        snapshot.Should().ContainSingle(x => x.Identity == node.Identity && x.State == NodeLivenessState.Dead);
     }
 
     [Fact]
@@ -383,13 +378,14 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
         using var watcherCts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
-        watcherCts.CancelAfter(TimeSpan.FromSeconds(2));
         await using var watcher = first.Membership.WatchAsync(watcherCts.Token).GetAsyncEnumerator(watcherCts.Token);
 
         await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         _ = await second.Membership.RegisterAsync(AbortToken);
 
         var accepted = await first.Membership.HeartbeatAsync(AbortToken);
+        // A ceiling for an event that never arrives, started here so that it times nothing but that wait.
+        watcherCts.CancelAfter(HeadlessTestTaskExtensions.DefaultTimeout);
         var hasEvent = await watcher.MoveNextAsync();
 
         accepted.Should().BeFalse();
@@ -534,26 +530,18 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     [Fact]
     public virtual async Task should_read_targeted_node_liveness_across_states()
     {
-        var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
-        var identity = await node.Membership.RegisterAsync(AbortToken);
-        var store = node.Services.GetRequiredService<IMembershipStore>();
+        // The store classifies on its own clock, which a test cannot fake, so each state has its own node whose
+        // thresholds leave one possible answer however long the run stalls between two calls.
+        await using var alive = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseLongThresholds);
+        await using var suspected = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseSuspectedBandThresholds);
+        await using var dead = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseDeadBandThresholds);
 
-        // Alive immediately after register.
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Alive);
-
-        // Aged into the suspicion band -> Suspected.
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.SuspectedWait, AbortToken);
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Suspected);
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterBandWait, AbortToken);
 
-        // Aged past the dead threshold but still inside the retention window -> Dead.
-        // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(
-            CoordinationFixtureExtensions.DeadButRetainedWait - CoordinationFixtureExtensions.SuspectedWait,
-            AbortToken
-        );
-        (await store.ReadNodeLivenessAsync(identity, AbortToken)).Should().Be(NodeLivenessState.Dead);
+        (await alive.ReadStateAsync(AbortToken)).Should().Be(NodeLivenessState.Alive);
+        (await suspected.ReadStateAsync(AbortToken)).Should().Be(NodeLivenessState.Suspected);
+        (await dead.ReadStateAsync(AbortToken)).Should().Be(NodeLivenessState.Dead);
     }
 
     [Fact]
@@ -617,12 +605,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         // vacuously when both paths classify the same wrong state.
         //
         // The store classifies on the database clock, which a test cannot fake. So each band gets its own node,
-        // configured so the band's far edge sits an hour past its near edge: the test only ever waits for at least
-        // a short time to pass, and a stall of any realistic length under suite load cannot carry a row out of its
-        // band, or past the retention cutoff that would make both reads null. The short threshold keeps the test
-        // fast; each wait past it carries a 3x margin for the database clock's resolution and for a container clock
-        // whose rate differs slightly from the host's.
-        var shortThreshold = TimeSpan.FromMilliseconds(200);
+        // configured so the band's far edge sits at least an hour out: the test only ever waits for at least a short
+        // time to pass, and a stall of any realistic length under suite load cannot carry a row out of its band, or
+        // past the retention cutoff that would make both reads null.
         var aliveBand = await _ReadBothAsync(
             options =>
             {
@@ -639,14 +624,8 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         aliveBand.Absent.Should().BeNull();
 
         var suspectedBand = await _ReadBothAsync(
-            options =>
-            {
-                options.HeartbeatInterval = shortThreshold / 4;
-                options.SuspicionThreshold = shortThreshold;
-                options.DeadThreshold = TimeSpan.FromHours(1);
-                options.DeadRetentionWindow = TimeSpan.FromHours(1);
-            },
-            wait: shortThreshold * 3
+            CoordinationFixtureExtensions.UseSuspectedBandThresholds,
+            wait: CoordinationFixtureExtensions.AfterBandWait
         );
 
         suspectedBand.Targeted.Should().Be(suspectedBand.Snapshot);
@@ -654,14 +633,8 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
 
         // Dead by beat age, not by leaving, still inside the retention window.
         var deadBand = await _ReadBothAsync(
-            options =>
-            {
-                options.HeartbeatInterval = shortThreshold / 8;
-                options.SuspicionThreshold = shortThreshold / 2;
-                options.DeadThreshold = shortThreshold;
-                options.DeadRetentionWindow = TimeSpan.FromHours(1);
-            },
-            wait: shortThreshold * 3
+            CoordinationFixtureExtensions.UseDeadBandThresholds,
+            wait: CoordinationFixtureExtensions.AfterBandWait
         );
 
         deadBand.Targeted.Should().Be(deadBand.Snapshot);
@@ -672,29 +645,28 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     public virtual async Task should_derive_is_alive_from_targeted_read()
     {
         var cluster = _Cluster();
-        await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var first = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
         // The current incarnation is alive; the superseded prior incarnation is not.
         (await second.Membership.IsAliveAsync(secondIdentity, AbortToken)).Should().BeTrue();
         (await second.Membership.IsAliveAsync(firstIdentity, AbortToken)).Should().BeFalse();
 
-        // IsAliveAsync maps every non-Alive targeted state to false, not just absence. As the current-generation
-        // node ages out of the alive band its targeted state becomes Suspected, then Dead — both derive false
-        // (only Alive is true), so this pins the derivation beyond the superseded/absent case above.
-        // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(CoordinationFixtureExtensions.SuspectedWait, AbortToken);
-        (await second.Membership.IsAliveAsync(secondIdentity, AbortToken)).Should().BeFalse();
+        // IsAliveAsync maps every non-Alive targeted state to false, not just absence: a current-generation node
+        // that is Suspected or Dead derives false too.
+        await using var suspected = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseSuspectedBandThresholds);
+        await using var dead = await _RegisterNodeAsync(CoordinationFixtureExtensions.UseDeadBandThresholds);
 
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
-        await TimeProvider.System.Delay(
-            CoordinationFixtureExtensions.DeadButRetainedWait - CoordinationFixtureExtensions.SuspectedWait,
-            AbortToken
-        );
-        (await second.Membership.IsAliveAsync(secondIdentity, AbortToken)).Should().BeFalse();
+        await TimeProvider.System.Delay(CoordinationFixtureExtensions.AfterBandWait, AbortToken);
+
+        (await suspected.ReadStateAsync(AbortToken)).Should().Be(NodeLivenessState.Suspected);
+        (await suspected.Handle.Membership.IsAliveAsync(suspected.Identity, AbortToken)).Should().BeFalse();
+        (await dead.ReadStateAsync(AbortToken)).Should().Be(NodeLivenessState.Dead);
+        (await dead.Handle.Membership.IsAliveAsync(dead.Identity, AbortToken)).Should().BeFalse();
     }
 
     [Fact]
@@ -858,9 +830,9 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         return "conformance-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
     }
 
-    private async Task<BandReads> _ReadBothAsync(Action<CoordinationOptions> configure, TimeSpan wait)
+    private async Task<RegisteredNode> _RegisterNodeAsync(Action<CoordinationOptions> configure)
     {
-        await using var node = await fixture.CreateNodeAsync(
+        var node = await fixture.CreateNodeAsync(
             _Cluster(),
             "node-a",
             MembershipLostBehavior.StopMembershipOnly,
@@ -868,8 +840,15 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             configure,
             AbortToken
         );
-        var identity = await node.Membership.RegisterAsync(AbortToken);
-        var store = node.Services.GetRequiredService<IMembershipStore>();
+
+        return new RegisteredNode(node, await node.Membership.RegisterAsync(AbortToken));
+    }
+
+    private async Task<BandReads> _ReadBothAsync(Action<CoordinationOptions> configure, TimeSpan wait)
+    {
+        await using var node = await _RegisterNodeAsync(configure);
+        var identity = node.Identity;
+        var store = node.Handle.Services.GetRequiredService<IMembershipStore>();
         var unregistered = new NodeIdentity(new NodeId("node-z"), new NodeIncarnation(1));
 
         if (wait > TimeSpan.Zero)
@@ -878,7 +857,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             await TimeProvider.System.Delay(wait, AbortToken);
         }
 
-        var snapshot = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
+        var snapshot = await node.Handle.Membership.GetLivenessSnapshotAsync(AbortToken);
         var targeted = await store.ReadNodeLivenessAsync(identity, AbortToken);
         var absent = await store.ReadNodeLivenessAsync(unregistered, AbortToken);
 
@@ -888,6 +867,18 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
             absent,
             snapshot.FirstOrDefault(x => x.Identity == unregistered)?.State
         );
+    }
+
+    private sealed record RegisteredNode(CoordinationNodeHandle Handle, NodeIdentity Identity) : IAsyncDisposable
+    {
+        public ValueTask<NodeLivenessState?> ReadStateAsync(CancellationToken cancellationToken)
+        {
+            return Handle
+                .Services.GetRequiredService<IMembershipStore>()
+                .ReadNodeLivenessAsync(Identity, cancellationToken);
+        }
+
+        public ValueTask DisposeAsync() => Handle.DisposeAsync();
     }
 
     private sealed record BandReads(
