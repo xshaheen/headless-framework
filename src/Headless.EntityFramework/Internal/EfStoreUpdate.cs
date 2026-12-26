@@ -57,6 +57,12 @@ internal static class EfStoreUpdate
                     updatedAt.CurrentValue = updatedAt.OriginalValue;
                     updatedAt.IsModified = false;
                 }
+
+                // OriginalValues now holds the stored row from the database, so audit capture can diff against it.
+                if (context is IHeadlessDbContextRuntimeOwner owner)
+                {
+                    owner.Runtime.ForgetUnknownOriginalValues(entry);
+                }
             }
         }
     }

@@ -75,6 +75,71 @@ public class GeneratedKeyOrder
     public string Name { get; set; } = "";
 }
 
+public class DatabaseDefaultKeyOrder
+{
+    public string TenantId { get; set; } = "";
+    public DateOnly EffectiveOn { get; set; }
+    public string Name { get; set; } = "";
+}
+
+public readonly record struct ConvertibleOnlyDecimalKey(decimal Value) : IConvertible
+{
+    public TypeCode GetTypeCode() => TypeCode.Decimal;
+
+    public string ToString(IFormatProvider? provider) => Value.ToString(provider);
+
+    public override string ToString() => Value.ToString(CultureInfo.CurrentCulture);
+
+    bool IConvertible.ToBoolean(IFormatProvider? provider) => throw new NotSupportedException();
+
+    byte IConvertible.ToByte(IFormatProvider? provider) => throw new NotSupportedException();
+
+    char IConvertible.ToChar(IFormatProvider? provider) => throw new NotSupportedException();
+
+    DateTime IConvertible.ToDateTime(IFormatProvider? provider) => throw new NotSupportedException();
+
+    decimal IConvertible.ToDecimal(IFormatProvider? provider) => Value;
+
+    double IConvertible.ToDouble(IFormatProvider? provider) => throw new NotSupportedException();
+
+    short IConvertible.ToInt16(IFormatProvider? provider) => throw new NotSupportedException();
+
+    int IConvertible.ToInt32(IFormatProvider? provider) => throw new NotSupportedException();
+
+    long IConvertible.ToInt64(IFormatProvider? provider) => throw new NotSupportedException();
+
+    sbyte IConvertible.ToSByte(IFormatProvider? provider) => throw new NotSupportedException();
+
+    float IConvertible.ToSingle(IFormatProvider? provider) => throw new NotSupportedException();
+
+    object IConvertible.ToType(Type conversionType, IFormatProvider? provider) => throw new NotSupportedException();
+
+    ushort IConvertible.ToUInt16(IFormatProvider? provider) => throw new NotSupportedException();
+
+    uint IConvertible.ToUInt32(IFormatProvider? provider) => throw new NotSupportedException();
+
+    ulong IConvertible.ToUInt64(IFormatProvider? provider) => throw new NotSupportedException();
+}
+
+public class CultureSensitiveKeyOrder
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+}
+
+public class ConvertibleKeyOrder
+{
+    public ConvertibleOnlyDecimalKey Id { get; set; }
+    public string Name { get; set; } = "";
+}
+
+public class CultureSensitiveCompositeKeyOrder
+{
+    public int Sequence { get; set; }
+    public ConvertibleOnlyDecimalKey AmountKey { get; set; }
+    public string Name { get; set; } = "";
+}
+
 public class ShadowPropertyOrder
 {
     public Guid Id { get; set; }
@@ -130,6 +195,11 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
     public DbSet<FrameworkManagedOrder> FrameworkManagedOrders => Set<FrameworkManagedOrder>();
     public DbSet<CompositeKeyOrder> CompositeKeyOrders => Set<CompositeKeyOrder>();
     public DbSet<GeneratedKeyOrder> GeneratedKeyOrders => Set<GeneratedKeyOrder>();
+    public DbSet<DatabaseDefaultKeyOrder> DatabaseDefaultKeyOrders => Set<DatabaseDefaultKeyOrder>();
+    public DbSet<CultureSensitiveKeyOrder> CultureSensitiveKeyOrders => Set<CultureSensitiveKeyOrder>();
+    public DbSet<ConvertibleKeyOrder> ConvertibleKeyOrders => Set<ConvertibleKeyOrder>();
+    public DbSet<CultureSensitiveCompositeKeyOrder> CultureSensitiveCompositeKeyOrders =>
+        Set<CultureSensitiveCompositeKeyOrder>();
     public DbSet<ShadowPropertyOrder> ShadowPropertyOrders => Set<ShadowPropertyOrder>();
     public DbSet<BinaryPayloadOrder> BinaryPayloadOrders => Set<BinaryPayloadOrder>();
     public DbSet<InheritedAuditEntity> InheritedAuditEntities => Set<InheritedAuditEntity>();
@@ -164,6 +234,10 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         modelBuilder.Entity<FrameworkManagedOrder>().IsAudited();
         modelBuilder.Entity<CompositeKeyOrder>().IsAudited();
         modelBuilder.Entity<GeneratedKeyOrder>().IsAudited();
+        modelBuilder.Entity<DatabaseDefaultKeyOrder>().IsAudited();
+        modelBuilder.Entity<CultureSensitiveKeyOrder>().IsAudited();
+        modelBuilder.Entity<ConvertibleKeyOrder>().IsAudited();
+        modelBuilder.Entity<CultureSensitiveCompositeKeyOrder>().IsAudited();
         modelBuilder.Entity<ShadowPropertyOrder>().IsAudited();
         modelBuilder.Entity<ShadowPropertyOrder>().Property<string>("Secret").IsAuditSensitive();
 
@@ -181,6 +255,23 @@ public class TestDbContext(DbContextOptions<TestDbContext> options) : DbContext(
         modelBuilder.Entity<FrameworkManagedOrder>().Property(e => e.Id).ValueGeneratedNever();
         modelBuilder.Entity<CompositeKeyOrder>().HasKey(e => new { e.TenantId, e.OrderId });
         modelBuilder.Entity<GeneratedKeyOrder>().Property(e => e.Id).ValueGeneratedOnAdd();
+        modelBuilder.Entity<DatabaseDefaultKeyOrder>().HasKey(e => new { e.TenantId, e.EffectiveOn });
+        modelBuilder
+            .Entity<DatabaseDefaultKeyOrder>()
+            .Property(e => e.EffectiveOn)
+            .ValueGeneratedOnAdd()
+            .HasDefaultValueSql("'2026-05-01'");
+        modelBuilder.Entity<CultureSensitiveKeyOrder>().Property(e => e.Id).ValueGeneratedNever();
+        modelBuilder
+            .Entity<ConvertibleKeyOrder>()
+            .Property(e => e.Id)
+            .HasConversion(v => v.Value, v => new ConvertibleOnlyDecimalKey(v))
+            .ValueGeneratedNever();
+        modelBuilder.Entity<CultureSensitiveCompositeKeyOrder>().HasKey(e => new { e.Sequence, e.AmountKey });
+        modelBuilder
+            .Entity<CultureSensitiveCompositeKeyOrder>()
+            .Property(e => e.AmountKey)
+            .HasConversion(v => v.Value, v => new ConvertibleOnlyDecimalKey(v));
         modelBuilder.Entity<ShadowPropertyOrder>().Property(e => e.Id).ValueGeneratedNever();
         modelBuilder.Entity<BinaryPayloadOrder>().IsAudited();
         modelBuilder.Entity<BinaryPayloadOrder>().Property(e => e.Id).ValueGeneratedNever();
@@ -1649,6 +1740,115 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             emailTransforms.Should().Be(1);
             deleted.Should().ContainSingle().Which.OldValues!["Email"].Should().Be("t:c@d.com");
         }
+    }
+
+    [Fact]
+    public async Task resolve_entity_ids_patches_database_default_on_add_key_in_new_values_after_save()
+    {
+        // given - a ValueGenerated.OnAdd composite key column filled by a database default has IsTemporary == false
+        // and holds its CLR default before save
+        var (db, conn) = _CreateDb();
+        await using (conn)
+        await using (db)
+        {
+            var order = new DatabaseDefaultKeyOrder { TenantId = "t1", Name = "db-default" };
+            db.DatabaseDefaultKeyOrders.Add(order);
+            db.Entry(order).Property(e => e.EffectiveOn).IsTemporary.Should().BeFalse();
+
+            var sut = _CreateSut();
+            var result = _Capture(sut, db);
+            result.Should().ContainSingle();
+            sut.RequiresDeferredResolution(result[0]).Should().BeTrue();
+
+            // when
+            await db.SaveChangesAsync(AbortToken);
+            sut.ResolveEntityIds(result);
+
+            // then
+            var expected = new DateOnly(2026, 5, 1);
+            order.EffectiveOn.Should().Be(expected);
+            result[0].EntityId.Should().Be($"[\"t1\",\"{expected.ToString(CultureInfo.InvariantCulture)}\"]");
+            result[0].NewValues.Should().ContainKey("EffectiveOn").WhoseValue.Should().Be(expected);
+        }
+    }
+
+    [Fact]
+    public async Task capture_formats_single_and_composite_entity_ids_with_invariant_culture()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            // sv-SE formats negative integers with Unicode minus ('\u2212') and decimals with ','
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
+
+            var (db, conn) = _CreateDb();
+            await using (conn)
+            await using (db)
+            {
+                db.CultureSensitiveKeyOrders.Add(new CultureSensitiveKeyOrder { Id = -1, Name = "neg" });
+                db.ConvertibleKeyOrders.Add(
+                    new ConvertibleKeyOrder { Id = new ConvertibleOnlyDecimalKey(12.5m), Name = "dec" }
+                );
+                db.CultureSensitiveCompositeKeyOrders.Add(
+                    new CultureSensitiveCompositeKeyOrder
+                    {
+                        Sequence = -1,
+                        AmountKey = new ConvertibleOnlyDecimalKey(12.5m),
+                        Name = "comp",
+                    }
+                );
+
+                var sut = _CreateSut();
+
+                // when
+                var result = _Capture(sut, db);
+
+                // then
+                result
+                    .Single(e =>
+                        string.Equals(e.EntityType, typeof(CultureSensitiveKeyOrder).FullName, StringComparison.Ordinal)
+                    )
+                    .EntityId.Should()
+                    .Be("-1");
+                result
+                    .Single(e =>
+                        string.Equals(e.EntityType, typeof(ConvertibleKeyOrder).FullName, StringComparison.Ordinal)
+                    )
+                    .EntityId.Should()
+                    .Be("12.5");
+                result
+                    .Single(e =>
+                        string.Equals(
+                            e.EntityType,
+                            typeof(CultureSensitiveCompositeKeyOrder).FullName,
+                            StringComparison.Ordinal
+                        )
+                    )
+                    .EntityId.Should()
+                    .Be("[\"-1\",\"12.5\"]");
+            }
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Fact]
+    public void capture_changes_throws_argument_null_exception_for_null_entries_whether_enabled_or_disabled()
+    {
+        var enabledSut = _CreateSut(opts => opts.IsEnabled = true);
+        var disabledSut = _CreateSut(opts => opts.IsEnabled = false);
+
+        var enabledAct = () => enabledSut.CaptureChanges(null!, _CaptureContext);
+        var disabledAct = () => disabledSut.CaptureChanges(null!, _CaptureContext);
+        var resolveAct = () => enabledSut.ResolveEntityIds(null!);
+        var requiresAct = () => enabledSut.RequiresDeferredResolution(null!);
+
+        enabledAct.Should().Throw<ArgumentNullException>().WithParameterName("entries");
+        disabledAct.Should().Throw<ArgumentNullException>().WithParameterName("entries");
+        resolveAct.Should().Throw<ArgumentNullException>().WithParameterName("entries");
+        requiresAct.Should().Throw<ArgumentNullException>().WithParameterName("entry");
     }
 
     private static bool _IsDisabledAuditWarningLog(ICall call)

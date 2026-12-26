@@ -59,20 +59,27 @@ public class SaveChangesRaceInterceptor(Func<DbContext, bool> shouldFire) : Save
     {
         if (
             eventData.Context is { } context
+            && Volatile.Read(ref _beforeNextSave) is { } callback
             && _shouldFire(context)
-            && Interlocked.Exchange(ref _beforeNextSave, value: null) is { } callback
         )
         {
-            Volatile.Write(ref _fired, 1);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Task race;
-
-            using (ExecutionContext.SuppressFlow())
+            if (Interlocked.CompareExchange(ref _beforeNextSave, value: null, comparand: callback) == callback)
             {
-                race = Task.Run(() => callback(cancellationToken), cancellationToken);
-            }
+                Volatile.Write(ref _fired, 1);
 
-            await race.ConfigureAwait(false);
+                Task race;
+
+                using (ExecutionContext.SuppressFlow())
+                {
+#pragma warning disable CA2016 // Already checked before disarming; once marked Fired, the callback itself must observe the token instead of Task.Run short-circuiting it.
+                    race = Task.Run(() => callback(cancellationToken));
+#pragma warning restore CA2016
+                }
+
+                await race.ConfigureAwait(false);
+            }
         }
 
         return result;

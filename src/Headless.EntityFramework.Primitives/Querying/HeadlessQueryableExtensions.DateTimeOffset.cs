@@ -14,7 +14,8 @@ public static partial class HeadlessQueryableExtensions
     /// </summary>
     /// <remarks>
     /// The day of <paramref name="start"/> and <paramref name="end"/> will be ignored
-    /// and assume that the two is at the same day.
+    /// and assume that the two is at the same day. Rows are filtered and grouped in
+    /// <paramref name="start"/>'s offset.
     /// </remarks>
     public static async Task<IEnumerable<EntityPerDateTimeOffset>> CountPerMonthAsync<T>(
         this IQueryable<T> queryable,
@@ -28,10 +29,7 @@ public static partial class HeadlessQueryableExtensions
         Argument.IsNotNull(propSelector);
         Argument.Range(start, end);
 
-        end =
-            start.Offset > TimeSpan.Zero && end.UtcTicks > DateTime.MaxValue.Ticks - start.Offset.Ticks
-                ? new DateTimeOffset(DateTime.MaxValue.Ticks, start.Offset)
-                : end.ToOffset(start.Offset);
+        end = _ToOffsetClamped(end, start.Offset);
 
         // Assuming the day of the month is irrelevant (i.e. the diff between 2020.1.1 and 2019.12.31 is one month also)
         var months = ((end.Year - start.Year) * 12) + end.Month - start.Month;
@@ -69,10 +67,14 @@ public static partial class HeadlessQueryableExtensions
         var predicate = Expression.Lambda<Func<T, bool>>(predicateBody, parameter);
 
         var filteredDates = queryable.Where(predicate).Select(propSelector);
+        var offsetMinutes = start.Offset.TotalMinutes;
 
         try
         {
+            // Shift each UTC instant into start.Offset before extracting Year/Month so grouping matches the
+            // start.Offset range bounds regardless of whether the store reads UTC (PostgreSQL) or the row offset (SQL Server).
             var counts = await filteredDates
+                .Select(date => date.UtcDateTime.AddMinutes(offsetMinutes))
                 .GroupBy(static date => new { date.Year, date.Month })
                 .Select(static group => new
                 {
@@ -93,19 +95,33 @@ public static partial class HeadlessQueryableExtensions
         }
         catch (InvalidOperationException exception) when (_IsQueryTranslationFailure(exception))
         {
-            var query = filteredDates.Select(date => new
-            {
-                At = date,
-                Month = new DateTimeOffset(date.Year, date.Month, 1, 0, 0, 0, start.Offset),
-            });
+            var counts = new Dictionary<DateTimeOffset, int>();
 
-            var lookup = await query
-                .ToLookupAsync(x => x.Month, x => x.At, cancellationToken: token)
-                .ConfigureAwait(false);
+            await foreach (var date in filteredDates.AsAsyncEnumerable().WithCancellation(token).ConfigureAwait(false))
+            {
+                var shifted = _ToOffsetClamped(date, start.Offset);
+                var month = new DateTimeOffset(shifted.Year, shifted.Month, 1, 0, 0, 0, start.Offset);
+                counts[month] = counts.GetValueOrDefault(month) + 1;
+            }
 
             return from n in Enumerable.Range(0, months)
                 let month = firstBucket.AddMonths(n)
-                select new EntityPerDateTimeOffset(month, lookup[month].Count());
+                select new EntityPerDateTimeOffset(month, counts.GetValueOrDefault(month));
         }
+    }
+
+    private static DateTimeOffset _ToOffsetClamped(DateTimeOffset value, TimeSpan offset)
+    {
+        if (offset > TimeSpan.Zero && value.UtcTicks > DateTime.MaxValue.Ticks - offset.Ticks)
+        {
+            return new DateTimeOffset(DateTime.MaxValue.Ticks, offset);
+        }
+
+        if (offset < TimeSpan.Zero && value.UtcTicks < DateTime.MinValue.Ticks - offset.Ticks)
+        {
+            return new DateTimeOffset(DateTime.MinValue.Ticks, offset);
+        }
+
+        return value.ToOffset(offset);
     }
 }

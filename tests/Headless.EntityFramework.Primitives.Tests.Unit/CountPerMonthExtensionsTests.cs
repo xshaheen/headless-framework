@@ -342,6 +342,99 @@ public sealed class CountPerMonthExtensionsTests : TestBase
             );
     }
 
+    [Fact]
+    public async Task should_bucket_date_time_offset_rows_in_start_offset_across_month_boundaries()
+    {
+        await using var fixture = await MonthCountFixture.CreateAsync(AbortToken);
+        fixture.Context.Rows.RemoveRange(fixture.Context.Rows);
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        await fixture.Context.Rows.AddRangeAsync(
+            [
+                // 2026-02-01T01:00:00+02:00 (Feb in +02:00, Jan in UTC and -05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 2, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 1, 31, 23, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 2, 1),
+                        CreatedAt = new DateTimeOffset(2026, 1, 31, 23, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                // 2026-02-28T23:00:00+02:00 (Feb in +02:00, Mar in stored +05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 2, 28),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 3, 1, 2, 0, 0, TimeSpan.FromHours(5)),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 2, 28),
+                        CreatedAt = new DateTimeOffset(2026, 3, 1, 2, 0, 0, TimeSpan.FromHours(5)),
+                    },
+                },
+                // 2026-03-01T01:00:00+02:00 (Mar in +02:00, Feb in UTC and -05:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 3, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 2, 28, 23, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 3, 1),
+                        CreatedAt = new DateTimeOffset(2026, 2, 28, 23, 0, 0, TimeSpan.Zero),
+                    },
+                },
+                // 2026-03-31T21:00:00-05:00 (Mar in -05:00, Apr in UTC and +02:00)
+                new MonthCountRow
+                {
+                    DateOnlyValue = new DateOnly(2026, 4, 1),
+                    DateTimeOffsetValue = new DateTimeOffset(2026, 4, 1, 2, 0, 0, TimeSpan.Zero),
+                    Period = new DatePeriod
+                    {
+                        StartDate = new DateOnly(2026, 4, 1),
+                        CreatedAt = new DateTimeOffset(2026, 4, 1, 2, 0, 0, TimeSpan.Zero),
+                    },
+                },
+            ],
+            AbortToken
+        );
+        await fixture.Context.SaveChangesAsync(AbortToken);
+
+        var plusTwo = TimeSpan.FromHours(2);
+        var plusTwoBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(2026, 1, 15, 0, 0, 0, plusTwo),
+                new DateTimeOffset(2026, 3, 15, 0, 0, 0, plusTwo),
+                AbortToken
+            )
+        ).ToArray();
+
+        plusTwoBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 2, 1, 0, 0, 0, plusTwo), 2),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 3, 1, 0, 0, 0, plusTwo), 1)
+            );
+
+        var minusFive = TimeSpan.FromHours(-5);
+        var minusFiveBuckets = (
+            await fixture.Context.Rows.CountPerMonthAsync(
+                static row => row.DateTimeOffsetValue,
+                new DateTimeOffset(2026, 1, 15, 0, 0, 0, minusFive),
+                new DateTimeOffset(2026, 3, 15, 0, 0, 0, minusFive),
+                AbortToken
+            )
+        ).ToArray();
+
+        minusFiveBuckets
+            .Should()
+            .Equal(
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 2, 1, 0, 0, 0, minusFive), 2),
+                new EntityPerDateTimeOffset(new DateTimeOffset(2026, 3, 1, 0, 0, 0, minusFive), 1)
+            );
+    }
+
     private static async Task<int> _CompilationsAsync(MonthCountFixture fixture, Func<int, DateOnly> start)
     {
         fixture.Compilations = 0;
@@ -503,20 +596,30 @@ public sealed class CountPerMonthExtensionsTests : TestBase
     {
         public DbSet<MonthCountRow> Rows => Set<MonthCountRow>();
 
-        // SQLite cannot compare DateTimeOffset columns; a binary column keeps the date-range predicate translatable.
+        // SQLite cannot compare DateTimeOffset columns; storing UTC ticks in the high bits keeps range predicates
+        // comparing instants (matching PostgreSQL/SQL Server) while preserving each row's stored offset.
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             var entity = modelBuilder.Entity<MonthCountRow>();
-            entity.Property(x => x.DateTimeOffsetValue).HasConversion(new DateTimeOffsetToBinaryConverter());
+            entity.Property(x => x.DateTimeOffsetValue).HasConversion(new UtcOrderedDateTimeOffsetConverter());
             entity.ComplexProperty(
                 x => x.Period,
                 period =>
                 {
-                    period.Property(x => x.CreatedAt).HasConversion(new DateTimeOffsetToBinaryConverter());
+                    period.Property(x => x.CreatedAt).HasConversion(new UtcOrderedDateTimeOffsetConverter());
                 }
             );
         }
     }
+
+    private sealed class UtcOrderedDateTimeOffsetConverter()
+        : ValueConverter<DateTimeOffset, long>(
+            v => ((v.UtcTicks / 1000) << 11) | ((long)v.Offset.TotalMinutes & 0x7FF),
+            v =>
+                new DateTimeOffset(new DateTime((v >> 11) * 1000, DateTimeKind.Utc)).ToOffset(
+                    TimeSpan.FromMinutes((int)(v << 53 >> 53))
+                )
+        );
 
     private sealed class MonthCountRow
     {

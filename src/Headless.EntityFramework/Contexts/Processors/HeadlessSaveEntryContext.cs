@@ -53,6 +53,12 @@ public sealed class HeadlessSaveEntryContext(DbContext dbContext, string? tenant
     /// </summary>
     internal IReadOnlyList<EntityEntry>? TrackedEntries { get; set; }
 
+    /// <summary>
+    /// Attached entities with unknown original values that this save is writing, so the runtime forgets them once
+    /// the save succeeds while keeping them remembered across retries and leaving untouched attached stubs alone.
+    /// </summary>
+    internal List<EntityEntry>? SavedWithoutOriginals { get; set; }
+
     /// <summary>The owners in <see cref="TrackedEntries"/> indexed by key, built when an owned entry is first guarded.</summary>
     internal HeadlessOwnerIndex? OwnerIndex { get; set; }
 

@@ -142,6 +142,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
             _ValidateFinalTenantWrites(saveContext);
+            saveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(context, trackedEntries);
             var result = await baseSaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken).ConfigureAwait(false);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
 
@@ -189,6 +190,7 @@ internal sealed class HeadlessSaveChangesPipeline(
         if (!_RequiresExplicitTransaction(context, auditEntries, saveContext, hasHandledDomainEvent))
         {
             _ValidateFinalTenantWrites(saveContext);
+            saveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(context, trackedEntries);
             var result = baseSaveChanges(acceptAllChangesOnSuccess);
             _CompleteSuccessfulSave(context, saveContext, default, acceptAllChangesOnSuccess);
 
@@ -446,6 +448,11 @@ internal sealed class HeadlessSaveChangesPipeline(
                 .ConfigureAwait(false);
             auditSave = split.Added;
 
+            state.SaveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(
+                state.Context,
+                state.SaveContext.TrackedEntries
+            );
+
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
             var rawSaved = await state
                 .BaseSaveChangesAsync(
@@ -619,6 +626,11 @@ internal sealed class HeadlessSaveChangesPipeline(
             // Same split as the async twin: complete audit rows join the entity save, the rest wait for generated keys.
             var split = auditPersistence.AddReadyEntries(state.Context, state.AuditEntries.Value);
             auditSave = split.Added;
+
+            state.SaveContext.SavedWithoutOriginals = _CollectSavedWithoutOriginals(
+                state.Context,
+                state.SaveContext.TrackedEntries
+            );
 
             var deferAcceptAllChanges = commitTransaction || _HasAuditEntries(state.AuditEntries.Value);
             var rawSaved = state.BaseSaveChanges(!deferAcceptAllChanges && state.AcceptAllChangesOnSuccess);
@@ -1053,6 +1065,35 @@ internal sealed class HeadlessSaveChangesPipeline(
             && DbContextUnitOfWorkBinding.IsJoinedThroughConnection(context);
     }
 
+    private static List<EntityEntry>? _CollectSavedWithoutOriginals(
+        DbContext context,
+        IReadOnlyList<EntityEntry>? entries
+    )
+    {
+        if (
+            entries is null
+            || context is not IHeadlessDbContextRuntimeOwner { Runtime.HasEntitiesWithoutOriginals: true } owner
+        )
+        {
+            return null;
+        }
+
+        List<EntityEntry>? saved = null;
+
+        foreach (var entry in entries)
+        {
+            if (
+                entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && owner.Runtime.HasUnknownOriginalValues(entry)
+            )
+            {
+                (saved ??= []).Add(entry);
+            }
+        }
+
+        return saved;
+    }
+
     private void _CompleteSuccessfulSave(
         DbContext context,
         HeadlessSaveEntryContext saveContext,
@@ -1062,8 +1103,17 @@ internal sealed class HeadlessSaveChangesPipeline(
     {
         auditPersistence.CompleteSuccessfulSave(context, auditSave, acceptAllChangesOnSuccess);
         saveContext.ClearEmitterMessages();
-        // Released only here, so a save that fails keeps each entry's override for the retry.
+        // Released only here, so a save that fails keeps each entry's override and detached-tracking state for the retry.
         saveContext.ReleaseStampOverrides();
+
+        if (
+            saveContext.SavedWithoutOriginals is { Count: > 0 } savedWithoutOriginals
+            && context is IHeadlessDbContextRuntimeOwner owner
+        )
+        {
+            owner.Runtime.ForgetUnknownOriginalValues(savedWithoutOriginals);
+            saveContext.SavedWithoutOriginals = null;
+        }
     }
 
     private void _CompleteCommittedSave(

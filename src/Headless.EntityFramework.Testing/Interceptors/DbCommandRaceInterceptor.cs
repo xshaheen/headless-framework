@@ -25,6 +25,9 @@ namespace Headless.EntityFramework.Testing;
 /// <see cref="DbFaultPoint.BeforeExecution"/>.
 /// </param>
 /// <exception cref="ArgumentNullException"><paramref name="match"/> is <see langword="null"/>.</exception>
+/// <exception cref="ArgumentOutOfRangeException">
+/// <paramref name="kinds"/> is <see cref="DbCommandKinds.None"/> or contains unknown flags.
+/// </exception>
 /// <exception cref="System.ComponentModel.InvalidEnumArgumentException">
 /// <paramref name="faultPoint"/> is not a defined <see cref="DbFaultPoint"/> value.
 /// </exception>
@@ -35,7 +38,7 @@ public sealed class DbCommandRaceInterceptor(
 ) : DbCommandInterceptor
 {
     private readonly Func<DbCommand, bool> _match = Argument.IsNotNull(match);
-    private readonly DbCommandKinds _kinds = kinds;
+    private readonly DbCommandKinds _kinds = DbCommandKindsGuard.EnsureAny(kinds);
     private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);
     private ArmedRace? _armed;
     private int _fired;
@@ -224,19 +227,25 @@ public sealed class DbCommandRaceInterceptor(
             && Volatile.Read(ref _armed) is { } armed
             && _match(command)
             && (armed.Match is null || armed.Match(command))
-            && Interlocked.CompareExchange(ref _armed, value: null, comparand: armed) == armed
         )
         {
-            Volatile.Write(ref _fired, 1);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Task race;
-
-            using (ExecutionContext.SuppressFlow())
+            if (Interlocked.CompareExchange(ref _armed, value: null, comparand: armed) == armed)
             {
-                race = Task.Run(() => armed.Callback(cancellationToken), cancellationToken);
-            }
+                Volatile.Write(ref _fired, 1);
 
-            await race.ConfigureAwait(false);
+                Task race;
+
+                using (ExecutionContext.SuppressFlow())
+                {
+#pragma warning disable CA2016 // Already checked before disarming; once marked Fired, the callback itself must observe the token instead of Task.Run short-circuiting it.
+                    race = Task.Run(() => armed.Callback(cancellationToken));
+#pragma warning restore CA2016
+                }
+
+                await race.ConfigureAwait(false);
+            }
         }
     }
 

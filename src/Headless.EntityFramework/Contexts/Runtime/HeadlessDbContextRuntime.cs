@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.CompilerServices;
 using Headless.MultiTenancy;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -36,6 +38,8 @@ namespace Headless.EntityFramework;
 /// </remarks>
 internal sealed class HeadlessDbContextRuntime(DbContext db)
 {
+    private static readonly object _UnknownOriginalsMarker = new();
+
     private readonly DbContext _db = db;
 
     // Fixed for the instance's life: the options, and so the application provider, never change across leases.
@@ -44,6 +48,10 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
     // Per lease. Cleared by Release before a pooled instance goes back to the pool.
     private IServiceProvider? _boundServices;
     private IServiceScope? _ownedScope;
+
+    // Entities that were attached instead of queried. Their original values are whatever the application attached, not
+    // what the database holds, until they are saved once. See _GetOriginalsKey for the key.
+    private ConditionalWeakTable<object, object?>? _entitiesWithoutOriginals;
 
     // True once a registration or factory bound the context. An adopted or private scope is a fallback that an explicit
     // binding replaces, because something (such as a derived constructor) may read ServiceProvider before binding.
@@ -69,6 +77,9 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         // Attached in the constructor so EF's pool snapshot captures them and SetLease restores them on every lease;
         // handlers attached later would be dropped by the next lease. That makes this the one place to decide, and
         // the decision holds for the instance's life: its options, and so its model and guard setting, never change.
+        _db.ChangeTracker.Tracked += _OnTrackedWithoutOriginals;
+        _db.ChangeTracker.StateChanged += _OnDetached;
+
         // Only a relational context can share a unit of work's connection; another provider has no connection to read.
         if (_db.Database.IsRelational())
         {
@@ -217,6 +228,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         _ownedScope = null;
         IsScopeLeased = false;
         _explicitlyBound = false;
+        _entitiesWithoutOriginals = null;
         _replayUnit = null;
         _checkedBindGeneration = 0;
         _boundServices = null;
@@ -291,6 +303,50 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
             _StampTenantOnAdded(e.Entry);
         }
     }
+
+    internal bool HasEntitiesWithoutOriginals => _entitiesWithoutOriginals is not null;
+
+    internal bool HasUnknownOriginalValues(EntityEntry entry) =>
+        _entitiesWithoutOriginals is { } tracked && tracked.TryGetValue(_GetOriginalsKey(entry), out _);
+
+    internal void ForgetUnknownOriginalValues(EntityEntry entry) =>
+        _entitiesWithoutOriginals?.Remove(_GetOriginalsKey(entry));
+
+    internal void ForgetUnknownOriginalValues(IReadOnlyList<EntityEntry> entries)
+    {
+        if (_entitiesWithoutOriginals is not { } tracked)
+        {
+            return;
+        }
+
+        foreach (var entry in entries)
+        {
+            tracked.Remove(_GetOriginalsKey(entry));
+        }
+    }
+
+    // Like the tenant handlers above, these two read what the event carries before e.Entry, which allocates.
+    private void _OnTrackedWithoutOriginals(object? sender, EntityTrackedEventArgs e)
+    {
+        if (!e.FromQuery && e.Entry is { State: EntityState.Unchanged or EntityState.Modified } entry)
+        {
+            (_entitiesWithoutOriginals ??= []).AddOrUpdate(_GetOriginalsKey(entry), _UnknownOriginalsMarker);
+        }
+    }
+
+    private void _OnDetached(object? sender, EntityStateChangedEventArgs e)
+    {
+        if (e.NewState == EntityState.Detached)
+        {
+            _entitiesWithoutOriginals?.Remove(_GetOriginalsKey(e.Entry));
+        }
+    }
+
+    // ChangeTracker.Clear drops every entry without raising an event, so an entity key would outlive it. An entity that
+    // is tracked again gets a new internal entry, and the weak table lets go of the old one.
+#pragma warning disable EF1001 // EF has no public identity for one tracking of an entity: EntityEntry is a new wrapper on every access.
+    private static InternalEntityEntry _GetOriginalsKey(EntityEntry entry) => entry.GetInfrastructure();
+#pragma warning restore EF1001
 
     // A replayed RunAsync block runs over this context's tracker as the failed attempt left it, so a context that
     // tracks anything inside an active unit's attempt must be known to that unit even when it never looked the unit
