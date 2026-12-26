@@ -48,4 +48,13 @@
   <data name="DirectEndpointGroupMapDescription" xml:space="preserve">
     <value>MapEndpoints records which endpoint groups are mapped, so that no group is also reachable without the policy it was mapped under. A direct call to the Map method of a group leaves no record. A group may still call the Map method of its own abstract or generic base type, which is no group of its own.</value>
   </data>
+  <data name="ConditionalEndpointGroupTitle" xml:space="preserve">
+    <value>Condition does not leave the endpoint group out</value>
+  </data>
+  <data name="ConditionalEndpointGroupMessage" xml:space="preserve">
+    <value>MapEndpoints&lt;{0}&gt;() runs only under a condition, and the endpoints of '{0}' are mapped without this route prefix and these policies when it does not run; map them on every path, and to leave a group out, return early inside the Map method of the group</value>
+  </data>
+  <data name="ConditionalEndpointGroupDescription" xml:space="preserve">
+    <value>MapEndpoints() maps every endpoint group of the added modules that no earlier call mapped, so a condition around MapEndpoints&lt;TGroup&gt;() serves the group at the root instead of leaving it out. Put the condition inside the Map method of the group and return early there. To leave out a whole module, add the module under the same condition.</value>
+  </data>
 </root>

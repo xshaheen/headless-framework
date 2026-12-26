@@ -2,6 +2,7 @@
 
 using System.Collections.Immutable;
 using Headless.Api;
+using Headless.Hosting;
 using Headless.Primitives;
 using Mediator;
 using Microsoft.AspNetCore.Builder;
@@ -9,6 +10,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Tests;
 
@@ -24,7 +27,10 @@ internal static class MinimalApiHarness
             typeof(RouteData).Assembly,
             typeof(TypedResults).Assembly,
             typeof(Result).Assembly,
-            typeof(ISender).Assembly
+            typeof(ISender).Assembly,
+            typeof(IModule).Assembly,
+            typeof(IServiceCollection).Assembly,
+            typeof(IHostEnvironment).Assembly
         )
     );
 

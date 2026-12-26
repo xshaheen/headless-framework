@@ -176,7 +176,7 @@ app.MapEndpoints();                                                             
 ```
 
 - **A group maps once per application**, so `MapEndpoints()` never adds a second copy of its routes outside the policy. Groups that inherit one `Map` from the same base type count as one.
-- **A condition around `MapEndpoints<TGroup>()` does not leave the group out**, because `MapEndpoints()` then maps it with no prefix or policy. To leave a group out in production, return from its own `Map`: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`.
+- **To leave a group out in production, return from its own `Map`**: `if (!endpoints.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment()) return;`. A condition around `MapEndpoints<TGroup>()` does not leave it out, because `MapEndpoints()` then maps it with no prefix or policy. The build reports that as HE007 when it sees both calls. It cannot see a condition in another method or an `#if`, so never put one around the call there either.
 - **Keep the order.** `MapEndpoints<AdminEndpoints>()` throws `InvalidOperationException` when the group is already mapped, because its policy could no longer apply. `MapEndpoints<Billing.AppModule>()` skips the groups that an earlier call mapped on its own.
 - **For one policy on every group**, map them all on the route group: `app.MapGroup("/v1").RequireAuthorization().MapEndpoints()`.
 - **Never call `OrderEndpoints.Map(app)` yourself.** The application then does not know that the group is mapped, and `MapEndpoints()` maps it again without your prefix and policy. The build reports it as HE006.
@@ -192,8 +192,9 @@ app.MapEndpoints();                                                             
 | <a id="he003"></a>HE003 | The group, or a type that contains it, is `private`, `protected`, or `file`-local. | Make each of them `public` or `internal`. |
 | <a id="he005"></a>HE005 | The group inherits its `Map` from a type that is itself mapped or that another group already inherits it from, so the group adds no endpoint of its own. Or the group, or a base between them, declares a `Map` that never runs, because the inherited one implements the interface. | Add `IEndpointGroup` to the group's own base list and give it its own `Map`. |
 | <a id="he006"></a>HE006 | Code calls the `Map` method of a group directly, or passes it as a delegate. | Call `endpoints.MapEndpoints<TGroup>()`. A group may still call the `Map` of its own abstract or generic base type. |
+| <a id="he007"></a>HE007 | `MapEndpoints<TGroup>()` runs on some paths only, by an `if`, a `switch`, a `?:`, or an early `return`, and `MapEndpoints()` in the same method maps the group on the others. The same holds for a module type, and for a group that maps another group under a condition. | Call it on every path, such as in the `if` and in the `else`. To leave a group out, return early in its own `Map`. To leave a module out, put `AddModule` under the same condition, in the same method. If the module is added under that condition elsewhere, suppress the rule at the call. |
 
-A project that sets `GenerateHeadlessAppModule` to `false` gets HE004 and HE006 only.
+A project that sets `GenerateHeadlessAppModule` to `false` gets HE004, HE006, and HE007 only. HE007 then covers the groups of the other projects whose modules it maps.
 
 If your application declares its own `IEndpointGroup`, delete it, make each `Map` method and each private helper it calls `static`, and replace the reflection scan with `AddModule` and `MapEndpoints()`.
 

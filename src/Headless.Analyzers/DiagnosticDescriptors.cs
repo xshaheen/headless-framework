@@ -74,6 +74,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor ConditionalEndpointGroup = new(
+        "HE007",
+        _Resource("ConditionalEndpointGroupTitle"),
+        _Resource("ConditionalEndpointGroupMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("ConditionalEndpointGroupDescription"),
+        helpLinkUri: _EndpointGuide + "he007",
+        customTags: _CustomTags
+    );
+
     private static LocalizableResourceString _Resource(string name) =>
         new(name, _Resources, typeof(DiagnosticDescriptors));
 }
