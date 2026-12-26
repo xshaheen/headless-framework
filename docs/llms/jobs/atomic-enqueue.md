@@ -24,6 +24,8 @@ await factory.RunAsync(
     db,
     async (unit, ct) =>
     {
+        // Created inside the block, because the block can run again.
+        var order = new Order { Id = orderId };
         db.Set<Order>().Add(order);
         await db.SaveChangesAsync(ct);
         // unit.Outbox, not an injected IBus: the autonomous publisher would leave a row behind on rollback.

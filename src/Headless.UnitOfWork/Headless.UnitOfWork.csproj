@@ -18,6 +18,7 @@
     <InternalsVisibleTo Include="Headless.Jobs.EntityFramework.Tests.Harness" />
     <InternalsVisibleTo Include="Headless.Messaging" />
     <InternalsVisibleTo Include="Headless.Messaging.Testing" />
+    <InternalsVisibleTo Include="Headless.Messaging.Testing.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Messaging.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework" />
     <InternalsVisibleTo Include="Headless.UnitOfWork.EntityFramework.Tests.Unit" />
@@ -38,5 +39,6 @@
     <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
   </ItemGroup>
 </Project>

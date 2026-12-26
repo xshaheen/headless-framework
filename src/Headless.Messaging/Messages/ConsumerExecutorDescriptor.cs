@@ -173,4 +173,10 @@ public sealed class ConsumerExecutorDescriptor
     /// host admitted them. Every descriptor of one consumer identity carries the same value.
     /// </summary>
     internal bool Sequential { get; init; }
+
+    /// <summary>
+    /// Whether a host that rehearses runs this consumer twice, first rolled back and then committed. Every descriptor of
+    /// one consumer identity carries the same value.
+    /// </summary>
+    internal bool Rehearse { get; init; } = true;
 }

@@ -23,7 +23,6 @@ namespace DocsPrelude
         protected IJobScheduler scheduler = null!;
         protected StockService stock = null!;
         protected string key = "";
-        protected Order order = null!;
         protected OrderId orderId = null!;
         protected Guid accountId;
         protected Guid previousReminderId;

@@ -12,6 +12,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Hosting.Internal;
 using Npgsql;
 using Tests.Fixture;
 
@@ -347,6 +349,45 @@ public sealed class HeadlessSaveChangesPipelineUnitOfWorkTests(HeadlessDbContext
             evidence.Completed.Should().Be(1);
             (await _CountProbesAsync(provider)).Should().Be(1);
         }
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task should_not_rehearse_a_block_whose_save_dispatched_domain_events(bool emits, int expectedPasses)
+    {
+        // given: a Development or Test host, which runs a block it can repeat twice
+        await using var provider = await _BuildProviderAsync(static services =>
+        {
+            services.AddSingleton<IHostEnvironment>(
+                new HostingEnvironment { EnvironmentName = Headless.EnvironmentNames.Test }
+            );
+            services.Configure<UnitOfWorkRehearsalOptions>(static options => options.Enabled = true);
+        });
+        var evidence = provider.GetRequiredService<PipelineEvidence>();
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PipelineTestDbContext>();
+        var probe = emits ? _ProbeWithEvents("rehearsed") : null;
+        var passes = 0;
+
+        // when
+        await provider
+            .GetRequiredService<IUnitOfWorkFactory>()
+            .RunAsync(
+                db,
+                async (_, ct) =>
+                {
+                    passes++;
+                    db.Probes.Add(probe ?? new PipelineProbe { Name = "rehearsed" });
+                    await db.SaveChangesAsync(ct);
+                },
+                AbortToken
+            );
+
+        // then: the save emptied the emitter, so a second pass over it would commit the row without its messages
+        passes.Should().Be(expectedPasses);
+        evidence.HandlerCalls.Should().Be(emits ? 1 : 0);
+        (await _CountProbesAsync(provider)).Should().Be(1);
     }
 
     [Theory]

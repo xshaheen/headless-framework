@@ -50,4 +50,11 @@ public enum UnitOfWorkFailureReason
     /// operation.
     /// </summary>
     InDoubt = 4,
+
+    /// <summary>
+    /// The first pass of a rehearsal was rolled back, and the same work runs again at once: the work did not fail. A
+    /// rehearsal happens only in the <c>Development</c> and <c>Test</c> environments. Release what the callback
+    /// reserved, as for any rollback, and report nothing.
+    /// </summary>
+    Rehearsed = 5,
 }

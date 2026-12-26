@@ -256,7 +256,7 @@ app.MapPut("/roles/{role}/permissions/orders", async (string role, Dictionary<st
 ```csharp
 var savedVersion = await factory.RunAsync(db, async (unit, ct) =>
 {
-    db.RoleChanges.Add(change);
+    db.RoleChanges.Add(new RoleChange { Role = role });
     await db.SaveChangesAsync(ct);
 
     return await unit.Permissions.SetVersionedAsync(grants, PermissionGrantProviderNames.Role, role, version, ct);
@@ -294,7 +294,7 @@ Every write locks its target until its transaction ends: one provider name and p
 ```csharp
 await factory.RunAsync(db, async (unit, ct) =>
 {
-    db.Users.Add(user);
+    db.Users.Add(new User { Email = email });
     await db.SaveChangesAsync(ct);
     await unit.Permissions.GrantToRoleAsync(OrderPermissions.Edit, "editors", ct);
 }, ct);

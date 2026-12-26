@@ -47,6 +47,7 @@ The default integration setup is one xUnit collection fixture that owns a `Headl
 - `ResetDatabaseAsync()` clears database rows only. Reset distributed caches, singleton state, the `MessagingTestHarness` (`App.Services.ResetMessagingHarnessAsync()`), ambient tenant and user scopes, and external fakes yourself.
 - Assert EF-persisted timestamps with `Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1))`, not exact equality. The column stores fewer digits than a .NET tick.
 - Use `MessagingTestHarness` to assert messages. Do not query the outbox table: a direct-published message never enters it.
+- Expect a `RunAsync` block and a transactional-inbox consumer to run twice in a `Development` or `Test` host. Assert what was committed, not how many times a fake was called. See [Rehearsed blocks and consumers](#rehearsed-blocks-and-consumers).
 - For tenant isolation, use `TenantWorld`, `TenantIsolationDbAssertions`, and `TenantIsolationHttpAssertions`. Do not hand-roll a forged-claim test: tenant resolution already rejects a principal whose tenant claim disagrees with the resolved tenant.
 - Use `Headless.Testing.Testcontainers` only in integration tests. It needs a running Docker engine.
 - To assert the SQL or plan SQL Server ran, read the test database's Query Store with `SqlServerQueryStore`. Do not query `sys.dm_exec_query_stats`, `sys.dm_exec_sql_text`, or `sys.dm_exec_query_plan`: they scan every database on the server, and on a shared container they fail while another test process's database goes offline or is dropped.
@@ -933,6 +934,40 @@ finally
 - In a shared container, each fixture drops its own databases or virtual host, and the next fixture start sweeps those of a run that died.
 - When an image download fails, for example because the registry answers 502, every fixture, `HeadlessResourceReaperFixture`, and `PublishedPortCheck.StartAsync` start the container again after 2 and then 4 seconds. When the third start finds no image either, it throws `DockerImageNotFoundException` ("No such image"). An image name the registry does not know fails at once.
 - `StartAsync` on a container you build yourself does not repeat a failed download: Testcontainers logs the registry's error and then fails with "No such image". Start such a container through `PublishedPortCheck` (see [Port check after start](#port-check-after-start)).
+
+## Rehearsed blocks and consumers
+
+A test host runs as `Development` or `Test`, so it [rehearses](unit-of-work.md#rehearsal-in-development-and-test): an `IUnitOfWorkFactory.RunAsync` block that owns its transaction, and a [consumer on the transactional inbox](messaging/storage.md#rehearsal-of-a-consumer), run twice. The first pass rolls back and the second commits. This is on by default, and it is how your suite proves that a retry in production is safe.
+
+What a test sees:
+
+- **The database:** one set of rows, one outbox row per publish through the unit, and one inbox record. Generated keys can have gaps.
+- **A fake or a substitute that the code calls:** two calls. A test that asserts one call to a fake email sender fails, and production would send that second email on its first retry. Move the call after the commit or behind `unit.Outbox`, and keep the assertion.
+- **An entity the block adds but did not create:** the second pass adds it with the key of the first. SQL Server refuses an explicit key for an `IDENTITY` column. [Create it inside the block](unit-of-work.md#rehearsal-in-development-and-test).
+- **An interceptor or a command recorder:** the commands of both passes.
+- **`OnCompleted`:** one run. **`OnFailed`:** one run with the reason `Rehearsed`, although the call succeeds.
+- **A failure in the second pass only:** the block's or the consumer's own exception, and an error in the test's log that starts with `A RunAsync block succeeded in its rehearsal` (event 15) or `Consumer '…' succeeded in its rehearsal` (event 4164).
+- **`MessagingTestHarness`:** one `Consumed` record, from the second pass; see [its rules](messaging/test-harness.md#rules-and-behavior).
+
+A host on in-memory stores, a resource-less block, and a block on your own connection run once.
+
+Keep the rehearsal on for the suite. Turn it off only where a test must count passes, such as a test of a retry policy, and only for that host:
+
+```csharp
+services.Configure<UnitOfWorkRehearsalOptions>(options => options.Enabled = false);
+```
+
+To turn it off for a whole test project, add the runtime switch to its project file. A host that sets `Enabled` itself still decides for itself:
+
+```xml
+<ItemGroup>
+  <RuntimeHostConfigurationOption Include="Headless.UnitOfWork.Rehearsal" Value="false" />
+</ItemGroup>
+```
+
+**Verify:** in a test, run a block that increments a variable declared outside it. The variable is 2 with the rehearsal on and 1 with it off.
+
+---
 
 ## Tenant isolation
 

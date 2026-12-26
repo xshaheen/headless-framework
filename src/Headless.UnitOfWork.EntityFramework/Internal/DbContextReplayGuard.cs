@@ -40,7 +40,7 @@ namespace Headless.UnitOfWork.Internal;
 /// applies.
 /// </para>
 /// </remarks>
-internal sealed class DbContextReplayGuard(DbContext db, bool replays)
+internal sealed class DbContextReplayGuard(DbContext db, bool replays, bool rehearses = false)
 {
     private const int _MaxNamedTypes = 5;
 
@@ -109,26 +109,43 @@ internal sealed class DbContextReplayGuard(DbContext db, bool replays)
         }
     }
 
-    /// <summary>Runs the block, marking its fault non-replayable when a second context's tracker cannot be restored.</summary>
+    /// <summary>
+    /// Runs the block, marking its fault non-replayable when a second context's tracker cannot be restored. A rehearsing
+    /// call checks a block that succeeded too, because the rehearsal rolls it back and runs it again.
+    /// </summary>
     public async Task<TResult> RunAsync<TResult>(
         IUnitOfWork unitOfWork,
         Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
         CancellationToken cancellationToken
     )
     {
+        TResult result;
+
         try
         {
-            return await operation(unitOfWork, cancellationToken).ConfigureAwait(false);
+            result = await operation(unitOfWork, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
-            // No attempt began for a block that joined a live unit: its owner's block decides any replay.
-            if (_attempted && DbContextUnitOfWorkBinding.HasSiblingContextWithTrackedEntities(unitOfWork))
-            {
-                unitOfWork.PreventRetry(_SiblingTrackedReason);
-            }
+            _PreventRetryWhenSiblingTracks(unitOfWork);
 
             throw;
+        }
+
+        if (rehearses)
+        {
+            _PreventRetryWhenSiblingTracks(unitOfWork);
+        }
+
+        return result;
+    }
+
+    private void _PreventRetryWhenSiblingTracks(IUnitOfWork unitOfWork)
+    {
+        // No attempt began for a block that joined a live unit: its owner's block decides any replay.
+        if (_attempted && DbContextUnitOfWorkBinding.HasSiblingContextWithTrackedEntities(unitOfWork))
+        {
+            unitOfWork.PreventRetry(_SiblingTrackedReason);
         }
     }
 

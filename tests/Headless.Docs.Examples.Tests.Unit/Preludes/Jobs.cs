@@ -22,7 +22,6 @@ namespace DocsPrelude
         protected JobsRequestSerializationOptions requestSerialization = null!;
         protected IUnitOfWorkFactory factory = null!;
         protected AppDbContext db = null!;
-        protected Order order = null!;
         protected string orderId = "";
         protected string conn = "";
     }

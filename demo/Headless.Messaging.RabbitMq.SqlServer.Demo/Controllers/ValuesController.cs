@@ -99,16 +99,19 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
     [Route("~/coordinated/ef")]
     public async Task<IActionResult> CoordinatedEntityFramework([FromServices] AppDbContext dbContext)
     {
-        var person = new Person { Name = new RealNameGenerator().Generate(), Age = Random.Shared.Next(10, 99) };
-
-        await unitOfWork.RunAsync(
+        var person = await unitOfWork.RunAsync(
             dbContext,
             async (uow, ct) =>
             {
-                dbContext.Persons.Add(person);
+                // Created inside the block, because a retry runs it again: an entity from outside would keep the key the
+                // rolled-back attempt gave it.
+                var added = new Person { Name = new RealNameGenerator().Generate(), Age = Random.Shared.Next(10, 99) };
+                dbContext.Persons.Add(added);
                 await dbContext.SaveChangesAsync(ct);
 
-                await uow.Outbox.PublishAsync(person, new OutboxOptions { MessageName = _MessageName }, ct);
+                await uow.Outbox.PublishAsync(added, new OutboxOptions { MessageName = _MessageName }, ct);
+
+                return added;
             },
             cancellationToken: HttpContext.RequestAborted
         );
@@ -122,14 +125,17 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
     [Route("~/coordinated/rollback")]
     public async Task<IActionResult> CoordinatedRollback([FromServices] AppDbContext dbContext)
     {
-        var person = new Person { Name = new RealNameGenerator().Generate(), Age = Random.Shared.Next(10, 99) };
-
         try
         {
             await unitOfWork.RunAsync(
                 dbContext,
                 async (uow, ct) =>
                 {
+                    var person = new Person
+                    {
+                        Name = new RealNameGenerator().Generate(),
+                        Age = Random.Shared.Next(10, 99),
+                    };
                     dbContext.Persons.Add(person);
                     await dbContext.SaveChangesAsync(ct);
 
@@ -153,20 +159,21 @@ public class ValuesController(IBus producer, IUnitOfWorkFactory unitOfWork) : Co
     [Route("~/coordinated/delay/{delaySeconds:int}")]
     public async Task<IActionResult> CoordinatedDelay(int delaySeconds, [FromServices] AppDbContext dbContext)
     {
-        var person = new Person { Name = new RealNameGenerator().Generate(), Age = Random.Shared.Next(10, 99) };
-
-        await unitOfWork.RunAsync(
+        var person = await unitOfWork.RunAsync(
             dbContext,
             async (uow, ct) =>
             {
-                dbContext.Persons.Add(person);
+                var added = new Person { Name = new RealNameGenerator().Generate(), Age = Random.Shared.Next(10, 99) };
+                dbContext.Persons.Add(added);
                 await dbContext.SaveChangesAsync(ct);
 
                 await uow.Outbox.PublishAsync(
-                    person,
+                    added,
                     new OutboxOptions { MessageName = _MessageName, Delay = TimeSpan.FromSeconds(delaySeconds) },
                     ct
                 );
+
+                return added;
             },
             cancellationToken: HttpContext.RequestAborted
         );

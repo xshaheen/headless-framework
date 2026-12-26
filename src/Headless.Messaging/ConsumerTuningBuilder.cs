@@ -40,6 +40,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     private FailurePolicyDefinition? _failurePolicy;
     private ConsumerRateLimit? _rateLimit;
     private bool? _sequential;
+    private bool? _rehearse;
     private string? _transport;
     private int? _batchMaxSize;
     private TimeSpan? _batchMaxWait;
@@ -197,6 +198,26 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
     }
 
     /// <summary>
+    /// Sets whether this consumer is rehearsed. In the <c>Development</c> and <c>Test</c> environments a consumer on the
+    /// transactional inbox runs twice for each attempt: the first pass is rolled back and the second, in a new service
+    /// scope, commits. Pass <see langword="false"/> for a consumer that must not repeat an effect its transaction cannot
+    /// undo, such as a charge against a live payment sandbox.
+    /// </summary>
+    /// <remarks>
+    /// Opting out hides the problem only on a developer's machine: production still runs the consumer again after a crash
+    /// or a failed attempt. <see cref="Headless.UnitOfWork.IUnitOfWork.PreventRetry(string)"/> does not opt a consumer
+    /// out, and <see cref="Headless.UnitOfWork.UnitOfWorkRehearsalOptions"/> turns the rehearsal off for the whole host.
+    /// An every-instance consumer has no inbox and is never rehearsed, so tuning this on it fails startup.
+    /// </remarks>
+    /// <param name="enabled"><see langword="false"/> runs the consumer once per attempt.</param>
+    /// <returns>This builder, for chaining.</returns>
+    public ConsumerTuningBuilder Rehearse(bool enabled)
+    {
+        _rehearse = enabled;
+        return this;
+    }
+
+    /// <summary>
     /// Binds this consumer to the named transport registered with <c>setup.AddTransport(name)</c>, so it subscribes on
     /// that broker only, for example <c>Tune("partner.order-sync", consumer =&gt; consumer.Transport("partner"))</c>.
     /// </summary>
@@ -283,6 +304,7 @@ public sealed class ConsumerTuningBuilder : IConsumerProviderConfigBuilder
             BatchMaxSize = _batchMaxSize,
             BatchMaxWait = _batchMaxWait,
             BatchMiddleware = [.. _batchMiddleware],
+            Rehearse = _rehearse,
         };
 
     internal static TimeSpan ValidateInboxRetention(TimeSpan retention)
@@ -319,6 +341,9 @@ internal sealed record ConsumerTuning(
 
     /// <summary>Batch middleware this tuning attaches to the consumer, in the order it runs.</summary>
     public Type[] BatchMiddleware { get; init; } = [];
+
+    /// <summary>Whether the consumer is rehearsed, when this tuning sets it.</summary>
+    public bool? Rehearse { get; init; }
 
     /// <summary>Whether this tuning sets anything only a batch consumer can use.</summary>
     public bool TunesBatch => BatchMaxSize is not null || BatchMaxWait is not null || BatchMiddleware.Length != 0;

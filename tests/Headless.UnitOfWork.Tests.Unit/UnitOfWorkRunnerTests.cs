@@ -487,6 +487,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: true,
                 new ReplayOnceStrategy(),
+                rehearse: false,
                 NullLogger.Instance,
                 AbortToken
             );
@@ -588,6 +589,7 @@ public sealed class UnitOfWorkRunnerTests : TestBase
                 IsolationLevel.ReadCommitted,
                 hasReplayPolicy: false,
                 strategy,
+                rehearse: false,
                 (ILogger?)logger ?? NullLogger.Instance,
                 cancellationToken
             );

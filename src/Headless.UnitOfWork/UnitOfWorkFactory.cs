@@ -28,11 +28,16 @@ namespace Headless.UnitOfWork;
 /// The host's default replay policy for the per-attempt-connection <c>RunAsync</c> overloads;
 /// <see langword="null" /> disables replay unless a call passes its own.
 /// </param>
+/// <param name="rehearses">
+/// Whether the host runs every repeatable block twice, first rolled back and then committed; see
+/// <see cref="UnitOfWorkRehearsalOptions" />.
+/// </param>
 internal sealed partial class UnitOfWorkFactory(
     ILogger<UnitOfWorkFactory>? logger = null,
     IServiceProvider? services = null,
     UnitOfWorkFeatureLifetimes? featureLifetimes = null,
-    UnitOfWorkRetryOptions? retryOptions = null
+    UnitOfWorkRetryOptions? retryOptions = null,
+    bool rehearses = false
 ) : IUnitOfWorkFactory
 {
     // Built on first use rather than in the constructor, so an invalid strategy fails the first replaying
@@ -45,6 +50,9 @@ internal sealed partial class UnitOfWorkFactory(
 
     /// <summary>The factory's logger, shared with the provider runners so post-commit drain faults land in one category.</summary>
     internal ILogger Logger { get; } = logger ?? NullLogger<UnitOfWorkFactory>.Instance;
+
+    /// <summary>Whether repeatable blocks and transactional-inbox consumers run twice on this host.</summary>
+    internal bool Rehearses { get; } = rehearses;
 
     /// <summary>The host's replay strategy for a per-attempt-connection <c>RunAsync</c> that passes none of its own.</summary>
     internal IUnitOfWorkExecutionStrategy DefaultReplayStrategy => _defaultReplayStrategy.Value;
@@ -86,6 +94,8 @@ internal sealed partial class UnitOfWorkFactory(
             IsolationLevel.ReadCommitted,
             hasReplayPolicy: false,
             NoReplayUnitOfWorkExecutionStrategy.Instance,
+            // Production never replays it, and without a transaction a first pass could not be undone.
+            rehearse: false,
             Logger,
             cancellationToken
         );
@@ -269,17 +279,28 @@ internal sealed partial class UnitOfWorkFactory(
         return inDoubt ?? commitFault;
     }
 
-    /// <summary>Rolls a unit back explicitly: claim Failed(RolledBack), roll the owned resource back, drain.</summary>
-    internal async ValueTask<bool> RollbackAsync(Internal.UnitOfWork unit)
+    /// <summary>
+    /// Rolls a unit back explicitly: claim Failed(<paramref name="reason" />), roll the owned resource back, drain.
+    /// For <see cref="UnitOfWorkFailureReason.Rehearsed" /> a drain fault is logged instead of thrown: the rows are gone,
+    /// so the block can run again, and production, which only commits, would log the same fault.
+    /// </summary>
+    internal async ValueTask<bool> RollbackAsync(Internal.UnitOfWork unit, UnitOfWorkFailureReason reason)
     {
-        var failure = new UnitOfWorkFailure(UnitOfWorkFailureReason.RolledBack);
+        var failure = new UnitOfWorkFailure(reason);
 
         if (!unit.TryClaimFailed(failure, out var claim))
         {
             return false; // Another lifecycle call already claimed the unit.
         }
 
-        await _RollBackAndDrainAsync(unit, claim, failure, propagateFaults: true).ConfigureAwait(false);
+        await _RollBackAndDrainAsync(
+                unit,
+                claim,
+                failure,
+                propagateRollbackFault: true,
+                propagateDrainFault: reason is not UnitOfWorkFailureReason.Rehearsed
+            )
+            .ConfigureAwait(false);
 
         return true;
     }
@@ -301,9 +322,7 @@ internal sealed partial class UnitOfWorkFactory(
         _WarnForgottenCompletion(unit.Resource);
 
         // Faults are logged inside, as for DisposeAsync, so the blocking wait never throws.
-        Task.Run(() => _RollBackAndDrainAsync(unit, claim, failure, propagateFaults: false).AsTask())
-            .GetAwaiter()
-            .GetResult();
+        Task.Run(() => _RollBackAndDrainAsync(unit, claim, failure).AsTask()).GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -321,21 +340,22 @@ internal sealed partial class UnitOfWorkFactory(
         }
 
         _WarnForgottenCompletion(unit.Resource);
-        await _RollBackAndDrainAsync(unit, claim, failure, propagateFaults: false).ConfigureAwait(false);
+        await _RollBackAndDrainAsync(unit, claim, failure).ConfigureAwait(false);
     }
 
     /// <summary>
     /// The failure path shared by rollback and dispose: roll the owned resource back, then drain. The drain
     /// always runs — a rollback fault must not skip the <c>OnFailed</c> callbacks or the unit-state disposal the
-    /// abandon contract promises. <paramref name="propagateFaults" /> is true only for the explicit
-    /// <c>RollbackAsync</c> verb, whose caller asked for the outcome; an implicit dispose logs instead, because it
-    /// usually runs while the caller unwinds its own exception, which a thrown fault would silently replace.
+    /// abandon contract promises. Faults propagate only for an explicit rollback, whose caller asked for the
+    /// outcome; an implicit dispose logs instead, because it usually runs while the caller unwinds its own exception,
+    /// which a thrown fault would silently replace.
     /// </summary>
     private async ValueTask _RollBackAndDrainAsync(
         Internal.UnitOfWork unit,
         Internal.UnitOfWork.UnitOfWorkTerminalClaim claim,
         UnitOfWorkFailure failure,
-        bool propagateFaults
+        bool propagateRollbackFault = false,
+        bool propagateDrainFault = false
     )
     {
         ExceptionDispatchInfo? rollbackFault = null;
@@ -346,7 +366,7 @@ internal sealed partial class UnitOfWorkFactory(
             {
                 await resource.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception ex) when (propagateFaults)
+            catch (Exception ex) when (propagateRollbackFault)
             {
                 rollbackFault = ExceptionDispatchInfo.Capture(ex);
             }
@@ -356,14 +376,14 @@ internal sealed partial class UnitOfWorkFactory(
             }
         }
 
-        if (propagateFaults && rollbackFault is null)
+        if (propagateDrainFault && rollbackFault is null)
         {
             await Internal.UnitOfWork.DrainFailedAsync(claim, failure).ConfigureAwait(false);
 
             return;
         }
 
-        // The rollback fault (or the implicit dispose) is the outcome; a drain fault must not replace it.
+        // The rollback fault, the implicit dispose, or the rehearsal is the outcome; a drain fault must not replace it.
         await _DrainFailedQuietlyAsync(claim, failure).ConfigureAwait(false);
         rollbackFault?.Throw();
     }
@@ -416,6 +436,14 @@ internal sealed partial class UnitOfWorkFactory(
             $"The unit of work has already failed ({unit.Failure?.Reason}) and cannot be completed. Begin a new unit of work."
         );
     }
+
+    [LoggerMessage(
+        EventId = 3,
+        Level = LogLevel.Information,
+        Message = "This host runs in {Environment}, so it rehearses: a RunAsync block that owns its transaction, and a consumer on the transactional inbox, run twice, and only the second run commits. Set UnitOfWorkRehearsalOptions.Enabled to false to turn it off."
+    )]
+    // ReSharper disable once InconsistentNaming
+    internal static partial void LogRehearsalOn(ILogger logger, string environment);
 
     [LoggerMessage(
         EventId = 2,

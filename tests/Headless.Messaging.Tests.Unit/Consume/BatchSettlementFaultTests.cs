@@ -772,6 +772,12 @@ public sealed class BatchSettlementFaultTests : TestBase
             throw new NotSupportedException("Batch settlement tests run batches only.");
         }
 
+        public Task RehearseAsync(
+            Guid storageId,
+            Func<IUnitOfWork, CancellationToken, Task> handler,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException("These tests run without a host environment, so nothing is rehearsed.");
+
         public async Task ExecuteBatchAsync(
             IReadOnlyList<MediumMessage> messages,
             Func<IUnitOfWork, CancellationToken, Task<InboxBatchSettlement>> handler,

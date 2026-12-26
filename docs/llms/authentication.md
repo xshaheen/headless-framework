@@ -276,7 +276,7 @@ await factory.RunAsync(db, async (unit, ct) =>
   ```csharp
   var issued = await factory.RunAsync(db, async (unit, ct) =>
   {
-      db.Users.Add(user);
+      db.Users.Add(new User { Id = userId }); // created inside, because the block can run again
       await db.SaveChangesAsync(ct);
       return await unit.Sessions.IssueAsync(new SessionIssueRequest { Subject = subject }, ct);
   }, ct);

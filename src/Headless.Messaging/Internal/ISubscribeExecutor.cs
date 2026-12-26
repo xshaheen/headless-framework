@@ -108,6 +108,9 @@ internal sealed class SubscribeExecutor(
     // dictionary lookup repeated on every dispatch.
     private readonly MethodMatcherCache _methodMatcherCache = provider.GetRequiredService<MethodMatcherCache>();
 
+    // Decided once per host, so an attempt that does not rehearse pays one check.
+    private readonly bool _rehearses = InboxRehearsal.IsOn(provider);
+
     private readonly IConsumerHostOwnership? _hostOwnership = provider.GetService<IConsumerHostOwnership>();
     private readonly IRuntimeConsumerRegistry? _runtimeConsumers = provider.GetService<IRuntimeConsumerRegistry>();
 
@@ -584,8 +587,23 @@ internal sealed class SubscribeExecutor(
                     var transactionRunner = attemptServices.GetRequiredService<IInboxTransactionRunner>();
                     renewal = _StartLeaseRenewal(message, cancellationToken);
                     var leaseRenewal = renewal;
+                    var rehearsed = false;
                     try
                     {
+                        if (_rehearses && descriptor.Rehearse)
+                        {
+                            await _RehearseAsync(
+                                    message,
+                                    descriptor,
+                                    runtimeHandler,
+                                    dispatchServices,
+                                    resolvedCulture,
+                                    leaseRenewal
+                                )
+                                .ConfigureAwait(false);
+                            rehearsed = true;
+                        }
+
                         await transactionRunner
                             .ExecuteAsync(
                                 message,
@@ -624,6 +642,12 @@ internal sealed class SubscribeExecutor(
                         // Past the pre-entry bound (or a request, whose caller waits on its deadline) the fault is
                         // counted as it always was, so the consumer's fail rules see the fault itself.
                         ExceptionDispatchInfo.Throw(notStarted.Fault);
+                    }
+                    catch (Exception exception)
+                        when (rehearsed && InboxRehearsal.IsBrokenRepeat(exception, leaseRenewal.AttemptToken))
+                    {
+                        logger.ConsumerFailedAfterRehearsal(exception, descriptor.ResolvedConsumerIdentity);
+                        throw;
                     }
 
                     executionState?.RecordLeaseTransition(affected: true, keepLease: false);
@@ -817,6 +841,44 @@ internal sealed class SubscribeExecutor(
                 await renewal.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Runs the consumer once in a scope of its own and rolls it back. A fault is the attempt's outcome, as if the
+    /// consumer had run only once. The caller's tenant and culture are ambient, so this pass sees them too.
+    /// </summary>
+    private async Task _RehearseAsync(
+        MediumMessage message,
+        ConsumerExecutorDescriptor descriptor,
+        IRuntimeMessageHandlerInvoker? runtimeHandler,
+        IServiceProvider dispatchServices,
+        ResolvedCulture resolvedCulture,
+        MessageLeaseRenewal leaseRenewal
+    )
+    {
+        await using var scope = dispatchServices.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+
+        await services
+            .GetRequiredService<IInboxTransactionRunner>()
+            .RehearseAsync(
+                message.StorageId,
+                async (unitOfWork, ct) =>
+                    _ = await _InvokeConsumerMethodAsync(
+                            message,
+                            descriptor,
+                            runtimeHandler,
+                            services,
+                            unitOfWork,
+                            resolvedCulture,
+                            ct
+                        )
+                        .ConfigureAwait(false),
+                leaseRenewal.AttemptToken
+            )
+            .ConfigureAwait(false);
+
+        leaseRenewal.ThrowIfLost();
     }
 
     private MessageLeaseRenewal _StartLeaseRenewal(MediumMessage message, CancellationToken cancellationToken)
