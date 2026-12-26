@@ -154,6 +154,44 @@ public sealed class JobsManagerValidationTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_the_refusal_when_a_time_job_update_has_negative_retries_on_root_or_child()
+    {
+        var negativeRoot = _TimeJob();
+        negativeRoot.Retries = -1;
+
+        var negativeChild = _TimeJob();
+        var child = _TimeJob();
+        child.Retries = -2;
+        negativeChild.Children.Add(child);
+
+        var valid = _TimeJob();
+
+        _ShouldHaveFailed(await TimeJobs.UpdateAsync(negativeRoot, AbortToken), "*Retries must be >= 0*");
+        _ShouldHaveFailed(await TimeJobs.UpdateAsync(negativeChild, AbortToken), "*Retries must be >= 0*");
+        _ShouldHaveFailed(await TimeJobs.UpdateBatchAsync([valid, negativeRoot], AbortToken), "*Retries must be >= 0*");
+        _ShouldHaveFailed(
+            await TimeJobs.UpdateBatchAsync([valid, negativeChild], AbortToken),
+            "*Retries must be >= 0*"
+        );
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
+    public async Task should_return_the_refusal_when_a_cron_update_has_negative_retries()
+    {
+        var negativeCron = _CronJob(_Function);
+        negativeCron.Retries = -1;
+        var validCron = _CronJob(_Function);
+
+        _ShouldHaveFailed(await CronJobs.UpdateAsync(negativeCron, AbortToken), "*Retries must be >= 0*");
+        _ShouldHaveFailed(
+            await CronJobs.UpdateBatchAsync([validCron, negativeCron], AbortToken),
+            "*Retries must be >= 0*"
+        );
+        _ShouldHaveWrittenNothing();
+    }
+
+    [Fact]
     public async Task should_return_the_refusal_when_a_cron_update_names_an_unregistered_function()
     {
         _ShouldHaveFailed(await CronJobs.UpdateAsync(_CronJob("unknown-fn"), AbortToken), _Unregistered);

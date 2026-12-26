@@ -722,15 +722,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     _PublishCompensationRoundJobsLocked(compensating, plan.ReadyDescriptors, round: 1, now);
 
-                    var rearmedCompletion = _CloneTicker(completionJob);
-                    rearmedCompletion.Lease = released.Next;
-                    rearmedCompletion.Status = JobStatus.Idle;
-                    rearmedCompletion.ScheduledAt = now;
-                    rearmedCompletion.RetryCount = 0;
-                    rearmedCompletion.UpdatedAt = now;
-                    rearmedCompletion.ChangedAt = _NextChangeMarker();
-                    _timeJobs[completionRow.Key] = rearmedCompletion;
-                    _SyncReconcileCandidate(rearmedCompletion);
+                    _ReleaseAndRearmCompletionRowLocked(completionRow.Key, completionRow.Generation, now);
 
                     _RecordWorkflowEventLocked(
                         workflowId,
@@ -1010,15 +1002,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var realReadyDescriptors = descriptors.Where(d => readyIds.Contains(d.Id)).ToList();
                 _PublishCompensationRoundJobsLocked(updatedComp, realReadyDescriptors, nextRound, now);
 
-                var rearmed = _CloneTicker(completionJob);
-                rearmed.Lease = releasedNext.Next;
-                rearmed.Status = JobStatus.Idle;
-                rearmed.ScheduledAt = now;
-                rearmed.RetryCount = 0;
-                rearmed.UpdatedAt = now;
-                rearmed.ChangedAt = _NextChangeMarker();
-                _timeJobs[completionRow.Key] = rearmed;
-                _SyncReconcileCandidate(rearmed);
+                _ReleaseAndRearmCompletionRowLocked(completionRow.Key, completionRow.Generation, now);
 
                 _RecordWorkflowEventLocked(
                     workflowId,

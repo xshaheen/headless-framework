@@ -38,8 +38,11 @@ internal static class JobTenantValidation
         return crossTenant;
     }
 
-    /// <summary>Rejects a blank or over-length explicit tenant identifier.</summary>
-    internal static void ValidateExplicitTenantId(string tenantId)
+    /// <summary>
+    /// Rejects a blank, over-length, surrounding-whitespace, control-character, or unpaired-surrogate tenant identifier.
+    /// Never prints the identifier in exception messages.
+    /// </summary>
+    internal static void ValidateTenantId(string tenantId)
     {
         if (string.IsNullOrWhiteSpace(tenantId))
         {
@@ -49,7 +52,17 @@ internal static class JobTenantValidation
         if (tenantId.Length > JobsTenancyOptions.TenantIdMaxLength)
         {
             throw new JobValidationException(
-                $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The tenant identifier length ({tenantId.Length}) exceeds the maximum of {JobsTenancyOptions.TenantIdMaxLength}."
+                )
+            );
+        }
+
+        if (!JobContract.HasPortableCharacters(tenantId))
+        {
+            throw new JobValidationException(
+                "A tenant identifier cannot have surrounding white space or contain control characters or invalid Unicode."
             );
         }
     }

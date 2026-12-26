@@ -100,14 +100,60 @@ public sealed class JobsManagerDeleteResultTests : TestBase
         scheduler.DidNotReceive().Restart();
     }
 
+    [Fact]
+    public async Task should_return_failed_cron_delete_result_when_provider_throws()
+    {
+        var (_, cronManager, provider, scheduler, notification) = _CreateManagers();
+        var jobId = Guid.NewGuid();
+        var failure = new ProviderDbException();
+        provider.RemoveCronJobsAsync(Arg.Any<Guid[]>(), AbortToken).Returns(Task.FromException<int>(failure));
+
+        var result = await cronManager.DeleteAsync(jobId, AbortToken);
+
+        result.IsSucceeded.Should().BeFalse();
+        result.Exception.Should().BeSameAs(failure);
+        scheduler.DidNotReceive().Restart();
+        await notification.DidNotReceive().RemoveCronJobNotifyAsync(Arg.Any<Guid>());
+    }
+
+    [Fact]
+    public async Task should_return_failed_cron_batch_delete_result_when_provider_throws()
+    {
+        var (_, cronManager, provider, scheduler, notification) = _CreateManagers();
+        List<Guid> ids = [Guid.NewGuid(), Guid.NewGuid()];
+        var failure = new ProviderDbException();
+        provider.RemoveCronJobsAsync(Arg.Any<Guid[]>(), AbortToken).Returns(Task.FromException<int>(failure));
+
+        var result = await cronManager.DeleteBatchAsync(ids, AbortToken);
+
+        result.IsSucceeded.Should().BeFalse();
+        result.Exception.Should().BeSameAs(failure);
+        await provider.Received(1).RemoveCronJobsAsync(Arg.Is<Guid[]>(actual => actual.SequenceEqual(ids)), AbortToken);
+        scheduler.DidNotReceive().Restart();
+        await notification.DidNotReceive().RemoveCronJobNotifyAsync(Arg.Any<Guid>());
+    }
+
     private (
         ITimeJobManager<TimeJobEntity> Manager,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Provider,
         IJobsHostScheduler Scheduler
     ) _CreateManager(Guid? executingJobId = null)
     {
+        var (timeJobs, _, provider, scheduler, _) = _CreateManagers(executingJobId);
+        return (timeJobs, provider, scheduler);
+    }
+
+    private (
+        ITimeJobManager<TimeJobEntity> TimeJobs,
+        ICronJobManager<CronJobEntity> CronJobs,
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Provider,
+        IJobsHostScheduler Scheduler,
+        IJobsNotificationHubSender Notification
+    ) _CreateManagers(Guid? executingJobId = null)
+    {
         var provider = Substitute.For<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var scheduler = Substitute.For<IJobsHostScheduler>();
+        var notification = Substitute.For<IJobsNotificationHubSender>();
         var executionContext = new JobsExecutionContext();
         var functionRegistry = JobFunctionRegistryBuilder.Build([], [], []);
 
@@ -138,7 +184,7 @@ public sealed class JobsManagerDeleteResultTests : TestBase
             scheduler,
             TimeProvider.System,
             Substitute.For<IGuidGenerator>(),
-            Substitute.For<IJobsNotificationHubSender>(),
+            notification,
             executionContext,
             Substitute.For<IJobsDispatcher>(),
             new CronScheduleCache(TimeZoneInfo.Utc),
@@ -150,7 +196,7 @@ public sealed class JobsManagerDeleteResultTests : TestBase
         // Delete/Update never touch unit-of-work coordination, so the autonomous facade (no unit) is enough.
         var facade = new JobsManagerFacade<TimeJobEntity, CronJobEntity>(manager);
 
-        return (facade, provider, scheduler);
+        return (facade, facade, provider, scheduler, notification);
     }
 
     private sealed class ProviderDbException : DbException;

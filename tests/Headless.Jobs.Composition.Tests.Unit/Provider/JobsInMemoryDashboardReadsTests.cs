@@ -796,6 +796,58 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
         capped[_Owner].Should().Be(new JobRunCount(1, Capped: true));
     }
 
+    [Fact]
+    public async Task should_exclude_fan_out_branches_and_join_from_delete_scope_and_guarded_single_delete()
+    {
+        // given
+        var store = _Create();
+        var join = _TimeJob(JobStatus.Failed, _Base);
+        join.JoinPolicy = JoinPolicy.AllSucceeded;
+        join.RunCondition = RunCondition.OnSuccess;
+        var branch1 = _TimeJob(JobStatus.Failed, _Base);
+        branch1.JoinId = join.Id;
+        branch1.RunCondition = RunCondition.OnSuccess;
+        var branch2 = _TimeJob(JobStatus.Failed, _Base);
+        branch2.JoinId = join.Id;
+        branch2.RunCondition = RunCondition.OnSuccess;
+        var fanOut = _TimeJob(JobStatus.Failed, _Base);
+        fanOut.Children = [branch1, branch2, join];
+        await store.AddTimeJobsAsync([fanOut], AbortToken);
+
+        var highWater = (await _Store(store).GetLatestChangeMarkerAsync(AbortToken))!.Value;
+        var scope = _Scope(JobOperationKind.Delete, highWater);
+
+        // when
+        var count = await _Store(store).CountJobOperationScopeAsync(scope, cancellationToken: AbortToken);
+        var chunk = await _Store(store).ReadJobOperationScopeAsync(scope, after: null, chunkSize: 10, AbortToken);
+        var branchRun = (await _Store(store).GetJobRunAsync(branch1.Id, AbortToken))!;
+        var joinRun = (await _Store(store).GetJobRunAsync(join.Id, AbortToken))!;
+        var branchDeleted = await _Store(store)
+            .RemoveTimeJobIfUnchangedAsync(branch1.Id, branchRun.ChangedAt, AbortToken);
+        var joinDeleted = await _Store(store).RemoveTimeJobIfUnchangedAsync(join.Id, joinRun.ChangedAt, AbortToken);
+
+        // then
+        count.Should().Be(new JobRunCount(1, Capped: false));
+        chunk.Targets.Select(x => x.Id).Should().Equal(fanOut.Id);
+        branchDeleted.Should().BeFalse();
+        joinDeleted.Should().BeFalse();
+        (await store.GetTimeJobByIdAsync(branch1.Id, AbortToken)).Should().NotBeNull();
+        (await store.GetTimeJobByIdAsync(join.Id, AbortToken)).Should().NotBeNull();
+
+        // Plain RemoveTimeJobsAsync still refuses partial fan-out deletion.
+        var plainPartial = () => store.RemoveTimeJobsAsync([branch1.Id], AbortToken);
+        await plainPartial.Should().ThrowAsync<InvalidOperationException>();
+
+        // Deleting the fan-out node itself removes the whole group.
+        var fanOutDeleted = await _Store(store)
+            .RemoveTimeJobIfUnchangedAsync(fanOut.Id, chunk.Targets[0].ChangedAt, AbortToken);
+        fanOutDeleted.Should().BeTrue();
+        (await store.GetTimeJobByIdAsync(fanOut.Id, AbortToken)).Should().BeNull();
+        (await store.GetTimeJobByIdAsync(branch1.Id, AbortToken)).Should().BeNull();
+        (await store.GetTimeJobByIdAsync(branch2.Id, AbortToken)).Should().BeNull();
+        (await store.GetTimeJobByIdAsync(join.Id, AbortToken)).Should().BeNull();
+    }
+
     private static JobOperationScope _Scope(JobOperationKind kind, DateTimeOffset highWater)
     {
         return new JobOperationScope

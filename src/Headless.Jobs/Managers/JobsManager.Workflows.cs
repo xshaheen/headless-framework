@@ -330,18 +330,16 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     private string? _ResolveSignalTargetTenant(JobSignalOptions? options)
     {
         // Validate any present ambient tenant before handling explicit targeting or system fallback so a malformed
-        // blank ambient ID never routes to system scope or bypasses strict cross-tenant enforcement.
+        // ambient ID never routes to system scope or bypasses strict cross-tenant enforcement.
         var ambient = _currentTenant?.Id;
         if (ambient is not null)
         {
-            JobTenantValidation.ValidateExplicitTenantId(ambient);
-            JobContract.ValidateName(ambient);
+            JobTenantValidation.ValidateTenantId(ambient);
         }
 
         if (options?.TenantId is { } explicitTenant)
         {
-            JobTenantValidation.ValidateExplicitTenantId(explicitTenant);
-            JobContract.ValidateName(explicitTenant);
+            JobTenantValidation.ValidateTenantId(explicitTenant);
             JobTenantValidation.CheckCrossTenant(explicitTenant, ambient, _rejectCrossTenant);
             return explicitTenant;
         }
@@ -596,11 +594,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             _ReportExpiredUnmatchedReplies(directSeedResult.ReplacedExpiredSignalReplies);
 
             var directDeadlineAt = directSeedResult.WorkflowDeadlineAt ?? instance.DeadlineAt;
-            await _RunTimeJobSideEffectsAsync(
-                    [_CaptureDue(root, dueTimes, directDeadlineAt)],
-                    nodeUtcNow: null,
-                    cancellationToken
-                )
+            await _RunDirectTimeJobSideEffectsAsync([_CaptureDue(root, dueTimes, directDeadlineAt)], cancellationToken)
                 .ConfigureAwait(false);
 
             return root;

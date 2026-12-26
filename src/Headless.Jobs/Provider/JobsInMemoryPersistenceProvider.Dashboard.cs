@@ -259,6 +259,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
+            if (job.JoinId is not null || job.JoinPolicy is not null)
+            {
+                return Task.FromResult(false);
+            }
+
             if (job.ChangedAt != expectedChangedAt || job.Status == JobStatus.InProgress)
             {
                 return Task.FromResult(false);
@@ -532,6 +537,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.ChangedAt <= scope.HighWaterMark
                 && run.Status != JobStatus.InProgress
                 && run.BusinessKey is null
+                && run.JoinId is null
+                && run.JoinPolicy is null
                 && !(_timeJobs.TryGetValue(run.Id, out var rawDelete) && rawDelete.IsCompensationJob)
                 && (
                     run.WorkflowId is null

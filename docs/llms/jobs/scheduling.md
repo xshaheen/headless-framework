@@ -64,7 +64,7 @@ var absoluteId = await scheduler.ScheduleAsync(
 | `ScheduleAsync(args, dueAt, ct)`, `ScheduleAsync<TJob>(dueAt, ct)` | The `DateTimeOffset` you pass, stored in UTC |
 | `ScheduleRecurringAsync(args, cron, ct)`, `ScheduleRecurringAsync<TJob>(cron, ct)` | Each cron occurrence; see [recurring.md](recurring.md) |
 
-- **Return value.** Immediate, delayed, and absolute calls return the persisted time job's `Guid`. `ScheduleRecurringAsync` returns the cron definition's id.
+- **Return value.** Immediate, delayed, and absolute calls return the persisted time job's `Guid`. `ScheduleRecurringAsync` returns the cron definition's id. Once the row is stored, the call returns it even when immediate start fails or the cancellation token is cancelled, and the scheduler starts the job.
 - **Unknown job.** An argument type or job class that no added module declares throws `JobFunctionNotFoundException` before anything is persisted.
 - **Job-class overloads** (`EnqueueAsync<TJob>`, `ScheduleAsync<TJob>`, `ScheduleAfterAsync<TJob>`, `ScheduleRecurringAsync<TJob>`, `ScheduleKeyedAsync<TJob>`, `ReplaceKeyedAsync<TJob>`) are constrained to `IJob`, so a job that takes arguments cannot be scheduled without them. There is no descriptor-based or function-name overload.
 - **Absolute instants are `DateTimeOffset`.** `ScheduleAsync`, `ScheduleKeyedAsync`, `ReplaceKeyedAsync`, and timed chain steps take a `DateTimeOffset`. Passing a `DateTime` is a compile error. Convert a wall-clock value with an explicit zone or offset first. A known UTC value can use `new DateTimeOffset(utcDateTime, TimeSpan.Zero)`.
