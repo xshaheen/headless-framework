@@ -886,7 +886,6 @@
           "Headless.MultiTenancy": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
           "Headless.Testing.Database": "[1.0.0, )",
-          "Headless.Testing.Testcontainers": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )",
           "Microsoft.Extensions.Hosting": "[11.0.1, )",

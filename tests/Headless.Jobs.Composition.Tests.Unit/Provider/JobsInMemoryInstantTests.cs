@@ -38,8 +38,16 @@ public sealed class JobsInMemoryInstantTests : TestBase
         JobsInstantScenarios.ClaimsAJobAtItsInstantAsync(_store, _Now, AbortToken);
 
     [Fact]
+    public Task a_released_run_is_claimed_again() =>
+        JobsInstantScenarios.ClaimsAReleasedRunAgainAsync(_store, _Now, AbortToken);
+
+    [Fact]
     public Task runs_filter_and_sort_by_instant() =>
         JobsInstantScenarios.FiltersAndSortsRunsByInstantAsync(_store, AbortToken);
+
+    [Fact]
+    public Task recurring_jobs_are_listed_newest_first() =>
+        JobsInstantScenarios.ListsRecurringJobsNewestFirstAsync(_store, AbortToken);
 
     [Fact]
     public Task runs_are_counted_by_instant() => JobsInstantScenarios.CountsRunsByInstantAsync(_store, AbortToken);

@@ -10,8 +10,3 @@ namespace Tests;
 public sealed class JobsKeyLockPostgreSqlFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<JobsKeyLockPostgreSqlFixture>;
-
-[CollectionDefinition]
-public sealed class JobsKeyLockSqlServerFixture
-    : HeadlessSqlServerFixture,
-        ICollectionFixture<JobsKeyLockSqlServerFixture>;

@@ -107,6 +107,18 @@ public interface IJobsCoordinationFixture
     string UtcNowOffsetSqlExpression(int seconds);
 
     /// <summary>
+    /// The derived table <c>seed (new_id, due)</c> over <paramref name="rows" />, a comma-separated list of
+    /// two-value rows. SQLite overrides it, because it cannot name the columns of a <c>VALUES</c> list in the alias.
+    /// </summary>
+    string SeedRowsSql(string rows) => $"(VALUES {rows}) AS seed (new_id, due)";
+
+    /// <summary>
+    /// The value a seed binds for an instant the store compares. SQLite overrides it, because it compares an instant as
+    /// the text the store writes, and a bound <see cref="DateTimeOffset" /> becomes another text.
+    /// </summary>
+    object InstantParameter(DateTimeOffset instant) => instant;
+
+    /// <summary>
     /// The server-clock function EF Core emits when it translates a bare <c>DateTime.UtcNow</c> inside an
     /// expression tree (Postgres: <c>now()</c>; SqlServer: <c>GETUTCDATE()</c>). This is NOT
     /// <see cref="UtcNowSqlExpression" />: that one is what the harness itself writes in seed SQL, this one is
@@ -807,6 +819,12 @@ public static partial class JobsCoordinationFixtureExtensions
         {
             DateTime instant => new DateTimeOffset(DateTime.SpecifyKind(instant, DateTimeKind.Utc), TimeSpan.Zero),
             DateTimeOffset instant => instant,
+            // SQLite has no time type: its clock is UTC text.
+            string instant => DateTimeOffset.Parse(
+                instant,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal
+            ),
             _ => throw new InvalidOperationException("The fixture's server UTC expression did not return an instant."),
         };
 
@@ -1118,7 +1136,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 ("@status", ((JobStatus)status).ToString()),
                 ("@onNodeDeath", onNodeDeath.ToString()),
                 .. _LeaseParameters(lease),
-                ("@scheduledAt", scheduledAt),
+                ("@scheduledAt", scheduledAt is { } due ? fixture.InstantParameter(due) : null),
             ]
         );
     }
@@ -1346,12 +1364,13 @@ public static partial class JobsCoordinationFixtureExtensions
 
         foreach (var batch in scheduledTimes.Chunk(copiesPerStatement))
         {
+            var seedRows = fixture.SeedRowsSql(
+                string.Join(", ", batch.Select((_, index) => $"(@id{index}, @due{index})"))
+            );
             var stored = await fixture.ExecuteSqlAsync(
                 $"INSERT INTO {target} ({id}, {scheduledAt}, {string.Join(", ", copied)}) "
                     + $"SELECT seed.new_id, seed.due, {string.Join(", ", copied.Select(column => "origin." + column))} "
-                    + $"FROM {target} AS origin CROSS JOIN (VALUES "
-                    + string.Join(", ", batch.Select((_, index) => $"(@id{index}, @due{index})"))
-                    + $") AS seed (new_id, due) WHERE origin.{id} = @sourceId;",
+                    + $"FROM {target} AS origin CROSS JOIN {seedRows} WHERE origin.{id} = @sourceId;",
                 cancellationToken,
                 [
                     ("@sourceId", sourceId),
@@ -1360,7 +1379,7 @@ public static partial class JobsCoordinationFixtureExtensions
                             new (string Name, object? Value)[]
                             {
                                 ($"@id{index}", Guid.NewGuid()),
-                                ($"@due{index}", due),
+                                ($"@due{index}", fixture.InstantParameter(due)),
                             }
                     ),
                 ]
@@ -1402,7 +1421,7 @@ public static partial class JobsCoordinationFixtureExtensions
         AddParameter(command, "@id", id);
         AddParameter(command, "@cronJobId", cronJobId);
         AddParameter(command, "@status", rawStatus ?? ((JobStatus)status).ToString());
-        AddParameter(command, "@scheduledAt", scheduledAt);
+        AddParameter(command, "@scheduledAt", fixture.InstantParameter(scheduledAt));
         AddParameter(command, "@onNodeDeath", onNodeDeath.ToString());
         _AddLeaseParameters(command, SeedLease((JobStatus)status, ownerId, lockedUntil));
         AddParameter(command, "@skippedReason", (object?)skippedReason ?? DBNull.Value);

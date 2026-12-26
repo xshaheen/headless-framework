@@ -40,12 +40,23 @@ public sealed class JobsSqliteInstantTests : TestBase
     public Task a_job_is_claimed_at_its_instant() => _RunAsync(JobsInstantScenarios.ClaimsAJobAtItsInstantAsync);
 
     [Fact]
+    public Task a_released_run_is_claimed_again() => _RunAsync(JobsInstantScenarios.ClaimsAReleasedRunAgainAsync);
+
+    [Fact]
     public Task runs_filter_and_sort_by_instant() =>
         _RunAsync((store, _, ct) => JobsInstantScenarios.FiltersAndSortsRunsByInstantAsync(store, ct));
 
     [Fact]
+    public Task recurring_jobs_are_listed_newest_first() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.ListsRecurringJobsNewestFirstAsync(store, ct));
+
+    [Fact]
     public Task runs_are_counted_by_instant() =>
         _RunAsync((store, _, ct) => JobsInstantScenarios.CountsRunsByInstantAsync(store, ct));
+
+    [Fact]
+    public Task the_overview_counts_the_runs_before_an_instant() =>
+        _RunAsync((store, _, ct) => JobsInstantScenarios.CountsTheRunsBeforeAnInstantAsync(store, ct));
 
     [Fact]
     public Task changes_are_polled_by_their_marker() => _RunAsync(JobsInstantScenarios.PollsChangesByTheirMarkerAsync);
@@ -58,34 +69,74 @@ public sealed class JobsSqliteInstantTests : TestBase
     public Task a_workflow_becomes_eligible_at_the_instant_it_starts() =>
         _RunAsync((store, _, ct) => JobsInstantScenarios.KeepsTheInstantAWorkflowStartsAtAsync(store, ct));
 
-    [Fact]
-    public async Task a_job_time_is_stored_as_utc_text_without_an_offset()
+    [Theory]
+    [InlineData("TimeJobs", "ScheduledAt")]
+    [InlineData("TimeJobs", "ExecutedAt")]
+    [InlineData("TimeJobs", "CreatedAt")]
+    [InlineData("TimeJobs", "UpdatedAt")]
+    [InlineData("CronJobOccurrences", "ScheduledAt")]
+    [InlineData("CronJobOccurrences", "ExecutedAt")]
+    [InlineData("CronJobOccurrences", "CreatedAt")]
+    [InlineData("CronJobOccurrences", "UpdatedAt")]
+    [InlineData("CronJobs", "ReconciledThrough")]
+    [InlineData("CronJobs", "NextDueAt")]
+    [InlineData("CronJobs", "CreatedAt")]
+    [InlineData("CronJobs", "UpdatedAt")]
+    public async Task a_job_time_is_stored_as_utc_text_without_an_offset(string table, string column)
     {
         // given: 09:00 at +02:00, once with a fraction and once without
         await using var host = await _StartAsync();
         var nineInCairo = new DateTimeOffset(2027, 1, 10, 9, 0, 0, TimeSpan.FromHours(2));
-        TimeJobEntity[] jobs =
+        DateTimeOffset[] times = [nineInCairo, nineInCairo.AddTicks(1_234_567)];
+        CronJobEntity[] crons =
         [
-            new()
+            .. times.Select(at => new CronJobEntity
             {
                 Id = Guid.NewGuid(),
                 Function = "f",
-                ScheduledAt = nineInCairo,
-            },
-            new()
-            {
-                Id = Guid.NewGuid(),
-                Function = "f",
-                ScheduledAt = nineInCairo.AddTicks(1_234_567),
-            },
+                Expression = "0 0 9 * * *",
+                ReconciledThrough = at,
+                NextDueAt = at,
+                CreatedAt = at,
+                UpdatedAt = at,
+            }),
         ];
 
         // when
-        await host.Store.AddTimeJobsAsync(jobs, AbortToken);
+        await host.Store.AddTimeJobsAsync(
+            [
+                .. times.Select(at => new TimeJobEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Function = "f",
+                    ScheduledAt = at,
+                    ExecutedAt = at,
+                    CreatedAt = at,
+                    UpdatedAt = at,
+                }),
+            ],
+            AbortToken
+        );
+        await host.Store.InsertCronJobsAsync(crons, AbortToken);
+        await host.Store.InsertCronJobOccurrencesAsync(
+            [
+                .. crons.Select(cron => new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cron.Id,
+                    Function = "f",
+                    ScheduledAt = cron.CreatedAt,
+                    ExecutedAt = cron.CreatedAt,
+                    CreatedAt = cron.CreatedAt,
+                    UpdatedAt = cron.CreatedAt,
+                }),
+            ],
+            AbortToken
+        );
 
         // then
         await using var command = host.Connection.CreateCommand();
-        command.CommandText = "SELECT ScheduledAt FROM TimeJobs ORDER BY ScheduledAt";
+        command.CommandText = $"SELECT {column} FROM {table} ORDER BY {column}";
         await using var reader = await command.ExecuteReaderAsync(AbortToken);
         List<string> stored = [];
 

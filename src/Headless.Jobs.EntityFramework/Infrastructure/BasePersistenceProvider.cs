@@ -2316,21 +2316,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
             else if (isSqlite)
             {
-                const string sqliteDateTimeOffsetNow = "(strftime('%Y-%m-%d %H:%M:%f', 'now') || '000+00:00')";
-                const string sqliteChangedAtNow = "rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.')";
+                // The lease keeps its offset in the text; the Jobs columns are stored without one.
+                const string sqliteLeaseNow = "(strftime('%Y-%m-%d %H:%M:%f', 'now') || '000+00:00')";
+                const string sqliteNow = "rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.')";
                 var liveGuard = excludeLiveLeases
-                    ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > {sqliteDateTimeOffsetNow})"
+                    ? $" AND NOT ({mapping.Lease.State} = {activeState} AND {mapping.Lease.ExpiresAt} > {sqliteLeaseNow})"
                     : string.Empty;
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
                 command.CommandText = $"""
                     UPDATE {mapping.Table}
                     SET {mapping.Status} = 'Skipped',
-                        {executedAt} = {sqliteDateTimeOffsetNow},
+                        {executedAt} = {sqliteNow},
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
                         {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
-                        {mapping.UpdatedAt} = {sqliteDateTimeOffsetNow},
-                        {mapping.ChangedAt} = {sqliteChangedAtNow}
+                        {mapping.UpdatedAt} = {sqliteNow},
+                        {mapping.ChangedAt} = {sqliteNow}
                     WHERE {mapping.Id} IN ({idList})
                       AND {mapping.Status} = 'Idle'{liveGuard}{guardSql}
                     RETURNING {mapping.Id}

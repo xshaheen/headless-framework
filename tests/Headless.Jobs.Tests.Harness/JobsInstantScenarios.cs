@@ -112,6 +112,38 @@ public static class JobsInstantScenarios
     }
 
     /// <summary>
+    /// A claim takes a row only while its last change is the one the claim read. The store's own clock stamps that
+    /// change when a node gives a claimed run back, and the next claim must find the row by that instant.
+    /// </summary>
+    public static async Task ClaimsAReleasedRunAgainAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        var job = _Job(JobStatus.Idle, now.AddMinutes(-5));
+        var cron = _Cron(reconciledThrough: FixedInstants.LongPast, nextDueAt: FixedInstants.FarFuture);
+        var occurrence = _Occurrence(cron, JobStatus.Idle, now.AddMinutes(-5));
+        await store.AddTimeJobsAsync([job], cancellationToken);
+        await store.InsertCronJobsAsync([cron], cancellationToken);
+        await store.InsertCronJobOccurrencesAsync([occurrence], cancellationToken);
+        var claimedJob = await store.QueueTimedOutTimeJobsAsync(cancellationToken).SingleAsync(cancellationToken);
+        var claimedOccurrence = await store
+            .QueueTimedOutCronJobOccurrencesAsync(cancellationToken)
+            .SingleAsync(cancellationToken);
+
+        await store.ReleaseAcquiredTimeJobsAsync([], claimedJob.Lease.Holder!, cancellationToken);
+        await store.ReleaseAcquiredCronJobOccurrencesAsync([], claimedOccurrence.Lease.Holder!, cancellationToken);
+
+        var jobs = await store.QueueTimedOutTimeJobsAsync(cancellationToken).ToListAsync(cancellationToken);
+        var occurrences = await store
+            .QueueTimedOutCronJobOccurrencesAsync(cancellationToken)
+            .ToListAsync(cancellationToken);
+        jobs.Should().ContainSingle().Which.Id.Should().Be(job.Id);
+        occurrences.Should().ContainSingle().Which.Id.Should().Be(occurrence.Id);
+    }
+
+    /// <summary>
     /// The run list filters by scheduled time and sorts time jobs and occurrences into one order of instants, whatever
     /// offsets the rows and the bounds were written with.
     /// </summary>
@@ -151,6 +183,29 @@ public static class JobsInstantScenarios
         runs.Select(x => x.Id).Should().Equal(first.Id, second.Id, third.Id);
         runs.Select(x => x.ScheduledAt).Should().Equal(noon, noon.AddHours(1), noon.AddHours(2));
         (await store.CountJobRunsAsync(query, cancellationToken: cancellationToken)).Count.Should().Be(3);
+    }
+
+    /// <summary>
+    /// The recurring jobs are listed by the instant they were created, newest first, also when their own wall clocks
+    /// say another order.
+    /// </summary>
+    public static async Task ListsRecurringJobsNewestFirstAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        CancellationToken cancellationToken
+    )
+    {
+        var noon = new DateTimeOffset(2027, 1, 10, 12, 0, 0, TimeSpan.Zero);
+        var middle = _Cron(reconciledThrough: FixedInstants.LongPast, nextDueAt: FixedInstants.FarFuture);
+        middle.CreatedAt = noon.ToOffset(_FarEast);
+        var newest = _Cron(reconciledThrough: FixedInstants.LongPast, nextDueAt: FixedInstants.FarFuture);
+        newest.CreatedAt = noon.AddTicks(10).ToOffset(_FarWest);
+        var oldest = _Cron(reconciledThrough: FixedInstants.LongPast, nextDueAt: FixedInstants.FarFuture);
+        oldest.CreatedAt = noon.AddHours(-1).ToOffset(_Cairo);
+        await store.InsertCronJobsAsync([middle, newest, oldest], cancellationToken);
+
+        var listed = await store.GetCronJobsAsync(predicate: null, cancellationToken);
+
+        listed.Select(x => x.Id).Should().Equal(newest.Id, middle.Id, oldest.Id);
     }
 
     /// <summary>

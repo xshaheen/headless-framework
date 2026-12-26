@@ -393,7 +393,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     /// </summary>
     private static IQueryable<ScheduledRunDay> _WithUtcDay(TDbContext dbContext, IQueryable<ScheduledRun> runs)
     {
-        return _IsSqlite(dbContext)
+        return dbContext.Database.ProviderName is JobsSqlDialects.Sqlite
             ? runs.Select(x => new ScheduledRunDay { Date = ((DateTime)(object)x.ScheduledAt).Date, Status = x.Status })
             : runs.Select(x => new ScheduledRunDay { Date = x.ScheduledAt.Date, Status = x.Status });
     }
