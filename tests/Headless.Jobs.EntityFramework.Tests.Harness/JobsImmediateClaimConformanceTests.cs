@@ -3,6 +3,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
@@ -51,7 +52,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync(ids, cts.Token);
 
-        probe.Fired.Should().BeTrue();
+        probe.AssertFired();
         acquired.Length.Should().BeInRange(JobsLeaseGrant.MaxVersionTokensPerStatement, _Rows - 1);
         await _AssertTimeJobsClaimedExactlyAsync(host, acquired, ct);
     }
@@ -72,7 +73,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync(ids, ct);
 
-        probe.Fired.Should().BeTrue();
+        probe.AssertFired();
         acquired.Should().HaveCount(JobsLeaseGrant.MaxVersionTokensPerStatement);
         await _AssertTimeJobsClaimedExactlyAsync(host, acquired, ct);
     }
@@ -102,7 +103,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
 
         var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([.. roots.Select(x => x.Id)], ct);
 
-        probe.Fired.Should().BeTrue();
+        probe.AssertFired();
         // Fewer than all proves the drop reached the claim; the chains prove the later steps got a new connection.
         acquired.Should().HaveCount(JobsLeaseGrant.MaxVersionTokensPerStatement);
         acquired
@@ -148,7 +149,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
 
         var acquired = await host.Persistence.AcquireImmediateCronOccurrencesAsync(ids, cts.Token);
 
-        probe.Fired.Should().BeTrue();
+        probe.AssertFired();
         acquired.Length.Should().BeInRange(JobsLeaseGrant.MaxVersionTokensPerStatement, _Rows - 1);
         acquired.Should().OnlyContain(x => x.Status == JobStatus.InProgress && x.Lease.Holder == host.OwnerTag);
         var counts = await host.Persistence.GetCronOccurrenceStatusCountsAsync(ct);
@@ -173,7 +174,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
 
         var acquired = await host.Persistence.AcquireImmediateCronOccurrencesAsync(ids, ct);
 
-        probe.Fired.Should().BeTrue();
+        probe.AssertFired();
         acquired.Should().HaveCount(JobsLeaseGrant.MaxVersionTokensPerStatement);
         acquired.Should().OnlyContain(x => x.Status == JobStatus.InProgress && x.Lease.Holder == host.OwnerTag);
         var counts = await host.Persistence.GetCronOccurrenceStatusCountsAsync(ct);
@@ -261,6 +262,7 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
         private IDisposable? _sqlClient;
         private int _sqlClientGrants;
         private int _fired;
+        private ExceptionDispatchInfo? _failure;
 
         public BetweenGrantsProbe(Action action)
             : this(_ => action()) { }
@@ -285,8 +287,15 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
             _listeners = DiagnosticListener.AllListeners.Subscribe(this);
         }
 
-        /// <summary>Whether the action ran, so a passing test cannot come from a probe that saw nothing.</summary>
-        public bool Fired => Volatile.Read(ref _fired) == 1;
+        /// <summary>
+        /// Fails when the action never ran or threw, so a passing test cannot come from a probe that saw nothing or from
+        /// a broken setup.
+        /// </summary>
+        public void AssertFired()
+        {
+            Volatile.Read(ref _failure)?.Throw();
+            Volatile.Read(ref _fired).Should().Be(1);
+        }
 
         public void OnNext(DiagnosticListener value)
         {
@@ -339,7 +348,15 @@ public abstract class JobsImmediateClaimConformanceTests<TFixture>(TFixture fixt
         {
             if (Interlocked.Exchange(ref _fired, 1) == 0)
             {
-                _action(nextGrant);
+                try
+                {
+                    _action(nextGrant);
+                }
+                catch (Exception exception)
+                {
+                    // The driver calls back inside the grant, and the claim under test absorbs a fault raised there.
+                    Volatile.Write(ref _failure, ExceptionDispatchInfo.Capture(exception));
+                }
             }
         }
     }

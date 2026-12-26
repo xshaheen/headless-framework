@@ -428,7 +428,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             await _DispatchAcquiredAsync(acquired, _ => admitted++, cancellationToken).ConfigureAwait(false);
 
             // The ordinary scheduler claims due rows the fast path did not start: cluster-limited jobs, rows another node
-            // took, every row of a custom store without immediate admission, and rows the dispatcher handed back.
+            // took, every row of a custom store without immediate admission, and rows the dispatcher handed back. A
+            // long-running job refused at the backlog cap counts as admitted: waking now would claim it into the same full
+            // backlog, and the scheduler's own dispatch keeps a refused row leased instead of handing it back.
             if (admitted < due.Count)
             {
                 _jobsHostScheduler.Restart();
