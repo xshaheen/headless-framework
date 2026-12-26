@@ -117,7 +117,7 @@ public sealed class ConnekioSmsSenderTests : TestBase, IClassFixture<SmsWireMock
     {
         _Stub("/batch", HttpStatusCode.OK, "{}");
 
-        await _CreateSender().SendBulkAsync(SmsRequests.Bulk("hi", (20, "1001"), (20, "1002")), AbortToken);
+        _ = await _CreateSender().SendBulkAsync(SmsRequests.Bulk("hi", (20, "1001"), (20, "1002")), AbortToken);
 
         var body = _fixture.Server.LogEntries.Single().RequestMessage?.Body;
         body.Should().NotBeNull();
@@ -129,7 +129,7 @@ public sealed class ConnekioSmsSenderTests : TestBase, IClassFixture<SmsWireMock
     {
         _Stub("/single", HttpStatusCode.OK, "{}");
 
-        await _CreateSender().SendAsync(SmsRequests.Single(), AbortToken);
+        _ = await _CreateSender().SendAsync(SmsRequests.Single(), AbortToken);
         var headers = _fixture.Server.LogEntries.Single().RequestMessage?.Headers;
         headers.Should().ContainKey("Authorization");
         headers!["Authorization"].ToString().Should().Contain("Basic");

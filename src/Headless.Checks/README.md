@@ -6,6 +6,8 @@ Guard clause library for argument validation and defensive programming.
 
 Provides a fluent, expressive API for validating method arguments and ensuring preconditions, eliminating boilerplate validation code and standardizing error messages.
 
+It also carries the framework's build rules. Every project that reaches this package, directly or through another package, gets them; for example, a send result that nothing reads fails the build.
+
 ## Install
 
 ```bash

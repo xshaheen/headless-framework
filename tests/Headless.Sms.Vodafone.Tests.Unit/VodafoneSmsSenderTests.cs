@@ -97,7 +97,7 @@ public sealed class VodafoneSmsSenderTests : TestBase, IClassFixture<SmsWireMock
     {
         _StubSubmit("<Response><Success>true</Success></Response>");
 
-        await _CreateSender().SendAsync(SmsRequests.Single(text: "a & b < c"), AbortToken);
+        _ = await _CreateSender().SendAsync(SmsRequests.Single(text: "a & b < c"), AbortToken);
 
         var body = _fixture.Server.LogEntries.Single().RequestMessage?.Body;
         body.Should().Contain("a &amp; b &lt; c");
