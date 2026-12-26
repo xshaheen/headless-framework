@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Messaging.Retry;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Internal;
@@ -109,7 +110,7 @@ internal sealed class SubscribeInvoker(
                 .DeserializeAsync(new TransportMessage(origin.Headers, body), messageType, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!RetryHelper.IsCancellation(ex, cancellationToken))
         {
             throw new MessageDeserializationException(
                 $"Failed to deserialize the claimed body of message type {messageType.Name}.",

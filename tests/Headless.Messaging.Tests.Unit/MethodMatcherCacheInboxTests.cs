@@ -47,56 +47,6 @@ public sealed class MethodMatcherCacheInboxTests : TestBase
         descriptor.Lane.Should().Be(lane);
     }
 
-    [Fact]
-    public void should_not_resolve_inbox_through_another_consumers_warmed_subscription_cache()
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.ConfigureMessaging(messaging => messaging.Message<SelectorTestMessage>("orders", MessageLanes.Bus));
-        services.AddHeadlessMessaging(setup => setup.AddConsumer<BusInboxConsumer>());
-
-        // A wildcard subscription has no message contract, so it is seeded into the registry before the host's
-        // registrations fold into it.
-        services.AddSingleton(sp =>
-        {
-            var registry = new ConsumerRegistry();
-            registry.Register(
-                new ConsumerMetadata(
-                    typeof(AnotherSelectorTestMessage),
-                    typeof(AnotherSelectorConsumer),
-                    "orders.*",
-                    1,
-                    MessageLane.Bus,
-                    "other-consumer",
-                    "1"
-                )
-            );
-            return SetupMessaging.BuildConsumerRegistry(sp, registry);
-        });
-        using var provider = services.BuildServiceProvider();
-        var cache = provider.GetRequiredService<MethodMatcherCache>();
-
-        cache
-            .TryGetMessageNameExecutor(
-                "orders.created",
-                new ConsumerSubscriptionKey("other-consumer", MessageLane.Bus),
-                out var subscription
-            )
-            .Should()
-            .BeTrue();
-        subscription.Should().NotBeNull();
-        subscription.ConsumerIdentity.Should().Be("other-consumer");
-
-        cache
-            .TryGetInboxExecutor("consumer", "orders.created", "1", MessageLane.Bus, out var descriptor)
-            .Should()
-            .BeFalse();
-        descriptor.Should().BeNull();
-        cache.TryGetInboxExecutor("consumer", "orders", "1", MessageLane.Bus, out var exact).Should().BeTrue();
-        exact.Should().NotBeNull();
-        exact.ConsumerIdentity.Should().Be("consumer");
-    }
-
     [Theory]
     [InlineData(MessageLane.Bus, "orders.*")]
     [InlineData(MessageLane.Bus, "orders.#")]

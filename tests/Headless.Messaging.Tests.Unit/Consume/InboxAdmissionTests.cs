@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging;
+using Headless.Messaging.Internal;
+using Headless.Messaging.Transport;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Tests.Guarantees;
 using Tests.Simulation;
 
@@ -101,5 +104,302 @@ public sealed class InboxAdmissionTests : TestBase
         host.Broker.Events.Should().NotContain(e => e.Kind == BrokerEventKind.DeadLettered);
         probe.Exhausted.Should().BeEmpty();
         (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_commit_a_runtime_subscription_delivery_before_dispatching_it_to_the_handler()
+    {
+        // given: a competing runtime subscription where the broker rejects the first commit attempt
+        var probe = new PipelineProbe();
+        var committedBeforeFirstAttempt = false;
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken);
+        await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
+            .SubscribeAsync<PipelineOrder>(
+                (context, _, cancellationToken) =>
+                {
+                    if (probe.Attempts(context.Message.Id) == 0)
+                    {
+                        committedBeforeFirstAttempt = host.Broker.Events.Any(e => e.Kind == BrokerEventKind.Committed);
+                    }
+
+                    return probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken);
+                },
+                new RuntimeSubscriptionOptions
+                {
+                    MessageName = PipelineOrder.Name,
+                    Identity = "tests.pipeline.runtime-settle",
+                    HandlerId = "tests.pipeline.runtime-settle",
+                },
+                AbortToken
+            );
+        host.Faults.FailSettlements(1);
+
+        // when: the first delivery's commit fails and the broker redelivers it
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            await scope
+                .ServiceProvider.GetRequiredService<IBus>()
+                .PublishAsync(
+                    new PipelineOrder(_OrderId),
+                    new PublishOptions { MessageId = "runtime-commit-1", DeliveryMode = DeliveryMode.Direct },
+                    AbortToken
+                );
+        }
+
+        await host.WithinBoundAsync(
+            host.Broker.WaitForEventAsync(e => e.Kind == BrokerEventKind.Rejected, AbortToken),
+            AbortToken
+        );
+        await host.Broker.WhenQuiescentAsync(AbortToken);
+
+        // then: the failed-commit delivery must not have dispatched the handler before settlement
+        probe.Attempts(_OrderId).Should().Be(0, "dispatch must happen only after the broker commit succeeds");
+
+        // and: after redelivery commits and retry pickup runs past initial dispatch grace, the message runs once
+        host.Advance(TimeSpan.FromSeconds(5));
+        await host.WithinBoundAsync(
+            host.Broker.WaitForEventAsync(e => e.Kind == BrokerEventKind.Committed, AbortToken),
+            AbortToken
+        );
+        await host.Broker.WhenQuiescentAsync(AbortToken);
+        await host.RunRetryPickupAsync(TimeSpan.FromMinutes(1), AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync(_OrderId, 1), AbortToken);
+        await host.WaitForEveryRowAsync(static row => row.StatusName is StatusName.Succeeded, AbortToken);
+
+        committedBeforeFirstAttempt.Should().BeTrue();
+        probe.Attempts(_OrderId).Should().Be(1);
+        (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_retry_and_deduplicate_a_case_variant_wire_message_name_under_the_consumers_canonical_name()
+    {
+        // given: a consumer registered under lowercase PipelineOrder.Name whose first attempt fails transiently
+        var probe = new PipelineProbe
+        {
+            Behavior = static (_, attempt, _) =>
+                attempt == 1 ? throw new TimeoutException("dependency down") : ValueTask.CompletedTask,
+        };
+        var retryDelay = TimeSpan.FromMinutes(1);
+        var wireCasing = new WireNameCasing { Uppercase = true };
+
+        await using var host = await PipelineHosts.StartAsync(probe, AbortToken, setup =>
+        {
+            setup.DefaultFailurePolicy(policy => policy.Delayed(1, retryDelay, retryDelay));
+            setup.RegisterExtension(new WireNameCasingExtension(wireCasing));
+        });
+        var options = new QueueOptions { MessageId = "case-variant-1", DeliveryMode = DeliveryMode.Direct };
+
+        // when: the message arrives with an uppercase wire message name and fails transiently
+        await host.EnqueueAsync(_OrderId, options, AbortToken);
+        await host.WithinBoundAsync(probe.WhenAttemptsAsync(_OrderId, 1), AbortToken);
+        await host.WaitForEveryRowAsync(
+            static row => row.StatusName is StatusName.Failed && row.NextRetryAt is not null && row.LockedUntil is null,
+            AbortToken
+        );
+
+        // then: retry pickup resolves the inbox row under the consumer's canonical name and completes it
+        await host.RunRetryPickupAsync(retryDelay + PipelineHosts.PollInterval, AbortToken);
+        probe.Completions(_OrderId).Should().Be(1);
+        await host.WaitForEveryRowAsync(static row => row.StatusName is StatusName.Succeeded, AbortToken);
+        probe.Attempts(_OrderId).Should().Be(2);
+
+        // and: a redelivery carrying the canonical lowercase name deduplicates against the same inbox row
+        wireCasing.Uppercase = false;
+        await host.EnqueueAsync(_OrderId, options, AbortToken);
+        await host.WithinBoundAsync(
+            host.Broker.WaitForEventsAsync(e => e.Kind == BrokerEventKind.Committed, 2, AbortToken),
+            AbortToken
+        );
+        await host.Broker.WhenQuiescentAsync(AbortToken);
+
+        probe.Attempts(_OrderId).Should().Be(2);
+        (await host.ReceivedRowsAsync(AbortToken)).Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_recognize_an_admitted_redelivery_when_a_case_variant_copy_fails_on_arrival()
+    {
+        // given: a message already handled under canonical casing
+        var probe = new PipelineProbe();
+        var wireCasing = new WireNameCasing { Uppercase = false };
+        var arrivalFault = new ArrivalFaultSwitch();
+
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            setup =>
+            {
+                PipelineHosts.QuietRetryPickup(setup);
+                setup.RegisterExtension(new WireNameCasingExtension(wireCasing));
+            },
+            configureServices: services =>
+            {
+                services.AddSingleton(arrivalFault);
+                new MessagingBuilder(services).AddReceiveMiddleware<SwitchableArrivalFaultMiddleware>();
+            }
+        );
+        var options = new QueueOptions { MessageId = "case-variant-arrival-1", DeliveryMode = DeliveryMode.Direct };
+
+        await host.EnqueueAsync(_OrderId, options, AbortToken);
+        await host.WithinBoundAsync(probe.WhenCompletedAsync(_OrderId, 1), AbortToken);
+        await host.WaitForEveryRowAsync(static row => row.StatusName is StatusName.Succeeded, AbortToken);
+
+        // when: a redelivery with uppercase wire name fails on arrival
+        wireCasing.Uppercase = true;
+        arrivalFault.Active = true;
+        await host.EnqueueAsync(_OrderId, options, AbortToken);
+        await host.WithinBoundAsync(
+            host.Broker.WaitForEventsAsync(
+                static e => e.Kind is BrokerEventKind.Committed or BrokerEventKind.DeadLettered,
+                2,
+                AbortToken
+            ),
+            AbortToken
+        );
+        await host.Broker.WhenQuiescentAsync(AbortToken);
+
+        // then: the duplicate is committed rather than stored as poison and dead-lettered
+        var finalSettlements = host
+            .Broker.Events.Select(static e => e.Kind)
+            .Where(static kind => kind is BrokerEventKind.Committed or BrokerEventKind.DeadLettered)
+            .ToList();
+        finalSettlements.Should().Equal(BrokerEventKind.Committed, BrokerEventKind.Committed);
+        host.Storage.CallsFinished(StorageOperation.StoreReceivedExceptionMessage).Should().Be(0);
+        probe.Exhausted.Should().BeEmpty();
+        (await host.ReceivedRowsAsync(AbortToken))
+            .Should()
+            .ContainSingle()
+            .Which.StatusName.Should()
+            .Be(StatusName.Succeeded);
+    }
+
+    private sealed class WireNameCasingExtension(WireNameCasing casing) : IMessagesOptionsExtension
+    {
+        public void AddServices(IServiceCollection services)
+        {
+            services.AddSingleton<IConsumerClientFactory>(sp => new WireNameCasingClientFactory(
+                sp.GetRequiredService<SimulatedBroker>(),
+                casing
+            ));
+        }
+    }
+
+    private sealed class WireNameCasing
+    {
+        public volatile bool Uppercase;
+    }
+
+    private sealed class ArrivalFaultSwitch
+    {
+        public volatile bool Active;
+    }
+
+    private sealed class SwitchableArrivalFaultMiddleware(ArrivalFaultSwitch fault) : IReceiveMiddleware
+    {
+        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        {
+            if (fault.Active)
+            {
+                throw new InvalidOperationException("Arrival verification failed.");
+            }
+
+            return next();
+        }
+    }
+
+    private sealed class WireNameCasingClientFactory(SimulatedBroker broker, WireNameCasing casing)
+        : IConsumerClientFactory
+    {
+        public Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IConsumerClient>(
+                new WireNameCasingClient(broker.CreateConsumerClient(request), casing)
+            );
+        }
+    }
+
+    private sealed class WireNameCasingClient(IConsumerClient inner, WireNameCasing casing) : IConsumerClient
+    {
+        public BrokerAddress BrokerAddress => inner.BrokerAddress;
+
+        public Func<TransportMessage, object?, Task>? OnMessageCallback => inner.OnMessageCallback;
+
+        public Action<LogMessageEventArgs>? OnLogCallback => inner.OnLogCallback;
+
+        public void AttachCallbacks(
+            Func<TransportMessage, object?, Task>? onMessage,
+            Action<LogMessageEventArgs>? onLog
+        )
+        {
+            inner.AttachCallbacks(
+                onMessage is null
+                    ? null
+                    : (message, sender) =>
+                    {
+                        if (!casing.Uppercase || string.IsNullOrEmpty(message.Name))
+                        {
+                            return onMessage(message, sender);
+                        }
+
+                        var rewritten = new Dictionary<string, string?>(message.Headers, StringComparer.Ordinal)
+                        {
+                            [Headers.MessageName] = message.Name.ToUpperInvariant(),
+                        };
+                        return onMessage(new TransportMessage(rewritten, message.Body), sender);
+                    },
+                onLog
+            );
+        }
+
+        public void AttachReestablishedCallback(Func<CancellationToken, Task>? onReestablished) =>
+            inner.AttachReestablishedCallback(onReestablished);
+
+        public ValueTask<ICollection<string>> FetchMessageNamesAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        ) => inner.FetchMessageNamesAsync(messageNames, cancellationToken);
+
+        public ValueTask SubscribeAsync(
+            IEnumerable<string> messageNames,
+            CancellationToken cancellationToken = default
+        ) => inner.SubscribeAsync(messageNames, cancellationToken);
+
+        public ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            inner.ListeningAsync(timeout, cancellationToken);
+
+        public ValueTask WaitUntilReadyAsync(CancellationToken cancellationToken = default) =>
+            inner.WaitUntilReadyAsync(cancellationToken);
+
+        public ValueTask CommitAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.CommitAsync(sender, cancellationToken);
+
+        public ValueTask RejectAsync(object? sender, CancellationToken cancellationToken = default) =>
+            inner.RejectAsync(sender, cancellationToken);
+
+        public ValueTask RejectAsync(object? sender, TimeSpan redeliveryDelay, CancellationToken cancellationToken) =>
+            inner.RejectAsync(sender, redeliveryDelay, cancellationToken);
+
+        public ValueTask DeadLetterAsync(
+            object? sender,
+            string reason,
+            string? description,
+            CancellationToken cancellationToken = default
+        ) => inner.DeadLetterAsync(sender, reason, description, cancellationToken);
+
+        public ValueTask PauseAsync(CancellationToken cancellationToken = default) =>
+            inner.PauseAsync(cancellationToken);
+
+        public ValueTask ResumeAsync(CancellationToken cancellationToken = default) =>
+            inner.ResumeAsync(cancellationToken);
+
+        public ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default) =>
+            inner.ShutdownAsync(timeout, cancellationToken);
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
 }

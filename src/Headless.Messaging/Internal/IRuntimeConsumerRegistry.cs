@@ -294,6 +294,7 @@ internal sealed class RuntimeConsumerRegistry(
     {
         if (!string.IsNullOrWhiteSpace(explicitMessageName))
         {
+            MessagingOptions.ValidateMessageName(explicitMessageName);
             return _options.ApplyMessageNamePrefix(explicitMessageName);
         }
 

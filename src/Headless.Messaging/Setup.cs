@@ -408,8 +408,7 @@ public static class SetupMessaging
         BuildConsumerRegistry(provider, new ConsumerRegistry());
 
     /// <summary>
-    /// Folds the host's registrations into <paramref name="registry"/>, which may already hold consumers that no
-    /// declaration can express, such as a wildcard subscription, then freezes it.
+    /// Folds the host's registrations into <paramref name="registry"/> and freezes it.
     /// </summary>
     internal static ConsumerRegistry BuildConsumerRegistry(IServiceProvider provider, ConsumerRegistry registry)
     {

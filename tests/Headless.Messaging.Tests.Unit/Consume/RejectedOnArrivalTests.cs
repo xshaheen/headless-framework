@@ -4,6 +4,7 @@ using Headless.Messaging;
 using Headless.Messaging.Internal;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Tests.Guarantees;
 using Tests.Simulation;
 
@@ -200,6 +201,123 @@ public sealed class RejectedOnArrivalTests : TestBase
         probe.Exhausted.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_reject_without_poisoning_when_receive_middleware_cancels_deserialization()
+    {
+        // given: a receive middleware swaps in a cancellation token that cancels while DeserializeAsync runs,
+        // and a custom serializer honors that token
+        var probe = new PipelineProbe();
+        var deserializeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var middlewareCts = new CancellationTokenSource();
+        var cancelOnce = 0;
+
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            PipelineHosts.QuietRetryPickup,
+            configureServices: services =>
+            {
+                services.AddSingleton(middlewareCts);
+                services.AddSingleton<IMessageSerializer>(sp => new CancellingOnDeserializeSerializer(
+                    new JsonUtf8Serializer(sp.GetRequiredService<IOptions<MessagingOptions>>()),
+                    () => Interlocked.Increment(ref cancelOnce) == 1,
+                    deserializeStarted
+                ));
+                new MessagingBuilder(services).AddReceiveMiddleware<SwapTokenReceiveMiddleware>();
+            }
+        );
+
+        // when: the middleware token cancels while DeserializeAsync is in flight
+        await host.EnqueueAsync(_OrderId, _Direct, AbortToken);
+        await host.WithinBoundAsync(deserializeStarted.Task, AbortToken);
+        await middlewareCts.CancelAsync();
+        await host.WithinBoundAsync(
+            host.Broker.WaitForEventAsync(
+                e => e.Kind is BrokerEventKind.Rejected or BrokerEventKind.DeadLettered,
+                AbortToken
+            ),
+            AbortToken
+        );
+
+        // then: the cancelled delivery is rejected, not poisoned or dead-lettered
+        _Settlements(host)[0].Should().Be(BrokerEventKind.Rejected);
+        host.Storage.CallsFinished(StorageOperation.StoreReceivedExceptionMessage).Should().Be(0);
+        probe.Exhausted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_without_poisoning_when_receive_middleware_throws_for_the_receive_token()
+    {
+        // given: a receive middleware that hands the first delivery back by throwing for the receive's own token, which
+        // nobody cancelled
+        var probe = new PipelineProbe();
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            PipelineHosts.QuietRetryPickup,
+            configureServices: static services =>
+            {
+                services.AddSingleton<FirstDelivery>();
+                new MessagingBuilder(services).AddReceiveMiddleware<HandBackReceiveMiddleware>();
+            }
+        );
+
+        // when: the broker delivers the message again
+        await host.EnqueueAsync(_OrderId, _Direct, AbortToken);
+        await host.StepShortWaitsUntilAsync(host.Broker.WaitForEventAsync(_IsFinal, AbortToken), AbortToken);
+        await host.Broker.WhenQuiescentAsync(AbortToken);
+
+        // then: no failure was stored for the first delivery, and the second one reached the consumer
+        _Settlements(host).Should().Equal(BrokerEventKind.Rejected, BrokerEventKind.Committed);
+        host.Storage.CallsFinished(StorageOperation.StoreReceivedExceptionMessage).Should().Be(0);
+        probe.Exhausted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_reject_every_instance_delivery_without_committing_when_host_shutdown_cancels_deserialization()
+    {
+        // given: zero receive middleware on an every-instance Bus consumer and a serializer that honors host shutdown
+        var probe = new PipelineProbe();
+        var deserializeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var host = await PipelineHosts.StartAsync(
+            probe,
+            AbortToken,
+            PipelineHosts.QuietRetryPickup,
+            configureServices: services =>
+            {
+                services.AddSingleton<IMessageSerializer>(sp => new CancellingOnDeserializeSerializer(
+                    new JsonUtf8Serializer(sp.GetRequiredService<IOptions<MessagingOptions>>()),
+                    static () => true,
+                    deserializeStarted
+                ));
+            }
+        );
+
+        await using var subscription = await host.GetRequiredService<IRuntimeSubscriber>()
+            .SubscribeAsync<PipelineOrder>(
+                (context, _, cancellationToken) =>
+                    probe.HandleAsync(context.Message.Id, host.Clock.GetUtcNow(), cancellationToken),
+                new RuntimeSubscriptionOptions
+                {
+                    MessageName = PipelineOrder.Name,
+                    Identity = "tests.pipeline.every-instance-cancel",
+                    HandlerId = "tests.pipeline.every-instance-cancel",
+                    EveryInstance = true,
+                },
+                AbortToken
+            );
+
+        // when: host shutdown cancels while DeserializeAsync is in flight
+        await _PublishAsync(host);
+        await host.WithinBoundAsync(deserializeStarted.Task, AbortToken);
+        await host.StopAsync(AbortToken);
+
+        // then: the delivery is rejected rather than dropped and committed
+        _Settlements(host).Should().Equal(BrokerEventKind.Rejected);
+        probe.Attempts(_OrderId).Should().Be(0);
+    }
+
     private Task<SimulationHost> _StartAsync(PipelineProbe probe, ArrivalFault arrival)
     {
         return PipelineHosts.StartAsync(
@@ -282,5 +400,81 @@ public sealed class RejectedOnArrivalTests : TestBase
             fault.Apply();
             return next();
         }
+    }
+
+    /// <summary>Tells the first delivery of a message from its redeliveries.</summary>
+    private sealed class FirstDelivery
+    {
+        private int _taken;
+
+        public bool TryTake() => Interlocked.Exchange(ref _taken, 1) == 0;
+    }
+
+    private sealed class HandBackReceiveMiddleware(FirstDelivery firstDelivery) : IReceiveMiddleware
+    {
+        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        {
+            return firstDelivery.TryTake() ? throw new OperationCanceledException(context.CancellationToken) : next();
+        }
+    }
+
+    private sealed class SwapTokenReceiveMiddleware(CancellationTokenSource cts) : IReceiveMiddleware
+    {
+        public ValueTask InvokeAsync(ReceiveContext context, Func<ValueTask> next)
+        {
+            if (!cts.IsCancellationRequested)
+            {
+                context.SetCancellationToken(cts.Token);
+            }
+
+            return next();
+        }
+    }
+
+    private sealed class CancellingOnDeserializeSerializer(
+        IMessageSerializer inner,
+        Func<bool> shouldWaitForCancel,
+        TaskCompletionSource deserializeStarted
+    ) : IMessageSerializer
+    {
+        public string Serialize(Message message) => inner.Serialize(message);
+
+        public string Serialize(Message message, ReadOnlyMemory<byte> serializedValue) =>
+            inner.Serialize(message, serializedValue);
+
+        public ValueTask<TransportMessage> SerializeToTransportMessageAsync(
+            Message message,
+            CancellationToken cancellationToken = default
+        ) => inner.SerializeToTransportMessageAsync(message, cancellationToken);
+
+        public Message? Deserialize(string json) => inner.Deserialize(json);
+
+        public async ValueTask<Message> DeserializeAsync(
+            TransportMessage transportMessage,
+            Type? valueType,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (shouldWaitForCancel())
+            {
+                var waitForCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = cancellationToken.Register(
+                    static state =>
+                    {
+                        var (tcs, token) = ((TaskCompletionSource, CancellationToken))state!;
+                        tcs.TrySetCanceled(token);
+                    },
+                    (waitForCancel, cancellationToken)
+                );
+                deserializeStarted.TrySetResult();
+                await waitForCancel.Task.ConfigureAwait(false);
+            }
+
+            return await inner.DeserializeAsync(transportMessage, valueType, cancellationToken).ConfigureAwait(false);
+        }
+
+        public object? Deserialize(object value, Type valueType) => inner.Deserialize(value, valueType);
+
+        public bool IsJsonType(object jsonObject) => inner.IsJsonType(jsonObject);
     }
 }

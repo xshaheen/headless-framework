@@ -84,7 +84,8 @@ public enum RuntimeSubscriptionDuplicateBehavior
 public sealed class RuntimeSubscriptionOptions
 {
     /// <summary>
-    /// Gets or sets the explicit message name to subscribe to.
+    /// Gets or sets the explicit message name to subscribe to: an exact name that follows the message name rules;
+    /// patterns such as <c>orders.*</c> are refused.
     /// When omitted, the message name is resolved from configured mappings or deterministic conventions for the message type.
     /// </summary>
     public string? MessageName { get; init; }

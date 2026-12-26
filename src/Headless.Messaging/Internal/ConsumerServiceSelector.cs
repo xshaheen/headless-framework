@@ -1,30 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
-using System.Text.RegularExpressions;
 using Headless.Checks;
-using Headless.Messaging.Transport;
 using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Internal;
 
 /// <summary>
 /// Default <see cref="IConsumerServiceSelector"/> that discovers <see cref="IConsume{TMessage}"/> registrations
-/// and matches incoming message names against them (exact match before wildcard regex).
+/// and matches incoming message names against them by exact name (case-insensitive).
 /// </summary>
 internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) : IConsumerServiceSelector
 {
-    /// <summary>
-    /// Compiled wildcard patterns keyed by message name. The selector is a singleton, so the cache must be thread
-    /// safe. It is keyed by the pattern itself, not by the candidate list: callers hand in lists grouped by
-    /// subscription, by subscription and lane, and by consumer identity, and no key derived from a list's first
-    /// element tells two different lists apart.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, Regex> _patternCache = new(StringComparer.Ordinal);
-
     private readonly ILogger<ConsumerServiceSelector> _logger = serviceProvider.GetRequiredService<
         ILogger<ConsumerServiceSelector>
     >();
@@ -34,7 +22,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
 
     public void Invalidate()
     {
-        _patternCache.Clear();
+        // Exact matching holds no cache; the interface method stays for custom selectors that do.
     }
 
     public IReadOnlyList<ConsumerExecutorDescriptor> SelectCandidates()
@@ -57,15 +45,7 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
             return null;
         }
 
-        var result = _MatchUsingName(key, candidates);
-        if (result != null)
-        {
-            return result;
-        }
-
-        //[*] match with regex, i.e.  foo.*.abc
-        //[#] match regex, i.e. foo.#
-        return _MatchWildcardUsingRegex(key, candidates);
+        return _MatchUsingName(key, candidates);
     }
 
     private static List<ConsumerExecutorDescriptor> _FindConsumersFromInterfaceTypes(IServiceProvider provider)
@@ -141,32 +121,6 @@ internal sealed class ConsumerServiceSelector(IServiceProvider serviceProvider) 
             var descriptor = executeDescriptor[i];
 
             if (descriptor.MessageName.Equals(key, StringComparison.OrdinalIgnoreCase))
-            {
-                return descriptor;
-            }
-        }
-
-        return null;
-    }
-
-    private ConsumerExecutorDescriptor? _MatchWildcardUsingRegex(
-        string key,
-        IReadOnlyList<ConsumerExecutorDescriptor> executeDescriptor
-    )
-    {
-        for (var i = 0; i < executeDescriptor.Count; i++)
-        {
-            var descriptor = executeDescriptor[i];
-
-            // Built once per pattern: the static Regex.IsMatch cache holds only a few patterns, so more wildcard
-            // subscriptions than that would re-parse their patterns on every delivery.
-            var pattern = _patternCache.GetOrAdd(descriptor.MessageName, static name => new Regex(
-                TransportNaming.WildcardToRegex(name),
-                RegexOptions.Singleline,
-                TimeSpan.FromSeconds(1)
-            ));
-
-            if (pattern.IsMatch(key))
             {
                 return descriptor;
             }

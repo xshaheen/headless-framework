@@ -363,7 +363,7 @@ internal sealed partial class ConsumerRegister
                 await _rateLimiters.WaitAsync(executor, hostShutdownToken).ConfigureAwait(false);
 
                 // The receive check ran before the wait, and a throttled delivery can wait past its deadline.
-                if (DeliverByEnvelope.IsExpired(transportMessage.Headers, _timeProvider.GetUtcNow()))
+                if (DeliverByEnvelope.IsExpired(delivery.Origin.Headers, _timeProvider.GetUtcNow()))
                 {
                     if (_logger.IsEnabled(LogLevel.Information))
                     {
