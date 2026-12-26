@@ -440,6 +440,11 @@ public static class HeadlessHealthCheckExtensions
     /// </summary>
     private static void _ApplyOptions(IServiceCollection services, string name, bool sanitize)
     {
+        services.TrackOptionsConfigurationSection<HeadlessHealthCheckOptions>(
+            HeadlessHealthCheckConfiguration.SectionPrefix + name,
+            name
+        );
+
         services
             .AddOptions<HealthCheckServiceOptions>()
             .Configure<IOptionsMonitor<HeadlessHealthCheckOptions>>(

@@ -63,6 +63,26 @@ public sealed partial class SetupLoggingTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_the_start_when_a_logging_key_is_misspelled()
+    {
+        // given
+        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        builder.Configuration.AddInMemoryCollection([
+            KeyValuePair.Create("Headless:Logging:ConsoleFromat", (string?)"Json"),
+        ]);
+        builder.AddHeadlessLogging();
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage(
+            "Headless:Logging has no option \"ConsoleFromat\"*"
+        );
+    }
+
+    [Fact]
     public void should_write_utc_timestamps_on_both_console_formats()
     {
         // given, when

@@ -2,6 +2,7 @@
 
 using Headless.Hosting;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Tests.Hosting;
@@ -38,6 +39,29 @@ public sealed class RunHeadlessResourcesTests : TestBase
         lines.Should().HaveCount(2);
         lines[0].Should().MatchRegex(@"^Schema    PostgreSql/headless/Sequences  Ok  +\d+ms$");
         lines[1].Should().MatchRegex(@"^RabbitMQ  orders                         Ok  +\d+ms$");
+    }
+
+    [Fact]
+    public async Task should_provision_nothing_when_the_configuration_holds_an_unknown_key()
+    {
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+            {
+                builder.Configuration.AddInMemoryCollection([
+                    KeyValuePair.Create("ProductionGuard:AllowedRule", (string?)"hunter2"),
+                ]);
+                builder.Services.ConfigureProductionGuard();
+                builder.Services.AddResourceProvisioner(_ => new RecordingProvisioner("RabbitMQ", "orders", _log));
+            },
+            ["resources", "provision"],
+            AbortToken
+        );
+
+        // then
+        run.ExitCode.Should().NotBe(0);
+        run.StandardError.Should().Contain("ProductionGuard has no option \"AllowedRule\"").And.NotContain("hunter2");
+        _log.Should().BeEmpty();
     }
 
     [Fact]

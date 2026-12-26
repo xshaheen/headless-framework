@@ -2,6 +2,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using FluentValidation;
 using Headless.Checks;
 using Headless.Hosting;
@@ -139,7 +140,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             if (configuration is IConfigurationSection { Path.Length: > 0 } section)
             {
-                services.AddSingleton(
+                _AddSection(
+                    services,
                     new OptionsConfigurationSection<TOptions>(
                         name ?? Options.Options.DefaultName,
                         section.Path,
@@ -171,7 +173,8 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             if (!string.IsNullOrWhiteSpace(sectionPath))
             {
-                services.AddSingleton(
+                _AddSection(
+                    services,
                     new OptionsConfigurationSection<TOptions>(
                         name ?? Options.Options.DefaultName,
                         sectionPath,
@@ -445,7 +448,7 @@ public static class HeadlessOptionsServiceCollectionExtensions
 
             services
                 .AddOptions<TOption>()
-                .Bind(config, configureBinder)
+                .BindSection(config, configureBinder)
                 ._ValidateFunc(validation)
                 .ValidateDataAnnotations()
                 .ValidateOnStart();
@@ -772,6 +775,29 @@ public static class HeadlessOptionsServiceCollectionExtensions
         }
 
         #endregion
+    }
+
+    /// <summary>Records a bound section, and makes the host refuse an unknown key in the sections it binds.</summary>
+    private static void _AddSection<TOptions>(
+        IServiceCollection services,
+        OptionsConfigurationSection<TOptions> section
+    )
+        where TOptions : class
+    {
+        services.AddSingleton(section);
+        services.AddSingleton<OptionsConfigurationSection>(section);
+
+        // NativeAOT drops the list of a type's properties, so the check would refuse valid keys there.
+        if (
+            RuntimeFeature.IsDynamicCodeSupported
+            && services.All(static descriptor =>
+                descriptor.ServiceType != typeof(IValidateOptions<UnknownConfigurationKeyOptions>)
+            )
+        )
+        {
+            services.AddSingleton<IValidateOptions<UnknownConfigurationKeyOptions>, UnknownConfigurationKeyValidator>();
+            services.AddOptions<UnknownConfigurationKeyOptions>().ValidateOnStart();
+        }
     }
 
     private sealed class NoOpOptionsChangeTokenSource<TOptions>(string? name) : IOptionsChangeTokenSource<TOptions>
