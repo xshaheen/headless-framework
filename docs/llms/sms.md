@@ -450,7 +450,7 @@ To follow new messages live, wait on the version instead of polling the list: ca
 // Program.cs
 builder.Services.AddHeadlessSms(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // ISmsSender and IBulkSmsSender, capture only
     }
@@ -467,7 +467,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_otp()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<ISmsCaptureStore>();
         var before = store.Version;
 

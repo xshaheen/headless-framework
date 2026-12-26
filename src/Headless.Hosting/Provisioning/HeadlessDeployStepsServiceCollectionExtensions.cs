@@ -41,7 +41,7 @@ public static class HeadlessDeployStepsServiceCollectionExtensions
         services.AddOptions<DeployStepsOnStartupOptions>();
         services.AddDevelopmentOnlyRule(
             DevelopmentOnlyRules.DeployStepsOnStartup,
-            "AddDeployStepsOnStartup() creates resources and runs seeders on every replica's start. Run `resources provision` and `seed` as a deploy step instead, and call it only in Development and Test."
+            "AddDeployStepsOnStartup() creates resources and runs seeders on every replica's start. Run `resources provision` and `seed` as a deploy step instead, and call it only in Development and Test. HeadlessTestServer calls it too, so run its host as Development or Test."
         );
 
         if (configure is not null)

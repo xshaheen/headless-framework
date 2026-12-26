@@ -234,7 +234,7 @@ dotnet add package Headless.Notifications
 ```csharp
 builder.Services.AddHeadlessNotifications(setup =>
 {
-    setup.UseInMemory();
+    setup.UseInMemory(); // Development and Test only; a deployed host registers a database provider
     setup.UseMessagingDelivery();
     setup.ConfigureOptions(options =>
     {

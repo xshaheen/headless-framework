@@ -582,7 +582,7 @@ while (!cancellationToken.IsCancellationRequested)
 // Program.cs
 builder.Services.AddHeadlessEmails(setup =>
 {
-    if (builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing"))
+    if (builder.Environment.IsDevelopmentOrTest())
     {
         setup.UseDevelopment(); // capture only, no file
     }
@@ -599,7 +599,7 @@ public sealed class SignupTests(WebApplicationFactory<Program> factory)
     [Fact]
     public async Task sends_the_welcome_email()
     {
-        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"));
+        var app = factory.WithWebHostBuilder(b => b.UseEnvironment("Test"));
         var store = app.Services.GetRequiredService<IEmailCaptureStore>();
         var before = store.Version;
 
