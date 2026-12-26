@@ -3,6 +3,7 @@
 using System.Collections.Concurrent;
 using Headless.Coordination;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -281,6 +282,7 @@ public sealed class ReleasableJobsModule : IJobsModule
                 [FunctionName] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (_, context, cancellationToken) => _RunAsync(context.Id, cancellationToken),
                     MaxConcurrency = 0,

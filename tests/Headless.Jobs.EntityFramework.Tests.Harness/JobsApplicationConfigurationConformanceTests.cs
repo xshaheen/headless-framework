@@ -5,6 +5,7 @@ using Headless.EntityFramework;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
@@ -248,7 +249,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                 jobs.DisableBackgroundServices();
             }
 
-            jobs.AddModule<CoordinatedJobsModule>();
+            jobs.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             configureJobs?.Invoke(jobs);
             fixture.ConfigureApplicationJobs<TContext>(jobs, coordination => coordination.ClusterName = clusterName);
         });
@@ -399,6 +400,7 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
                     [_FunctionName] = new JobFunctionRegistration
                     {
                         CronExpression = _CronExpression,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.LongRunning,
                         Delegate = (_, _, _) => Task.CompletedTask,
                         MaxConcurrency = 1,

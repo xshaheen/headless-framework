@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Workload.Benchmarks;
@@ -57,7 +58,7 @@ public sealed class OrderPlacedConsumer(CompletionTracker tracker) : IConsume<Or
     }
 }
 
-[Job("workload.process-order")]
+[Job("workload.process-order", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class ProcessOrderJob(CompletionTracker tracker) : IJob<ProcessOrder>
 {
     public ValueTask ExecuteAsync(JobContext<ProcessOrder> context, CancellationToken cancellationToken)

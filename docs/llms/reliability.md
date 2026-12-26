@@ -9,7 +9,7 @@ packages: Reliability.Abstractions
 
 ## Orientation
 
-- **`Headless.Reliability.Abstractions`** holds `FailurePolicy`, `FailurePolicyBuilder`, `FailurePolicyDefinition`, and `FailurePolicyOverrides`. `Headless.Messaging.Abstractions` and `Headless.Jobs.Abstractions` reference it, so one policy type works for consumers and jobs alike.
+- **`Headless.Reliability.Abstractions`** holds `FailurePolicy`, `NoRetryFailurePolicy`, `FailurePolicyBuilder`, `FailurePolicyDefinition`, and `FailurePolicyOverrides`. `Headless.Messaging.Abstractions` and `Headless.Jobs.Abstractions` reference it, so one policy type works for consumers and jobs alike.
 - Write a policy as a sealed class that derives from `FailurePolicy`. The runtime builds it once into an immutable `FailurePolicyDefinition` and executes that definition.
 - This guide covers the model and compares how the two runtimes apply it in [Messaging and Jobs](#messaging-and-jobs). The runtime details are in [messaging/retries.md](messaging/retries.md#consumer-failure-policy) and [jobs/failures.md](jobs/failures.md#failure-policy).
 
@@ -74,11 +74,13 @@ One policy type works for a message consumer and for a job. Both runtimes resolv
 - **In configuration**, under the handler's `FailurePolicy` section, to change counts and delays without a redeploy.
 - **As the host default**, with `DefaultFailurePolicy`, for every handler that declares nothing.
 
+A consumer with no policy uses the framework default. A job has no framework default: give it a policy on the attribute, with `Tune`, or with `DefaultFailurePolicy`, or the host does not start. To state that a handler never retries, use `NoRetryFailurePolicy`.
+
 ### Resolution order
 
 1. `Tune(identity, x => x.FailurePolicy<TPolicy>())` or `FailurePolicy(p => ...)` replaces the declared policy.
 2. Otherwise the policy the attribute declares.
-3. Otherwise the host's `DefaultFailurePolicy`, and without one the framework default.
+3. Otherwise the host's `DefaultFailurePolicy`. Without one, a consumer takes the framework default and a job stops the start.
 4. The `FailurePolicy` configuration section then overrides the numeric values of the winner (`ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`) and keeps its fail rules. An unknown key, an unparseable value, or an invalid combination fails startup with the configuration path.
 
 For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override the stored retry count and delays of that one run. Fail rules always come from the resolved policy. A Messaging publisher cannot choose a consumer's policy.
@@ -91,7 +93,7 @@ For a job, a scheduling call's `WithRetries` and `WithRetryDelays` then override
 | Replace on one host | `Tune(id, c => c.FailurePolicy<T>())` | `Tune(id, j => j.FailurePolicy<T>())` |
 | Configuration section | `Headless:Messaging:Consumers:{id}:FailurePolicy` | `Headless:Jobs:Jobs:{id}:FailurePolicy` |
 | Host default | `setup.DefaultFailurePolicy<T>()` on `MessagingSetupBuilder` | `options.DefaultFailurePolicy<T>()` on `JobsOptionsBuilder` |
-| Framework default | 2 immediate retries, then 5 delayed retries from 30 seconds capped at 15 minutes | No retries |
+| Framework default | 2 immediate retries, then 5 delayed retries from 30 seconds capped at 15 minutes | None: a job with no policy stops the start |
 | Immediate retries | Back to back inside the first dispatch | Back to back inside the run |
 | Delayed retries | Persisted with `NextRetryAt` set from the database clock plus the jittered delay; the retry processor picks the row up | In process, under the job's lease, waiting the stored interval |
 | Exceptions that end a failure at once | Fail rules, plus `ArgumentException` (and subtypes), `NotSupportedException`, and `SubscriberNotFoundException` | Fail rules, plus a stored argument that cannot be deserialized; `TerminateExecutionException` keeps its own meaning and never reaches the policy |
@@ -156,6 +158,7 @@ var wait = definition.GetDelayedRetryBaseDelay(delayedAttempt: 3); // 120 s, bef
 | Type | Purpose |
 | --- | --- |
 | `FailurePolicy` | Abstract base. Override `protected void Configure(FailurePolicyBuilder)`; call `Build()` to get the definition. |
+| `NoRetryFailurePolicy` | The named policy for "never retry": one attempt and no fail rules. |
 | `FailurePolicyBuilder` | `Immediate(retries)`, `Delayed(retries, initialDelay, maxDelay)`, `FailOn<TException>()`, `FailWhen(predicate)`, `Build()`. A second `Immediate` or `Delayed` call replaces the tier. |
 | `FailurePolicyDefinition` | Sealed and immutable. `ImmediateRetries`, `DelayedRetries`, `DelayedInitialDelay`, `DelayedMaxDelay`, `TotalAttempts`, `FailOnExceptionTypes`, `FailWhenRuleCount`, `GetDelayedRetryBaseDelay`, `GetDelayedRetryDelay`, `ShouldFail`, `With`, and `None`. `Create<TPolicy>()` builds a policy type's definition, and `Create(configure)` builds one described inline on a fresh builder. |
 | `FailurePolicyOverrides` | Nullable numeric values that `With` applies over a resolved definition. `TryParse(settings, errors, out overrides)` reads them from `(Key, Path, Value)` settings, adds one error per unknown key or unparseable value, and returns `null` overrides on any error. |

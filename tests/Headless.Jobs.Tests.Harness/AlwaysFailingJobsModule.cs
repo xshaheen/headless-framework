@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Reliability;
 
 namespace Tests;
 
@@ -31,6 +32,7 @@ public sealed class AlwaysFailingJobsModule : IJobsModule
                 [FunctionName] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (_, context, _) => _RunAsync(context.Id),
                     MaxConcurrency = 0,

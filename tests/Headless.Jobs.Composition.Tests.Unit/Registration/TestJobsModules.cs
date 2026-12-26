@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Reliability;
 
 namespace Tests.Registration;
 
@@ -60,6 +61,7 @@ internal static class TestJobs
                 [identity] = new()
                 {
                     CronExpression = cron,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = priority,
                     Delegate = static (_, _, _) => Task.CompletedTask,
                     MaxConcurrency = maxConcurrency,

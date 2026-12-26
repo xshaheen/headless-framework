@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Reliability;
+
 namespace Headless.Jobs.GeneratedDiscoveryFixture;
 
 public sealed record DiscoveryRequest(string Value);
@@ -19,7 +21,13 @@ public sealed class DiscoveryProbe
     public void RecordDisposal() => Interlocked.Increment(ref _disposals);
 }
 
-[Job(FunctionName, Cron = "%Jobs:Discovery:Cron%", Priority = JobPriority.High, MaxConcurrency = 2)]
+[Job(
+    FunctionName,
+    Cron = "%Jobs:Discovery:Cron%",
+    Priority = JobPriority.High,
+    MaxConcurrency = 2,
+    FailurePolicy = typeof(NoRetryFailurePolicy)
+)]
 [JobScheduleMiddleware<DiscoveryScheduleMiddleware>]
 public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
 {
@@ -32,7 +40,7 @@ public sealed class DiscoveryJobs(DiscoveryProbe probe) : IJob<DiscoveryRequest>
     }
 }
 
-[Job(FunctionName)]
+[Job(FunctionName, FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class DiscoveryCloseDay(DiscoveryProbe probe) : IJob, IDisposable
 {
     public const string FunctionName = "tests.discovery.close-day";

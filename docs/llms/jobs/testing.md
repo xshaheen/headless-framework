@@ -57,6 +57,7 @@ public static class WorkflowHarnessExample
 ```
 
 - **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
+- **Failure policies.** An `AddJob` call without a `failurePolicy` takes the `DefaultFailurePolicy` you set in `ConfigureJobs(...)`, and otherwise the job does not retry. A job from a generated module follows the host rule: with no policy from its attribute, `Tune`, or `DefaultFailurePolicy`, `Build()` throws. Set the same default as your real host.
 - **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
 - **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
 - **External waits and signals.** Deliver signals through the real `harness.Scheduler.SignalAsync(key, occurrence, payload, ct)` (there is no wrapper on the harness) and drive wait timeouts deterministically with `harness.AdvanceClockAsync(delta)`.
@@ -218,7 +219,7 @@ builder.Services.AddHeadlessJobs(options =>
 });
 ```
 
-- **`DisableStartupInitialization()`** skips the startup catalog checks, the cron fingerprint drain, and, on the durable store, node registration before start. It requires `DisableBackgroundServices()`. `AddHeadlessJobs` throws otherwise. A startup validator still builds the job catalog and validates scheduling policies, so a missing module or a bad `Tune` still fails the host.
+- **`DisableStartupInitialization()`** skips the startup catalog checks, the cron fingerprint drain, and, on the durable store, node registration before start. It requires `DisableBackgroundServices()`. `AddHeadlessJobs` throws otherwise. A startup validator still builds the job catalog and validates scheduling policies, so a missing module, a bad `Tune`, or a job with no failure policy still fails the host.
 - **Durable store.** A durable-store test host also disables the membership heartbeat, so the node neither registers nor beats. Do not remove hosted services from the collection instead.
 
   ```csharp

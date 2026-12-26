@@ -10,6 +10,7 @@ using Headless.Jobs.Dispatcher;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -700,6 +701,7 @@ public sealed class JobsMetricsTests : TestBase
                     new JobFunctionRegistration
                     {
                         CronExpression = "",
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = _Noop,
                         MaxConcurrency = 0,
@@ -787,6 +789,7 @@ public sealed class JobsMetricsTests : TestBase
                 [function] = new()
                 {
                     CronExpression = "",
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = _Noop,
                     MaxConcurrency = 0,

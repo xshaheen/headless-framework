@@ -694,7 +694,8 @@ public sealed class JobSchedulingDefaultsTests : TestBase
         services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
-            options.AddModule<DefaultsModule>();
+            // The module's jobs state no policy, so a test that sets its own host default replaces this one.
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<DefaultsModule>();
             configure(options);
         });
         return new(services);

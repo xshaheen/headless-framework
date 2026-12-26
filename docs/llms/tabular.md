@@ -194,6 +194,10 @@ Set `TabularImportsOptions` with `tabular.ConfigureOptions()` (binding `Headless
 | `BlobStoreName` | `null` | Optional named `IBlobStorage` key |
 | `DeleteStagedBlobOnComplete` | `false` | Deletes the staged blob once confirmation completes |
 
+### Import job retries
+
+`UseJobsConfirm()` adds two jobs, `tabular.import-confirm` and `tabular.import-sweep`. Both declare `NoRetryFailurePolicy`, so neither retries, and `DefaultFailurePolicy` does not change that. The next sweep, 15 minutes later, repeats a failed one.
+
 ### Error catalogs
 
 - Format errors live in `TabularErrors.Codes` (`Headless.Tabular.Abstractions`, `g:tabular_*`) with `en`, `ar`, and `ar-EG` localizations.

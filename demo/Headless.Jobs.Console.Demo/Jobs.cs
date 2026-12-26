@@ -1,10 +1,11 @@
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Headless.Jobs.Console.Demo;
 
 // Simple sample job
-[Job("console-demo.hello-world")]
+[Job("console-demo.hello-world", FailurePolicy = typeof(NoRetryFailurePolicy))]
 public sealed class HelloWorldJob : IJob
 {
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)

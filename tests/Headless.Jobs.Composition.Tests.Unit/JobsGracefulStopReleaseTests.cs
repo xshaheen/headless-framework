@@ -5,6 +5,7 @@ using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Internal;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -647,6 +648,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
             return new()
             {
                 CronExpression = string.Empty,
+                FailurePolicy = static () => new NoRetryFailurePolicy(),
                 Priority = priority,
                 Delegate = static (services, _, cancellationToken) =>
                     services.GetRequiredService<StopProbe>().RunAsync(cancellationToken),

@@ -222,8 +222,8 @@ internal sealed class JobSchedulingPolicies
         return options;
     }
 
-    // A hand-built scheduler without a registry takes the policy of an undeclared job on a host without a default:
-    // no retries.
+    // Only a hand-built scheduler has no registry. A host's catalog refuses a job that has no policy, so there is
+    // nothing to fall back to here except no retries.
     private (int Retries, TimeSpan[]? RetryDelays) _FlattenedFailurePolicy(string functionName) =>
         _registry?.GetFlattenedFailurePolicy(functionName) ?? Flatten(FailurePolicyDefinition.None);
 
