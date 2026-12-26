@@ -1,19 +1,24 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Data.Common;
 using Headless.Analyzers;
 using Headless.Api;
 using Headless.Emails;
 using Headless.Primitives;
 using Headless.PushNotifications;
 using Headless.Sms;
+using Headless.UnitOfWork;
 using Mediator;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.Data.Sqlite;
 
 namespace Tests;
 
@@ -43,7 +48,16 @@ internal static class AnalyzerHarness
             typeof(Headless.PushNotifications.Apns.ApnsSendResult).Assembly,
             typeof(Headless.PushNotifications.Firebase.FcmSendResult).Assembly,
             typeof(NSubstitute.Substitute).Assembly,
+            typeof(IUnitOfWork).Assembly,
+            typeof(UnitOfWorkFactorySqliteExtensions).Assembly,
+            typeof(SqliteConnection).Assembly,
+            typeof(DbConnection).Assembly,
             typeof(ApiErrorHttpResult).Assembly,
+            typeof(ApiActionResult).Assembly,
+            typeof(IResult).Assembly,
+            typeof(Ok).Assembly,
+            typeof(IActionResult).Assembly,
+            typeof(ActionResult).Assembly,
             typeof(ISender).Assembly,
             typeof(IEndpointRouteBuilder).Assembly,
             typeof(IEndpointConventionBuilder).Assembly,
@@ -103,7 +117,11 @@ internal static class AnalyzerHarness
     )
     {
         var diagnostics = await Compile(source, cancellationToken)
-            .WithAnalyzers([new IgnoredResultAnalyzer(), new RawResultEndpointAnalyzer()])
+            .WithAnalyzers([
+                new IgnoredResultAnalyzer(),
+                new HiddenBlockFailureAnalyzer(),
+                new RawResultEndpointAnalyzer(),
+            ])
             .GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];
