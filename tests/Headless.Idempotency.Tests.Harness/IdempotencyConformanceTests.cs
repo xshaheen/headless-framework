@@ -298,6 +298,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                 );
                 won.IsAdmitted.Should().BeTrue();
 
+#pragma warning disable HF2005 // The rival admission runs outside the unit on purpose, to wait on the record that the unit holds.
                 pending = host
                     .Operations.AdmitAsync(
                         key,
@@ -307,6 +308,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
                         cancellationToken: AbortToken
                     )
                     .AsTask();
+#pragma warning restore HF2005
                 var first = await Task.WhenAny(
                     pending,
                     // real-wait: a call blocked on a database lock raises no signal; staying pending is the check

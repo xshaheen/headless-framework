@@ -15,7 +15,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HE001`–`HE007` | `Headless.Checks`, the module generator and analyzers | `Headless.Api`, `Headless.Primitives`, `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore.Routing`, `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Hosting` |
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
-| `HF2001`–`HF2006`, `HF2008`, `HF2010` | `Headless.UnitOfWork.Analyzers` | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
+| `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
 | `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
@@ -1712,7 +1712,7 @@ public sealed partial class Sku : IPrimitive<string>
 
 ## HF2001
 
-**Info.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
+**Error.** `IBus.PublishAsync` or `IQueue.EnqueueAsync` is called while a unit of work is in scope. The message is sent on its own, so it goes out even when the unit rolls back.
 
 The code fix rewrites the `(content, cancellationToken)` overload. The overloads that take options or a builder get no fix, because the outbox does not take those options.
 
@@ -1744,7 +1744,7 @@ public sealed class PlaceOrder
 
 ## HF2002
 
-**Info.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
+**Error.** A job is scheduled through an injected `IJobScheduler`, `ITimeJobManager<T>`, or `ICronJobManager<T>` while a unit of work is in scope. The job can then exist for work that rolled back, or be missing for work that committed.
 
 The members that the unit has too are reported: enqueue, schedule, schedule-after, recurring, keyed schedule, replace and cancel, workflow signal, and the managers' add members. Cancel, pause, resume, requeue, update, and delete have no form on the unit, and [HF2008](#hf2008) reports them. The code fix swaps the receiver for `unit.Jobs`, `unit.TimeJobs<T>()`, or `unit.CronJobs<T>()`. It offers nothing when `T` has no public parameterless constructor or has `required` members.
 
@@ -1776,7 +1776,7 @@ public sealed class PlaceOrder
 
 ## HF2003
 
-**Info.** A distributed lock is acquired through `IDistributedLock` or `IDistributedReadWriteLock` while a unit of work is in scope. The lock is not tied to the transaction.
+**Error.** A distributed lock is acquired through `IDistributedLock` or `IDistributedReadWriteLock` while a unit of work is in scope. The lock is not tied to the transaction.
 
 The exclusive, shared, and mixed members of `unit.TransactionLocks` are the transaction-scoped form. Semaphore composites have none and are not reported. There is no code fix, because the transaction lock takes an acquire timeout and returns a different handle.
 
@@ -1808,7 +1808,7 @@ public sealed class PlaceOrder
 
 ## HF2004
 
-**Info.** `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. The lease can be settled for work that rolled back, or stay held after the work committed.
+**Error.** `IFencedLeases.GrantAsync`, `RenewAsync`, `SettleAsync`, or `ReleaseAsync` is called while a unit of work is in scope. The lease can be settled for work that rolled back, or stay held after the work committed.
 
 `SweepExpiredAsync` and `PurgeAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Leases`.
 
@@ -1836,7 +1836,7 @@ public sealed class ImportFile
 
 ## HF2005
 
-**Info.** An `IIdempotentOperations` write (admit, complete, recovery point, tag, replace, or release) is called while a unit of work is in scope. A retry can then replay a result whose effect rolled back, or repeat an effect whose record was lost.
+**Error.** An `IIdempotentOperations` write (admit, complete, recovery point, tag, replace, or release) is called while a unit of work is in scope. A retry can then replay a result whose effect rolled back, or repeat an effect whose record was lost.
 
 `RenewAsync`, `PeekAsync`, and `GetResultAsync` have no enlisted form and are not reported. The code fix swaps the receiver for `unit.Idempotency`.
 
@@ -1870,7 +1870,7 @@ public sealed class PlaceOrder
 
 ## HF2006
 
-**Info.** `RunAsync(db, …)`, `RunOrConflictAsync`, or `RunOrResolveAsync` is called on a `DbContext` that the same method may already have left tracking entities. The call then throws `InvalidOperationException`, often only on the data that takes that path, such as an empty database.
+**Warning.** `RunAsync(db, …)`, `RunOrConflictAsync`, or `RunOrResolveAsync` is called on a `DbContext` that the same method may already have left tracking entities. The call then throws `InvalidOperationException`, often only on the data that takes that path, such as an empty database.
 
 These leave entities tracked: a write (`Add`, `Update`, `Remove`, `Attach`, and their range forms), `Find`, a save, a query that returns tracked entities, and an earlier block that does one of these, including the previous round of a loop. No code fix is offered, because only you know whether the tracked entities are still needed.
 
@@ -1945,41 +1945,57 @@ public sealed class CountrySeeder(IUnitOfWorkFactory factory, AppDbContext db)
 
 **Suppress:** fair where the rule cannot see that the call is safe: the context is set to `NoTracking` by default, or the caller already holds a unit that the block joins. Write that reason: `#pragma warning disable HF2006 // <why>`.
 
-## HF2010
+## HF2007
 
-**Info.** A permission, setting, or feature write whose name ends in `AndCommitAsync` is called on `IPermissionManager`, `ISettingManager`, or `IFeatureManager` while a unit of work is in scope. The write commits before it returns, so the change stays when the unit rolls back.
+**Error.** An email, SMS, or push send, or an HTTP write, runs inside a block that owns a transaction. The block can roll back, and it [runs again](unit-of-work.md#replay-per-runasync-overload) after a transient fault when a retry is configured. The send can then go out for work that rolled back, or go out twice.
 
-The helpers for a user, role, tenant, edition, or global value are reported too. Reads are not. The code fix swaps the receiver for `unit.Permissions`, `unit.Settings`, or `unit.Features` and drops `AndCommit` from the name.
+Reported on the Headless email, SMS, and push senders, and on the `HttpClient` post, put, patch, and delete members. `HttpClient.SendAsync` is reported only when the call, or the local it sends, is built with a method that writes. Reads are not reported. Neither is a send in an `OnCompleted` or `OnFailed` callback, in a block that calls `unit.PreventRetry(...)`, or in `RunAsync(operation)` with no database, which has no transaction. The rule sees the block itself and no method the block calls. There is no code fix.
 
 **Wrong**
 
 ```csharp
-public sealed class ChangePlan(IFeatureManager features)
+public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db, IEmailSender emails)
 {
-    private static readonly Feature<int> _Seats = new("Billing.Seats");
-
-    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
-        await features.SetForTenantAndCommitAsync(_Seats, 20, tenantId, cancellationToken);
+    public Task HandleAsync(SendSingleEmailRequest receipt, CancellationToken cancellationToken) =>
+        factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                await db.SaveChangesAsync(ct);
+                _ = await emails.SendAsync(receipt, ct);
+            },
+            cancellationToken: cancellationToken
+        );
 }
 ```
 
 **Right**
 
-```csharp
-public sealed class ChangePlan
-{
-    private static readonly Feature<int> _Seats = new("Billing.Seats");
+Enqueue a job or a message on the unit, and send from its handler. It commits with the work.
 
-    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
-        await unit.Features.SetForTenantAsync(_Seats, 20, tenantId, cancellationToken);
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
+{
+    public Task HandleAsync(Guid orderId, CancellationToken cancellationToken) =>
+        factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                await db.SaveChangesAsync(ct);
+                await unit.Jobs.EnqueueAsync(new SendReceiptArgs(orderId), ct);
+            },
+            cancellationToken: cancellationToken
+        );
 }
 ```
 
-**Suppress:** fair when the change must stay even if the unit rolls back. Write that reason: `#pragma warning disable HF2010 // <why>`. Also suppress it on a host whose unit uses a different database from the permission, setting, or feature storage, where the write on the unit throws.
+**Suppress:** fair when the other system ignores a repeated request, such as a call with an idempotency key, and the call may stand if the work rolls back. Write that reason: `#pragma warning disable HF2007 // <why>`.
 
 ## HF2008
 
-**Info.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
+**Error.** A job operation that has no transactional form is called while a unit of work is in scope. It commits at once on its own connection, so it stays when the unit rolls back. It can also wait on a row the unit has not committed until the command times out.
 
 Reported on `IJobScheduler`: cancel, pause, resume, requeue, and workflow repair. Reported on `ITimeJobManager<T>` and `ICronJobManager<T>`: update and delete. There is no code fix, because the unit has no such operation.
 
@@ -2022,6 +2038,86 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db, IJobSc
 ```
 
 **Suppress:** fair when the operation must happen even if the unit rolls back, such as pausing a schedule that keeps failing. Write that reason: `#pragma warning disable HF2008 // <why>`.
+
+## HF2009
+
+**Error.** A message or a job is enqueued after a block that owned a transaction, in the same method. The work has committed. When the process stops or the call fails between the two, the message or the job never exists.
+
+Reported on `IQueue.EnqueueAsync` and on the members of `IJobScheduler`, `ITimeJobManager<T>`, and `ICronJobManager<T>` that create a job. `IBus.PublishAsync` is not reported, because a signal that can be lost belongs after the block. The rule stays silent on a path where the block failed, and where a condition on the block's result can mean either. There is no code fix.
+
+**Wrong**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db, IJobScheduler scheduler)
+{
+    public async Task HandleAsync(Guid orderId, CancellationToken cancellationToken)
+    {
+        await factory.RunAsync(
+            db,
+            async (unit, ct) => await db.SaveChangesAsync(ct),
+            cancellationToken: cancellationToken
+        );
+
+        await scheduler.EnqueueAsync(new SendReceiptArgs(orderId), cancellationToken);
+    }
+}
+```
+
+**Right**
+
+```csharp
+public sealed record SendReceiptArgs(Guid OrderId);
+
+public sealed class PlaceOrder(IUnitOfWorkFactory factory, DbContext db)
+{
+    public Task HandleAsync(Guid orderId, CancellationToken cancellationToken) =>
+        factory.RunAsync(
+            db,
+            async (unit, ct) =>
+            {
+                await db.SaveChangesAsync(ct);
+                await unit.Jobs.EnqueueAsync(new SendReceiptArgs(orderId), ct);
+            },
+            cancellationToken: cancellationToken
+        );
+}
+```
+
+**Suppress:** fair when losing the message or the job is acceptable, or another process creates it again. Also suppress it on a host whose unit uses a different database from the message or job storage. Write that reason: `#pragma warning disable HF2009 // <why>`.
+
+## HF2010
+
+**Error.** A permission, setting, or feature write whose name ends in `AndCommitAsync` is called on `IPermissionManager`, `ISettingManager`, or `IFeatureManager` while a unit of work is in scope. The write commits before it returns, so the change stays when the unit rolls back.
+
+The helpers for a user, role, tenant, edition, or global value are reported too. Reads are not. The code fix swaps the receiver for `unit.Permissions`, `unit.Settings`, or `unit.Features` and drops `AndCommit` from the name.
+
+**Wrong**
+
+```csharp
+public sealed class ChangePlan(IFeatureManager features)
+{
+    private static readonly Feature<int> _Seats = new("Billing.Seats");
+
+    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
+        await features.SetForTenantAndCommitAsync(_Seats, 20, tenantId, cancellationToken);
+}
+```
+
+**Right**
+
+```csharp
+public sealed class ChangePlan
+{
+    private static readonly Feature<int> _Seats = new("Billing.Seats");
+
+    public async Task HandleAsync(IUnitOfWork unit, string tenantId, CancellationToken cancellationToken) =>
+        await unit.Features.SetForTenantAsync(_Seats, 20, tenantId, cancellationToken);
+}
+```
+
+**Suppress:** fair when the change must stay even if the unit rolls back. Write that reason: `#pragma warning disable HF2010 // <why>`. Also suppress it on a host whose unit uses a different database from the permission, setting, or feature storage, where the write on the unit throws.
 
 ## HF3001
 

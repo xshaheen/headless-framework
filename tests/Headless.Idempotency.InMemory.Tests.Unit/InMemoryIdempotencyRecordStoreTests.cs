@@ -355,6 +355,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
                     cancellationToken: AbortToken
                 );
 
+#pragma warning disable HF2005 // The rival scrub runs outside the unit on purpose, to wait on the record that the unit holds.
                 scrubTask = operations
                     .ReplaceResultsByTagAsync(
                         "subject:race",
@@ -363,6 +364,7 @@ public sealed class InMemoryIdempotencyRecordStoreTests : TestBase
                         cancellationToken: AbortToken
                     )
                     .AsTask();
+#pragma warning restore HF2005
             },
             AbortToken
         );

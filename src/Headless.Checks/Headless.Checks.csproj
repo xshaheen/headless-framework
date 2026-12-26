@@ -23,6 +23,20 @@
       ReferenceOutputAssembly="false"
       PrivateAssets="all"
     />
+    <ProjectReference
+      Include="..\Headless.UnitOfWork.Analyzers\Headless.UnitOfWork.Analyzers.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference
+      Include="..\Headless.UnitOfWork.Analyzers.CodeFixes\Headless.UnitOfWork.Analyzers.CodeFixes.csproj"
+      HeadlessAnalyzer="true"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
   </ItemGroup>
   <ItemGroup>
     <!-- Handlers of one domain event run in the order their modules were added. -->

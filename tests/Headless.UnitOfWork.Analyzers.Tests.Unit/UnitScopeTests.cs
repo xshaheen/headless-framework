@@ -22,6 +22,7 @@ public sealed class UnitScopeTests : TestBase
         using Headless.Settings;
         using Headless.UnitOfWork;
         using Microsoft.EntityFrameworkCore;
+        using NSubstitute;
 
         public sealed record OrderPlaced(int Id);
 
@@ -682,6 +683,218 @@ public sealed class UnitScopeTests : TestBase
 
         diagnostics.Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData("if (ok) { await unit.CompleteAsync(ct); } else { await unit.RollbackAsync(); }")]
+    [InlineData("if (ok) await unit.CompleteAsync(ct); else await unit.RollbackAsync();")]
+    [InlineData("if (ok) { await unit.CompleteAsync(ct); } else { await unit.RollbackAsync(); return; }")]
+    [InlineData("if (ok) { await unit.CompleteAsync(ct); } else { throw new InvalidOperationException(); }")]
+    [InlineData(
+        "if (ok) { await unit.CompleteAsync(ct); } else if (kind == 1) { await unit.RollbackAsync(); } else { return; }"
+    )]
+    [InlineData("await (ok ? unit.CompleteAsync(ct) : unit.RollbackAsync());")]
+    [InlineData("{ await unit.CompleteAsync(ct).ConfigureAwait(false); }")]
+    [InlineData("try { await unit.CompleteAsync(ct); } catch (Exception) { await unit.RollbackAsync(); }")]
+    [InlineData("try { GC.KeepAlive(ok); } finally { await unit.DisposeAsync(); }")]
+    [InlineData(
+        "switch (kind) { case 1: await unit.CompleteAsync(ct); break; case 2: return; default: { await unit.RollbackAsync(); break; } }"
+    )]
+    public async Task should_not_report_after_every_branch_ends_the_unit(string end) =>
+        (await _AnalyzeAfterAsync(end)).Should().BeEmpty();
+
+    [Theory]
+    [InlineData("if (ok) { await unit.RollbackAsync(); }")]
+    [InlineData("if (ok) { await unit.CompleteAsync(ct); } else { GC.KeepAlive(kind); }")]
+    [InlineData("if (ok) { return; } else { GC.KeepAlive(kind); }")]
+    [InlineData("try { await unit.CompleteAsync(ct); } catch (Exception) { GC.KeepAlive(kind); }")]
+    [InlineData("switch (kind) { case 1: await unit.CompleteAsync(ct); break; }")]
+    [InlineData(
+        "switch (kind) { case 1: if (ok) break; await unit.CompleteAsync(ct); break; default: await unit.RollbackAsync(); break; }"
+    )]
+    [InlineData("Func<ValueTask> later = () => unit.CompleteAsync(ct);")]
+    public async Task should_report_when_a_branch_leaves_the_unit_open(string end) =>
+        _ShouldReport(await _AnalyzeAfterAsync(end), "unit");
+
+    [Theory]
+    [InlineData("UnitOfWorkOutbox outbox", "outbox.PublishAsync(new OrderPlaced(1))")]
+    [InlineData("UnitOfWorkJobs jobs", "jobs.EnqueueAsync(new OrderPlaced(1))")]
+    [InlineData("UnitOfWorkSettings settings", "settings.SetForTenantAsync(Limit, 5, \"t1\")")]
+    public async Task should_not_report_an_enlisted_receiver_passed_as_a_parameter(string receiver, string call)
+    {
+        var diagnostics = await _AnalyzeAsync(
+            $$"""
+            public sealed class Handler
+            {
+                private static readonly Setting<int> Limit = new("Orders.Limit", SettingScope.Tenant);
+
+                public Task Write(IUnitOfWork unit, {{receiver}}) => {{call}};
+            }
+            """
+        );
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("if (context.UnitOfWork is not null) { CALL }", "context.UnitOfWork")]
+    [InlineData("if (context.UnitOfWork is null) return; CALL", "context.UnitOfWork")]
+    [InlineData(
+        "await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new OrderPlaced(2), ct); CALL",
+        "context.GetRequiredUnitOfWork()"
+    )]
+    [InlineData(
+        "CALL await context.GetRequiredUnitOfWork().Outbox.PublishAsync(new OrderPlaced(2), ct);",
+        "context.GetRequiredUnitOfWork()"
+    )]
+    [InlineData(
+        "CALL var unit = context.GetRequiredUnitOfWork(); GC.KeepAlive(unit);",
+        "context.GetRequiredUnitOfWork()"
+    )]
+    public async Task should_report_a_consumer_that_proves_its_unit_without_holding_it(string body, string unit)
+    {
+        foreach (var consumer in _Consumers)
+        {
+            _ShouldReport(await _AnalyzeConsumerAsync(consumer, body), unit);
+        }
+    }
+
+    [Theory]
+    // The host's inbox guarantee, the storage, and every-instance delivery decide whether this delivery has a unit.
+    [InlineData("CALL")]
+    [InlineData("if (context.UnitOfWork is null) { CALL }")]
+    [InlineData("GC.KeepAlive(context.UnitOfWork); CALL")]
+    [InlineData("if (ct.CanBeCanceled) { GC.KeepAlive(context.GetRequiredUnitOfWork()); } CALL")]
+    [InlineData("Func<IUnitOfWork> later = () => context.GetRequiredUnitOfWork(); GC.KeepAlive(later); CALL")]
+    [InlineData("var unit = context.GetRequiredUnitOfWork(); await unit.RollbackAsync(); CALL")]
+    [InlineData("context.GetRequiredUnitOfWork().OnCompleted(async () => { CALL });")]
+    public async Task should_not_report_a_consumer_that_does_not_prove_its_unit(string body)
+    {
+        foreach (var consumer in _Consumers)
+        {
+            (await _AnalyzeConsumerAsync(consumer, body)).Should().BeEmpty();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_guess_a_consumer_unit_when_nullable_analysis_is_off()
+    {
+        var diagnostics = await _AnalyzeConsumerAsync(
+            _Consumers[0],
+            "if (context.UnitOfWork != null) { CALL }",
+            NullableContextOptions.Disable
+        );
+
+        diagnostics.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("NSubstitute.Substitute.For<IUnitOfWork>()", false)]
+    [InlineData("FakeItEasy.A.Fake<IUnitOfWork>()", false)]
+    [InlineData("new Moq.Mock<IUnitOfWork>().Object", false)]
+    [InlineData("Units.A.Fake<IUnitOfWork>()", true)]
+    public async Task should_not_report_beside_a_unit_that_a_mocking_library_made(string unit, bool reported)
+    {
+        var diagnostics = await _AnalyzeMockAsync(
+            $"var unit = {unit}; await bus.PublishAsync(new OrderPlaced(1), ct);"
+        );
+
+        diagnostics.Should().HaveCount(reported ? 1 : 0);
+    }
+
+    [Theory]
+    [InlineData("await bus.Received(1).PublishAsync(new OrderPlaced(1), ct);", false)]
+    [InlineData("bus.PublishAsync(new OrderPlaced(1), ct).ReturnsForAnyArgs(default(PublishReceipt));", false)]
+    [InlineData("bus.When(b => b.PublishAsync(new OrderPlaced(1), ct)).Do(_ => { });", false)]
+    [InlineData("new Moq.Mock<IBus>().Verify(b => b.PublishAsync(new OrderPlaced(1), ct));", false)]
+    [InlineData("FakeItEasy.A.CallTo(() => bus.PublishAsync(new OrderPlaced(1), ct));", false)]
+    [InlineData("await Substitute.For<IBus>().PublishAsync(new OrderPlaced(1), ct);", true)]
+    public async Task should_not_report_a_call_that_sets_up_or_checks_a_mock(string call, bool reported)
+    {
+        var diagnostics = await _AnalyzeMockAsync($"var unit = held; {call}");
+
+        diagnostics.Should().HaveCount(reported ? 1 : 0);
+    }
+
+    /// <summary>NSubstitute is the real library. The others are the members the cases call, in the libraries' namespaces.</summary>
+    private Task<ImmutableArray<Diagnostic>> _AnalyzeMockAsync(string body) =>
+        _AnalyzeAsync(
+            $$"""
+            public sealed class HandlerTests(IBus bus)
+            {
+                private static readonly IUnitOfWork held = null!;
+
+                public async Task Test(CancellationToken ct)
+                {
+                    {{body}}
+                }
+            }
+
+            namespace FakeItEasy
+            {
+                public static class A
+                {
+                    public static T Fake<T>() where T : class => throw new Exception();
+                    public static void CallTo<T>(System.Linq.Expressions.Expression<Func<T>> call) => throw new Exception();
+                }
+            }
+
+            namespace Moq
+            {
+                public sealed class Mock<T> where T : class
+                {
+                    public T Object => throw new Exception();
+                    public void Verify<TResult>(System.Linq.Expressions.Expression<Func<T, TResult>> call) => throw new Exception();
+                }
+            }
+
+            namespace Units
+            {
+                public static class A { public static T Fake<T>() where T : class => throw new Exception(); }
+            }
+            """
+        );
+
+    /// <summary>The two kinds of consumer that can have a unit, as the class header and the method that receives it.</summary>
+    private static readonly string[] _Consumers =
+    [
+        "Consumer(IBus bus) : IConsume<OrderPlaced> { public async ValueTask ConsumeAsync(ConsumeContext<OrderPlaced> context, CancellationToken ct)",
+        "Consumer(IBus bus) { public async ValueTask ConsumeAsync(ConsumeBatchContext<OrderPlaced> context, CancellationToken ct)",
+    ];
+
+    private static Task<ImmutableArray<Diagnostic>> _AnalyzeConsumerAsync(
+        string consumer,
+        string body,
+        NullableContextOptions nullable = NullableContextOptions.Enable
+    ) =>
+        _AnalyzeAsync(
+            $$"""
+            public sealed class {{consumer}}
+                {
+                    {{body.Replace(
+                "CALL",
+                "await bus.PublishAsync(new OrderPlaced(1));",
+                StringComparison.Ordinal
+            )}}
+                }
+            }
+            """,
+            nullable
+        );
+
+    /// <summary>Publishes on its own after <paramref name="end"/> has done something with the unit.</summary>
+    private static Task<ImmutableArray<Diagnostic>> _AnalyzeAfterAsync(string end) =>
+        _AnalyzeAsync(
+            $$"""
+            public sealed class Handler(IBus bus)
+            {
+                public async Task Handle(IUnitOfWork unit, bool ok, int kind, CancellationToken ct)
+                {
+                    {{end}}
+                    await bus.PublishAsync(new OrderPlaced(1));
+                }
+            }
+            """
+        );
 
     private static Task<ImmutableArray<Diagnostic>> _AnalyzeAsync(
         string body,

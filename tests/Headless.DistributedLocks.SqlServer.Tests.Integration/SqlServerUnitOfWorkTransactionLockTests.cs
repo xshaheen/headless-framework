@@ -15,6 +15,8 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
+#pragma warning disable HF2003 // The tests take a session lock on purpose while a unit is open, to prove that it contends with the transaction lock.
+
 [Collection<SqlServerDistributedLockFixture>]
 public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributedLockFixture fixture) : TestBase
 {

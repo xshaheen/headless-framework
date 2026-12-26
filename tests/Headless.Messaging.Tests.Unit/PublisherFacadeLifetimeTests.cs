@@ -62,6 +62,7 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
                 async (unitOfWork, _) =>
                 {
                     // when
+#pragma warning disable HF2001 // The test publishes outside the unit on purpose, to prove that the row survives the rollback.
                     receipt =
                         lane is MessageLane.Bus
                             ? await scope
@@ -70,6 +71,7 @@ public sealed class PublisherFacadeLifetimeTests : TestBase
                             : await scope
                                 .ServiceProvider.GetRequiredService<IQueue>()
                                 .EnqueueAsync(new Placed("value"), AbortToken);
+#pragma warning restore HF2001
 
                     // then — the row is durable and visible immediately, before the unit is resolved
                     receipt.StorageId.Should().NotBeNull();

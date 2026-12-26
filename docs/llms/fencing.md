@@ -272,7 +272,7 @@ Enlisted calls (`unit.Leases.*`) follow the same rules as `unit.Sequences` (see 
 
 Autonomous calls open their own connection at READ COMMITTED and retry only a deadlock or serialization failure raised before the commit (PostgreSQL `40P01`/`40001`, SQL Server 1205/3960), in a fresh transaction, up to three attempts, waiting a jittered delay (`n × 10–50 ms` before retry `n`, on the registered `TimeProvider`) between them.
 
-With `Headless.UnitOfWork.Analyzers` referenced, [HF2004](diagnostics.md#hf2004) reports an `IFencedLeases` grant, renew, settle, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Leases`. `SweepExpiredAsync`, `GetStatusAsync`, `GetCurrentAsync`, `RevokeAsync`, and `PurgeAsync` are not reported; `RevokeAsync` has no enlisted form.
+[HF2004](diagnostics.md#hf2004) reports an `IFencedLeases` grant, renew, settle, or release made while a unit of work is in scope, and its code fix moves the call onto `unit.Leases`. `SweepExpiredAsync`, `GetStatusAsync`, `GetCurrentAsync`, `RevokeAsync`, and `PurgeAsync` are not reported; `RevokeAsync` has no enlisted form.
 
 ## Lease on your own row
 

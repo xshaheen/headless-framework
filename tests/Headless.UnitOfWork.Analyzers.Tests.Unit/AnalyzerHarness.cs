@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using System.Data.Common;
 using Headless.DistributedLocks;
+using Headless.Emails;
 using Headless.EntityFramework;
 using Headless.Features;
 using Headless.Fencing;
@@ -10,8 +11,13 @@ using Headless.Idempotency;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Permissions;
+using Headless.Primitives;
+using Headless.PushNotifications;
+using Headless.PushNotifications.Apns;
+using Headless.PushNotifications.Firebase;
 using Headless.Sequences;
 using Headless.Settings;
+using Headless.Sms;
 using Headless.UnitOfWork;
 using Headless.UnitOfWork.Analyzers;
 using Headless.UnitOfWork.Analyzers.CodeFixes;
@@ -33,6 +39,15 @@ internal static class AnalyzerHarness
 {
     private static readonly EnlistedReceiverCodeFixProvider _Provider = new();
 
+    /// <summary>Every rule runs over every source, so a test also shows that no other rule reports the same call.</summary>
+    private static readonly ImmutableArray<DiagnosticAnalyzer> _Analyzers =
+    [
+        new AutonomousReceiverAnalyzer(),
+        new SendInsideBlockAnalyzer(),
+        new EnqueueAfterBlockAnalyzer(),
+        new TrackedContextAnalyzer(),
+    ];
+
     private static readonly ImmutableArray<MetadataReference> _References =
         GeneratorCompilation.LoadedAssemblyReferences(
             typeof(IUnitOfWork).Assembly,
@@ -47,6 +62,14 @@ internal static class AnalyzerHarness
             typeof(System.ComponentModel.IListSource).Assembly,
             typeof(IQueryable).Assembly,
             typeof(Queryable).Assembly,
+            typeof(HttpClient).Assembly,
+            typeof(Result).Assembly,
+            typeof(System.Net.Http.Json.HttpClientJsonExtensions).Assembly,
+            typeof(IEmailSender).Assembly,
+            typeof(ISmsSender).Assembly,
+            typeof(IPushNotificationService).Assembly,
+            typeof(IApnsPushNotificationService).Assembly,
+            typeof(IFcmPushNotificationService).Assembly,
             typeof(IBus).Assembly,
             typeof(IQueue).Assembly,
             typeof(UnitOfWorkOutbox).Assembly,
@@ -58,6 +81,7 @@ internal static class AnalyzerHarness
             typeof(IIdempotentOperations).Assembly,
             typeof(IPermissionManager).Assembly,
             typeof(ISettingManager).Assembly,
+            typeof(Substitute).Assembly,
             typeof(IFeatureManager).Assembly
         );
 
@@ -164,9 +188,7 @@ internal static class AnalyzerHarness
             .Should()
             .BeEmpty("test sources must compile before the analyzer runs");
 
-        var diagnostics = await compilation
-            .WithAnalyzers([new AutonomousReceiverAnalyzer(), new TrackedContextAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync(cancellationToken);
+        var diagnostics = await compilation.WithAnalyzers(_Analyzers).GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         return [.. diagnostics.OrderBy(diagnostic => diagnostic.Location.SourceSpan.Start)];
     }
@@ -210,9 +232,7 @@ internal static class AnalyzerHarness
             .Should()
             .BeEmpty("the fixed source must compile without new errors or warnings");
 
-        var remaining = await compilation
-            .WithAnalyzers([new AutonomousReceiverAnalyzer(), new TrackedContextAnalyzer()])
-            .GetAnalyzerDiagnosticsAsync(cancellationToken);
+        var remaining = await compilation.WithAnalyzers(_Analyzers).GetAnalyzerDiagnosticsAsync(cancellationToken);
 
         remaining.Should().BeEmpty("a rewritten call goes through the enlisted receiver");
 

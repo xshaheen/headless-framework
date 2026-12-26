@@ -142,7 +142,9 @@ public sealed class SqlServerFencingLockingTests(SqlServerFencingFixture fixture
                 await unit.Leases.FenceAsync(granted.Lease!, AbortToken);
 
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+#pragma warning disable HF2004 // The rival grant runs outside the unit on purpose, to wait on the row that the unit holds.
                 var call = host.Leases.GrantAsync(kind, resource, _LongDuration, cts.Token).AsTask();
+#pragma warning restore HF2004
 
                 // The server waits until the grant queues on the fenced row, so the cancel cannot reach the call before its
                 // command does.

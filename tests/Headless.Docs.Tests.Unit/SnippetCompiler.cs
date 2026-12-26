@@ -268,10 +268,16 @@ internal static class SnippetCompiler
                     "Headless.Permissions",
                     "Headless.Settings",
                     "Headless.Features",
+                    "Headless.Emails",
                     "Microsoft.EntityFrameworkCore",
                 ],
                 Generator: null,
-                [() => new AutonomousReceiverAnalyzer(), () => new TrackedContextAnalyzer()]
+                [
+                    () => new AutonomousReceiverAnalyzer(),
+                    () => new SendInsideBlockAnalyzer(),
+                    () => new EnqueueAfterBlockAnalyzer(),
+                    () => new TrackedContextAnalyzer(),
+                ]
             ),
             ['H', 'F', '3', ..] => new(
                 [

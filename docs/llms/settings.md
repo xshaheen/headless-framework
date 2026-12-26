@@ -247,7 +247,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 }, ct);
 ```
 
-A manager write inside a unit still commits alone; with `Headless.UnitOfWork.Analyzers` referenced, [HF2010](diagnostics.md#hf2010) reports it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
+A manager write inside a unit still commits alone, and [HF2010](diagnostics.md#hf2010) fails the build on it. See [Names of writes that commit alone](unit-of-work.md#names-of-writes-that-commit-alone).
 
 **Verify:** in a test, throw after `unit.Settings.SetForTenantAsync` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 

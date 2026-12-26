@@ -2,13 +2,18 @@
 
 using System.Reflection;
 using Headless.DistributedLocks;
+using Headless.Emails;
 using Headless.Features;
 using Headless.Fencing;
 using Headless.Idempotency;
 using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Permissions;
+using Headless.PushNotifications;
+using Headless.PushNotifications.Apns;
+using Headless.PushNotifications.Firebase;
 using Headless.Settings;
+using Headless.Sms;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork.Analyzers;
 
@@ -46,6 +51,13 @@ public sealed class ReceiverRuleTests : TestBase
         typeof(IPermissionManager).Assembly,
         typeof(ISettingManager).Assembly,
         typeof(IFeatureManager).Assembly,
+        typeof(IEmailSender).Assembly,
+        typeof(ISmsSender).Assembly,
+        typeof(IPushNotificationService).Assembly,
+        typeof(IApnsPushNotificationService).Assembly,
+        typeof(IFcmPushNotificationService).Assembly,
+        typeof(HttpClient).Assembly,
+        typeof(System.Net.Http.Json.HttpClientJsonExtensions).Assembly,
     ];
 
     public static TheoryData<string> Receivers =>
@@ -112,6 +124,44 @@ public sealed class ReceiverRuleTests : TestBase
         // commits on its own.
         var facade = _Type(rule.EnlistedMetadataName!);
         _Members(facade).Select(member => _Signature(member, facade, member.Name)).Should().BeEquivalentTo(expected);
+    }
+
+    [Fact]
+    public void should_name_only_send_members_the_sender_has()
+    {
+        foreach (var (sender, members) in SendInsideBlockAnalyzer.Senders)
+        {
+            members.Should().BeSubsetOf(_Members(_Type(sender)).Select(member => member.Name), sender);
+        }
+    }
+
+    [Fact]
+    public void should_watch_every_member_of_the_framework_senders()
+    {
+        var framework = SendInsideBlockAnalyzer.Senders.Where(entry =>
+            entry.Type.StartsWith("Headless.", StringComparison.Ordinal)
+        );
+
+        foreach (var (sender, members) in framework)
+        {
+            members.Should().BeEquivalentTo(_Members(_Type(sender)).Select(member => member.Name).Distinct(), sender);
+        }
+    }
+
+    [Fact]
+    public void should_watch_after_a_block_exactly_the_members_that_create_a_message_or_a_job()
+    {
+        foreach (var rule in EnqueueAfterBlockAnalyzer.Enqueues)
+        {
+            var enlisted = ReceiverRule
+                .All.Single(candidate =>
+                    string.Equals(candidate.ReceiverMetadataName, rule.ReceiverMetadataName, StringComparison.Ordinal)
+                    && candidate.Accessor is not null
+                )
+                .Members.Except(["CancelKeyedAsync", "SignalAsync"]);
+
+            rule.Members.Should().BeEquivalentTo(enlisted, rule.ReceiverMetadataName);
+        }
     }
 
     [Theory]

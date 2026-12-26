@@ -20,6 +20,8 @@ using IsolationLevel = System.Data.IsolationLevel;
 
 namespace Tests;
 
+#pragma warning disable HF2010 // The tests commit a rival save on purpose while a unit is open, to prove how the two meet.
+
 /// <summary>
 /// <c>unit.Permissions</c> on every raw-ADO permissions provider: a grant, denial, or subject delete commits or rolls
 /// back with the caller's unit, the grant cache keeps its pre-commit value until the unit commits, an observed unit

@@ -264,9 +264,11 @@ public sealed class PostgreSqlSignalConformanceTests(PostgreSqlJobsCoordinationF
                 (await db.Set<JobSignalKeyEntity>().CountAsync(ct)).Should().Be(0);
 
                 // Competing transaction T2 commits an unmatched reply, filling the cap (1).
+#pragma warning disable HF2002 // The rival signal commits on its own on purpose, to make the snapshot of the unit stale.
                 (await host.Scheduler.SignalAsync(key, $"rr-1-{corr}", receipt, ct))
                     .Should()
                     .Be(JobSignalOutcome.Stored);
+#pragma warning restore HF2002
 
                 // T1 now tries to send a distinct occurrence under its stale REPEATABLE READ snapshot: the shared
                 // quota-bucket write must fence it with a retriable 40001 serialization conflict instead of admitting a
