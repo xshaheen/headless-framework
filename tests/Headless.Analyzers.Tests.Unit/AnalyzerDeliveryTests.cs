@@ -93,6 +93,25 @@ public sealed class AnalyzerDeliveryTests(AnalyzerDeliveryTests.PackageFeed feed
         analyzers.Should().Equal(_AnalyzerFileName);
     }
 
+    [Fact]
+    public async Task should_find_the_analyzer_when_the_carrier_is_packed_for_one_framework()
+    {
+        var result = await _RunDotNetAsync(
+            [
+                "msbuild",
+                RepositoryFiles.FullPath(_CarrierProject),
+                "-t:GetHeadlessAnalyzers",
+                "-getTargetResult:GetHeadlessAnalyzers",
+                $"-p:Configuration={_Configuration}",
+                "-p:TargetFramework=net11.0",
+            ],
+            AbortToken
+        );
+
+        result.ExitCode.Should().Be(0, result.Output.ToString());
+        result.Output.ToString().Should().Contain("netstandard2.0").And.NotContain("net11.0");
+    }
+
     private static async Task<IReadOnlyList<string>> _GetAnalyzersAsync(
         string project,
         string target,

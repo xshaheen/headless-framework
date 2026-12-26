@@ -4,7 +4,12 @@
   </PropertyGroup>
   <!-- The projects of this repository call this target through Directory.Build.targets, and the pack step calls it too. -->
   <Target Name="GetHeadlessAnalyzers" Returns="@(_HeadlessAnalyzerAssembly)">
-    <MSBuild Projects="@(ProjectReference->WithMetadataValue('HeadlessAnalyzer', 'true'))" Targets="GetTargetPath">
+    <!-- An analyzer targets netstandard2.0 only, so a framework set for the whole pack must not reach it. -->
+    <MSBuild
+      Projects="@(ProjectReference->WithMetadataValue('HeadlessAnalyzer', 'true'))"
+      Targets="GetTargetPath"
+      RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained"
+    >
       <Output TaskParameter="TargetOutputs" ItemName="_HeadlessAnalyzerAssembly" />
     </MSBuild>
   </Target>
