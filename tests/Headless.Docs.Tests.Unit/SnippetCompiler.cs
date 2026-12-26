@@ -192,11 +192,11 @@ internal static class SnippetCompiler
             .Where(block => string.Equals(block.Language, "xml", StringComparison.Ordinal))
             .SelectMany(block => XElement.Parse(block.Code).Elements("AdditionalFiles"))
             .ToDictionary(
-                item => item.Attribute("Update")!.Value,
+                item => item.Attribute("Include")!.Value,
                 item =>
                     item.Attributes()
                         .Where(attribute =>
-                            !string.Equals(attribute.Name.LocalName, "Update", StringComparison.Ordinal)
+                            !string.Equals(attribute.Name.LocalName, "Include", StringComparison.Ordinal)
                         )
                         .ToDictionary(
                             attribute => $"build_metadata.AdditionalFiles.{attribute.Name.LocalName}",
