@@ -17,7 +17,6 @@ using Microsoft.Extensions.Options;
 using Tests.Authentication;
 using Tests.Modules.Fixtures;
 using Tests.Serving.Fixtures;
-using Tests.Streaming;
 
 namespace Tests;
 
@@ -85,55 +84,43 @@ public sealed class DashboardUndefinedModeTests : TestBase
 
     [Theory]
     [MemberData(nameof(UndefinedModes))]
-    public async Task should_report_and_open_nothing_when_an_open_dashboard_loses_its_mode(
+    public async Task should_answer_no_request_until_an_open_dashboard_has_its_mode_back(
         DashboardAuthenticationMode? mode
     )
     {
         var auth = new SwitchableAuth { Mode = DashboardAuthenticationMode.Anonymous };
-        await using var app = await _StartShellAsync(auth);
+        using var hostEndpoints = new ChangingEndpointDataSource();
+        await using var app = await _StartShellAsync(auth, mapHost: host =>
+            ((IEndpointRouteBuilder)host).DataSources.Add(hostEndpoints)
+        );
         using var client = ShellTestHost.Client(app);
+        (HttpMethod Method, string Path)[] endpoints =
+        [
+            (HttpMethod.Get, "/headless/"),
+            (HttpMethod.Get, ShellTestHost.InfoPath),
+            (HttpMethod.Post, ShellTestHost.SessionPath),
+            (HttpMethod.Post, "/headless/api/auth/sign-out"),
+            (HttpMethod.Get, "/headless/api/diag/whoami"),
+            (HttpMethod.Get, "/headless/api/stream?topics=diag"),
+        ];
+
+        auth.Mode = mode;
+        // Routing builds every endpoint again, and a rule read from the changed mode would refuse to be built.
+        hostEndpoints.RaiseChanged();
+
+        foreach (var (method, path) in endpoints)
+        {
+            using var refused = await ShellTestHost.SendAsync(client, method, path, AbortToken);
+            refused.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable, "of {0} {1}", method, path);
+        }
+
+        auth.Mode = DashboardAuthenticationMode.Anonymous;
+
         (await ShellTestHost.InfoAsync(client, cookie: null, AbortToken))
             .GetProperty("authenticated")
             .GetBoolean()
             .Should()
             .BeTrue();
-
-        auth.Mode = mode;
-
-        var info = await ShellTestHost.InfoAsync(client, cookie: null, AbortToken);
-        info.GetProperty("authenticated").GetBoolean().Should().BeFalse();
-        info.GetProperty("canOperate").GetBoolean().Should().BeFalse();
-        info.GetProperty("modules").GetProperty("diag").GetProperty("canView").GetBoolean().Should().BeFalse();
-        using var signOut = await ShellTestHost.SendAsync(
-            client,
-            HttpMethod.Post,
-            "/headless/api/auth/sign-out",
-            AbortToken
-        );
-        signOut.StatusCode.Should().Be(HttpStatusCode.NotFound);
-    }
-
-    [Theory]
-    [MemberData(nameof(UndefinedModes))]
-    public async Task should_close_a_live_stream_at_once(DashboardAuthenticationMode? mode)
-    {
-        var auth = new SwitchableAuth { Mode = DashboardAuthenticationMode.Anonymous };
-        var time = ShellTestHost.NewTime();
-        await using var app = await StreamTestHost.StartAsync(
-            time,
-            new FakeChangeStore(time),
-            dashboard => dashboard.AddModule<DiagStreamModule, DiagStreamModuleOptions>("diag"),
-            services => services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(auth),
-            AbortToken
-        );
-        using var client = app.GetTestClient();
-        await using var open = await SseStream.OpenAsync(client, StreamTestHost.StreamPath("diag"), AbortToken);
-        (await open.NextAsync(AbortToken)).Should().NotBeNull();
-
-        auth.Mode = mode;
-
-        await using var stream = await SseStream.OpenAsync(client, StreamTestHost.StreamPath("diag"), AbortToken);
-        (await stream.NextAsync(AbortToken)).Should().BeNull();
     }
 
     [Theory]
@@ -234,7 +221,11 @@ public sealed class DashboardUndefinedModeTests : TestBase
         ];
     }
 
-    private Task<WebApplication> _StartShellAsync(SwitchableAuth auth, Action<IServiceCollection>? configure = null)
+    private Task<WebApplication> _StartShellAsync(
+        SwitchableAuth auth,
+        Action<IServiceCollection>? configure = null,
+        Action<WebApplication>? mapHost = null
+    )
     {
         return ShellTestHost.StartAsync(
             dashboard => dashboard.WithNoAuth().AddModule<DiagEndpointModule, DiagModuleOptions>("diag"),
@@ -246,6 +237,7 @@ public sealed class DashboardUndefinedModeTests : TestBase
                     services.AddSingleton<IOptionsMonitor<DashboardAuthenticationOptions>>(auth);
                     configure?.Invoke(services);
                 },
+                MapHost = mapHost,
             },
             AbortToken
         );

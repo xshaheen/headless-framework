@@ -153,7 +153,7 @@ public static class SetupDashboard
         var options = endpoints.ServiceProvider.GetRequiredService<IOptions<HeadlessDashboardOptions>>().Value;
         var basePath = DashboardSpaHelper.NormalizeMountBasePath(options.BasePath, nameof(MapHeadlessDashboard));
 
-        var group = endpoints.MapGroup(basePath);
+        var group = endpoints.MapGroup(basePath).WithMetadata(new DashboardModeMetadata(AuthenticationName));
         registration.Group = group;
 
         foreach (var mapEndpoints in registration.EndpointMappers)

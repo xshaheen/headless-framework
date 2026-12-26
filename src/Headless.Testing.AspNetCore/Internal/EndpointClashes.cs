@@ -108,10 +108,13 @@ internal sealed class EndpointClashes(IServiceProvider services)
             && edge.Endpoints.Distinct().Skip(1).Any();
     }
 
-    // A Headless policy that only selects wraps the endpoint that is left and never chooses between two.
+    // A Headless policy that only selects wraps or replaces the endpoint that is left and never chooses between two.
     private static bool _IsHeadless(MatcherPolicy policy)
     {
-        return policy.GetType().Assembly.GetName().Name?.StartsWith("Headless.Api", StringComparison.Ordinal) is true;
+        var assembly = policy.GetType().Assembly.GetName().Name;
+
+        return assembly is "Headless.Dashboard"
+            || assembly?.StartsWith("Headless.Api", StringComparison.Ordinal) is true;
     }
 
     // What matching reads from a pattern. A parameter's name, its default, and whether it is optional are left out:
