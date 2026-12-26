@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Http;
 namespace Headless.Dashboard;
 
 /// <summary>
-/// The JSON body of a command, confirm, or chunk call. Each endpoint reads the fields it needs and refuses the rest of
-/// the call's rules itself.
+/// The JSON body of a command, confirm, or chunk call. Each endpoint names the fields its call takes and checks the
+/// call's other rules itself.
 /// </summary>
 internal sealed record CommandCallBody
 {
@@ -28,13 +28,14 @@ internal sealed record CommandCallBody
 
     public string? Cursor { get; init; }
 
-    /// <summary>Reads the request body.</summary>
+    /// <summary>Reads the request body of a call that takes <paramref name="fields"/>.</summary>
     /// <returns>
-    /// The body, or the errors of every field of the wrong JSON type and every field no call takes, or of a body that is
-    /// not a JSON object.
+    /// The body, or the errors of every field the call does not take and every field of the wrong JSON type, or of a
+    /// body that is not a JSON object.
     /// </returns>
     public static async Task<(CommandCallBody? Body, IReadOnlyList<CommandFieldError> Errors)> ReadAsync(
         HttpRequest request,
+        IReadOnlyCollection<string> fields,
         CancellationToken cancellationToken
     )
     {
@@ -78,7 +79,18 @@ internal sealed record CommandCallBody
                 );
             }
 
-            var errors = new List<CommandFieldError>();
+            // Dropping a field sent in the wrong place would run the call without it. A Duplicate whose scheduledAt is
+            // beside the ids, not in the arguments, would start at once, and a confirm with ids beside its filter would
+            // cover every row the filter matches.
+            var errors = root.EnumerateObject()
+                .Select(static field => field.Name)
+                .Except(fields, StringComparer.Ordinal)
+                .Select(name => new CommandFieldError(
+                    name,
+                    DashboardValidation.InvalidRule,
+                    $"'{name}' is not a field of this call. Its fields are {string.Join(", ", fields)}."
+                ))
+                .ToList();
             var body = new CommandCallBody
             {
                 Ids = _Ids(root, errors),
@@ -90,40 +102,8 @@ internal sealed record CommandCallBody
                 Token = _String(root, "token", errors),
                 Cursor = _String(root, "cursor", errors),
             };
-            _CollectUnknownFields(root, errors);
 
             return errors.Count == 0 ? (body, []) : (null, errors);
-        }
-    }
-
-    // Dropping a field sent in the wrong place would run the command without it: a Duplicate whose scheduledAt sits
-    // beside the ids, not in the arguments, would start at once.
-    private static void _CollectUnknownFields(JsonElement root, List<CommandFieldError> errors)
-    {
-        foreach (var field in root.EnumerateObject())
-        {
-            if (
-                field.Name
-                is not (
-                    "ids"
-                    or "filter"
-                    or "arguments"
-                    or "reason"
-                    or "confirmed"
-                    or "typedCount"
-                    or "token"
-                    or "cursor"
-                )
-            )
-            {
-                errors.Add(
-                    new CommandFieldError(
-                        field.Name,
-                        DashboardValidation.InvalidRule,
-                        $"'{field.Name}' is not a field of this body. A command's own arguments go in 'arguments'."
-                    )
-                );
-            }
         }
     }
 

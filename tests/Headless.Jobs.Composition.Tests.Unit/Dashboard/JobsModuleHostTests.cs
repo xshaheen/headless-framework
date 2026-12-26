@@ -173,7 +173,13 @@ public sealed class JobsModuleHostTests : TestBase
         using var refused = await JobsDashboardHttpHost.PostAsync(
             client,
             JobsDashboardHttpHost.Commands + "/jobs.duplicate",
-            new { ids = new[] { job.Id.ToString() }, scheduledAt = "2026-11-06T13:00:00Z" },
+            new
+            {
+                ids = new[] { job.Id.ToString() },
+                reason = "replay later",
+                confirmed = true,
+                scheduledAt = "2026-11-06T13:00:00Z",
+            },
             cookie,
             AbortToken
         );

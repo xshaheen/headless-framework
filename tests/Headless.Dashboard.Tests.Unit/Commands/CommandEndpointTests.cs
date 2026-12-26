@@ -336,20 +336,36 @@ public sealed class CommandEndpointTests : TestBase
     [Theory]
     [InlineData(
         _RunRoute,
-        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}"""
+        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}""",
+        "scheduledAt",
+        "ids, filter, arguments, reason, confirmed, typedCount"
     )]
-    [InlineData(_RunRoute, """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":null}""")]
+    [InlineData(
+        _RunRoute,
+        """{"ids":["run-000001"],"reason":"stuck","confirmed":true,"scheduledAt":null}""",
+        "scheduledAt",
+        "ids, filter, arguments, reason, confirmed, typedCount"
+    )]
     [InlineData(
         _ConfirmRoute,
-        """{"filter":{"queue":"default"},"reason":"stuck","scheduledAt":"2026-12-15T10:00:00Z"}"""
+        """{"filter":{"queue":"default"},"reason":"stuck","ids":["run-000001"]}""",
+        "ids",
+        "filter, arguments, reason"
     )]
-    [InlineData(_ChunksRoute, """{"token":"not-a-token","confirmed":true,"scheduledAt":"2026-12-15T10:00:00Z"}""")]
-    public async Task should_answer_400_naming_the_field_and_run_nothing_when_a_body_has_a_field_no_call_takes(
+    [InlineData(
+        _ChunksRoute,
+        """{"token":"not-a-token","confirmed":true,"arguments":{"scheduledAt":"2026-12-15T10:00:00Z"}}""",
+        "arguments",
+        "token, cursor, confirmed, typedCount"
+    )]
+    public async Task should_answer_400_naming_the_field_and_run_nothing_when_a_body_has_a_field_its_call_does_not_take(
         string route,
-        string body
+        string body,
+        string field,
+        string callFields
     )
     {
-        // An argument sent beside the ids would otherwise be dropped, and the command would run without it.
+        // The call would otherwise run without the field, such as an argument beside the ids or ids beside a filter.
         await using var app = await _StartAsync();
         using var client = ShellTestHost.Client(app);
         var cookie = await ShellTestHost.SignInAsync(client, _Operator, AbortToken);
@@ -365,13 +381,13 @@ public sealed class CommandEndpointTests : TestBase
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var problem = await ReadAsync(response, AbortToken);
-        problem.GetProperty("rules").GetRawText().Should().Be("""{"scheduledAt":"invalid"}""");
+        problem.GetProperty("rules").GetRawText().Should().Be($$"""{"{{field}}":"invalid"}""");
         problem
             .GetProperty("errors")
-            .GetProperty("scheduledAt")[0]
+            .GetProperty(field)[0]
             .GetString()
             .Should()
-            .Be("'scheduledAt' is not a field of this body. A command's own arguments go in 'arguments'.");
+            .Be($"'{field}' is not a field of this call. Its fields are {callFields}.");
         _log.Entries.Should().BeEmpty();
         Module(app).Executed.Should().BeEmpty();
         Module(app).Chunks.Should().BeEmpty();

@@ -289,6 +289,78 @@ public sealed class MessagingCommandTests : TestBase
         _log.Entries.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(MessagingCommands.ResendId)]
+    [InlineData(MessagingCommands.DeleteId)]
+    public async Task should_refuse_an_operation_confirm_over_published_rows_when_its_filter_names_a_consumer(
+        string command
+    )
+    {
+        // given: a row the filter matches once its consumer is ignored
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken);
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        await MessagingRows.PublishedAsync(storage, "invoice-1", StatusName.Failed, AbortToken);
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var refused = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{command}/confirm",
+            new
+            {
+                filter = new { status = "Failed", consumer = MessagingRows.Consumer },
+                reason = "card processor recovered",
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var problem = await MessagingCommandHost.ReadAsync(refused, AbortToken);
+        problem.GetProperty("rules").GetRawText().Should().Be("""{"filter":"invalid"}""");
+        problem
+            .GetProperty("errors")
+            .GetProperty("filter")[0]
+            .GetString()
+            .Should()
+            .Be("Published messages have no consumer, so their filter does not take 'consumer'.");
+        _log.Entries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(MessagingCommands.ResendId, "", 1)]
+    [InlineData(MessagingCommands.ReExecuteId, MessagingRows.Consumer, 1)]
+    [InlineData(MessagingCommands.ReExecuteId, "billing.refund-consumer", 0)]
+    public async Task should_count_only_the_rows_of_the_consumer_when_an_operation_filter_names_one(
+        string command,
+        string consumer,
+        int count
+    )
+    {
+        // given: one failed row of each kind; a published failure group's filter carries an empty consumer
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken);
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        await MessagingRows.PublishedAsync(storage, "invoice-1", StatusName.Failed, AbortToken);
+        await MessagingCommandHost.InboxFailureAsync(storage, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var confirm = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{command}/confirm",
+            new { filter = new { status = "Failed", consumer }, reason = "card processor recovered" },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await MessagingCommandHost.ReadAsync(confirm, AbortToken)).GetProperty("count").GetInt32().Should().Be(count);
+    }
+
     [Fact]
     public async Task should_re_execute_each_row_once_when_an_operation_is_stopped_and_resumed_on_another_node()
     {
