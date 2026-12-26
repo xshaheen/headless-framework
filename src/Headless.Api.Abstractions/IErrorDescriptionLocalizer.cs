@@ -5,7 +5,7 @@ using Headless.Primitives;
 namespace Headless.Api;
 
 /// <summary>
-/// Localizes the description of an <see cref="ErrorDescriptor"/> before it is written to a
+/// Localizes the message of an <see cref="ErrorDescriptor"/> before it is written to a
 /// <c>ProblemDetails</c> response.
 /// </summary>
 /// <remarks>
@@ -13,11 +13,11 @@ namespace Headless.Api;
 /// <see cref="IProblemDetailsCreator.Normalize"/> calls this for every descriptor in the response's
 /// <c>error</c> and <c>errors</c> extensions, so the factories on <see cref="IProblemDetailsCreator"/>,
 /// the Minimal API <c>ToHttpResult</c> bridge, and the MVC <c>ToActionResult</c> bridge all apply it.
-/// Framework error codes already resolve their descriptions from localized resources; implement this
+/// Framework error codes already resolve their messages from localized resources; implement this
 /// to localize your own application's codes.
 /// </para>
 /// <para>
-/// Key the lookup on <see cref="ErrorDescriptor.Code"/>. The code, severity, and parameters are never
+/// Key the lookup on <see cref="ErrorDescriptor.Code"/>. The code and parameters are never
 /// changed, so clients that branch on the code are unaffected. The default registration returns
 /// <see langword="null"/> for every descriptor. The implementation is resolved as a singleton and
 /// is called concurrently, so read the culture per call (for example from
@@ -26,10 +26,10 @@ namespace Headless.Api;
 /// </remarks>
 public interface IErrorDescriptionLocalizer
 {
-    /// <summary>Returns the localized description for <paramref name="error"/>.</summary>
+    /// <summary>Returns the localized message for <paramref name="error"/>.</summary>
     /// <param name="error">The descriptor about to be written to the response.</param>
     /// <returns>
-    /// The localized description, or <see langword="null"/> to keep <see cref="ErrorDescriptor.Description"/>.
+    /// The localized message, or <see langword="null"/> to keep <see cref="ErrorDescriptor.Message"/>.
     /// </returns>
     string? Localize(ErrorDescriptor error);
 }

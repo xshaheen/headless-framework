@@ -18,7 +18,6 @@
       "request_timeout": "مهلة الطلب خلصت.",
       "not_implemented": "الوظيفة دي مش متنفذة لسه.",
       "payload_too_large": "حجم بيانات الطلب كبير جدًا ومينفعش يتعالج.",
-      "precondition_failed": "الشرط المسبق اللي الطلب بعته متحققش.",
       "precondition_required": "الطلب ده محتاج يتبعت معاه ترويسة شرط مسبق.",
       "service_unavailable": "الخدمة مش متاحة مؤقتًا. جرّب تاني بعد شوية.",
       "if_match_unsupported": "قيمة If-Match فيها ETag الواجهة البرمجية دي مش بتدعمه."

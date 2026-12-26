@@ -42,7 +42,7 @@ public sealed class HttpIdempotencyErrorsTests
     {
         var descriptor = HttpIdempotencyErrors.IdempotencyKeyReused();
 
-        descriptor.Description.Should().NotBeNullOrEmpty();
+        descriptor.Message.Should().NotBeNullOrEmpty();
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public sealed class HttpIdempotencyErrorsTests
     {
         var descriptor = HttpIdempotencyErrors.IdempotencyInFlight();
 
-        descriptor.Description.Should().NotBeNullOrEmpty();
+        descriptor.Message.Should().NotBeNullOrEmpty();
     }
 
     [Fact]
@@ -74,7 +74,7 @@ public sealed class HttpIdempotencyErrorsTests
     {
         var descriptor = HttpIdempotencyErrors.IdempotencyInFlightTimeout();
 
-        descriptor.Description.Should().NotBeNullOrEmpty();
+        descriptor.Message.Should().NotBeNullOrEmpty();
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public sealed class HttpIdempotencyErrorsTests
     {
         var descriptor = HttpIdempotencyErrors.IdempotencyBodyTooLarge();
 
-        descriptor.Description.Should().NotBeNullOrEmpty();
+        descriptor.Message.Should().NotBeNullOrEmpty();
     }
 
     [Fact]
@@ -114,6 +114,6 @@ public sealed class HttpIdempotencyErrorsTests
     {
         var descriptor = HttpIdempotencyErrors.IdempotencyKeyRequired();
 
-        descriptor.Description.Should().NotBeNullOrEmpty();
+        descriptor.Message.Should().NotBeNullOrEmpty();
     }
 }

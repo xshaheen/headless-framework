@@ -54,6 +54,16 @@
         "resolved": "3.0.359",
         "contentHash": "CBaezvN539ze4Sdr357ulqInzj5KpEWLNNDy+OGwLFPD64MWzG0cxylnuHteoTyFZd/97d8o8NB7qsxIfJL6TA=="
       },
+      "Microsoft.AspNetCore.Identity.EntityFrameworkCore": {
+        "type": "Direct",
+        "requested": "[11.0.1, )",
+        "resolved": "11.0.1",
+        "contentHash": "8gK23WIyYWa7EHuLWjvNuSort3YJle2nppR/JIPh4k7kcwmehl+caQhlD1EJKObr7JWMQ6/2GG4IgYBsIZhF/g==",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.Relational": "11.0.1",
+          "Microsoft.Extensions.Identity.Stores": "11.0.1"
+        }
+      },
       "Microsoft.AspNetCore.Mvc.Testing": {
         "type": "Direct",
         "requested": "[11.0.1, )",
@@ -243,6 +253,19 @@
         "resolved": "2.23.0",
         "contentHash": "nWArUZTdU7iqZLycLKWe0TDms48KKGE6pONH2terYNa8REXiqixrMOkf1sk5DHGMaUTqONU2YkS4SAXBhLStgw=="
       },
+      "Microsoft.AspNetCore.Cryptography.Internal": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "d2BeRgJuqg6xgdNq2EtZsq/v+WNCtkSJNbb0uPd5JbapcwQae2xgQbf6FENVu6OnI+5p3k2aZumSG5F3dD09OQ=="
+      },
+      "Microsoft.AspNetCore.Cryptography.KeyDerivation": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "PnJvCopkvLzU55sPE3xyrwSdrejlcxQal6sSKSq9hYhYiIdcPGUfXP/58wBuFMdSw6JmH/tdOHA8hRVZk63eHQ==",
+        "dependencies": {
+          "Microsoft.AspNetCore.Cryptography.Internal": "11.0.1"
+        }
+      },
       "Microsoft.AspNetCore.Metadata": {
         "type": "Transitive",
         "resolved": "11.0.1",
@@ -418,6 +441,25 @@
           "Microsoft.Extensions.Compliance.Redaction": "11.1.0",
           "Microsoft.Extensions.Http": "11.0.1",
           "Microsoft.Extensions.Telemetry": "11.1.0"
+        }
+      },
+      "Microsoft.Extensions.Identity.Core": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "MnceylT1hkvKmeR9h+AUY6/uiYYEUvDBMeOcIsQjPLLeYYkektNdvsCWxKNBtYvJhPr+s1+8MnALyzPwXRQ3pA==",
+        "dependencies": {
+          "Microsoft.AspNetCore.Cryptography.KeyDerivation": "11.0.1",
+          "Microsoft.Extensions.Diagnostics": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
+        }
+      },
+      "Microsoft.Extensions.Identity.Stores": {
+        "type": "Transitive",
+        "resolved": "11.0.1",
+        "contentHash": "yve31BRKKIPjyOngxaLOsGo/ZeuAAebOptVK1zmFDYc82R51Hef+HEDkraCwXkaGP8njnMV44GuyLTivVDHn3w==",
+        "dependencies": {
+          "Microsoft.Extensions.Identity.Core": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       },
       "Microsoft.Extensions.Logging.Configuration": {

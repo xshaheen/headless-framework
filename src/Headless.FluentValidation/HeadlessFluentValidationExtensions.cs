@@ -11,20 +11,19 @@ namespace FluentValidation;
 public static class HeadlessFluentValidationExtensions
 {
     /// <summary>
-    /// Applies an <see cref="ErrorDescriptor"/> to the rule, setting the error code, error message,
-    /// and severity in a single call.
+    /// Applies an <see cref="ErrorDescriptor"/> to the rule, setting the error code and message in a single call.
     /// </summary>
     /// <remarks>
-    /// The factory is called again for every failure, so a description read from a localized resource follows the
+    /// The factory is called again for every failure, so a message read from a localized resource follows the
     /// culture of the request being validated. Validators are commonly registered as singletons and built once, so
-    /// a description captured at construction would answer every later request in the language of the first. The
-    /// code and severity are read once, when the rule is built, and must not depend on the culture.
+    /// a message captured at construction would answer every later request in the language of the first. The code is
+    /// read once, when the rule is built, and must not depend on the culture.
     /// </remarks>
     /// <typeparam name="T">The type being validated.</typeparam>
     /// <typeparam name="TProperty">The property type being validated.</typeparam>
     /// <param name="rule">The rule builder options to configure.</param>
     /// <param name="errorDescriptorFactory">
-    /// Creates the descriptor whose code, description, and severity are applied to the rule, for example a describer
+    /// Creates the descriptor whose code and message are applied to the rule, for example a describer
     /// method group such as <c>FluentValidatorErrors.InvalidSlug</c>.
     /// </param>
     /// <returns>The same rule builder options for chaining.</returns>
@@ -37,14 +36,12 @@ public static class HeadlessFluentValidationExtensions
 
         var errorDescriptor = errorDescriptorFactory();
 
-        return rule.WithErrorCode(errorDescriptor.Code)
-            .WithMessage(_ => _Describe(errorDescriptorFactory()))
-            .WithSeverity(errorDescriptor.Severity.ToSeverity());
+        return rule.WithErrorCode(errorDescriptor.Code).WithMessage(_ => _Describe(errorDescriptorFactory()));
     }
 
     /// <summary>
-    /// Creates a <see cref="ValidationFailure"/> from an <see cref="ErrorDescriptor"/>, carrying its code, description,
-    /// severity, and params.
+    /// Creates a <see cref="ValidationFailure"/> from an <see cref="ErrorDescriptor"/>, carrying its code, message,
+    /// and params.
     /// </summary>
     /// <remarks>
     /// Use it where a rule adds a failure by hand, such as <c>context.AddFailure(...)</c> inside <c>Custom</c>. A failure
@@ -53,8 +50,8 @@ public static class HeadlessFluentValidationExtensions
     /// <see cref="ToErrorDescriptors"/> reads back, keeping only the scalar values. A descriptor without params produces a failure whose
     /// <see cref="ValidationFailure.FormattedMessagePlaceholderValues"/> is <see langword="null"/>.
     /// <para>
-    /// The description becomes the failure's message as it is: no FluentValidation message formatting runs on a failure
-    /// added by hand. Format a templated description, such as a <see cref="Headless.FluentValidation.FluentValidatorErrors"/> text with a
+    /// The message goes on the failure as it is: no FluentValidation message formatting runs on a failure
+    /// added by hand. Format a templated message, such as a <see cref="Headless.FluentValidation.FluentValidatorErrors"/> text with a
     /// <c>{PropertyValue}</c> placeholder, before you call this method, or attach that descriptor to a rule with
     /// <see cref="WithErrorDescriptor{T,TProperty}"/> instead.
     /// </para>
@@ -64,7 +61,7 @@ public static class HeadlessFluentValidationExtensions
     /// The property path the failure belongs to, for example <c>context.PropertyPath</c> inside a <c>Custom</c> rule.
     /// </param>
     /// <param name="attemptedValue">The value that failed validation, or <see langword="null"/> when there is none.</param>
-    /// <returns>A new failure with the descriptor's code, description, severity, and params.</returns>
+    /// <returns>A new failure with the descriptor's code, message, and params.</returns>
     public static ValidationFailure ToValidationFailure(
         this ErrorDescriptor errorDescriptor,
         string propertyName,
@@ -77,7 +74,6 @@ public static class HeadlessFluentValidationExtensions
         return new ValidationFailure(propertyName, _Describe(errorDescriptor), attemptedValue)
         {
             ErrorCode = errorDescriptor.Code,
-            Severity = errorDescriptor.Severity.ToSeverity(),
             // FluentValidation annotates the placeholder values as non-null, but its own formatter stores null values
             // there too, so a null param value is a valid entry and the forgiving operator only bridges the annotation.
             FormattedMessagePlaceholderValues = errorDescriptor.Params is { Count: > 0 } descriptorParams
@@ -88,24 +84,7 @@ public static class HeadlessFluentValidationExtensions
 
     private static string _Describe(ErrorDescriptor errorDescriptor)
     {
-        return string.IsNullOrWhiteSpace(errorDescriptor.Description)
-            ? errorDescriptor.Code
-            : errorDescriptor.Description;
-    }
-
-    /// <summary>Converts a FluentValidation <see cref="ValidationSeverity"/> to the Headless <see cref="Severity"/> equivalent.</summary>
-    /// <param name="severity">The FluentValidation severity to convert.</param>
-    /// <returns>The corresponding <see cref="Severity"/> value.</returns>
-    public static Severity ToSeverity(this ValidationSeverity severity)
-    {
-        return severity switch
-        {
-            ValidationSeverity.Information => Severity.Info,
-            ValidationSeverity.Warning => Severity.Warning,
-            ValidationSeverity.Error => Severity.Error,
-            > ValidationSeverity.Error => Severity.Error,
-            < ValidationSeverity.Information => Severity.Info,
-        };
+        return string.IsNullOrWhiteSpace(errorDescriptor.Message) ? errorDescriptor.Code : errorDescriptor.Message;
     }
 
     /// <summary>
@@ -117,7 +96,7 @@ public static class HeadlessFluentValidationExtensions
     /// Each descriptor's params keep only scalar placeholder values: strings, characters, booleans, numbers, dates and
     /// times, GUIDs, enums, and <see langword="null"/>. <c>PropertyValue</c>, the value the caller submitted, is always
     /// left out, so a 422 response never echoes the request's data. A non-scalar value, such as a nested object or a
-    /// collection, is left out too. The description was already formatted from every placeholder value.
+    /// collection, is left out too. The message was already formatted from every placeholder value.
     /// </remarks>
     /// <param name="failures">The validation failures to convert.</param>
     /// <returns>
@@ -159,18 +138,11 @@ public static class HeadlessFluentValidationExtensions
                         }
                     }
 
-                    var severity = _ToValidationSeverity(failure.Severity);
-
                     // No params survive when the failure was constructed manually (no message formatting ran) or every
                     // placeholder value was dropped, so fall back to the parameterless-descriptor constructor.
                     return paramsDictionary is null
-                        ? new ErrorDescriptor(code: errorCode, description: failure.ErrorMessage, severity: severity)
-                        : new ErrorDescriptor(
-                            code: errorCode,
-                            description: failure.ErrorMessage,
-                            paramsDictionary: paramsDictionary,
-                            severity: severity
-                        );
+                        ? new ErrorDescriptor(errorCode, failure.ErrorMessage)
+                        : new ErrorDescriptor(errorCode, failure.ErrorMessage, paramsDictionary);
                 },
                 StringComparer.Ordinal
             )
@@ -231,15 +203,5 @@ public static class HeadlessFluentValidationExtensions
                 or TimeSpan
                 or Guid
                 or Enum;
-    }
-
-    private static ValidationSeverity _ToValidationSeverity(Severity severity)
-    {
-        return severity switch
-        {
-            Severity.Info => ValidationSeverity.Information,
-            Severity.Warning => ValidationSeverity.Warning,
-            _ => ValidationSeverity.Error,
-        };
     }
 }

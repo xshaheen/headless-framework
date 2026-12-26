@@ -4,7 +4,7 @@ using Headless.Primitives;
 
 namespace Headless.Api;
 
-/// <summary>Default <see cref="IErrorDescriptionLocalizer"/> that keeps every description as written.</summary>
+/// <summary>Default <see cref="IErrorDescriptionLocalizer"/> that keeps every message as written.</summary>
 internal sealed class NullErrorDescriptionLocalizer : IErrorDescriptionLocalizer
 {
     public static NullErrorDescriptionLocalizer Instance { get; } = new();

@@ -67,19 +67,15 @@ internal sealed class ProblemDetailsCreator(
         return problemDetails;
     }
 
-    public ProblemDetails Conflict(params IReadOnlyCollection<ErrorDescriptor> errors)
+    public ProblemDetails Conflict(string? detail = null, ErrorDescriptor? error = null)
     {
-        var problemDetails = new ProblemDetails
-        {
-            Status = StatusCodes.Status409Conflict,
-            Title = HeadlessProblemDetailsConstants.Titles.Conflict,
-            Detail = ApiMessagesText.Problem.Conflict(),
-            Extensions = { ["errors"] = errors },
-        };
-
-        _Normalize(problemDetails);
-
-        return problemDetails;
+        return _CreateSingleError(
+            StatusCodes.Status409Conflict,
+            HeadlessProblemDetailsConstants.Titles.Conflict,
+            detail,
+            static () => ApiMessagesText.Problem.Conflict(),
+            error
+        );
     }
 
     public ProblemDetails Forbidden(string? detail = null, ErrorDescriptor? error = null)
@@ -121,7 +117,7 @@ internal sealed class ProblemDetailsCreator(
             StatusCodes.Status412PreconditionFailed,
             HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
             detail,
-            static () => ApiMessagesText.Problem.PreconditionFailed(),
+            static () => ApiMessagesText.General.PreconditionFailed(),
             error
         );
     }
@@ -207,17 +203,16 @@ internal sealed class ProblemDetailsCreator(
     {
         Argument.IsNotNull(problemDetails);
 
-        _LocalizeErrors(problemDetails);
+        _WriteErrors(problemDetails);
 
-        // When a single error descriptor is carried and the caller left Detail unset, promote the localized
-        // descriptor description into Detail before falling back to the status's generic text.
+        // The caller left Detail unset, so it carries the message of the one error before the status's generic text.
         if (
             problemDetails.Detail is null
-            && problemDetails.Extensions.TryGetValue("error", out var carriedError)
-            && carriedError is ErrorDescriptor descriptor
+            && problemDetails.Extensions.TryGetValue("error", out var carried)
+            && carried is ProblemDetailsError carriedError
         )
         {
-            problemDetails.Detail = descriptor.Description;
+            problemDetails.Detail = carriedError.Message;
         }
 
         switch (problemDetails.Status)
@@ -227,12 +222,7 @@ internal sealed class ProblemDetailsCreator(
                 problemDetails.Detail ??= ApiMessagesText.Problem.InternalError();
 
                 break;
-            case 404
-                when !string.Equals(
-                    problemDetails.Title,
-                    HeadlessProblemDetailsConstants.Titles.EntityNotFound,
-                    StringComparison.Ordinal
-                ):
+            case 404 when !_IsEntityNotFound(problemDetails):
                 problemDetails.Title = HeadlessProblemDetailsConstants.Titles.EndpointNotFound;
                 problemDetails.Detail ??= _EndpointNotFoundDetail();
 
@@ -251,7 +241,7 @@ internal sealed class ProblemDetailsCreator(
             case 412:
                 problemDetails.Title ??= HeadlessProblemDetailsConstants.Titles.PreconditionFailed;
                 problemDetails.Type ??= HeadlessProblemDetailsConstants.Types.PreconditionFailed;
-                problemDetails.Detail ??= ApiMessagesText.Problem.PreconditionFailed();
+                problemDetails.Detail ??= ApiMessagesText.General.PreconditionFailed();
 
                 break;
             case 413:
@@ -355,107 +345,89 @@ internal sealed class ProblemDetailsCreator(
         return ApiMessagesText.Problem.EndpointNotFound(httpContextAccessor.HttpContext?.Request.Path.Value ?? "");
     }
 
-    // Runs in Normalize, not in each factory, so descriptors a caller stamps on its own ProblemDetails
-    // before normalizing (middleware, filters) are localized the same way as the factories' output.
-    private void _LocalizeErrors(ProblemDetails problemDetails)
+    // Runs in Normalize, not in each factory, so an error a caller stamps on its own ProblemDetails before normalizing
+    // (middleware, filters) is localized and written in the same shape as the factories' output. A second call finds
+    // only ProblemDetailsError values and changes nothing.
+    private void _WriteErrors(ProblemDetails problemDetails)
     {
         var extensions = problemDetails.Extensions;
 
+        if (extensions.TryGetValue("errors", out var many))
+        {
+            if (many is IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> fields)
+            {
+                extensions["errors"] = fields.ToDictionary(
+                    field => field.Key,
+                    IReadOnlyList<ProblemDetailsError> (field) => [.. field.Value.Select(_ToWire)],
+                    StringComparer.Ordinal
+                );
+            }
+        }
+        else if (!extensions.ContainsKey("error") && _CreateDefaultError(problemDetails) is { } defaultError)
+        {
+            extensions["error"] = defaultError;
+        }
+
         if (extensions.TryGetValue("error", out var single) && single is ErrorDescriptor error)
         {
-            extensions["error"] = _Localize(error);
-        }
-
-        if (!extensions.TryGetValue("errors", out var many))
-        {
-            return;
-        }
-
-        switch (many)
-        {
-            case IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> fieldErrors:
-                extensions["errors"] = _LocalizeFieldErrors(fieldErrors) ?? fieldErrors;
-                break;
-            case IReadOnlyCollection<ErrorDescriptor> errors:
-                extensions["errors"] = _LocalizeAll(errors) ?? errors;
-                break;
+            extensions["error"] = _ToWire(error);
         }
     }
 
-    // The two helpers below return null when no description changes, so the default no-op localizer
-    // leaves the caller's collections in place and allocates nothing.
-    private Dictionary<string, IReadOnlyList<ErrorDescriptor>>? _LocalizeFieldErrors(
-        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> fieldErrors
-    )
+    // A status an error kind answers with always carries an error, so a client reads the code in one place whether or
+    // not the failure named its own. The other statuses have no default code to give.
+    private ErrorDescriptor? _CreateDefaultError(ProblemDetails problemDetails)
     {
-        Dictionary<string, IReadOnlyList<ErrorDescriptor>>? localized = null;
-        var index = 0;
-
-        foreach (var (field, errors) in fieldErrors)
+        var (code, message) = problemDetails.Status switch
         {
-            var localizedErrors = _LocalizeAll(errors);
+            StatusCodes.Status401Unauthorized => (
+                CommonErrorCodes.Unauthenticated,
+                ApiMessagesText.Problem.Unauthorized()
+            ),
+            StatusCodes.Status403Forbidden => (CommonErrorCodes.Forbidden, ApiMessagesText.Problem.Forbidden()),
+            StatusCodes.Status404NotFound => (
+                CommonErrorCodes.NotFound,
+                _IsEntityNotFound(problemDetails) ? ApiMessagesText.Problem.EntityNotFound() : _EndpointNotFoundDetail()
+            ),
+            StatusCodes.Status409Conflict => (CommonErrorCodes.Conflict, ApiMessagesText.Problem.Conflict()),
+            StatusCodes.Status412PreconditionFailed => (
+                CommonErrorCodes.PreconditionFailed,
+                ApiMessagesText.General.PreconditionFailed()
+            ),
+            StatusCodes.Status429TooManyRequests => (
+                CommonErrorCodes.RateLimited,
+                ApiMessagesText.Problem.TooManyRequests()
+            ),
+            StatusCodes.Status503ServiceUnavailable => (
+                CommonErrorCodes.Unavailable,
+                ApiMessagesText.Problem.ServiceUnavailable()
+            ),
+            _ => ((string?)null, string.Empty),
+        };
 
-            if (localizedErrors is not null && localized is null)
-            {
-                localized = new(fieldErrors.Count, StringComparer.Ordinal);
-
-                foreach (var (previousField, previousErrors) in fieldErrors.Take(index))
-                {
-                    localized[previousField] = previousErrors;
-                }
-            }
-
-            localized?[field] = localizedErrors ?? errors;
-
-            index++;
-        }
-
-        return localized;
+        return code is null ? null : new ErrorDescriptor(code, problemDetails.Detail ?? message);
     }
 
-    private List<ErrorDescriptor>? _LocalizeAll(IReadOnlyCollection<ErrorDescriptor> errors)
+    private static bool _IsEntityNotFound(ProblemDetails problemDetails)
     {
-        List<ErrorDescriptor>? localized = null;
-        var index = 0;
-
-        foreach (var error in errors)
-        {
-            var result = _Localize(error);
-
-            if (localized is null && !ReferenceEquals(result, error))
-            {
-                localized = [with(errors.Count), .. errors.Take(index)];
-            }
-
-            localized?.Add(result);
-            index++;
-        }
-
-        return localized;
+        return string.Equals(
+            problemDetails.Title,
+            HeadlessProblemDetailsConstants.Titles.EntityNotFound,
+            StringComparison.Ordinal
+        );
     }
 
-    // Builds a copy instead of mutating: descriptors are shared reference types, and the caller may
-    // reuse the same instance for another response under another culture.
-    private ErrorDescriptor _Localize(ErrorDescriptor error)
+    private ProblemDetailsError _ToWire(ErrorDescriptor error)
     {
-        var description = errorDescriptionLocalizer.Localize(error);
+        var wire = ProblemDetailsError.From(error);
 
-        if (description is null || string.Equals(description, error.Description, StringComparison.Ordinal))
-        {
-            return error;
-        }
-
-        return error.Params is { } parameters
-            ? new ErrorDescriptor(error.Code, description, parameters, error.Severity)
-            : new ErrorDescriptor(error.Code, description, error.Severity);
+        return errorDescriptionLocalizer.Localize(error) is { } message ? wire with { Message = message } : wire;
     }
 
     private static void _SetError(ProblemDetails problemDetails, ErrorDescriptor? error)
     {
         if (error is not null)
         {
-            // Project to a minimal { code, description } shape — Severity and Params are
-            // server-side metadata that don't belong on the wire for the single-error discriminator.
             problemDetails.Extensions["error"] = error;
         }
     }

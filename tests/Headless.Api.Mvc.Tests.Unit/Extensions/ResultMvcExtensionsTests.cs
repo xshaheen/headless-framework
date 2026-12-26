@@ -96,13 +96,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
 
         // then
         var body = _AssertProblemResult<ConflictObjectResult>(actionResult.Result, StatusCodes.Status409Conflict);
-        body.Extensions["errors"]
-            .Should()
-            .BeAssignableTo<IReadOnlyCollection<ErrorDescriptor>>()
-            .Which.Should()
-            .ContainSingle()
-            .Which.Description.Should()
-            .Be("نفدت الكمية");
+        body.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Message.Should().Be("نفدت الكمية");
     }
 
     #endregion
@@ -349,9 +343,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
         // then
         creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
         creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Single().Code == "g:conflict"));
+        creator.Received(1).Conflict(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:conflict"));
     }
 
     [Fact]
@@ -369,23 +361,17 @@ public sealed class ResultMvcExtensionsTests : TestBase
     }
 
     [Fact]
-    public void should_preserve_all_conflict_descriptors_when_mapping_to_409()
+    public void should_preserve_conflict_descriptor_when_mapping_to_409()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var errors = new[]
-        {
-            new ErrorDescriptor("user:duplicate_email", "Email already exists").WithParam("email", "a@b.com"),
-            new ErrorDescriptor("user:duplicate_phone", "Phone already exists"),
-        };
+        var descriptor = new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
 
         // when
-        _ = new ConflictError(errors).ToActionResult(_CreateController(), creator);
+        _ = new ConflictError(descriptor).ToActionResult(_CreateController(), creator);
 
         // then
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.SequenceEqual(errors)));
+        creator.Received(1).Conflict(error: descriptor);
     }
 
     [Fact]
@@ -509,7 +495,7 @@ public sealed class ResultMvcExtensionsTests : TestBase
             .Returns(new ProblemDetails { Status = StatusCodes.Status503ServiceUnavailable, Title = "unavailable" });
 
         creator
-            .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status409Conflict, Title = "Conflict" });
 
         return creator;

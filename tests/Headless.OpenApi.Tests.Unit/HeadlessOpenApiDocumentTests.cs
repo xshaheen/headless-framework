@@ -343,7 +343,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         ((int?)responses["422"]!["content"]!["application/problem+json"]!["example"]!["status"]).Should().Be(422);
         _ProblemSchemaRef(responses["429"]!).Should().Be("#/components/schemas/TooManyRequestsProblemDetails");
         var tooMany = document.Schema("TooManyRequestsProblemDetails");
-        tooMany.Required().Should().Contain("retryAfter").And.NotContain(["limit", "windowSeconds", "error"]);
+        tooMany.Required().Should().Contain(["retryAfter", "error"]).And.NotContain(["limit", "windowSeconds"]);
         tooMany["properties"]!["limit"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
         ((string?)tooMany["properties"]!["limit"]!["format"]).Should().Be("int32");
         tooMany["properties"]!["windowSeconds"]!["type"]!.ToJsonString().Should().Be("""["null","integer"]""");
@@ -356,11 +356,11 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         var notFound = document.Operation("/api/products/{id}", "get")["responses"]!["404"]!;
         _ProblemSchemaRef(notFound).Should().Be("#/components/schemas/EntityNotFoundProblemDetails");
 
-        // The optional descriptor stays optional and nullable; the nested type is shared, not repeated.
+        // A 400 may carry no error, so its member stays optional and nullable; the nested type is shared, not repeated.
         var badRequest = document.Schema("BadRequestProblemDetails");
         badRequest.Required().Should().NotContain("error").And.Contain(["type", "status", "traceId", "timestamp"]);
         var error = badRequest["properties"]!["error"]!["oneOf"]!.AsArray();
-        ((string?)error[0]!["$ref"]).Should().Be("#/components/schemas/ErrorDescriptor");
+        ((string?)error[0]!["$ref"]).Should().Be("#/components/schemas/ProblemDetailsError");
         ((string?)error[1]!["type"]).Should().Be("null");
     }
 
@@ -726,7 +726,7 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
         responses["500"]!["headers"].Should().BeNull();
 
         var unavailable = document.Schema("ServiceUnavailableProblemDetails");
-        unavailable.Required().Should().NotContain(["retryAfter", "error"]).And.Contain(["detail", "traceId"]);
+        unavailable.Required().Should().NotContain("retryAfter").And.Contain(["detail", "traceId", "error"]);
         unavailable["properties"]!["retryAfter"]!.Types().Should().BeEquivalentTo(["null", "integer"]);
         document.Schema("InternalServerErrorProblemDetails")["properties"]!["error"].Should().BeNull();
     }

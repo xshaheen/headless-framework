@@ -49,7 +49,7 @@ internal static class ModelBindingFailureResponse
     {
         var error = GeneralErrors.InvalidParameterValue(parameter);
 
-        return problemDetailsCreator.BadRequest(error.Description, error);
+        return problemDetailsCreator.BadRequest(error.Message, error);
     }
 
     // The JSON input formatter files a missing body under the empty key and a member it cannot read under its JSON

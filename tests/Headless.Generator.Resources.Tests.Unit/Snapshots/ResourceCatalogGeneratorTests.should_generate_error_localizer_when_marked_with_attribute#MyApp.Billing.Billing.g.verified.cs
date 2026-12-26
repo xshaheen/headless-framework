@@ -42,12 +42,12 @@ public static partial class BillingErrors
     {
         var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
         var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-        var description = __ui.TwoLetterISOLanguageName switch
+        var __message = __ui.TwoLetterISOLanguageName switch
         {
             "ar" => string.Create(__fmt, $"تم تجاوز الحد {limit}."),
             _ => string.Create(__fmt, $"Limit {limit} exceeded."),
         };
 
-        return new global::Headless.Primitives.ErrorDescriptor(Codes.LimitExceeded, description, ("limit", (object?)limit));
+        return new global::Headless.Primitives.ErrorDescriptor(Codes.LimitExceeded, __message, ("limit", (object?)limit));
     }
 }

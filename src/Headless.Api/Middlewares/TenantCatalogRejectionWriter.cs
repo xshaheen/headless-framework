@@ -142,6 +142,6 @@ internal static class TenantCatalogRejectionWriter
     // contradict the error.
     private static ProblemDetails _BadRequest(IProblemDetailsCreator problemDetailsCreator, ErrorDescriptor error)
     {
-        return problemDetailsCreator.BadRequest(detail: error.Description, error: error);
+        return problemDetailsCreator.BadRequest(detail: error.Message, error: error);
     }
 }

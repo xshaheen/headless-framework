@@ -30,13 +30,13 @@ public static partial class OrderErrors
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
             var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
-            var description = __ui.TwoLetterISOLanguageName switch
+            var __message = __ui.TwoLetterISOLanguageName switch
             {
                 "ar" => string.Create(__fmt, $"تجاوزت الحد المسموح ({maxAttempts}). حاول مرة أخرى بعد {wait}."),
                 _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
             };
 
-            return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, description, ("maxAttempts", (object?)maxAttempts));
+            return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, __message, ("maxAttempts", (object?)maxAttempts));
         }
     }
 }

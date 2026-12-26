@@ -32,21 +32,19 @@ public sealed class ErrorTests
     }
 
     [Fact]
-    public void should_preserve_all_error_descriptors_when_creating_conflict_error()
+    public void should_keep_the_descriptor_when_creating_conflict_error()
     {
         // given
-        var errors = new[]
-        {
-            new ErrorDescriptor("user:duplicate_email", "Email already exists").WithParam("email", "a@b.com"),
-            new ErrorDescriptor("user:duplicate_phone", "Phone already exists"),
-        };
+        var descriptor = new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
 
         // when
-        var error = new ConflictError(errors);
+        var error = new ConflictError(descriptor);
 
         // then
-        error.Errors.Should().Equal(errors);
-        error.Errors[0].Params.Should().ContainKey("email").WhoseValue.Should().Be("a@b.com");
+        error.Descriptor.Should().BeSameAs(descriptor);
+        error.Code.Should().Be("user:duplicate_email");
+        error.Message.Should().Be("Email already exists");
+        error.Descriptor.Params.Should().ContainKey("email").WhoseValue.Should().Be("a@b.com");
     }
 
     [Fact]
@@ -308,26 +306,22 @@ public sealed class ErrorTests
     }
 
     [Fact]
-    public void should_snapshot_conflict_and_validation_collections()
+    public void should_snapshot_validation_collections()
     {
         // given
         var first = new ErrorDescriptor("first", "First");
-        var conflictInput = new[] { first };
         var validationInput = new[] { first };
         var validationMap = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
         {
             ["email"] = validationInput,
         };
-        var conflict = new ConflictError(conflictInput);
         var validation = Error.Validation(validationMap);
 
         // when
-        conflictInput[0] = new ErrorDescriptor("changed", "Changed");
         validationInput[0] = new ErrorDescriptor("changed", "Changed");
         validationMap["email"] = [new ErrorDescriptor("replaced", "Replaced")];
 
         // then
-        conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(first);
         validation.Errors["email"].Should().ContainSingle().Which.Should().BeSameAs(first);
     }
 
@@ -394,14 +388,12 @@ public sealed class ErrorTests
     public void should_create_each_kind_from_its_factory()
     {
         var descriptor = new ErrorDescriptor("app:code", "Message.");
-        var second = new ErrorDescriptor("app:second", "Second.");
         var retryAfter = TimeSpan.FromSeconds(12);
 
         Error.NotFound("Order", 7).Should().Be(new NotFoundError { Entity = "Order", Key = "7" });
         Error.Conflict("Taken.").Should().Be(new ConflictError(CommonErrorCodes.Conflict, "Taken."));
         Error.Conflict("app:code", "Message.").Should().Be(new ConflictError(descriptor));
-        Error.Conflict(descriptor).Errors.Should().ContainSingle().Which.Should().BeSameAs(descriptor);
-        Error.Conflict(descriptor, second).Errors.Should().Equal(descriptor, second);
+        Error.Conflict(descriptor).Descriptor.Should().BeSameAs(descriptor);
         Error.Validation(("email", "Required.")).Should().Be(ValidationError.FromFields(("email", "Required.")));
         Error.Forbidden("No.").Code.Should().Be(CommonErrorCodes.Forbidden);
         Error.Forbidden(descriptor).Descriptor.Should().BeSameAs(descriptor);
@@ -440,9 +432,9 @@ public sealed class ErrorTests
     }
 
     [Fact]
-    public void should_find_the_descriptor_inside_a_conflict_or_a_validation_error()
+    public void should_find_the_descriptor_inside_a_validation_error()
     {
-        var first = new ErrorDescriptor("user:taken", "Taken.", ValidationSeverity.Warning, ("field", "email"));
+        var first = new ErrorDescriptor("user:taken", "Taken.", ("field", "email"));
         var other = new ErrorDescriptor("user:required", "Required.");
         var validation = Error.Validation(
             new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
@@ -451,21 +443,19 @@ public sealed class ErrorTests
                 ["email"] = [other, first],
             }
         );
-        var conflict = Error.Conflict(other, first);
 
         validation.FindDescriptor(first.Code).Should().BeSameAs(first);
-        conflict.FindDescriptor(first.Code).Should().BeSameAs(first);
         validation.FindDescriptor("user:TAKEN").Should().BeNull();
         validation.FindDescriptor(validation.Code).Should().BeNull();
-        conflict.FindDescriptor(conflict.Code).Should().BeNull();
     }
 
     [Fact]
     public void should_keep_the_original_descriptor_on_single_errors()
     {
-        var descriptor = new ErrorDescriptor("app:locked", "Locked.", ValidationSeverity.Warning, ("id", 17));
+        var descriptor = new ErrorDescriptor("app:locked", "Locked.", ("id", 17));
         Error[] errors =
         [
+            Error.Conflict(descriptor),
             Error.Forbidden(descriptor),
             Error.Unauthenticated(descriptor),
             Error.PreconditionFailed(descriptor),
@@ -499,7 +489,7 @@ public sealed class ErrorTests
 
             match.Should().NotBeNull();
             match.Code.Should().Be(error.Code);
-            match.Description.Should().Be(error.Message);
+            match.Message.Should().Be(error.Message);
             match.Params.Should().BeEquivalentTo(error.Metadata);
         }
     }

@@ -8,7 +8,7 @@ namespace Headless.Primitives;
 /// <remarks>
 /// It is a <see cref="ConflictException"/>, so catching that type catches a version mismatch too. The API exception
 /// handler answers HTTP 412 (<c>g:precondition_failed</c>) when the endpoint's <c>If-Match</c> check accepted the
-/// request's tag, and HTTP 409 with <see cref="ConflictError.Errors"/> otherwise.
+/// request's tag, and HTTP 409 with the error's code otherwise.
 /// </remarks>
 /// <param name="error">The error to throw.</param>
 /// <param name="message">The text for the logs, or <see langword="null"/> for the code and message of <paramref name="error"/>.</param>

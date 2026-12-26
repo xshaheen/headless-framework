@@ -78,11 +78,11 @@ public sealed class ResultExtensionsTests : TestBase
 
         // then
         var conflictBody = await MinimalApiTestHost.ReadJsonAsync(conflictResponse, AbortToken);
-        conflictBody.GetProperty("errors")[0].GetProperty("description").GetString().Should().Be("نفدت الكمية");
+        conflictBody.GetProperty("error").GetProperty("message").GetString().Should().Be("نفدت الكمية");
 
-        // a code the localizer does not know keeps its original description
+        // a code the localizer does not know keeps its original message
         var forbiddenBody = await MinimalApiTestHost.ReadJsonAsync(forbiddenResponse, AbortToken);
-        forbiddenBody.GetProperty("error").GetProperty("description").GetString().Should().Be("No access.");
+        forbiddenBody.GetProperty("error").GetProperty("message").GetString().Should().Be("No access.");
     }
 
     #endregion
@@ -190,9 +190,7 @@ public sealed class ResultExtensionsTests : TestBase
         // then
         creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
         creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Single().Code == "g:conflict"));
+        creator.Received(1).Conflict(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:conflict"));
     }
 
     [Fact]
@@ -210,23 +208,17 @@ public sealed class ResultExtensionsTests : TestBase
     }
 
     [Fact]
-    public async Task should_preserve_all_conflict_descriptors_when_mapping_to_409()
+    public async Task should_preserve_conflict_descriptor_when_mapping_to_409()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var errors = new[]
-        {
-            new ErrorDescriptor("user:duplicate_email", "Email already exists").WithParam("email", "a@b.com"),
-            new ErrorDescriptor("user:duplicate_phone", "Phone already exists"),
-        };
+        var descriptor = new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
 
         // when
-        await _ExecuteAsync(new ConflictError(errors), creator);
+        await _ExecuteAsync(new ConflictError(descriptor), creator);
 
         // then
-        creator
-            .Received(1)
-            .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.SequenceEqual(errors)));
+        creator.Received(1).Conflict(error: descriptor);
     }
 
     [Fact]
@@ -242,11 +234,8 @@ public sealed class ResultExtensionsTests : TestBase
         creator
             .Received(1)
             .Conflict(
-                Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual =>
-                    actual.Count == 1
-                    && actual.Single().Code == "order:locked"
-                    && actual.Single().Params != null
-                    && Equals(actual.Single().Params!["orderId"], 42)
+                error: Arg.Is<ErrorDescriptor>(actual =>
+                    actual.Code == "order:locked" && actual.Params != null && Equals(actual.Params["orderId"], 42)
                 )
             );
     }
@@ -356,7 +345,7 @@ public sealed class ResultExtensionsTests : TestBase
             .Returns(new ProblemDetails { Status = StatusCodes.Status401Unauthorized, Title = "Unauthorized" });
 
         creator
-            .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status409Conflict, Title = "Conflict" });
 
         return creator;

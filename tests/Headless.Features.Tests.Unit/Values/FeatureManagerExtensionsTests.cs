@@ -24,7 +24,7 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
     private static ErrorDescriptor _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
     {
-        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which.Errors.Should().ContainSingle().Which;
+        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which.Descriptor;
     }
 
     private void _SetupValues(params (string Name, string? Value)[] values)

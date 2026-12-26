@@ -41,7 +41,7 @@ internal sealed class DisallowImpersonationAuthorizationHandler : AuthorizationH
         if (context.User.IsImpersonating())
         {
             var error = AuthenticationErrors.ImpersonationNotAllowed();
-            context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Description));
+            context.Fail(new StepUpAuthorizationFailureReason(this, error.Code, error.Message));
             return Task.CompletedTask;
         }
 

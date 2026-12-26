@@ -237,8 +237,8 @@ public sealed class ProblemEndpoints : IEndpointGroup
         // 422 with errors[field][].code from the validator's rules.
         problems.MapPost("/validation", (ValidatedRequest request) => Results.Ok(request)).ValidateArguments();
 
-        // 409 with errors[].code g:concurrency_failure: a conflict lists its errors. The declaration puts the code in the
-        // operation's x-headless-problem-codes.
+        // 409 with error.code g:concurrency_failure. The declaration puts the code in the operation's
+        // x-headless-problem-codes.
         problems
             .MapPost("/conflict", () =>
             {

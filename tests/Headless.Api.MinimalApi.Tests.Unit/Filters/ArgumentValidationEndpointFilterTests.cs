@@ -153,7 +153,7 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("errors")
             .GetProperty("name")[0]
-            .GetProperty("description")
+            .GetProperty("message")
             .GetString()
             .Should()
             .Be("Name is taken.");

@@ -64,13 +64,13 @@ internal static class ErrorProblemDetails
                 windowSeconds: e.WindowSeconds
             ),
             UnavailableError e => creator.ServiceUnavailable(retryAfterSeconds: retryAfterSeconds, error: e.Descriptor),
-            ConflictError e => creator.Conflict(e.Errors),
+            ConflictError e => creator.Conflict(error: e.Descriptor),
             CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
                 creator,
                 statusCode,
                 e.ToErrorDescriptor()
             ),
-            CustomError e => creator.Conflict([e.ToErrorDescriptor()]),
+            CustomError e => creator.Conflict(error: e.ToErrorDescriptor()),
         };
     }
 
@@ -99,7 +99,7 @@ internal static class ErrorProblemDetails
 
     /// <summary>
     /// The body of a failure the application mapped to <paramref name="statusCode"/>: the standard fields, plus the
-    /// descriptor and its localized description as the <c>detail</c> when there is one.
+    /// descriptor and its localized message as the <c>detail</c> when there is one.
     /// </summary>
     public static ProblemDetails Mapped(IProblemDetailsCreator creator, int statusCode, ErrorDescriptor? error)
     {

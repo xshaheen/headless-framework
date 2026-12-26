@@ -18,10 +18,14 @@ namespace Headless.Api;
 /// <c>detail</c> that overrides the default <c>Detail</c> text, then an optional
 /// <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c> as a machine-readable
 /// discriminator. When <c>detail</c> is <see langword="null"/> and an <see cref="ErrorDescriptor"/>
-/// is supplied, <c>Detail</c> carries that descriptor's localized <see cref="ErrorDescriptor.Description"/>;
+/// is supplied, <c>Detail</c> carries that descriptor's localized <see cref="ErrorDescriptor.Message"/>;
 /// when both are omitted, <c>Detail</c> falls back to the status's localized default message.
-/// <see cref="Conflict"/> and <see cref="UnprocessableEntity"/> carry a collection of descriptors
-/// instead and keep their summary <c>Detail</c>.
+/// <see cref="UnprocessableEntity"/> carries descriptors by field instead and keeps its summary <c>Detail</c>.
+/// </para>
+/// <para>
+/// The body holds each descriptor as a <see cref="ProblemDetailsError"/>. A 401, 403, 404, 409, 412, 429, or 503 always
+/// carries an <c>error</c>: without a descriptor, it has the default code of the status from
+/// <see cref="CommonErrorCodes"/> and the text of <c>Detail</c>.
 /// </para>
 /// <para>
 /// Default details are resolved per call under
@@ -57,7 +61,7 @@ public interface IProblemDetailsCreator
     /// </param>
     /// <param name="error">
     /// Optional <see cref="ErrorDescriptor"/> stamped into <c>Extensions["error"]</c>. Omit to
-    /// emit a 404 carrying no machine-readable discriminator.
+    /// answer with the default <see cref="CommonErrorCodes.NotFound"/>.
     /// </param>
     /// <returns>
     /// A <see cref="ProblemDetails"/> already passed through <see cref="Normalize"/>. The default
@@ -155,11 +159,14 @@ public interface IProblemDetailsCreator
     /// <see cref="Headless.Primitives.ConflictException"/>, EF concurrency failures, or duplicate
     /// idempotency keys).
     /// </summary>
-    /// <param name="errors">
-    /// One or more <see cref="ErrorDescriptor"/>s written to <c>Extensions["errors"]</c>. Clients
-    /// branch on the descriptor codes to distinguish concurrency failures from domain conflicts.
+    /// <param name="detail">
+    /// Optional detail message. Defaults to the framework's generic conflict message when <see langword="null"/>.
     /// </param>
-    ProblemDetails Conflict(params IReadOnlyCollection<ErrorDescriptor> errors);
+    /// <param name="error">
+    /// Optional <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c>. Clients branch on its code to tell a
+    /// concurrency failure from a broken business rule.
+    /// </param>
+    ProblemDetails Conflict(string? detail = null, ErrorDescriptor? error = null);
 
     /// <summary>
     /// Builds a normalized 403 <see cref="ProblemDetails"/> for authorization failures (typically
@@ -172,8 +179,8 @@ public interface IProblemDetailsCreator
     /// </param>
     /// <param name="error">
     /// Optional <see cref="ErrorDescriptor"/> written to <c>Extensions["error"]</c>. Use this for a
-    /// single stable discriminator such as a tenant-context failure. Omit to emit a 403 carrying no
-    /// machine-readable discriminator (the default for opaque permission denials).
+    /// single stable discriminator such as a tenant-context failure. Omit to answer with the default
+    /// <see cref="CommonErrorCodes.Forbidden"/>, which says nothing about the permission that was missing.
     /// </param>
     ProblemDetails Forbidden(string? detail = null, ErrorDescriptor? error = null);
 
@@ -255,9 +262,10 @@ public interface IProblemDetailsCreator
     /// Resolves <c>Title</c>/<c>Type</c> from <see cref="Microsoft.AspNetCore.Mvc.ApiBehaviorOptions.ClientErrorMapping"/>,
     /// then fills missing <c>Title</c>/<c>Type</c> for status codes the framework cares about
     /// (404, 408, 412, 413, 428, 500, 501) from <see cref="HeadlessProblemDetailsConstants"/> and a missing
-    /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> descriptor when present). Passes every
+    /// <c>Detail</c> from the localized defaults (or from a single <c>error</c> when present). Passes every
     /// <see cref="ErrorDescriptor"/> in the <c>error</c> and <c>errors</c> extensions through
-    /// <see cref="IErrorDescriptionLocalizer"/>, replacing a descriptor with a localized copy rather than mutating it.
+    /// <see cref="IErrorDescriptionLocalizer"/> and replaces it with a <see cref="ProblemDetailsError"/>. Adds the
+    /// default <c>error</c> of a 401, 403, 404, 409, 412, 429, or 503 that has neither extension.
     /// Always stamps <c>traceId</c>, <c>buildNumber</c>, <c>commitNumber</c>, and <c>timestamp</c>
     /// extensions, plus <c>Instance</c> from the current request path. Idempotent: existing values
     /// are preserved.

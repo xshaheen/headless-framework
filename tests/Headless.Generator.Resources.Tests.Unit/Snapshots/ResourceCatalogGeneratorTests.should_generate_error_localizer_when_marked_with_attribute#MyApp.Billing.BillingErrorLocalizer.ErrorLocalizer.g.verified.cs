@@ -27,7 +27,7 @@ public partial class BillingErrorLocalizer : global::Headless.Api.IErrorDescript
         switch (error.Code)
         {
             case "billing:card_expired":
-                return global::MyApp.Billing.BillingErrors.CardExpired(uiCulture).Description;
+                return global::MyApp.Billing.BillingErrors.CardExpired(uiCulture).Message;
             case "billing:limit_exceeded":
             {
                 if (error.Params is null)
@@ -38,7 +38,7 @@ public partial class BillingErrorLocalizer : global::Headless.Api.IErrorDescript
                 {
                     return null;
                 }
-                return global::MyApp.Billing.BillingErrors.LimitExceeded(__p0, uiCulture, formatCulture).Description;
+                return global::MyApp.Billing.BillingErrors.LimitExceeded(__p0, uiCulture, formatCulture).Message;
             }
             default:
                 return null;

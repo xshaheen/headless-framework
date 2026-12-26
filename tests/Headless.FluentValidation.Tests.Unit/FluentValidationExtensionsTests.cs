@@ -6,50 +6,11 @@ using FluentValidation.Results;
 using FluentValidation.TestHelper;
 using Headless;
 using Headless.Primitives;
-using FluentSeverity = FluentValidation.Severity;
-using HeadlessValidationSeverity = Headless.Primitives.ValidationSeverity;
 
 namespace Tests;
 
 public sealed class FluentValidationExtensionsTests
 {
-    [Theory]
-    [InlineData(HeadlessValidationSeverity.Information, FluentSeverity.Info)]
-    [InlineData(HeadlessValidationSeverity.Warning, FluentSeverity.Warning)]
-    [InlineData(HeadlessValidationSeverity.Error, FluentSeverity.Error)]
-    public void should_apply_error_descriptor_severity_to_validation_failure(
-        HeadlessValidationSeverity descriptorSeverity,
-        FluentSeverity expectedSeverity
-    )
-    {
-        var descriptor = new ErrorDescriptor("custom:failure", "Value is required.", descriptorSeverity);
-        var validator = ValidatorAssert.Rule<string>(r => r.NotEmpty().WithErrorDescriptor(() => descriptor));
-
-        var failure = validator.Validate(new Box<string>("")).Errors.Single();
-
-        failure.Severity.Should().Be(expectedSeverity);
-    }
-
-    [Theory]
-    [InlineData(FluentSeverity.Info, HeadlessValidationSeverity.Information)]
-    [InlineData(FluentSeverity.Warning, HeadlessValidationSeverity.Warning)]
-    [InlineData(FluentSeverity.Error, HeadlessValidationSeverity.Error)]
-    public void should_preserve_failure_severity_when_converting_to_error_descriptors(
-        FluentSeverity failureSeverity,
-        HeadlessValidationSeverity expectedSeverity
-    )
-    {
-        var failure = new ValidationFailure(nameof(Box<string>.Value), "Value is invalid.")
-        {
-            ErrorCode = "custom:failure",
-            Severity = failureSeverity,
-        };
-
-        var descriptor = new[] { failure }.ToErrorDescriptors().Single().Value.Single();
-
-        descriptor.Severity.Should().Be(expectedSeverity);
-    }
-
     [Fact]
     public void should_describe_failure_in_current_culture_when_validator_was_built_in_another()
     {
@@ -88,12 +49,7 @@ public sealed class FluentValidationExtensionsTests
                 {
                     if (count > 5)
                     {
-                        var descriptor = new ErrorDescriptor(
-                            "order:too_many_items",
-                            "Too many items.",
-                            HeadlessValidationSeverity.Warning,
-                            ("max", 5)
-                        );
+                        var descriptor = new ErrorDescriptor("order:too_many_items", "Too many items.", ("max", 5));
 
                         context.AddFailure(descriptor.ToValidationFailure(context.PropertyPath, count));
                     }
@@ -104,12 +60,10 @@ public sealed class FluentValidationExtensionsTests
         var converted = new[] { failure }.ToErrorDescriptors();
 
         failure.AttemptedValue.Should().Be(7);
-        failure.Severity.Should().Be(FluentSeverity.Warning);
         converted.Should().ContainKey("count");
         var error = converted["count"].Single();
         error.Code.Should().Be("order:too_many_items");
-        error.Description.Should().Be("Too many items.");
-        error.Severity.Should().Be(HeadlessValidationSeverity.Warning);
+        error.Message.Should().Be("Too many items.");
         error.Params.Should().NotBeNull().And.ContainKey("max").WhoseValue.Should().Be(5);
     }
 
@@ -124,7 +78,7 @@ public sealed class FluentValidationExtensionsTests
         failure.FormattedMessagePlaceholderValues.Should().BeNull();
         failure.AttemptedValue.Should().BeNull();
         error.Code.Should().Be("order:closed");
-        error.Description.Should().Be("The order is closed.");
+        error.Message.Should().Be("The order is closed.");
         error.Params.Should().BeNull();
     }
 

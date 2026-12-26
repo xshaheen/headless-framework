@@ -113,7 +113,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         // then
         problem.Status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Detail.Should().Be("The quota is used up.");
-        problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:quota");
+        problem.Extensions["error"].Should().BeOfType<ProblemDetailsError>().Which.Code.Should().Be("app:quota");
     }
 
     [Theory]

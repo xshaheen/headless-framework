@@ -682,7 +682,7 @@ db.Members.Add(member);
 await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(), ct);
 ```
 
-- A violation of the named constraint or unique index throws `ConflictException` with your descriptor, and the provider failure as `InnerException`. The Headless API exception handler returns it as 409 with your `errors[].code`.
+- A violation of the named constraint or unique index throws `ConflictException` with your descriptor, and the provider failure as `InnerException`. The Headless API exception handler returns it as 409 with your `error.code`.
 - Pass an `IReadOnlyDictionary<string, ErrorDescriptor>` to map several names in one save. The dictionary's comparer matches the reported name; use `StringComparer.Ordinal`.
 - Pass `Func<ConstraintViolation, ErrorDescriptor?>` when the conflict error is built from the failed save itself (such as naming the duplicate value held by `violation.Entries` or matching `violation.Kind`: `ConstraintViolationKind.Unique`, `Reference`, `Check`, or `Exclusion`, including unnamed violations where `ConstraintName` is `null`); returning `null` lets the original exception propagate.
 - A violation of any other constraint, and every other failure, propagates unchanged, so the generic 409 still answers a unique violation.

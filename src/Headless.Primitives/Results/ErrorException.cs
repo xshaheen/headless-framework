@@ -34,8 +34,8 @@ public class ErrorException(Error error, string? message = null, Exception? inne
 
     /// <summary>The error that was thrown.</summary>
     /// <remarks>
-    /// The exceptions of the common kinds expose what the kind adds, such as <see cref="ConflictException.Errors"/>. Match on
-    /// the error's type to read the rest: <c>exception.Error is RateLimitedError { Limit: var limit }</c>.
+    /// The exceptions of the common kinds expose what the kind adds, such as <see cref="ValidationFailedException.Errors"/>.
+    /// Match on the error's type to read the rest: <c>exception.Error is RateLimitedError { Limit: var limit }</c>.
     /// </remarks>
     // Declared as Error on every derived type too: a narrower override named Error would hide the Error class there, and
     // a derived exception could not call Error.Conflict(...) in its constructor.
@@ -45,14 +45,13 @@ public class ErrorException(Error error, string? message = null, Exception? inne
     // Built on the first read: most of these exceptions are caught and answered without anyone reading the text.
     public override string Message => _message ??= _Describe(Error);
 
-    // An error that lists several descriptors has a summary for a message, which would leave the log without the reasons.
+    // A validation error has a summary for a message, which would leave the log without the reasons.
     private static string _Describe(Error error)
     {
         var summary = $"{error.Code}: {error.Message}";
 
         return error switch
         {
-            ConflictError { Errors.Count: > 1 } conflict => _Join(summary, conflict.Errors.Select(x => x.ToString())),
             ValidationError validation => _Join(
                 summary,
                 validation.Errors.SelectMany(field => field.Value.Select(x => $"{field.Key}: {x}"))

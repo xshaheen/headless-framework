@@ -250,9 +250,9 @@ public sealed class TabularPipelineAndAdaptersTests : TestBase
             ar.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
             arEg.Code.Should().Be(TabularErrors.Codes.TabularInvalidEncoding);
 
-            en.Description.Should().Contain("UTF-8");
-            ar.Description.Should().NotBe(en.Description);
-            arEg.Description.Should().NotBe(ar.Description);
+            en.Message.Should().Contain("UTF-8");
+            ar.Message.Should().NotBe(en.Message);
+            arEg.Message.Should().NotBe(ar.Message);
         }
         finally
         {

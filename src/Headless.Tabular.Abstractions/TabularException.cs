@@ -16,7 +16,7 @@ public sealed class TabularException(
     int? rowNumber = null,
     string? columnName = null,
     string? rawValue = null
-) : Exception(Argument.IsNotNull(error).Description, innerException)
+) : Exception(Argument.IsNotNull(error).Message, innerException)
 {
     /// <summary>Gets the localized framework error descriptor.</summary>
     public ErrorDescriptor Error { get; } = error;

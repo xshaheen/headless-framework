@@ -171,7 +171,7 @@ public sealed class TenantRequirementTests : TestBase
         var body = await response.Content.ReadAsStringAsync(AbortToken);
         body.Should().NotContain(_TenantRequirementFailureReason).And.NotContain("AlwaysFail");
         using var doc = JsonDocument.Parse(body);
-        doc.RootElement.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        doc.RootElement.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Message);
     }
 
     [Fact]
@@ -372,7 +372,7 @@ public sealed class TenantRequirementTests : TestBase
 
         root.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status403Forbidden);
         root.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.Forbidden);
-        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Description);
+        root.GetProperty("detail").GetString().Should().Be(TenancyErrors.TenantRequired().Message);
         root.GetProperty("error").GetProperty("code").GetString().Should().Be(TenancyErrors.Codes.TenantRequired);
     }
 

@@ -104,11 +104,11 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .Conflict(Arg.Any<IReadOnlyCollection<ErrorDescriptor>>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
-                Detail = ci.Arg<IReadOnlyCollection<ErrorDescriptor>>().First().Code,
+                Detail = ci.Arg<ErrorDescriptor?>()?.Code,
             });
         creator
             .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>())

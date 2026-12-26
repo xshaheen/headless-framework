@@ -172,7 +172,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await _FirstErrorCodeAsync(response)).Should().Be(GeneralErrors.Codes.ConcurrencyFailure);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrors.Codes.ConcurrencyFailure);
     }
 
     // An error handler path with CreateScopeForErrors runs the exception handler in a fresh service scope, whose
@@ -220,7 +220,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await _FirstErrorCodeAsync(response)).Should().Be(GeneralErrors.Codes.ConcurrencyFailure);
+        (await _ErrorCodeAsync(response)).Should().Be(GeneralErrors.Codes.ConcurrencyFailure);
     }
 
     [Theory]
@@ -298,7 +298,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         using var response = await client.SendAsync(request, AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await _FirstErrorCodeAsync(response)).Should().Be(moduleCode);
+        (await _ErrorCodeAsync(response)).Should().Be(moduleCode);
     }
 
     // RequireIfMatchAttribute means the same thing however it reaches a Minimal API endpoint.
@@ -487,12 +487,6 @@ public sealed class EntityTagConcurrencyTests : TestBase
 
     private static List<string> _PropertyNames(JsonElement element) =>
         [.. element.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)];
-
-    private async Task<string?> _FirstErrorCodeAsync(HttpResponseMessage response)
-    {
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
-        return body.RootElement.GetProperty("errors")[0].GetProperty("code").GetString();
-    }
 
     [Theory]
     [InlineData("/tagged-group/orders/42", "\"version-42\"")]

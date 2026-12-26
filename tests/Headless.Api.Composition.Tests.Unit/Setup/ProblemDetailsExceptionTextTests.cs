@@ -2,6 +2,7 @@
 
 using Headless.Api;
 using Headless.Logging;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -52,6 +53,70 @@ public sealed class ProblemDetailsExceptionTextTests : TestBase
         exception.GetProperty("headers").GetProperty("X-Citizen")[0].GetString().Should().Be("***");
         exception.GetProperty("routeValues").GetProperty("id").GetString().Should().Be("***");
         exception.GetProperty("attempt").GetInt32().Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status401Unauthorized, "g:unauthenticated")]
+    [InlineData(StatusCodes.Status403Forbidden, "g:forbidden")]
+    [InlineData(StatusCodes.Status404NotFound, "g:not_found")]
+    [InlineData(StatusCodes.Status409Conflict, "g:conflict")]
+    [InlineData(StatusCodes.Status412PreconditionFailed, "g:precondition_failed")]
+    [InlineData(StatusCodes.Status429TooManyRequests, "g:rate_limited")]
+    [InlineData(StatusCodes.Status503ServiceUnavailable, "g:unavailable")]
+    public void should_mask_the_default_error_that_repeats_the_detail(int status, string code)
+    {
+        // given
+        using var provider = _Build(withRedaction: true);
+        var problemDetails = new ProblemDetails { Status = status, Detail = $"no citizen {_NationalId}" };
+
+        // when
+        _Customize(provider, problemDetails, new InvalidOperationException($"no citizen {_NationalId}"));
+
+        // then
+        problemDetails.Detail.Should().Be("no citizen ***");
+        problemDetails
+            .Extensions["error"]
+            .Should()
+            .BeEquivalentTo(new ProblemDetailsError { Code = code, Message = "no citizen ***" });
+    }
+
+    [Fact]
+    public void should_mask_the_message_and_params_of_the_errors_by_field()
+    {
+        // given
+        using var provider = _Build(withRedaction: true);
+        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors = new Dictionary<
+            string,
+            IReadOnlyList<ErrorDescriptor>
+        >(StringComparer.Ordinal)
+        {
+            ["nationalId"] =
+            [
+                new("app:unknown_citizen", $"no citizen {_NationalId}", ("nationalId", _NationalId), ("attempt", 3)),
+            ],
+        };
+        var problemDetails = new ProblemDetails
+        {
+            Status = StatusCodes.Status422UnprocessableEntity,
+            Extensions = { ["errors"] = errors },
+        };
+
+        // when
+        _Customize(provider, problemDetails, new InvalidOperationException("invalid"));
+
+        // then
+        var error = problemDetails
+            .Extensions["errors"]
+            .Should()
+            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ProblemDetailsError>>>()
+            .Subject["nationalId"]
+            .Should()
+            .ContainSingle()
+            .Subject;
+        error.Code.Should().Be("app:unknown_citizen");
+        error.Message.Should().Be("no citizen ***");
+        error.Params!["nationalId"].Should().Be("***");
+        error.Params["attempt"].Should().Be(3);
     }
 
     [Fact]

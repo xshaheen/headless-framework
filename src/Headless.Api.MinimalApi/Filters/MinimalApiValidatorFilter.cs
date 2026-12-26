@@ -87,7 +87,7 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
             var error = GeneralErrors.InvalidRequestType();
 
             // The body is not at fault here, so the generic bad-request detail would contradict the error.
-            return TypedResults.Problem(creator.BadRequest(detail: error.Description, error: error));
+            return TypedResults.Problem(creator.BadRequest(detail: error.Message, error: error));
         }
 
         var failures = await ArgumentValidation

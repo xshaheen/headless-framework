@@ -141,7 +141,7 @@ internal sealed partial class IdempotencyMiddleware(
                 var pd = new ProblemDetails
                 {
                     Status = StatusCodes.Status413PayloadTooLarge,
-                    Detail = descriptor.Description,
+                    Detail = descriptor.Message,
                     Extensions = { ["error"] = descriptor },
                 };
                 problemDetailsCreator.Normalize(pd);
@@ -199,7 +199,7 @@ internal sealed partial class IdempotencyMiddleware(
             case IdempotentDisposition.InFlight:
                 LogInFlightReject(request.Key);
                 _SetRetryAfter(context, admission.LeaseExpiresAt);
-                var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlight());
+                var pd = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyInFlight());
                 await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
                 return;
             default:
@@ -381,7 +381,7 @@ internal sealed partial class IdempotencyMiddleware(
 
         LogInFlightTimeout(request.Key);
         _SetRetryAfter(context, holderLeaseExpiresAt);
-        var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlightTimeout());
+        var pd = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyInFlightTimeout());
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
 
@@ -446,7 +446,7 @@ internal sealed partial class IdempotencyMiddleware(
                 {
                     LogHandlerAdmissionStale(request.Key);
                     context.Response.Clear();
-                    var pd = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyInFlight());
+                    var pd = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyInFlight());
                     await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
                     return;
                 }
@@ -718,7 +718,7 @@ internal sealed partial class IdempotencyMiddleware(
     /// </summary>
     private byte[] _UnreplayableResponse(HttpContext context)
     {
-        var problem = problemDetailsCreator.Conflict(HttpIdempotencyErrors.IdempotencyResponseTooLarge());
+        var problem = problemDetailsCreator.Conflict(error: HttpIdempotencyErrors.IdempotencyResponseTooLarge());
         var serializerOptions = context
             .RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>()
             .Value.SerializerOptions;
@@ -762,7 +762,7 @@ internal sealed partial class IdempotencyMiddleware(
 
         var pd =
             options.MismatchStatusCode == StatusCodes.Status409Conflict
-                ? problemDetailsCreator.Conflict(descriptor)
+                ? problemDetailsCreator.Conflict(error: descriptor)
                 : problemDetailsCreator.UnprocessableEntity(
                     new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
                     {
@@ -775,7 +775,7 @@ internal sealed partial class IdempotencyMiddleware(
 
     private async Task _WriteBadRequestAsync(HttpContext context, ErrorDescriptor descriptor)
     {
-        var pd = problemDetailsCreator.BadRequest(detail: descriptor.Description, error: descriptor);
+        var pd = problemDetailsCreator.BadRequest(detail: descriptor.Message, error: descriptor);
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
 

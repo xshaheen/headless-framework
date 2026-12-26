@@ -84,9 +84,9 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         // Zero-allocation pre-allocated singletons
         en1.Should().BeSameAs(en2);
         en1.Code.Should().Be("order:already_cancelled");
-        en1.Description.Should().Be("Order is already cancelled.");
-        arSa.Description.Should().Be("الطلب ملغى بالفعل.");
-        arEg.Description.Should().Be("الطلب اتلغى خلاص.");
+        en1.Message.Should().Be("Order is already cancelled.");
+        arSa.Message.Should().Be("الطلب ملغى بالفعل.");
+        arEg.Message.Should().Be("الطلب اتلغى خلاص.");
 
         // Mutating via WithParam must not affect the cached singleton
         var withExtra = en1.WithParam("orderId", 42);
@@ -107,7 +107,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
             retry.Invoke(null, [5, "30s", CultureInfo.GetCultureInfo("ar-EG"), CultureInfo.InvariantCulture])!;
         retryArEg.Code.Should().Be("order:payment:retry_limit_exceeded");
         // ar-EG did not override retry_limit_exceeded, so it falls back to ar!
-        retryArEg.Description.Should().Be("تجاوزت الحد المسموح (5). حاول بعد 30s.");
+        retryArEg.Message.Should().Be("تجاوزت الحد المسموح (5). حاول بعد 30s.");
         retryArEg
             .Params.Should()
             .ContainSingle()
@@ -220,7 +220,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var itemsLimit = cartErrors.GetMethod("ItemsLimit", [typeof(long), typeof(CultureInfo), typeof(CultureInfo)])!;
         var err = (ErrorDescriptor)itemsLimit.Invoke(null, [7L, ar, CultureInfo.InvariantCulture])!;
         err.Code.Should().Be("cart:items_limit");
-        err.Description.Should().Be("الحد الأقصى 7 عناصر.");
+        err.Message.Should().Be("الحد الأقصى 7 عناصر.");
         err.Params.Should().ContainKey("count").WhoseValue.Should().Be(7L);
     }
 
@@ -337,7 +337,7 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
 
         var err = (ErrorDescriptor)publicOverloads[0].Invoke(null, [3, TimeSpan.FromMinutes(5)])!;
         err.Code.Should().Be("payment.rate_limit");
-        err.Description.Should().Be("Too many tries (3) in 5m.");
+        err.Message.Should().Be("Too many tries (3) in 5m.");
         err.Params.Should().ContainKey("maxAttempts").WhoseValue.Should().Be(3);
         err.Params.Should().ContainKey("window").WhoseValue.Should().Be("00:05:00");
     }
@@ -388,8 +388,8 @@ public sealed class GeneratedCatalogRuntimeTests : TestBase
         var arText = (string)
             textType.GetMethod("Template", [typeof(CultureInfo)])!.Invoke(null, [CultureInfo.GetCultureInfo("ar")])!;
 
-        enErr.Description.Should().Be("The size of '{PropertyName}' must be at least {MinSize} MB.");
-        arErr.Description.Should().Be("حجم '{PropertyName}' يجب ألا يقل عن {MinSize} MB.");
+        enErr.Message.Should().Be("The size of '{PropertyName}' must be at least {MinSize} MB.");
+        arErr.Message.Should().Be("حجم '{PropertyName}' يجب ألا يقل عن {MinSize} MB.");
         enText.Should().Be("Value '{PropertyName}' must be unique.");
         arText.Should().Be("قيمة '{PropertyName}' يجب أن تكون فريدة.");
     }

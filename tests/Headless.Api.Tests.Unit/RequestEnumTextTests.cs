@@ -57,7 +57,7 @@ public sealed class RequestEnumTextTests : TestBase
         var error = GeneralErrors.InvalidParameterValue("status");
 
         error.Code.Should().Be("g:invalid_parameter_value");
-        error.Description.Should().Contain("status");
+        error.Message.Should().Contain("status");
         error.Params.Should().ContainKey("parameter").WhoseValue.Should().Be("status");
     }
 }

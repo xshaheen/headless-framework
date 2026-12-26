@@ -34,7 +34,7 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 - Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `Error.Conflict(...)` (`HRESX100`).
 - Set the `Primitive*` MSBuild property to `true` for every converter kind you need besides JSON. Only `PrimitiveJsonConverters` defaults to `true`, so a primitive has no EF Core converter until you turn that one on.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
-- Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
+- Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured message answers every request in the language of the first one.
 - To add a failure from an `ErrorDescriptor` by hand, such as `context.AddFailure(...)` inside `Custom`, pass `descriptor.ToValidationFailure(context.PropertyPath)`, not `new ValidationFailure(...)`. A hand-built failure has no params, so the 422 error loses them.
 - Use `Headless.PhoneNumbers` for phone validation and formatting. `PhoneNumber.ToString()` returns the raw `+{CountryCode} {Number}`. Call `GetInternationalFormat()` for display.
 - End `Program.cs` with `return await app.RunHeadlessAsync(args);` instead of `app.Run()`. It adds the `describe`, `check`, `resources`, `seed`, and `deploy` verbs that deployments and verification steps run.
@@ -111,8 +111,8 @@ RuleFor(x => x.Total)
     .WithErrorDescriptor(OrderErrorDescriber.TotalInvalid); // static ErrorDescriptor TotalInvalid() => new("order:total_invalid", OrderMessages.total_invalid);
 ```
 
-- `WithErrorDescriptor` reads the code and severity once, when the rule is built. It calls the factory again for every failure, so a description read from a localized resource follows the culture of the request. For a fixed text, pass a lambda such as `() => new ErrorDescriptor("order:total_invalid", "Total must be positive.")`.
-- `ErrorDescriptor` defaults to error severity. Pass `ValidationSeverity.Warning` or `ValidationSeverity.Information` for a non-error rule. `WithErrorDescriptor` and `ToErrorDescriptors` both keep the severity.
+- `WithErrorDescriptor` reads the code once, when the rule is built. It calls the factory again for every failure, so a message read from a localized resource follows the culture of the request. For a fixed text, pass a lambda such as `() => new ErrorDescriptor("order:total_invalid", "Total must be positive.")`.
+- An `ErrorDescriptor` has no severity: every failure `ToErrorDescriptors()` returns is an error, whatever its FluentValidation `Severity`. Filter `result.Errors` first when a rule only warns.
 
 To turn a result into structured API errors, call `ToErrorDescriptors()`:
 
@@ -120,7 +120,7 @@ To turn a result into structured API errors, call `ToErrorDescriptors()`:
 var errors = result.Errors.ToErrorDescriptors(); // IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>
 ```
 
-- Each error's params hold only scalar values: strings, characters, booleans, numbers, dates and times, GUIDs, enums, and `null`. `ToErrorDescriptors()` always drops `PropertyValue`, so a 422 response never echoes the value the caller submitted. It also drops a non-scalar value, such as a nested object or a collection, from a placeholder or a descriptor param. The description is formatted before the drop, so `{PropertyValue}` in a message still renders. To send a list in params, join it into a string first.
+- Each error's params hold only scalar values: strings, characters, booleans, numbers, dates and times, GUIDs, enums, and `null`. `ToErrorDescriptors()` always drops `PropertyValue`, so a 422 response never echoes the value the caller submitted. It also drops a non-scalar value, such as a nested object or a collection, from a placeholder or a descriptor param. The message is formatted before the drop, so `{PropertyValue}` in a message still renders. To send a list in params, join it into a string first.
 
 #### Add a descriptor failure from a custom rule
 
@@ -142,10 +142,10 @@ RuleFor(x => x.Items)
     );
 ```
 
-- `ToValidationFailure` copies the descriptor's code, description, severity, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
+- `ToValidationFailure` copies the descriptor's code, message, and params onto the failure. The params go in `FormattedMessagePlaceholderValues`, which `ToErrorDescriptors()` and the framework's 422 responses read, so the error for `items` carries `"params": { "max": 5 }` when `MaxItems` is 5.
 - A descriptor without params produces a failure without params, and the 422 error has no `params` member.
-- The description becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated description first, such as a `FluentValidatorErrors` description with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
-- `WithErrorDescriptor` keeps the descriptor's code, description, and severity, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the descriptor's own params, add the failure in `Custom` with `ToValidationFailure`.
+- The descriptor's message becomes the failure's message as it is, because FluentValidation formats no message for a failure added by hand. Format a templated message first, such as a `FluentValidatorErrors` message with `{PropertyValue}`, or attach that descriptor to a rule with `WithErrorDescriptor` instead.
+- `WithErrorDescriptor` keeps the descriptor's code and message, not its params. The 422 params of a rule-built failure are the placeholder values FluentValidation formatted the message with. When the response must carry the descriptor's own params, add the failure in `Custom` with `ToValidationFailure`.
 - The optional `attemptedValue` argument sets `ValidationFailure.AttemptedValue`. It does not appear in the 422 response.
 
 **Verify:** in a unit test, validate a model that breaks the rule, call `result.Errors.ToErrorDescriptors()`, and assert that the error's `Params` contains `max` with the expected value.
@@ -417,7 +417,7 @@ Add one pair of `.res.json` files per slice (for example `Orders/Resources/Order
 
 - **Sections:** `errors` emits `<Name>Errors` (methods returning `ErrorDescriptor` + `Codes` constants), `messages` emits `<Name>Messages` (methods returning `MessageDescriptor` + `Codes` constants), and `text` emits `<Name>Text` (methods returning `string`). A `text`-only project needs no reference to `Headless.Primitives`.
 - **Error kinds:** Put every `errors` entry in the neutral file directly under its kind: `errors.<kind>.<name>`, or `errors.<group>.<kind>.<name>` with groups. The kinds are `invalid_request`, `validation`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `precondition_failed`, `rate_limited`, and `unavailable`. The kind is not part of the wire code or the generated member, so `errors.payment.rate_limited.retry_limit_exceeded` has the code `order:payment:retry_limit_exceeded` and changing an entry's kind keeps its code. A translation file has no kind level: it uses `errors.payment.retry_limit_exceeded`. A kind name cannot name a group in `errors`, but an entry may use one.
-- **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the description and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
+- **Placeholders:** Use named placeholders (`{wait}`, `{amount:N2}`, `{value,10}`). Positional placeholders (`{0}`) are rejected (`HRESX006`). In `errors`, prefix `{@name}` to both format the value into the message and capture `("name", value)` in `ErrorDescriptor.Params`. Escape literal braces as `{{` and `}}`.
 - **CLDR plurals:** Define an object with `"$plural": "count"` (or `"$plural": "@count"` in `errors`) and CLDR categories (`zero`, `one`, `two`, `few`, `many`, `other`; `other` is required). Arabic (`ar`), English, French, Russian/Ukrainian, Polish, Czech/Slovak, and East Asian cardinal rules compile inline with zero allocations.
 - **Culture fallback:** Every generated method takes optional trailing `CultureInfo? uiCulture = null` (defaulting to `CultureInfo.CurrentUICulture`) and, when parameterized, `CultureInfo? formatCulture = null` (defaulting to `CultureInfo.CurrentCulture`). Regional overrides (`ar-EG`) may omit keys that match their parent language (`ar`) and fall back along `CultureInfo.Parent` (`ar-EG` -> `ar` -> neutral).
 - **Partial override hook:** To add typed wrappers, Humanizer formatting, `BidiText.IsolateLtrIfRtl`, or extra `.WithParam(...)` entries, write a `public static` method with the same name in a `partial class` beside the JSON files. The generator automatically renames the generated overloads to `private static _<MethodName>` so call sites see only your typed wrapper.
