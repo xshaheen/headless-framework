@@ -6,6 +6,7 @@ using Headless.Coordination;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
@@ -376,7 +377,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         builder.Services.AddHeadlessJobs(options =>
         {
             options.DisableBackgroundServices();
-            options.AddModule<CoordinatedJobsModule>();
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             options.UseEntityFramework(ef =>
                 ef.UsePortableClaims(fixture.Dialect)
                     .UseApplicationDbContext<TContext>(ConfigurationType.IgnoreModelCustomizer)

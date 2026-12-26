@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Jobs;
+using Headless.Reliability;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Scheduling;
@@ -73,6 +74,7 @@ public sealed class SchedulingChaosJobsModule : IJobsModule
             functions[name] = new JobFunctionRegistration
             {
                 CronExpression = string.Empty,
+                FailurePolicy = static () => new NoRetryFailurePolicy(),
                 Priority = JobPriority.Normal,
                 Delegate = static async (services, context, cancellationToken) =>
                 {

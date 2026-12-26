@@ -68,6 +68,74 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         harness.Invocations[1].WasStubbed.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public async Task should_run_an_inline_job_that_states_no_policy_under_the_harness_default(
+        bool setDefault,
+        int expectedAttempts
+    )
+    {
+        var attempts = 0;
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .ConfigureJobs(jobs =>
+            {
+                if (setDefault)
+                {
+                    jobs.DefaultFailurePolicy(policy => policy.Immediate(2));
+                }
+            })
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                attempts++;
+                throw new InvalidOperationException("reserve failed");
+            })
+            .Build();
+
+        await harness.Scheduler.EnqueueAsync(new ReserveArgs("ord-1"), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        attempts.Should().Be(expectedAttempts);
+    }
+
+    [Fact]
+    public void should_refuse_a_module_job_that_states_no_policy()
+    {
+        var builder = JobWorkflowTestHarness.Create().ConfigureJobs(jobs => jobs.AddModule<UndecidedJobsModule>());
+
+        var build = () => builder.Build();
+
+        build.Should().Throw<InvalidOperationException>().WithMessage("*no failure policy: 'orders.undecided'*");
+    }
+
+    private sealed class UndecidedJobsModule : IJobsModule
+    {
+        private UndecidedJobsModule() { }
+
+        static void IJobsModule.Register(JobsCatalogBuilder catalog)
+        {
+            catalog.AddFunctions(
+                new Dictionary<string, JobFunctionRegistration>(StringComparer.Ordinal)
+                {
+                    ["orders.undecided"] = new()
+                    {
+                        CronExpression = string.Empty,
+                        Priority = JobPriority.Normal,
+                        Delegate = static (_, _, _) => Task.CompletedTask,
+                        MaxConcurrency = 0,
+                    },
+                }
+            );
+            catalog.AddDescriptors(
+                new Dictionary<string, JobFunctionDescriptor>(StringComparer.Ordinal)
+                {
+                    ["orders.undecided"] = new("orders.undecided", null, string.Empty, JobPriority.Normal, 0),
+                }
+            );
+        }
+    }
+
     [Fact]
     public async Task should_support_typed_fan_out_branch_stubs_by_label_and_id_and_ordered_join_results()
     {

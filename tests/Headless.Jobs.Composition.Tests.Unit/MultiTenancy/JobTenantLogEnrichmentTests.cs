@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using Headless;
 using Headless.Jobs;
 using Headless.Logging;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -112,6 +113,7 @@ public sealed class JobTenantLogEnrichmentTests : TestBase
                     [_Function] = new()
                     {
                         CronExpression = "",
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (services, _, _) =>
                         {

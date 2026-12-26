@@ -6,6 +6,7 @@ using System.Globalization;
 using Headless;
 using Headless.Context;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -364,6 +365,7 @@ public sealed class JobsTraceLinkTests : TestBase
                 [_Function] = new()
                 {
                     CronExpression = "",
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = body,
                     MaxConcurrency = 0,

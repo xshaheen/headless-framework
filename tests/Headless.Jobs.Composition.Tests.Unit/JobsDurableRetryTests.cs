@@ -6,6 +6,7 @@ using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
 using Headless.Primitives;
+using Headless.Reliability;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -646,6 +647,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     [_Function] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (services, _, _) => services.GetRequiredService<RetryProbe>().RunAsync(),
                         MaxConcurrency = 0,
@@ -654,6 +656,7 @@ public sealed class JobsDurableRetryTests : TestBase
                     [_OtherFunction] = new()
                     {
                         CronExpression = string.Empty,
+                        FailurePolicy = static () => new NoRetryFailurePolicy(),
                         Priority = JobPriority.Normal,
                         Delegate = static (services, _, _) =>
                         {

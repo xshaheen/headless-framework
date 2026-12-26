@@ -12,6 +12,7 @@ using Headless.Jobs;
 using Headless.Messaging;
 using Headless.Messaging.Persistence;
 using Headless.MultiTenancy;
+using Headless.Reliability;
 using Headless.Sql;
 using Headless.Testing;
 using Headless.UnitOfWork;
@@ -346,7 +347,7 @@ public static partial class JobsCoordinationFixtureExtensions
                 options.DisableBackgroundServices();
             }
 
-            options.AddModule<CoordinatedJobsModule>();
+            options.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             configureJobs?.Invoke(options);
             options.ConfigureStorage(storage => storage.Schema = schema);
             if (leaseDuration is not null)
@@ -1828,7 +1829,8 @@ internal sealed class JobsScheduleMiddlewareProbe
 
 /// <summary>
 /// The hand-written equivalent of a generated <c>JobsModule</c> for the relational conformance suite. Every harness host
-/// adds it, because each host builds its own job catalog.
+/// adds it, because each host builds its own job catalog, and sets a host default failure policy, because these jobs state
+/// none so that the policy suites can exercise the default.
 /// </summary>
 public sealed class CoordinatedJobsModule : IJobsModule
 {

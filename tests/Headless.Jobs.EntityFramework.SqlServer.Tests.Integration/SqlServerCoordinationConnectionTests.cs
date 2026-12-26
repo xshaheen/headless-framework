@@ -2,6 +2,7 @@
 
 using Headless.Coordination.SqlServer;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -27,7 +28,7 @@ public sealed class SqlServerCoordinationConnectionTests : TestBase
         builder.Services.AddHeadlessJobs(jobs =>
         {
             jobs.DisableBackgroundServices();
-            jobs.AddModule<CoordinatedJobsModule>();
+            jobs.DefaultFailurePolicy<NoRetryFailurePolicy>().AddModule<CoordinatedJobsModule>();
             jobs.UseSqlServer<TokenApplicationContext>(coordination =>
                 coordination.ConfigureOptions(options => options.ClusterName = "access-token")
             );

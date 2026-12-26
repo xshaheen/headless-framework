@@ -75,7 +75,8 @@ public sealed class JobAttribute(string identity) : Attribute
     /// <summary>
     /// The <see cref="Reliability.FailurePolicy"/> type that decides how often a failed run of this job retries, how
     /// long it waits between retries, and which exceptions fail it at once, or <see langword="null"/> to take the
-    /// host's default policy. Without any policy a failed run does not retry.
+    /// host's default policy. A job with no policy from this property, <c>Tune</c>, or the host default stops the
+    /// start; name <see cref="Reliability.NoRetryFailurePolicy"/> for a job that must not retry.
     /// </summary>
     /// <remarks>
     /// The type must be a non-abstract class with a public parameterless constructor. The source generator emits a

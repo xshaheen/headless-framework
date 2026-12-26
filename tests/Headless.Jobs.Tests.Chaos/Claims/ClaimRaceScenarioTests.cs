@@ -5,6 +5,7 @@ using System.Data.Common;
 using System.Globalization;
 using Headless;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -365,6 +366,7 @@ public sealed class ClaimChaosJobsModule : IJobsModule
                 [Function] = new JobFunctionRegistration
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static (services, context, _) =>
                     {

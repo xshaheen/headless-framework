@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Notifications.Internal;
+using Headless.Reliability;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Notifications;
@@ -53,9 +54,9 @@ internal sealed class NotificationAbandonmentSweeper(
 
 /// <summary>
 /// Recurring Jobs declaration that runs <see cref="INotificationAbandonmentSweeper"/> on a schedule with overlap
-/// skipped.
+/// skipped. A failed sweep is not retried, because the next minute's occurrence sweeps the same rows.
 /// </summary>
-[Job(Identity, Cron = "0 * * * * *", OnOverlap = CronOverlapPolicy.Skip)]
+[Job(Identity, Cron = "0 * * * * *", OnOverlap = CronOverlapPolicy.Skip, FailurePolicy = typeof(NoRetryFailurePolicy))]
 internal sealed class NotificationAbandonmentSweepJob(INotificationAbandonmentSweeper sweeper) : IJob
 {
     /// <summary>The durable Jobs identity that <c>Tune</c> and configuration refer to.</summary>

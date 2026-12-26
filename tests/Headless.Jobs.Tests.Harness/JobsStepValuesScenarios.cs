@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Headless.Fencing;
 using Headless.Jobs;
+using Headless.Reliability;
 using Headless.Testing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -1541,6 +1542,7 @@ public sealed class StepValuesTestModule : IJobsModule
                 [StepFunction] = new()
                 {
                     CronExpression = string.Empty,
+                    FailurePolicy = static () => new NoRetryFailurePolicy(),
                     Priority = JobPriority.Normal,
                     Delegate = static async (_, ctx, ct) =>
                     {
