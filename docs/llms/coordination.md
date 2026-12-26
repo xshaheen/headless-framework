@@ -232,7 +232,7 @@ Install a provider package and call `AddHeadlessCoordination(setup => setup.Use.
 ```csharp
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(options => options.ClusterName = "orders");
+    setup.ConfigureOptions(options => options.ClusterName = "orders");
     setup.UsePostgreSql(); // the connection from services.AddPostgreSqlSql(connectionString)
 });
 
@@ -273,7 +273,7 @@ Set `HeartbeatInterval < SuspicionThreshold < DeadThreshold`. Startup validation
 services.AddHeadlessCoordination(setup =>
 {
     setup.UsePostgreSql(connectionString);
-    setup.Configure(options =>
+    setup.ConfigureOptions(options =>
     {
         options.HeartbeatInterval = TimeSpan.FromSeconds(2);
         options.SuspicionThreshold = TimeSpan.FromSeconds(6);
@@ -293,7 +293,7 @@ services.AddHeadlessCoordination(setup =>
 });
 ```
 
-`setup.Configure()` binds `CoordinationOptions` from `Headless:Coordination` (`CoordinationOptions.SectionPath`), and `setup.ConfigureStorage()` binds `CoordinationStorageOptions` from `Headless:Coordination:Storage` (`CoordinationStorageOptions.SectionPath`). `setup.ConfigureStorage(configuration)` binds a custom section. The provider validates the schema at startup against its own identifier rules (PostgreSQL: 63-character unquoted identifiers; SQL Server: 128-character regular identifiers), so a name valid on one engine can fail on the other. Redis ignores the option. `Headless.Coordination` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
+`setup.ConfigureOptions()` binds `CoordinationOptions` from `Headless:Coordination` (`CoordinationOptions.SectionPath`), and `setup.ConfigureStorage()` binds `CoordinationStorageOptions` from `Headless:Coordination:Storage` (`CoordinationStorageOptions.SectionPath`). `setup.ConfigureStorage(configuration)` binds a custom section. The provider validates the schema at startup against its own identifier rules (PostgreSQL: 63-character unquoted identifiers; SQL Server: 128-character regular identifiers), so a name valid on one engine can fail on the other. Redis ignores the option. `Headless.Coordination` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ### Runtime behavior
 
@@ -307,7 +307,7 @@ With the default options, a store outage longer than about 25 seconds (`DeadThre
 services.AddHeadlessCoordination(setup =>
 {
     setup.UsePostgreSql(connectionString);
-    setup.Configure(options => options.MembershipLostBehavior = MembershipLostBehavior.Rejoin);
+    setup.ConfigureOptions(options => options.MembershipLostBehavior = MembershipLostBehavior.Rejoin);
 });
 ```
 
@@ -410,7 +410,7 @@ if (!agreement.IsUnanimous)
 
 ### For store authors
 
-To back membership with another store, implement `IMembershipStore` and register it the way the shipped providers do: an `ICoordinationProviderOptionsExtension` whose `AddServices` calls `services.AddCoordinationCore<TStore>()`, handed to `AddHeadlessCoordination` through `RegisterExtension`. `AddCoordinationCore<TStore>()` registers the core services over your store and no heartbeat, so the setup builder's `Configure(...)`, its one-provider check, and `DisableMembershipHeartbeat()` apply to your store as they do to a shipped one. Applications never call the store; the membership service does.
+To back membership with another store, implement `IMembershipStore` and register it the way the shipped providers do: an `ICoordinationProviderOptionsExtension` whose `AddServices` calls `services.AddCoordinationCore<TStore>()`, handed to `AddHeadlessCoordination` through `RegisterExtension`. `AddCoordinationCore<TStore>()` registers the core services over your store and no heartbeat, so the setup builder's `ConfigureOptions(...)`, its one-provider check, and `DisableMembershipHeartbeat()` apply to your store as they do to a shipped one. Applications never call the store; the membership service does.
 
 ```csharp
 public sealed class MyCoordinationExtension : ICoordinationProviderOptionsExtension
@@ -426,7 +426,7 @@ public sealed class MyCoordinationExtension : ICoordinationProviderOptionsExtens
 
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(configuration.GetSection("Headless:Coordination"));
+    setup.ConfigureOptions(configuration.GetSection("Headless:Coordination"));
     setup.RegisterExtension(new MyCoordinationExtension());
     // setup.DisableMembershipHeartbeat(); // only on a host that drives liveness itself
 });
@@ -517,7 +517,7 @@ services.AddHeadlessHostIdentity(options => options.HostName = "orders-worker-0"
 
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(options =>
+    setup.ConfigureOptions(options =>
     {
         options.ClusterName = "orders";
     });
@@ -536,7 +536,7 @@ The parameterless overload and the shared `headless` schema are described in [sq
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)` (or parameterless `setup.Configure()` for `Headless:Coordination`). Configure `PostgreSqlCoordinationOptions.ConnectionString`, optional `DataSource`, and `CommandTimeout` with `setup.UsePostgreSql(...)`; parameterless `setup.UsePostgreSql()` binds `Headless:Coordination:PostgreSql` (`PostgreSqlCoordinationOptions.SectionPath`) when present and falls back to the shared `AddPostgreSqlSql` connection when `ConnectionString` is not set there. `Headless.Coordination.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
+Configure shared `CoordinationOptions` with `setup.ConfigureOptions(...)` (or parameterless `setup.ConfigureOptions()` for `Headless:Coordination`). Configure `PostgreSqlCoordinationOptions.ConnectionString`, optional `DataSource`, and `CommandTimeout` with `setup.UsePostgreSql(...)`; parameterless `setup.UsePostgreSql()` binds `Headless:Coordination:PostgreSql` (`PostgreSqlCoordinationOptions.SectionPath`) when present and falls back to the shared `AddPostgreSqlSql` connection when `ConnectionString` is not set there. `Headless.Coordination.PostgreSql` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")` (default `"headless"`). The schema runner creates the schema when absent.
 
@@ -579,7 +579,7 @@ services.AddSingleton<IConnectionMultiplexer>(multiplexer);
 
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(options =>
+    setup.ConfigureOptions(options =>
     {
         options.ClusterName = "orders";
     });
@@ -595,7 +595,7 @@ services.AddHeadlessCoordination(setup =>
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `RedisCleanupInterval` (default 5 minutes) and `RedisKnownNodeRetention` (default 7 days) with `setup.UseRedis(...)`; parameterless `setup.UseRedis()` binds `Headless:Coordination:Redis` (`RedisCoordinationOptions.SectionPath`). `Headless.Coordination.Redis` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. `RedisKnownNodeRetention` is treated as at least `DeadThreshold + DeadRetentionWindow`.
+Configure shared `CoordinationOptions` with `setup.ConfigureOptions(...)`. Configure `RedisCleanupInterval` (default 5 minutes) and `RedisKnownNodeRetention` (default 7 days) with `setup.UseRedis(...)`; parameterless `setup.UseRedis()` binds `Headless:Coordination:Redis` (`RedisCoordinationOptions.SectionPath`). `Headless.Coordination.Redis` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion. `RedisKnownNodeRetention` is treated as at least `DeadThreshold + DeadRetentionWindow`.
 
 ### Runtime behavior
 
@@ -625,7 +625,7 @@ dotnet add package Headless.Coordination.SqlServer
 ```csharp
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(options =>
+    setup.ConfigureOptions(options =>
     {
         options.ClusterName = "orders";
     });
@@ -644,7 +644,7 @@ The parameterless overload and the shared `headless` schema are described in [sq
 
 ### Configuration
 
-Configure shared `CoordinationOptions` with `setup.Configure(...)`. Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlServer(...)`; parameterless `setup.UseSqlServer()` binds `Headless:Coordination:SqlServer` (`SqlServerCoordinationOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.Coordination.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
+Configure shared `CoordinationOptions` with `setup.ConfigureOptions(...)`. Configure `ConnectionString` and `CommandTimeout` with `setup.UseSqlServer(...)`; parameterless `setup.UseSqlServer()` binds `Headless:Coordination:SqlServer` (`SqlServerCoordinationOptions.SectionPath`) when present and falls back to the shared `AddSqlServerSql` connection when `ConnectionString` is not set there. `Headless.Coordination.SqlServer` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion.
 
 Set the schema with `setup.ConfigureStorage(storage => storage.Schema = "…")`. The default is `"headless"`, not `dbo`. The schema runner creates the schema when absent.
 
@@ -676,7 +676,7 @@ dotnet add package Headless.Coordination.Sqlite
 ```csharp
 services.AddHeadlessCoordination(setup =>
 {
-    setup.Configure(options => options.ClusterName = "orders");
+    setup.ConfigureOptions(options => options.ClusterName = "orders");
     setup.UseSqlite(options => options.ConnectionString = "Data Source=/var/lib/app/app.db");
     // or reuse the connection from services.AddSqliteSql(connectionString): setup.UseSqlite();
 });

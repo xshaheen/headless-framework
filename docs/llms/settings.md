@@ -465,7 +465,7 @@ Encrypted settings take their configuration from [Encryption](encryption.md). Se
 
 #### SettingManagementOptions
 
-Set them with `setup.ConfigureManagement()` (binding `Headless:Settings`), `setup.ConfigureManagement(IConfiguration)`, `setup.ConfigureManagement(options => …)`, or its `(options, IServiceProvider)` overload inside `AddHeadlessSettings`, or with `services.Configure<SettingManagementOptions>(...)`:
+Set them with `setup.ConfigureOptions()` (binding `Headless:Settings`), `setup.ConfigureOptions(IConfiguration)`, `setup.ConfigureOptions(options => …)`, or its `(options, IServiceProvider)` overload inside `AddHeadlessSettings`, or with `services.Configure<SettingManagementOptions>(...)`:
 
 | Option | Default | Notes |
 | --- | --- | --- |

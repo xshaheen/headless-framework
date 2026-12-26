@@ -29,7 +29,7 @@ public sealed class SqlServerCoordinationConnectionTests : TestBase
             jobs.DisableBackgroundServices();
             jobs.AddModule<CoordinatedJobsModule>();
             jobs.UseSqlServer<TokenApplicationContext>(coordination =>
-                coordination.Configure(options => options.ClusterName = "access-token")
+                coordination.ConfigureOptions(options => options.ClusterName = "access-token")
             );
         });
 

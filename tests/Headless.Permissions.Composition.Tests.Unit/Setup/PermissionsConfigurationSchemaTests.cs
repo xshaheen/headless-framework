@@ -190,7 +190,7 @@ public sealed class PermissionsConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement();
+            setup.ConfigureOptions();
             setup.ConfigureStorage();
             setup.UsePostgreSql();
         });
@@ -228,7 +228,7 @@ public sealed class PermissionsConfigurationSchemaTests
         services.AddSqlServerSql("Server=localhost;Database=shared");
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(configuration.GetSection("Custom:Permissions"));
+            setup.ConfigureOptions(configuration.GetSection("Custom:Permissions"));
             setup.UseSqlServer();
         });
 
@@ -261,7 +261,7 @@ public sealed class PermissionsConfigurationSchemaTests
         services.AddSingleton<IConfiguration>(invalidConfig);
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement();
+            setup.ConfigureOptions();
             setup.UseSqlServer();
         });
 

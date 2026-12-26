@@ -7,16 +7,16 @@ using Microsoft.Extensions.Options;
 
 namespace Tests.Setup;
 
-public sealed class ConfigureManagementTests
+public sealed class ConfigureOptionsTests
 {
     [Fact]
-    public void should_apply_management_options_set_via_configure_management()
+    public void should_apply_management_options_set_via_configure_options()
     {
         // given
         var services = new ServiceCollection();
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement(options => options.CrossApplicationsCommonLockKey = "custom:settings_lock");
+            setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = "custom:settings_lock");
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();
@@ -29,15 +29,13 @@ public sealed class ConfigureManagementTests
     }
 
     [Fact]
-    public void should_apply_management_options_set_via_configure_management_with_service_provider()
+    public void should_apply_management_options_set_via_configure_options_with_service_provider()
     {
         // given
         var services = new ServiceCollection();
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement(
-                (options, _) => options.CrossApplicationsCommonLockKey = "custom:settings_lock_sp"
-            );
+            setup.ConfigureOptions((options, _) => options.CrossApplicationsCommonLockKey = "custom:settings_lock_sp");
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();
@@ -56,7 +54,7 @@ public sealed class ConfigureManagementTests
         var services = new ServiceCollection();
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
+            setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();

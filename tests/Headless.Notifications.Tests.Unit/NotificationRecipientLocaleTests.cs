@@ -179,7 +179,7 @@ public sealed class NotificationRecipientLocaleTests : TestBase
         {
             setup.UseInMemory();
             setup.UseMessagingDelivery();
-            setup.Configure(o => o.DefaultLocale = "es-ES");
+            setup.ConfigureOptions(o => o.DefaultLocale = "es-ES");
             setup.Services.AddSingleton<INotificationRenderer>(
                 new DelegateNotificationRenderer(
                     (ctx, _) =>

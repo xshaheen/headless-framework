@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Notifications": {
+          "type": "object",
+          "description": "Configuration options for the Headless notification dispatch layer.",
+          "properties": {
+            "AbandonmentTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long an unclaimed NotificationSendStatus.Pending or NotificationSendStatus.Retrying row may remain idle before the sweep marks it NotificationSendStatus.Failed. Defaults to 1 hour.",
+              "default": "01:00:00"
+            },
+            "CallbackBaseUrl": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets an optional absolute callback endpoint base URL (for example https://api.example.com/webhooks/notifications). When set together with GenerateCallbackTokens, CallbackUrl is populated by appending CallbackTokenQueryParameter."
+            },
+            "CallbackTokenQueryParameter": {
+              "type": "string",
+              "description": "Gets or sets the query parameter that carries the callback token, both in the link built from CallbackBaseUrl and in the callbacks INotificationCallbackProcessor receives. Defaults to token.",
+              "default": "token"
+            },
+            "DefaultLocale": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets an optional fallback BCP-47 locale tag (for example en-US or ar-EG) used when neither the request, recipient, IRecipientLocaleResolver, nor ambient culture provides a locale."
+            },
+            "GenerateCallbackTokens": {
+              "type": "boolean",
+              "description": "Gets or sets whether each newly enqueued send generates a unique opaque callback token stored in callback_token. Defaults to true.",
+              "default": true
+            },
+            "LeaseHolder": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Gets or sets an optional lease holder tag recorded on claimed sends. When null, defaults to a host/process identifier."
+            },
+            "MaxAttempts": {
+              "type": "integer",
+              "description": "Gets or sets the maximum total send attempts per ledger row before a retryable failure transitions to NotificationSendStatus.Failed. Defaults to 5.",
+              "default": 5
+            },
+            "RecheckPolicyBeforeSend": {
+              "type": "boolean",
+              "description": "Gets or sets whether INotificationChannelPolicy runs again before each send attempt, so a send whose reason has gone since dispatch ends as NotificationSendStatus.Denied. The policy then sees one candidate channel and no metadata. Defaults to false.",
+              "default": false
+            },
+            "SendLeaseDuration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long a worker holds an active send lease across a single provider call before the abandonment sweep marks the in-flight attempt NotificationSendStatus.Unknown. Defaults to 2 minutes.",
+              "default": "00:02:00"
+            },
+            "SweepBatchSize": {
+              "type": "integer",
+              "description": "Gets or sets the maximum number of rows ended per phase of one abandonment sweep pass. Defaults to 100.",
+              "default": 100
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

@@ -16,5 +16,8 @@ public sealed class PostgreSqlNotificationJobsDeliveryConformanceTests(PostgreSq
     protected override void ConfigureJobsStore(
         JobsOptionsBuilder<TimeJobEntity, CronJobEntity> jobs,
         Action<CoordinationOptions> configureCoordination
-    ) => jobs.UsePostgreSql<NotificationJobsDbContext>(coordination => coordination.Configure(configureCoordination));
+    ) =>
+        jobs.UsePostgreSql<NotificationJobsDbContext>(coordination =>
+            coordination.ConfigureOptions(configureCoordination)
+        );
 }

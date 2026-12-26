@@ -10,7 +10,7 @@ namespace Headless.Features;
 /// <remarks>
 /// Exactly one storage provider must be selected per registration (for example <c>UseEntityFramework</c>,
 /// <c>UsePostgreSql</c>, or <c>UseSqlServer</c>). Call <c>ConfigureStorage</c> to override table
-/// and schema names, and <c>ConfigureManagement</c> to tune caching, lock timeouts, or the dynamic
+/// and schema names, and <c>ConfigureOptions</c> to tune caching, lock timeouts, or the dynamic
 /// store toggle. Calling <c>AddHeadlessFeatures</c> a second time on the same <c>IServiceCollection</c>
 /// is safe — the core services are registered only once.
 /// </remarks>
@@ -72,7 +72,7 @@ public sealed class HeadlessFeaturesSetupBuilder
     /// <see cref="FeatureManagementOptions.SectionPath"/> (<c>Headless:Features</c>) configuration section.
     /// </summary>
     /// <returns>This builder, to allow chaining.</returns>
-    public HeadlessFeaturesSetupBuilder ConfigureManagement()
+    public HeadlessFeaturesSetupBuilder ConfigureOptions()
     {
         Services.AddOptions<FeatureManagementOptions>().BindSection(FeatureManagementOptions.SectionPath);
 
@@ -83,7 +83,7 @@ public sealed class HeadlessFeaturesSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>This builder, to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
-    public HeadlessFeaturesSetupBuilder ConfigureManagement(IConfiguration configuration)
+    public HeadlessFeaturesSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
@@ -96,7 +96,7 @@ public sealed class HeadlessFeaturesSetupBuilder
     /// <param name="configure">A delegate that mutates <see cref="FeatureManagementOptions"/>.</param>
     /// <returns>This builder, to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessFeaturesSetupBuilder ConfigureManagement(Action<FeatureManagementOptions> configure)
+    public HeadlessFeaturesSetupBuilder ConfigureOptions(Action<FeatureManagementOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -109,9 +109,7 @@ public sealed class HeadlessFeaturesSetupBuilder
     /// <param name="configure">A delegate that mutates <see cref="FeatureManagementOptions"/> using resolved services.</param>
     /// <returns>This builder, to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessFeaturesSetupBuilder ConfigureManagement(
-        Action<FeatureManagementOptions, IServiceProvider> configure
-    )
+    public HeadlessFeaturesSetupBuilder ConfigureOptions(Action<FeatureManagementOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

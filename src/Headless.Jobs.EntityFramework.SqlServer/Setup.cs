@@ -37,7 +37,7 @@ public static class SetupSqlServerJobsEntityFramework
         /// </remarks>
         /// <param name="configureCoordination">
         /// Configures the coordination this method registers, for example
-        /// <c>coordination =&gt; coordination.Configure(options =&gt; options.ClusterName = "orders")</c>, or
+        /// <c>coordination =&gt; coordination.ConfigureOptions(options =&gt; options.ClusterName = "orders")</c>, or
         /// <c>DisableMembershipHeartbeat()</c> on a test host. The provider is selected here; do not call a
         /// <c>Use*</c> provider method on it.
         /// </param>

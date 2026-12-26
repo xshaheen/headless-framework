@@ -167,7 +167,7 @@ public class SqlServerJobsCoordinationFixture
     )
         where TContext : DbContext
     {
-        builder.UseSqlServer<TContext>(coordination => coordination.Configure(configureCoordination));
+        builder.UseSqlServer<TContext>(coordination => coordination.ConfigureOptions(configureCoordination));
     }
 
     public DbConnection CreateConnection()

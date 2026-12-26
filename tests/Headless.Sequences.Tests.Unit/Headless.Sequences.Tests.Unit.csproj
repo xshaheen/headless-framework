@@ -19,6 +19,10 @@
   </ItemGroup>
   <ItemGroup>
     <None
+      Include="..\..\src\Headless.Sequences\ConfigurationSchema.json"
+      Link="Schemas\Headless.Sequences.ConfigurationSchema.json"
+    />
+    <None
       Include="..\..\src\Headless.Sequences.PostgreSql\ConfigurationSchema.json"
       Link="Schemas\Headless.Sequences.PostgreSql.ConfigurationSchema.json"
     />

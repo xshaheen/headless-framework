@@ -27,7 +27,7 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
     /// (<c>Headless:MultiTenancy:Catalog</c>) configuration section.
     /// </summary>
     /// <returns>The same builder instance to allow chaining.</returns>
-    public HeadlessTenancyCatalogSetupBuilder Configure()
+    public HeadlessTenancyCatalogSetupBuilder ConfigureOptions()
     {
         Services.AddOptions<TenantCatalogOptions>().BindSection(TenantCatalogOptions.SectionPath);
 
@@ -38,7 +38,7 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
-    public HeadlessTenancyCatalogSetupBuilder Configure(IConfiguration configuration)
+    public HeadlessTenancyCatalogSetupBuilder ConfigureOptions(IConfiguration configuration)
     {
         Argument.IsNotNull(configuration);
 
@@ -51,7 +51,7 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
     /// <param name="configure">The delegate that mutates <see cref="TenantCatalogOptions"/>.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessTenancyCatalogSetupBuilder Configure(Action<TenantCatalogOptions> configure)
+    public HeadlessTenancyCatalogSetupBuilder ConfigureOptions(Action<TenantCatalogOptions> configure)
     {
         Argument.IsNotNull(configure);
 
@@ -67,7 +67,7 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
     /// <param name="configure">The delegate that mutates <see cref="TenantCatalogOptions"/> using resolved services.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-    public HeadlessTenancyCatalogSetupBuilder Configure(Action<TenantCatalogOptions, IServiceProvider> configure)
+    public HeadlessTenancyCatalogSetupBuilder ConfigureOptions(Action<TenantCatalogOptions, IServiceProvider> configure)
     {
         Argument.IsNotNull(configure);
 

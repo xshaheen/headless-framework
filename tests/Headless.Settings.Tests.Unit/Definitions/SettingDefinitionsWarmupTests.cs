@@ -102,7 +102,7 @@ public sealed class SettingDefinitionsWarmupTests : TestBase
         var services = builder.Services;
         services.AddHeadlessSettings(setup =>
         {
-            setup.ConfigureManagement(options => options.IsDynamicSettingStoreEnabled = dynamicStore);
+            setup.ConfigureOptions(options => options.IsDynamicSettingStoreEnabled = dynamicStore);
             setup.UseEntityFramework<WarmupTestDbContext>();
         });
         services.Replace(ServiceDescriptor.Singleton(_store));

@@ -9,16 +9,16 @@ using Microsoft.Extensions.Options;
 
 namespace Tests.Setup;
 
-public sealed class ConfigureManagementTests
+public sealed class ConfigureOptionsTests
 {
     [Fact]
-    public void should_apply_management_options_set_via_configure_management()
+    public void should_apply_management_options_set_via_configure_options()
     {
         // given
         var services = new ServiceCollection();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(options => options.CrossApplicationsCommonLockKey = "custom:permissions_lock");
+            setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = "custom:permissions_lock");
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();
@@ -31,13 +31,13 @@ public sealed class ConfigureManagementTests
     }
 
     [Fact]
-    public void should_apply_management_options_set_via_configure_management_with_service_provider()
+    public void should_apply_management_options_set_via_configure_options_with_service_provider()
     {
         // given
         var services = new ServiceCollection();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(
+            setup.ConfigureOptions(
                 (options, _) => options.CrossApplicationsCommonLockKey = "custom:permissions_lock_sp"
             );
             setup.UseEntityFramework<OptionsTestDbContext>();
@@ -58,7 +58,7 @@ public sealed class ConfigureManagementTests
         var services = new ServiceCollection();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
+            setup.ConfigureOptions(options => options.CrossApplicationsCommonLockKey = ""); // NotEmpty rule
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();
@@ -79,7 +79,7 @@ public sealed class ConfigureManagementTests
         var services = new ServiceCollection();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(options => options.PolicyNamePrefix = prefix);
+            setup.ConfigureOptions(options => options.PolicyNamePrefix = prefix);
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();
@@ -100,7 +100,7 @@ public sealed class ConfigureManagementTests
         var services = new ServiceCollection();
         services.AddHeadlessPermissions(setup =>
         {
-            setup.ConfigureManagement(options => options.PolicyNamePrefix = prefix);
+            setup.ConfigureOptions(options => options.PolicyNamePrefix = prefix);
             setup.UseEntityFramework<OptionsTestDbContext>();
         });
         using var provider = services.BuildServiceProvider();

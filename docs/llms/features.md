@@ -42,7 +42,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
-- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureManagement(...)` for `FeatureManagementOptions` (parameterless `ConfigureManagement()` binds `Headless:Features`, plus `IConfiguration` and delegate overloads) and `setup.ConfigureStorage(...)` for schema and table names (parameterless `ConfigureStorage()` binds `Headless:Features:Storage`, plus `IConfiguration` and delegate overloads). `services.Configure<FeatureManagementOptions>(...)` also works in any order.
+- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureOptions(...)` for `FeatureManagementOptions` (parameterless `ConfigureOptions()` binds `Headless:Features`, plus `IConfiguration` and delegate overloads) and `setup.ConfigureStorage(...)` for schema and table names (parameterless `ConfigureStorage()` binds `Headless:Features:Storage`, plus `IConfiguration` and delegate overloads). `services.Configure<FeatureManagementOptions>(...)` also works in any order.
 - For EF storage, register a singleton `IDbContextFactory<TContext>` and call `modelBuilder.ConfigureHeadlessFeatures(this)` in `OnModelCreating`. `AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, and `AddHeadlessDbContextPool` all register a singleton factory. A scoped or transient factory fails the start with `InvalidServiceLifetimeException`.
 - For PostgreSQL or SQL Server storage, run `resources provision` (or `deploy`) at deploy time. The host start never creates tables. It verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning).
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
@@ -424,12 +424,12 @@ builder.Services.AddFeatureValueProvider<MyCustomFeatureValueProvider>();
 
 #### FeatureManagementOptions
 
-Set through `setup.ConfigureManagement(...)` (an `(options, IServiceProvider)` overload exists) or `services.Configure<FeatureManagementOptions>(...)`:
+Set through `setup.ConfigureOptions(...)` (an `(options, IServiceProvider)` overload exists) or `services.Configure<FeatureManagementOptions>(...)`:
 
 ```csharp
 services.AddHeadlessFeatures(setup =>
 {
-    setup.ConfigureManagement(options =>
+    setup.ConfigureOptions(options =>
     {
         // Distributed lock key coordinating cross-instance definition saves (default: "features:common_update_lock")
         options.CrossApplicationsCommonLockKey = "features:common_update_lock";
@@ -454,7 +454,7 @@ The validator rejects an empty lock key and a zero or negative expiry.
 
 #### FeaturesStorageOptions
 
-Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage` with `setup.ConfigureStorage()` (or its `IConfiguration` overload). Bind `FeatureManagementOptions` from `Headless:Features` with `setup.ConfigureManagement()` (or its `IConfiguration` overload):
+Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage` with `setup.ConfigureStorage()` (or its `IConfiguration` overload). Bind `FeatureManagementOptions` from `Headless:Features` with `setup.ConfigureOptions()` (or its `IConfiguration` overload):
 
 ```csharp
 services.AddHeadlessFeatures(setup =>

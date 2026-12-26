@@ -3,6 +3,7 @@
 using Headless.MultiTenancy;
 using Headless.Sequences;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -115,6 +116,173 @@ public sealed class SequencesSetupTests : TestBase
         // then
         await store.Received(1).IncrementAsync(new SequenceKey("", "receipt", ""), 5, 1, AbortToken);
         await store.Received(1).IncrementAsync(new SequenceKey("", "invoice", ""), 1, 3, AbortToken);
+    }
+
+    [Fact]
+    public void should_apply_option_configurations_in_call_order()
+    {
+        // given
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["Headless:Sequences:MaxCachedBlocks"] = "30",
+                    ["Headless:Sequences:DefaultPolicy:Step"] = "7",
+                    ["Custom:Sequences:DefaultPolicy:Step"] = "9",
+                }
+            )
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton(new BlockFactor(2));
+
+        // when
+        services.AddHeadlessSequences(setup =>
+        {
+            setup.RegisterExtension(new FakeProvider());
+            setup.ConfigureOptions(static o => o.MaxCachedBlocks = 20);
+            setup.ConfigureOptions();
+            setup.ConfigureOptions(static o => o.MaxCachedBlocks += 1);
+            setup.ConfigureOptions(configuration.GetSection("Custom:Sequences"));
+            setup.ConfigureOptions(static (o, sp) => o.MaxCachedBlocks *= sp.GetRequiredService<BlockFactor>().Value);
+        });
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<SequencesOptions>>().Value;
+
+        // then - each call starts from the value the call before it left
+        options.MaxCachedBlocks.Should().Be(62);
+        options.DefaultPolicy.Step.Should().Be(9);
+    }
+
+    [Fact]
+    public void should_leave_a_registered_policy_object_unchanged_when_a_section_binds_later()
+    {
+        // given
+        var policy = new SequencePolicy { Step = 2 };
+        var section = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["DefaultPolicy:Start"] = "7",
+                    ["Policies:invoice:Start"] = "100",
+                }
+            )
+            .Build();
+
+        // when
+        var options = _Options(setup =>
+        {
+            setup.DefaultPolicy(policy);
+            setup.Policy("invoice", policy);
+            setup.Policy("receipt", policy);
+            setup.ConfigureOptions(section);
+        }).Value;
+
+        // then
+        options.DefaultPolicy.Should().Be(new SequencePolicy { Start = 7, Step = 2 });
+        options.Policies["invoice"].Should().Be(new SequencePolicy { Start = 100, Step = 2 });
+        options.Policies["receipt"].Should().Be(new SequencePolicy { Step = 2 });
+        policy.Should().Be(new SequencePolicy { Step = 2 });
+    }
+
+    [Fact]
+    public void should_leave_a_policy_object_set_in_a_delegate_unchanged_when_a_section_binds_later()
+    {
+        // given
+        var policy = new SequencePolicy { Step = 2 };
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(
+            new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                    new Dictionary<string, string?>(StringComparer.Ordinal)
+                    {
+                        ["Headless:Sequences:DefaultPolicy:Start"] = "7",
+                        ["Headless:Sequences:Policies:invoice:Start"] = "100",
+                    }
+                )
+                .Build()
+        );
+
+        // when
+        services.AddHeadlessSequences(setup =>
+        {
+            setup.RegisterExtension(new FakeProvider());
+            setup.ConfigureOptions(o =>
+            {
+                o.DefaultPolicy = policy;
+                o.Policies["invoice"] = policy;
+                o.Policies["receipt"] = policy;
+            });
+            setup.ConfigureOptions();
+        });
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<SequencesOptions>>().Value;
+
+        // then
+        options.DefaultPolicy.Should().Be(new SequencePolicy { Start = 7, Step = 2 });
+        options.Policies["invoice"].Should().Be(new SequencePolicy { Start = 100, Step = 2 });
+        options.Policies["receipt"].Should().Be(new SequencePolicy { Step = 2 });
+        policy.Should().Be(new SequencePolicy { Step = 2 });
+    }
+
+    [Fact]
+    public void should_report_a_missing_policy_when_a_section_binds_later()
+    {
+        // given
+        var section = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { ["MaxCachedBlocks"] = "30" }
+            )
+            .Build();
+
+        // when
+        var options = _Options(setup =>
+        {
+            setup.ConfigureOptions(static o =>
+            {
+                o.DefaultPolicy = null!;
+                o.Policies["invoice"] = null!;
+            });
+            setup.ConfigureOptions(section);
+        });
+
+        // then
+        options
+            .Invoking(x => x.Value)
+            .Should()
+            .Throw<OptionsValidationException>()
+            .Which.Failures.Should()
+            .Contain(static f => f.Contains("DefaultPolicy", StringComparison.Ordinal))
+            .And.Contain(static f => f.Contains("Policies[0].Value", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void should_keep_a_time_zone_set_in_code_when_a_section_binds_later()
+    {
+        // given
+        var zone = TimeZoneInfo.CreateCustomTimeZone("Test/Zone", TimeSpan.FromHours(3), "Test zone", "Test zone");
+        var section = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["DefaultPolicy:TimeZone"] = "Africa/Cairo",
+                    ["Policies:invoice:TimeZone"] = "Africa/Cairo",
+                    ["Policies:invoice:Step"] = "2",
+                }
+            )
+            .Build();
+
+        // when
+        var options = _Options(setup =>
+        {
+            setup.DefaultPolicy(new SequencePolicy { TimeZone = zone });
+            setup.Policy("invoice", new SequencePolicy { TimeZone = zone });
+            setup.ConfigureOptions(section);
+        }).Value;
+
+        // then
+        options.DefaultPolicy.Should().Be(new SequencePolicy { TimeZone = zone });
+        options.Policies["invoice"].Should().Be(new SequencePolicy { Step = 2, TimeZone = zone });
     }
 
     [Theory]
@@ -241,6 +409,8 @@ public sealed class SequencesSetupTests : TestBase
 
         return services.BuildServiceProvider().GetRequiredService<IOptions<SequencesOptions>>();
     }
+
+    private sealed record BlockFactor(int Value);
 
     private sealed class FakeProvider(ISequenceStore? store = null) : ISequencesProviderOptionsExtension
     {
