@@ -131,6 +131,9 @@ public sealed class RedisCache(
     // marker; an entry older than this reads as a hard miss with no fail-safe reserve.
     private long _removeMarkerMs = long.MinValue;
     private long _removeMarkerFetchedTicks = long.MinValue;
+
+    // Sets and counters keep Redis's own formats, so they carry no birth time to compare with those markers. A write
+    // stamps them with this generation instead, a clear or flush raises it, and one with an older stamp reads as absent.
     private long _nativeFlushGeneration = long.MinValue;
     private const long _MarkerAbsent = long.MinValue;
 
@@ -1902,11 +1905,25 @@ public sealed class RedisCache(
         var generation = await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
         var generationKey = _NativeGenerationKey(redisKey, generation);
 
-        // Members expire by Redis's clock (the set-add script scores and prunes them with TIME), so the live-member
-        // cutoff is computed there too rather than from the app clock.
-        return await SetGetLiveMembersScriptDefinition
-            .EvaluateAsync(_database, redisKey, generationKey, skip, take, generation)
-            .ConfigureAwait(false);
+        try
+        {
+            // Members expire by Redis's clock (the set-add script scores and prunes them with TIME), so the live-member
+            // cutoff is computed there too rather than from the app clock.
+            return await SetGetLiveMembersScriptDefinition
+                .EvaluateAsync(_database, redisKey, generationKey, skip, take, generation)
+                .ConfigureAwait(false);
+        }
+        catch (RedisServerException exception) when (exception.Kind is RedisErrorKind.WrongType)
+        {
+            // A value every other read reports as absent is absent here too. A live value keeps failing, and so does a
+            // type the cache never writes, because this check cannot read it either.
+            if (await _KeyIsLogicallyPresentAsync(redisKey, cancellationToken).ConfigureAwait(false))
+            {
+                throw;
+            }
+
+            return [];
+        }
     }
 
     // Sets are stored as sorted sets, so a string read of their key answers WRONGTYPE. Acting on that answer keeps an
@@ -2273,7 +2290,8 @@ public sealed class RedisCache(
         // Entries born before it read as misses (direct reads) or demote to fail-safe reserves (coordinator);
         // physical reserves survive (unlike FlushAsync). Compared on every read, tagged or not.
         // The event fires only after the marker write succeeds, so a failed clear never reports success to subscribers.
-        await WriteClearMarkerAsync(timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+        await _WriteClearMarkerAsync(timeProvider.GetUtcNow(), advanceNativeGeneration: true, cancellationToken)
+            .ConfigureAwait(false);
 
         _coordinator.EventsHub.OnClear();
     }
@@ -2341,6 +2359,10 @@ public sealed class RedisCache(
         // Raise-only: a stale push must not lower a newer clear generation this node already observed.
         _clearMarkerMs.InterlockedRaiseTo(ms);
         Interlocked.Exchange(ref _clearMarkerFetchedTicks, _ClockTicks());
+
+        // The push can arrive before the sender's durable write. Sets and counters this node writes from now on belong
+        // after the clear, so they need its generation already, or that write would hide them.
+        _nativeFlushGeneration.InterlockedRaiseTo(ms);
     }
 
     /// <inheritdoc />
@@ -2371,9 +2393,15 @@ public sealed class RedisCache(
     }
 
     /// <inheritdoc />
-    public async ValueTask WriteClearMarkerAsync(
+    public ValueTask WriteClearMarkerAsync(
         DateTimeOffset invalidatedAt,
         CancellationToken cancellationToken = default
+    ) => _WriteClearMarkerAsync(invalidatedAt, advanceNativeGeneration: false, cancellationToken);
+
+    private async ValueTask _WriteClearMarkerAsync(
+        DateTimeOffset invalidatedAt,
+        bool advanceNativeGeneration,
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -2384,7 +2412,20 @@ public sealed class RedisCache(
         }
 
         var ms = RedisCacheEntryFrame.ToUnixTimeMilliseconds(invalidatedAt.UtcDateTime);
-        await _RaiseDurableMarkerAsync((RedisKey)_GetClearMarkerKey(), ms, cancellationToken).ConfigureAwait(false);
+        await _ReadNativeFlushGenerationAsync(cancellationToken).ConfigureAwait(false);
+        var isNewClear = await _RaiseDurableMarkerAsync((RedisKey)_GetClearMarkerKey(), ms, cancellationToken)
+            .ConfigureAwait(false);
+
+        // The generation can already be at or past this timestamp, after a clear or flush in the same millisecond or on
+        // a host whose clock runs ahead. Sets and counters written since then carry it, so a new clear moves past it. A
+        // replayed clear finds its marker in place and must keep what was written after it.
+        var generation = isNewClear || advanceNativeGeneration ? Math.Max(ms, KnownNativeFlushGeneration + 1) : ms;
+
+        // The generation lives in another cluster slot, so it takes a second write. Entries are cleared by now, and a
+        // caller who cancels must not keep the sets and counters.
+        var generationKey = _nativeFlushKeys.Value.Write[1];
+        await _RaiseDurableMarkerAsync(generationKey, generation, CancellationToken.None).ConfigureAwait(false);
+        _nativeFlushGeneration.InterlockedRaiseTo(generation);
         SeedClearMarker(invalidatedAt);
     }
 
@@ -2448,9 +2489,14 @@ public sealed class RedisCache(
     /// that already landed, so it must never lower the stored marker. Reuses the shared set-if-higher Lua script
     /// (markers carry no expiry, so the optional pexpire is skipped via an empty <c>expires</c> arg).
     /// </summary>
-    private async ValueTask _RaiseDurableMarkerAsync(RedisKey markerKey, long ms, CancellationToken cancellationToken)
+    /// <returns><see langword="true"/> when the stored marker rose.</returns>
+    private async ValueTask<bool> _RaiseDurableMarkerAsync(
+        RedisKey markerKey,
+        long ms,
+        CancellationToken cancellationToken
+    )
     {
-        await scriptsLoader
+        var result = await scriptsLoader
             .EvaluateAsync(
                 _database,
                 SetIfHigherScriptDefinition.Instance,
@@ -2465,6 +2511,9 @@ public sealed class RedisCache(
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        // The script answers 0 only when the stored value is already as high.
+        return (long)result != 0;
     }
 
     public async ValueTask<long> SetRemoveAsync<T>(

@@ -21,7 +21,7 @@ The framework ships no edge limiter: which endpoints get which limits, and who c
 
 - Register a shared cache provider with the limiter: `UseRedis`, or `UseHybrid` with `AddRedisTier`. `UseInMemory` counts per process, so N replicas admit N times the limit.
 - Point the counters at a single-tier cache, an `IRemoteCache` or an `IInMemoryCache`. The host refuses to start when the selected cache is a hybrid. When the only Redis is a hybrid's named remote tier (`HybridCacheOptions.RemoteCacheName`), set `CacheName` to that instance.
-- When the default cache evicts (`allkeys-lru`) or does not persist, set `CacheName` to a named instance on a store that does neither.
+- When the default cache evicts (`allkeys-lru`), does not persist, or is cleared by your code, set `CacheName` to a named instance that has none of these problems.
 - Normalize the subject before calling `AcquireAsync`: lower-case emails, E.164 phone numbers, a canonical IP form. `"A@x.com"` and `"a@x.com"` are separate budgets.
 - Keep personal data out of the purpose string. The purpose appears in the cache key in the clear; only the subject is pseudonymised.
 - Acquire before the account lookup, so the response does not reveal whether an identifier exists.
@@ -163,7 +163,7 @@ builder.Services.AddAttemptLimiter(); // binds Headless:RateLimiting (AttemptLim
 
 `AddAttemptLimiter` has a parameterless overload that binds `Headless:RateLimiting` (`AttemptLimiterOptions.SectionPath`), plus `IConfiguration`, `Action<AttemptLimiterOptions>`, and `Action<AttemptLimiterOptions, IServiceProvider>` overloads. `Headless.RateLimiting` ships a generated `ConfigurationSchema.json` for `appsettings.json` completion; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
-The default `ICache` is usually tuned as a cache, with LRU eviction and no persistence. An evicted or lost counter reopens its budget, so point the counters at a store that does not evict and survives restarts with a named instance:
+The default `ICache` is usually tuned as a cache, with LRU eviction and no persistence. An evicted or lost counter reopens its budget, and `ClearAsync` or `FlushAsync` on the cache that holds the counters reopens every budget. Point the counters at a store that does not evict and survives restarts with a named instance. When it shares a Redis server with a cache you clear, give it a `KeyPrefix` of its own:
 
 ```csharp
 builder.Services.AddHeadlessCaching(setup =>

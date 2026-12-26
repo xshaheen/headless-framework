@@ -896,7 +896,7 @@ public sealed class InMemoryCache
         TNumeric result = default;
 
         // Starts the counter over from the input value, as if the key were absent. Shared by the add factory and
-        // by the update factory's expired-entry branch so both produce an identical fresh entry.
+        // by the update factory's absent-entry branch so both produce an identical fresh entry.
         CacheEntry _CreateFreshEntry(string? replacing, long replacedSize)
         {
             var size = _CalculateEntrySize(inputValue);
@@ -904,15 +904,7 @@ public sealed class InMemoryCache
             result = inputValue;
             _EnsureCapacity(state, replacing, sizeDelta, nowTicks);
 
-            return new CacheEntry(
-                inputValue,
-                expiresAt,
-                _timeProvider,
-                _shouldClone,
-                _shouldThrowOnSerializationError,
-                size,
-                nowTicksOverride: nowTicks
-            );
+            return _CreateCounterOrSetEntry(state, source: null, inputValue, expiresAt, size, nowTicks);
         }
 
         using (_EnterWriteGate(state))
@@ -928,12 +920,12 @@ public sealed class InMemoryCache
                 {
                     inserted = false;
 
-                    // A physically-expired entry that has not been reaped yet is a MISS, not a baseline. Eviction here
-                    // is lazy (a value read, or a maintenance sweep that only runs off cache activity), so an idle
-                    // window past the TTL leaves the old value resident — reading it would revive an expired counter
-                    // under a fresh TTL and the window would never reset. Redis, the cross-provider reference, has
-                    // already dropped the key before INCRBY / SetIfHigher / SetIfLower run, so it restarts from absent.
-                    if (existingEntry.IsExpiredAt(now))
+                    // An entry no read would serve is a MISS, not a baseline: it is expired, or a clear or tag marker
+                    // invalidated it. It stays resident, because eviction here is lazy (a value read, or a maintenance
+                    // sweep that only runs off cache activity) and a marker deletes nothing, so reading it would revive
+                    // the old count and a rate-limit window would never reset. Redis, the cross-provider reference,
+                    // also restarts a counter from absent once it expired or was cleared.
+                    if (!_IsServableAt(state, existingEntry, now))
                     {
                         return _CreateFreshEntry(existingKey, existingEntry.Size);
                     }
@@ -964,14 +956,13 @@ public sealed class InMemoryCache
                     sizeDelta = computedSize - existingEntry.Size;
                     _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
 
-                    return new CacheEntry(
+                    return _CreateCounterOrSetEntry(
+                        state,
+                        existingEntry,
                         op.NewValue,
                         expiration is null && keepsExpirationWhenUnset ? existingEntry.PhysicalExpiresAt : expiresAt,
-                        _timeProvider,
-                        _shouldClone,
-                        _shouldThrowOnSerializationError,
                         computedSize,
-                        nowTicksOverride: nowTicks
+                        nowTicks
                     );
                 }
             );
@@ -983,6 +974,38 @@ public sealed class InMemoryCache
         await _StartMaintenanceAsync().ConfigureAwait(false);
 
         return result;
+    }
+
+    // The entry a counter or set mutation stores. One that changes a live entry (source) keeps the birth time of that
+    // entry because it still holds its data: a clear that lands while the mutation runs hides the result too, and a
+    // mutation that read its clock before a clear does not hide an entry written after that clear. One that starts from
+    // nothing is born no earlier than the newest clear, whose timestamp can be ahead of this mutation's clock. An older
+    // birth would hide the new value, and every later mutation would start over again.
+    private CacheEntry _CreateCounterOrSetEntry(
+        CacheState state,
+        CacheEntry? source,
+        object value,
+        DateTime? expiresAt,
+        long size,
+        long nowTicks
+    )
+    {
+        var createdAt = source is null
+            ? new DateTime(Math.Max(nowTicks, Volatile.Read(ref state.ClearGenerationTicks)), DateTimeKind.Utc)
+            : source.CreatedAt;
+
+        return new CacheEntry(
+            value,
+            logicalExpiresAt: expiresAt,
+            physicalExpiresAt: expiresAt,
+            slidingExpiration: null,
+            _timeProvider,
+            _shouldClone,
+            _shouldThrowOnSerializationError,
+            size,
+            createdAt: createdAt,
+            nowTicksOverride: nowTicks
+        );
     }
 
     // Outcome of a numeric mutation: whether to replace the stored value, the value to store when replacing, and
@@ -1070,19 +1093,21 @@ public sealed class InMemoryCache
         }
 
         var entrySize = _CalculateEntrySize(newItems);
-        var entry = new CacheEntry(
-            newItems,
-            expiresAt,
-            _timeProvider,
-            _shouldClone,
-            _shouldThrowOnSerializationError,
-            entrySize
-        );
         long sizeDelta = 0;
         // Count only members that were not already present, so the return matches the documented contract ("number
         // of members actually added") and Redis (whose ZADD reply counts only previously-absent members).
         long addedCount = 0;
         var inserted = false;
+
+        // Starts the set over from the new members, as if the key were absent.
+        CacheEntry createFreshEntry(string? replacing, long replacedSize)
+        {
+            sizeDelta = entrySize - replacedSize;
+            addedCount = newItems.Count;
+            _EnsureCapacity(state, replacing, sizeDelta, utcNow.Ticks);
+
+            return _CreateCounterOrSetEntry(state, source: null, newItems, expiresAt, entrySize, utcNow.Ticks);
+        }
 
         using (_EnterWriteGate(state))
         {
@@ -1090,11 +1115,8 @@ public sealed class InMemoryCache
                 key,
                 _ =>
                 {
-                    sizeDelta = entrySize;
-                    addedCount = newItems.Count;
                     inserted = true;
-                    _EnsureCapacity(state, replacing: null, sizeDelta, utcNow.Ticks);
-                    return entry;
+                    return createFreshEntry(replacing: null, replacedSize: 0);
                 },
                 (existingKey, existingEntry) =>
                 {
@@ -1104,16 +1126,13 @@ public sealed class InMemoryCache
                     // so a retried invocation does not accumulate counts from a discarded attempt.
                     addedCount = 0;
 
-                    // A physically-expired entry that has not been reaped yet is a MISS: replace it outright instead
-                    // of merging into (or type-checking against) a set no read would serve. Redis has already dropped
-                    // the key, so its ZADD starts a fresh set — including when the expired value was not a set at all,
-                    // which here would otherwise throw instead of writing.
-                    if (existingEntry.IsExpiredAt(utcNow))
+                    // An entry no read would serve (expired, or invalidated by a clear or tag marker) is a MISS:
+                    // replace it outright instead of merging into it, which would bring its members back, or
+                    // type-checking it, which would throw when the old value was not a set at all. Redis also starts a
+                    // fresh set once the old one expired or was cleared.
+                    if (!_IsServableAt(state, existingEntry, utcNow))
                     {
-                        sizeDelta = entrySize - existingEntry.Size;
-                        addedCount = newItems.Count;
-                        _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
-                        return entry;
+                        return createFreshEntry(existingKey, existingEntry.Size);
                     }
 
                     if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> dictionary)
@@ -1146,13 +1165,13 @@ public sealed class InMemoryCache
                     sizeDelta = newSize - existingEntry.Size;
                     _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
 
-                    return new CacheEntry(
+                    return _CreateCounterOrSetEntry(
+                        state,
+                        existingEntry,
                         updatedDict,
                         newExpiresAt,
-                        _timeProvider,
-                        _shouldClone,
-                        _shouldThrowOnSerializationError,
-                        newSize
+                        newSize,
+                        utcNow.Ticks
                     );
                 }
             );
@@ -2042,8 +2061,8 @@ public sealed class InMemoryCache
 
     /// <summary>
     /// Returns whether a value read at <paramref name="now"/> would serve <paramref name="entry"/>: physically and
-    /// logically live and not invalidated by a tag or clear marker. Conditional writes decide presence with it so
-    /// they agree with reads.
+    /// logically live and not invalidated by a tag or clear marker. Conditional writes and counter and set mutations
+    /// decide presence with it so they agree with reads.
     /// </summary>
     private static bool _IsServableAt(CacheState state, CacheEntry entry, DateTime now)
     {
@@ -2105,47 +2124,46 @@ public sealed class InMemoryCache
         {
             var committed = state.Entries.TryUpdate(key, (_, existingEntry) =>
             {
+                // The factory runs again when another writer changed the entry meanwhile, so drop what the discarded
+                // attempt captured.
                 replacement = null;
+                removed = 0;
+                sizeDelta = 0;
 
-                // A physically-expired entry that has not been reaped yet is a MISS: nothing is removed and the
-                // reported count stays 0, matching Redis, whose SREM/ZREM runs against an already-dropped key.
-                if (existingEntry.IsExpiredAt(utcNow))
+                // An entry no read would serve (expired, or invalidated by a clear or tag marker) is a MISS: nothing is
+                // removed and the reported count stays 0, as on Redis. Storing its other members again would bring
+                // them back.
+                if (!_IsServableAt(state, existingEntry, utcNow))
                 {
-                    removed = 0;
-                    sizeDelta = 0;
                     return existingEntry;
                 }
 
                 if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
                 {
-                    sizeDelta = 0;
                     return existingEntry;
                 }
 
                 var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
-                long localRemoved = 0;
 
                 foreach (var v in valuesToRemove)
                 {
                     if (updatedDict.Remove(v))
                     {
-                        localRemoved++;
+                        removed++;
                     }
                 }
-
-                removed = localRemoved;
 
                 var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
                 var newSize = _CalculateEntrySize(updatedDict);
                 sizeDelta = newSize - existingEntry.Size;
 
-                return replacement = new CacheEntry(
+                return replacement = _CreateCounterOrSetEntry(
+                    state,
+                    existingEntry,
                     updatedDict,
                     newExpiresAt,
-                    _timeProvider,
-                    _shouldClone,
-                    _shouldThrowOnSerializationError,
-                    newSize
+                    newSize,
+                    utcNow.Ticks
                 );
             });
 

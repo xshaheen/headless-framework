@@ -239,8 +239,14 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         expired.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task should_fail_instead_of_reporting_absence_when_the_key_holds_a_type_the_cache_never_writes()
+    // A clear or flush hides what the cache wrote before it, and the cache did not write this key.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("clear")]
+    [InlineData("flush")]
+    public async Task should_fail_instead_of_reporting_absence_when_the_key_holds_a_type_the_cache_never_writes(
+        string? invalidation
+    )
     {
         // given
         await FlushAsync();
@@ -248,12 +254,22 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         var key = Faker.Random.AlphaNumeric(10);
         await Fixture.ConnectionMultiplexer.GetDatabase().HashSetAsync(key, "field", "value");
 
+        if (invalidation is "clear")
+        {
+            await cache.ClearAsync(AbortToken);
+        }
+        else if (invalidation is "flush")
+        {
+            await cache.FlushAsync(AbortToken);
+        }
+
         // when
         Func<Task>[] calls =
         [
             async () => await cache.ExistsAsync(key, AbortToken),
             async () => await cache.GetExpirationAsync(key, AbortToken),
             async () => await cache.ExpireAsync(key, AbortToken),
+            async () => await cache.GetSetAsync<string>(key, cancellationToken: AbortToken),
         ];
 
         // then
@@ -261,6 +277,53 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
         {
             (await call.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
         }
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("flush")]
+    public async Task should_fail_a_set_read_only_while_the_key_holds_a_live_value(string invalidation)
+    {
+        // given
+        await FlushAsync();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
+        var droppedKey = Faker.Random.AlphaNumeric(10);
+        var liveKey = Faker.Random.AlphaNumeric(11);
+        await cache.UpsertAsync(droppedKey, "dropped", TimeSpan.FromMinutes(5), AbortToken);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await (invalidation is "clear" ? cache.ClearAsync(AbortToken) : cache.FlushAsync(AbortToken));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await cache.UpsertAsync(liveKey, "live", TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        var dropped = await cache.GetSetAsync<string>(droppedKey, cancellationToken: AbortToken);
+        var readLive = async () => await cache.GetSetAsync<string>(liveKey, cancellationToken: AbortToken);
+
+        // then
+        dropped.HasValue.Should().BeFalse("every read misses a value written before the clear or flush");
+        (await readLive.Should().ThrowAsync<RedisServerException>()).Which.Kind.Should().Be(RedisErrorKind.WrongType);
+    }
+
+    [Fact]
+    public async Task should_start_a_new_set_when_the_key_held_a_counter_before_a_clear()
+    {
+        // given
+        await FlushAsync();
+        using var cache = CreateCache();
+        var key = Faker.Random.AlphaNumeric(10);
+        await cache.IncrementAsync(key, 5L, TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        await cache.ClearAsync(AbortToken);
+        var beforeAdd = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+        var added = await cache.SetAddAsync(key, new[] { "member" }, TimeSpan.FromMinutes(5), AbortToken);
+        var afterAdd = await cache.GetSetAsync<string>(key, cancellationToken: AbortToken);
+
+        // then
+        beforeAdd.HasValue.Should().BeFalse();
+        added.Should().Be(1);
+        afterAdd.Value.Should().Equal("member");
     }
 
     private sealed record TestSetObject

@@ -168,7 +168,7 @@ At startup the hybrid logs warnings, never failures, for valid but questionable 
 - **Invalidations win.** A replayed set keeps its original birth time and expiry, so a tag or clear issued on another node between the write and its replay still invalidates it. An invalidation from another host drops older queued items for that key, and a single-key invalidation older than a pending local item is ignored. Under an outage, concurrent writers converge on the last writer's value once every node has replayed. A message without a timestamp counts as newer. Tag invalidations do not drop queued items.
 - **Custom L2.** An L2 that does not implement `IFactoryCacheStore` gets a plain upsert on replay, born at replay time, so only invalidations this node has already seen stop the replay.
 - **Back-off.** Items with no expiry of their own (removes, publishes) are kept for `AutoRecoveryDelay × AutoRecoveryMaxRetries`. A replay pass tries every pending item once, in no fixed order. After a failed replay the next pass waits `AutoRecoveryDelay`, so a long outage does not become a retry storm.
-- Tag, clear, and flush marker writes replay at their original timestamp, raise-only, and publish again.
+- Tag, clear, and flush marker writes replay at their original timestamp, raise-only, and publish again. Counters and sets on Redis have no birth time, so a replayed clear or flush can also drop one that was created after the original call.
 
 ### Custom L2 and custom backplane
 

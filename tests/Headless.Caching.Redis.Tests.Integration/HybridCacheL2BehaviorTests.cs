@@ -312,6 +312,41 @@ public sealed class HybridCacheL2BehaviorTests(RedisCacheFixture fixture) : Test
         (await nodeA.GetAllSetMembersAsync<string>(key, AbortToken)).HasValue.Should().BeFalse();
     }
 
+    // Dropping L1 is not enough: sets live only in L2, and the next read of a counter fills L1 from L2 again.
+    [Fact]
+    public async Task should_miss_counters_and_sets_on_every_node_after_one_node_clears()
+    {
+        // given
+        await _FlushAsync();
+        var bus = new CapturingBackplane();
+        await using var nodeA = _CreateHybrid("hybrid-clear:", bus: bus);
+        await using var nodeB = _CreateHybrid("hybrid-clear:", bus: bus);
+        bus.Attach(nodeA);
+        bus.Attach(nodeB);
+        var counterKey = Faker.Random.AlphaNumeric(12);
+        var setKey = Faker.Random.AlphaNumeric(13);
+        await nodeA.IncrementAsync(counterKey, 5L, TimeSpan.FromMinutes(5), AbortToken);
+        await nodeA.SetAddAsync<string>(setKey, ["before"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // when
+        await nodeA.ClearAsync(AbortToken);
+
+        // then
+        (await nodeA.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
+        (await nodeB.GetAsync<long>(counterKey, AbortToken)).HasValue.Should().BeFalse();
+        (await nodeA.GetAllSetMembersAsync<string>(setKey, AbortToken)).HasValue.Should().BeFalse();
+        (await nodeB.GetAllSetMembersAsync<string>(setKey, AbortToken)).HasValue.Should().BeFalse();
+
+        // when
+        var counter = await nodeB.IncrementAsync(counterKey, 1L, TimeSpan.FromMinutes(5), AbortToken);
+        await nodeB.SetAddAsync<string>(setKey, ["after"], TimeSpan.FromMinutes(5), AbortToken);
+
+        // then
+        counter.Should().Be(1L);
+        (await nodeA.GetAsync<long>(counterKey, AbortToken)).Value.Should().Be(1L);
+        (await nodeA.GetAllSetMembersAsync<string>(setKey, AbortToken)).Value.Should().Equal("after");
+    }
+
     private async Task _FlushAsync()
     {
         await fixture.FlushAllAsync(AbortToken);

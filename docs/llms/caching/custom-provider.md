@@ -73,7 +73,7 @@ All timestamps the store receives and returns are UTC.
 `RemoveByTagAsync`, `ClearAsync`, and a distributed `FlushAsync` are logical: each writes a timestamp marker and deletes nothing. Your store owns the markers.
 
 - **Tag marker.** One per tag. `RemoveByTagAsync(tag)` raises it to now.
-- **Clear marker.** One per cache. `ClearAsync()` raises it to now. An entry it invalidates keeps its fail-safe reserve.
+- **Clear marker.** One per cache. `ClearAsync()` raises it to now. An entry it invalidates keeps its fail-safe reserve. Counters and sets read as absent after a clear or flush, and the next mutation of one starts from nothing. What that mutation writes belongs after the clear, even when the clear's timestamp is ahead of your store's clock. A store that keeps no birth time for them needs another way to tell the old ones, such as a generation number stored beside each.
 - **Remove marker.** One per cache, for a logical `FlushAsync`. An entry it invalidates reads as a hard miss with no reserve. A store whose `FlushAsync` deletes physically has no remove marker.
 
 **Read rule.** The newest marker that applies to an entry is the larger of the clear marker and the marker of every tag the entry carries. Decide with `CacheTagInvalidation.IsInvalidated(entry.CreatedAt, newestMarker)` (in `Headless.Caching`), the check every built-in store calls, instead of writing the comparison yourself: it treats a marker equal to `CreatedAt` as not invalidating and an entry with no `CreatedAt` as invalidated whenever any marker applies. Report an invalidated entry as logically expired and keep it as a reserve. An entry born before the remove marker is a hard miss with no reserve. A key written after a marker has a newer `CreatedAt`, so the marker does not invalidate it.
@@ -109,7 +109,7 @@ A logically dead entry (expired inside its reserve, or invalidated by a tag, cle
 - `TryReplaceAsync`, `TryReplaceIfEqualAsync`, and `RemoveIfEqualAsync` return `false` for a logically dead entry and leave it in place.
 - `TryReplaceIfEqualAsync` and `RemoveIfEqualAsync` compare atomically: the whole compare and write is one step, with no write landing between them.
 - `RemoveAllAsync` tries every key, then throws the first failure when it could not remove some. A lower count instead of an exception hides a stale value from the caller, and a retried Settings or Features delete then succeeds while the cache still serves it.
-- Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a physically expired entry that has not been reaped yet as absent and start over.
+- Mutations that read the current value (`IncrementAsync`, `SetIfHigherAsync`, `SetIfLowerAsync`, `SetAddAsync`, `SetRemoveAsync`) treat a counter or set as absent and start over when a clear or flush dropped it, or when it is physically expired and not reaped yet.
 
 `SyncWithSourceAsync` relies on these rules. It reads the entries, reads the source, then swaps present entries with `TryReplaceIfEqualAsync` and inserts absent entries with `TryInsertAllAsync`, retrying when another write landed in between. A store whose `TryReplaceIfEqualAsync` is not atomic, or whose `TryInsertAsync` or `TryInsertAllAsync` overwrites a live entry, lets an older value win.
 
@@ -123,6 +123,7 @@ Run the same assertions against your provider that hold for the built-in ones:
 
 - `RemoveByTagAsync(tag)` makes `GetAsync` miss an entry written before it, while `GetOrAddAsync` with fail-safe on and a throwing factory still returns that value with `IsStale = true`.
 - An entry written after `RemoveByTagAsync` or `ClearAsync` is not invalidated.
+- After `ClearAsync`, and after `FlushAsync`, `GetAsync` misses a counter and `GetSetAsync` misses a set written before it, and the next `IncrementAsync` by 1 returns 1.
 - A write with a stale `ExpectedConcurrencyStamp` returns `false` and leaves the entry unchanged.
 - A marker write with an older timestamp than the stored marker leaves the stored marker unchanged.
 - `TryInsertAsync` and `TryInsertAllAsync` succeed on a key that `ExpireAsync` logically expired, and `TryReplaceIfEqualAsync` returns `false` on it.

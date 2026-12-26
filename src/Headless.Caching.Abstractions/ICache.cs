@@ -529,7 +529,8 @@ public interface ICache
     /// Prefer <see cref="ClearAsync"/> when you want fail-safe coverage to outlive the clear; use
     /// <see cref="FlushAsync"/> to drop everything including reserves. The marker is per-tier and, on a two-tier
     /// cache, is bumped on both tiers and propagated to other instances. A re-created entry (newer birth time) is
-    /// unaffected.
+    /// unaffected. Counters and sets are cleared too: they read as absent, and the next mutation of one starts from
+    /// nothing.
     /// </summary>
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     ValueTask ClearAsync(CancellationToken cancellationToken = default);

@@ -37,48 +37,58 @@ internal static class NativeGenerationScript
         return redis.call('get', KEYS[2]) or redis.call('get', KEYS[1])
         """;
 
-    public const string Mutating = """
-        local function prepareNativeMutation(key, generationKey, generationArg)
-          if key == generationKey then
-            return nil
-          end
-
-          local generation = tonumber(generationArg)
-          local existing = tonumber(redis.call('get', generationKey))
-          if not generation then
-            return existing
-          end
-
-          if existing and existing >= generation then
-            return existing
-          end
-
-          -- Framed values use their embedded birth time and can replace a native value at the same key.
+    // Whether the key holds a set or counter, whose only birth stamp is its generation. A framed value starts with the
+    // frame's magic byte and carries its own birth time.
+    public const string HoldsNativeValue = """
+        local function holdsNativeValue(key)
           local kind = redis.call('type', key).ok
-          if kind == 'zset' or (kind == 'string' and redis.call('getrange', key, 0, 0) ~= string.char(255)) then
-            redis.call('del', key, generationKey)
-          end
-
-          return generation
-        end
-
-        local function recordNativeGeneration(key, generationKey, generation)
-          if not generation then
-            return
-          end
-
-          local ttl = redis.call('pttl', key)
-          local stamp = string.format('%.0f', generation)
-          if ttl == -2 then
-            redis.call('del', generationKey)
-          elseif ttl == -1 then
-            redis.call('set', generationKey, stamp)
-          else
-            redis.call('set', generationKey, stamp, 'PX', math.max(1, ttl))
-          end
+          return kind == 'zset' or (kind == 'string' and redis.call('getrange', key, 0, 0) ~= string.char(255))
         end
 
         """;
+
+    public const string Mutating =
+        HoldsNativeValue
+        + """
+            local function prepareNativeMutation(key, generationKey, generationArg)
+              if key == generationKey then
+                return nil
+              end
+
+              local generation = tonumber(generationArg)
+              local existing = tonumber(redis.call('get', generationKey))
+              if not generation then
+                return existing
+              end
+
+              if existing and existing >= generation then
+                return existing
+              end
+
+              if holdsNativeValue(key) then
+                redis.call('del', key, generationKey)
+              end
+
+              return generation
+            end
+
+            local function recordNativeGeneration(key, generationKey, generation)
+              if not generation then
+                return
+              end
+
+              local ttl = redis.call('pttl', key)
+              local stamp = string.format('%.0f', generation)
+              if ttl == -2 then
+                redis.call('del', generationKey)
+              elseif ttl == -1 then
+                redis.call('set', generationKey, stamp)
+              else
+                redis.call('set', generationKey, stamp, 'PX', math.max(1, ttl))
+              end
+            end
+
+            """;
 
     // KEYS lists data keys first, followed by their same-slot metadata keys. Count only data keys.
     public const string Delete = """
