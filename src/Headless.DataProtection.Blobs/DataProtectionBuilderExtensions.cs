@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -284,22 +285,23 @@ public static class DataProtectionBuilderExtensions
 
         builder.Services.AddResourceProvisionerSource<DataProtectionKeysProvisionerSource>();
 
-        builder.Services.AddSingleton<IConfigureOptions<KeyManagementOptions>>(services =>
-        {
-            var (storage, containerManager, loggerFactory) = resolve(services);
-            var containerName = services
-                .GetRequiredService<IOptions<BlobStorageDataProtectionOptions>>()
-                .Value.ContainerName;
+        // Replace any prior PersistKeysToBlobStorage registration and move the configurator to the end so
+        // last-call-wins applies without invoking a superseded store's resolver.
+        builder.Services.Replace(ServiceDescriptor.Singleton(new BlobStorageRepositoryRegistration(resolve)));
 
-            return new ConfigureOptions<KeyManagementOptions>(options =>
-                options.XmlRepository = new BlobStorageDataProtectionXmlRepository(
-                    storage,
-                    containerManager,
-                    loggerFactory,
-                    containerName
-                )
-            );
-        });
+        for (var i = builder.Services.Count - 1; i >= 0; i--)
+        {
+            var descriptor = builder.Services[i];
+            if (
+                descriptor.ServiceType == typeof(IConfigureOptions<KeyManagementOptions>)
+                && descriptor.ImplementationType == typeof(BlobStorageKeyManagementOptionsSetup)
+            )
+            {
+                builder.Services.RemoveAt(i);
+            }
+        }
+
+        builder.Services.AddSingleton<IConfigureOptions<KeyManagementOptions>, BlobStorageKeyManagementOptionsSetup>();
 
         return builder;
     }
@@ -337,5 +339,36 @@ public static class DataProtectionBuilderExtensions
                 + "providers that ship no container manager — such as Cloudflare R2, whose object-scoped tokens "
                 + "cannot create buckets — BlobContainerProvisioning.PreProvisioned is the only option."
         );
+    }
+
+    private sealed class BlobStorageRepositoryRegistration(
+        Func<IServiceProvider, (IBlobStorage Storage, IBlobContainerManager? Manager, ILoggerFactory? Logger)> resolve
+    )
+    {
+        public Func<
+            IServiceProvider,
+            (IBlobStorage Storage, IBlobContainerManager? Manager, ILoggerFactory? Logger)
+        > Resolve { get; } = resolve;
+    }
+
+    private sealed class BlobStorageKeyManagementOptionsSetup(
+        IServiceProvider services,
+        BlobStorageRepositoryRegistration registration
+    ) : IConfigureOptions<KeyManagementOptions>
+    {
+        public void Configure(KeyManagementOptions options)
+        {
+            var (storage, containerManager, loggerFactory) = registration.Resolve(services);
+            var containerName = services
+                .GetRequiredService<IOptions<BlobStorageDataProtectionOptions>>()
+                .Value.ContainerName;
+
+            options.XmlRepository = new BlobStorageDataProtectionXmlRepository(
+                storage,
+                containerManager,
+                loggerFactory,
+                containerName
+            );
+        }
     }
 }

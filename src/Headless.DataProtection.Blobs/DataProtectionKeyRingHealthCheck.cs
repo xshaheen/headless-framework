@@ -102,7 +102,8 @@ internal sealed class DataProtectionKeyRingHealthCheck(
             // activation.
             xmlRepository = keyManagementOptions.Value.XmlRepository;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new HealthCheckResult(
                 context.Registration.FailureStatus,
@@ -162,7 +163,8 @@ internal sealed class DataProtectionKeyRingHealthCheck(
                     KeyListingEmptyDescription(repository.ContainerName)
                 );
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new HealthCheckResult(
                 context.Registration.FailureStatus,
@@ -189,7 +191,8 @@ internal sealed class DataProtectionKeyRingHealthCheck(
                 ? HealthCheckResult.Healthy(ExistenceProbeHealthyDescription(containerName))
                 : new HealthCheckResult(context.Registration.FailureStatus, ContainerMissingDescription(containerName));
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new HealthCheckResult(
                 context.Registration.FailureStatus,
@@ -213,7 +216,8 @@ internal sealed class DataProtectionKeyRingHealthCheck(
 
             return HealthCheckResult.Healthy(healthyDescription);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             return new HealthCheckResult(context.Registration.FailureStatus, failedDescription, exception);
         }

@@ -95,6 +95,49 @@ public sealed class DataProtectionKeyRingHealthCheckTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_unhealthy_with_exception_when_existence_probe_hits_backend_timeout()
+    {
+        // given: the storage SDK times out internally (TaskCanceledException) while the caller's token is still live.
+        var backendTimeout = new TaskCanceledException("Simulated backend timeout");
+        var storage = Substitute.For<IBlobStorage>();
+        var manager = Substitute.For<IBlobContainerManager>();
+        manager
+            .ContainerExistsAsync(_DefaultContainer, Arg.Any<CancellationToken>())
+            .Returns(_ => ValueTask.FromException<bool>(backendTimeout));
+
+        // when
+        var result = await _CheckHealthAsync(storage, manager, KeyRingProbeStyle.ContainerExistence);
+
+        // then: reported with the probe description and exception, not treated as caller cancellation.
+        result.Status.Should().Be(HealthStatus.Unhealthy);
+        result
+            .Description.Should()
+            .Be(DataProtectionKeyRingHealthCheck.ExistenceProbeFailedDescription(_DefaultContainer));
+        result.Exception.Should().BeSameAs(backendTimeout);
+    }
+
+    [Fact]
+    public async Task should_propagate_caller_cancellation_from_existence_probe()
+    {
+        var storage = Substitute.For<IBlobStorage>();
+        var manager = Substitute.For<IBlobContainerManager>();
+        manager
+            .ContainerExistsAsync(_DefaultContainer, Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                call.Arg<CancellationToken>().ThrowIfCancellationRequested();
+                return ValueTask.FromResult(true);
+            });
+        var (check, context) = _CreateHealthCheck(storage, manager, KeyRingProbeStyle.ContainerExistence);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        var act = async () => await check.CheckHealthAsync(context, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task should_report_healthy_by_listing_keys_without_writing_when_no_manager_wired()
     {
         // given: pre-provisioned wiring has no existence API, so the read-only probe lists the key blobs instead.

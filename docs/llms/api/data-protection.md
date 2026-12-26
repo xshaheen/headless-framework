@@ -19,7 +19,7 @@ Persists ASP.NET Core Data Protection keys to any `IBlobStorage` provider.
 - A starting host verifies the resource and keeps the `warmup` readiness check `Unhealthy` until the container exists and holds a key.
 - `ValidateKeyRing()`: opt-in check that runs after the host starts and keeps the host unready until Data Protection can read a key from the ring. It only reads.
 - `AddDataProtectionKeyRing()`: opt-in readiness health check that re-checks the key store on every probe. By default it only reads.
-- Key-ring reads are bounded to 1 MiB per XML blob, 1,000 blobs, and 16 MiB of XML in total. DTD processing is prohibited. Exceeding any limit aborts the whole key-ring load. Malformed XML within the limits is skipped.
+- Key-ring reads are bounded to 1 MiB per XML blob, 1,000 blobs, and 16 MiB of XML in total. DTD processing is prohibited. Exceeding any limit aborts the whole key-ring load, and so does a blob that cannot be read, so a running host keeps the ring it already loaded instead of losing a key. Malformed XML within the limits is skipped.
 
 ### Install
 
