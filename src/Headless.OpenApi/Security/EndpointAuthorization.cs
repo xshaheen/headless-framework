@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Permissions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
@@ -101,6 +102,8 @@ internal static class EndpointAuthorization
                             or OperationAuthorizationRequirement
                             or RolesAuthorizationRequirement
                             or AssertionRequirement
+                            or PermissionRequirement
+                            or PermissionsRequirement
                 ) == true;
     }
 

@@ -856,6 +856,7 @@
         "type": "Project",
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
+          "Headless.Permissions.Abstractions": "[1.0.0, )",
           "Microsoft.AspNetCore.OpenApi": "[11.0.1, )"
         }
       },

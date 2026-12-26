@@ -78,7 +78,7 @@ app.MapScalarOpenApi();
 | Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
 | Operation | `deprecated` from `[Obsolete]`. Parameter descriptions from model metadata |
 | Operation | Query parameter names in camelCase, except names that start with `$` |
-| Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
+| Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required permission, required tenant, or applied policy requirements can refuse an authenticated user |
 | Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
 | Operation | The rate limiter's rejection status (429 under `UseHeadlessProblemDetails()`, else 503) on endpoints a limiter applies to |
 | Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
@@ -277,7 +277,7 @@ route.WithMetadata(attachment);
 **Authorization responses follow the policies the middleware applies.**
 
 - Headless adds 401 and selects security schemes for `[Authorize]` or `RequireAuthorization()` data, an `AuthorizationPolicy` or `IAuthorizationRequirementData` in the metadata, an MVC `AuthorizeFilter`, or a `FallbackPolicy` (which applies to every endpoint with no authorization data or policy). `[AllowAnonymous]` suppresses both additions.
-- 403 also needs a named policy, roles, an effective `RequireTenant`, or a claims, name, operation, roles, assertion, or `TenantRequirement` requirement in an applied policy or requirement data.
+- 403 also needs a named policy, roles, an effective `RequireTenant`, or a claims, name, operation, roles, assertion, `PermissionRequirement`, `PermissionsRequirement`, or `TenantRequirement` requirement in an applied policy or requirement data. `RequirePermission` adds a `PermissionRequirement`. MVC's `[Authorize("<permission>")]` is a named policy.
 - A bare `[Authorize]` or `RequireAuthorization()` applies `DefaultPolicy`. With the default `DefaultPolicy` it only authenticates, so it produces 401 but not 403. A `DefaultPolicy` or `FallbackPolicy` that holds `TenantRequirement` adds 403 and the `tenantRequired` example, unless the endpoint's later tenancy metadata is `AllowMissingTenant`.
 - A named policy always counts as able to refuse. Its requirements also contribute to the tenant header and the `tenantRequired` example.
 - The roles of `[Authorize(Roles = ...)]` become the requirement's scopes, which OpenAPI 3.1 and later allow for any scheme type.
