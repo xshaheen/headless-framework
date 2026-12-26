@@ -56,9 +56,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // given
         await using var services = MinimalApiTestHost.CreateServices();
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
-        var result = Result<Item>
-            .Failure(Error.Forbidden(new ErrorDescriptor("item:locked", "Only owners can edit.")))
-            .ToHttpResult();
+        var result = Result<Item>.Failure(Error.Forbidden("item:locked", "Only owners can edit.")).ToHttpResult();
 
         // when
         await result.ExecuteAsync(httpContext);
@@ -92,7 +90,10 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
 
         // when
-        await Result.Failure(Error.NotFound("Item", "a1")).ToHttpResult().ExecuteAsync(httpContext);
+        await Result
+            .Failure(Error.NotFound("item:not_found", "The item does not exist."))
+            .ToHttpResult()
+            .ExecuteAsync(httpContext);
 
         // then
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
@@ -146,7 +147,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
 
         // when
         var result = Result<Item>
-            .Failure(new NotFoundError { Entity = "Item", Key = "a1" })
+            .Failure(new NotFoundError("item:not_found", "The item does not exist."))
             .ToCreatedHttpResult(item =>
             {
                 locationCalls++;
@@ -294,7 +295,9 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // given
         await using var services = MinimalApiTestHost.CreateServices();
         var httpContext = MinimalApiTestHost.CreateHttpContext(services);
-        var result = Result.Failure(Error.NotFound("Job", "j1")).ToAcceptedHttpResult("/jobs/j1");
+        var result = Result
+            .Failure(Error.NotFound("job:not_found", "The job does not exist."))
+            .ToAcceptedHttpResult("/jobs/j1");
 
         // when
         await result.ExecuteAsync(httpContext);
@@ -356,13 +359,13 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         // given
         Error[] errors =
         [
-            new NotFoundError { Entity = "Item", Key = "a1" },
+            new NotFoundError("item:not_found", "The item does not exist."),
             ValidationError.FromFields(("name", "Name is required")),
-            new ForbiddenError(new ErrorDescriptor("item:locked", "Locked.")),
-            UnauthenticatedError.Instance,
-            PreconditionFailedError.Instance,
-            new RateLimitedError(TimeSpan.FromSeconds(5)),
-            UnavailableError.Instance,
+            new ForbiddenError("item:locked", "Locked."),
+            Error.Unauthenticated(),
+            Error.PreconditionFailed(),
+            Error.RateLimited(TimeSpan.FromSeconds(5)),
+            Error.Unavailable(),
             new ConflictError("item:taken", "Taken."),
             new QuotaExceededError(),
         ];
@@ -421,7 +424,9 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         httpContext.Response.StatusCode.Should().Be(expectedStatus);
 
         Results<Ok<Item>, ApiErrorHttpResult> getItem() =>
-            exists ? TypedResults.Ok(new Item("a1", "Pen")) : Error.NotFound("Item", "a1").ToHttpResult();
+            exists
+                ? TypedResults.Ok(new Item("a1", "Pen"))
+                : Error.NotFound("item:not_found", "The item does not exist.").ToHttpResult();
     }
 
     [Fact]
@@ -527,12 +532,7 @@ public sealed class ApiHttpResultExecutionTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status409Conflict);
     }
 
-    private sealed record QuotaExceededError : CustomError
-    {
-        public override string Code => "item:quota_exceeded";
-
-        public override string Message => "The monthly quota is used up.";
-    }
+    private sealed record QuotaExceededError() : CustomError("item:quota_exceeded", "The monthly quota is used up.");
 
     private static ApiCreatedHttpResult<Item> _CreatedEndpoint() => throw new NotSupportedException();
 

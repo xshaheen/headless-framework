@@ -70,7 +70,7 @@ public sealed class ResultExtensionsTests : TestBase
         // given
         var creator = _CreateLocalizingCreator(new OutOfStockLocalizer());
         var conflict = new ConflictError("app:out_of_stock", "Out of stock.");
-        var forbidden = new ForbiddenError(new ErrorDescriptor("app:no_access", "No access."));
+        var forbidden = new ForbiddenError("app:no_access", "No access.");
 
         // when
         var conflictResponse = await _ExecuteAsync(conflict, creator);
@@ -158,7 +158,7 @@ public sealed class ResultExtensionsTests : TestBase
 
         if (string.Equals(errorCase, "not-found", StringComparison.Ordinal))
         {
-            creator.Received(1).EntityNotFound();
+            creator.Received(1).EntityNotFound(error: error);
         }
     }
 
@@ -167,13 +167,13 @@ public sealed class ResultExtensionsTests : TestBase
     {
         // given — verify the g: prefix is used (framework snake_case convention)
         var creator = _CreateProblemDetailsCreator();
-        var error = new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied"));
+        var error = new ForbiddenError(CommonErrorCodes.Forbidden, "Access denied");
 
         // when
         await _ExecuteAsync(error, creator);
 
         // then
-        creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
+        creator.Received(1).Forbidden(error: Arg.Is<Error>(e => e.Code == "g:forbidden"));
     }
 
     [Fact]
@@ -183,42 +183,43 @@ public sealed class ResultExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        await _ExecuteAsync(Error.Unauthenticated("Session expired"), creator);
+        await _ExecuteAsync(Error.Unauthenticated(), creator);
         await _ExecuteAsync(Error.Forbidden("Only owners can edit"), creator);
         await _ExecuteAsync(Error.Conflict("Email already exists"), creator);
 
         // then
-        creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthenticated"));
-        creator.Received(1).Forbidden(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:forbidden"));
-        creator.Received(1).Conflict(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:conflict"));
+        // An error with no reason of its own is left to the creator, which adds the same code in the request's language.
+        creator.Received(1).Unauthorized();
+        creator.Received(1).Forbidden(error: Arg.Is<Error>(e => e.Code == "g:forbidden"));
+        creator.Received(1).Conflict(error: Arg.Is<Error>(e => e.Code == "g:conflict"));
     }
 
     [Fact]
-    public async Task should_preserve_unauthenticated_descriptor_when_mapping_to_401()
+    public async Task should_preserve_unauthenticated_error_when_mapping_to_401()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var descriptor = new ErrorDescriptor("auth:expired", "Session expired");
+        var error = new UnauthenticatedError("auth:expired", "Session expired");
 
         // when
-        await _ExecuteAsync(new UnauthenticatedError(descriptor), creator);
+        await _ExecuteAsync(error, creator);
 
         // then
-        creator.Received(1).Unauthorized(error: descriptor);
+        creator.Received(1).Unauthorized(error: error);
     }
 
     [Fact]
-    public async Task should_preserve_conflict_descriptor_when_mapping_to_409()
+    public async Task should_preserve_conflict_error_when_mapping_to_409()
     {
         // given
         var creator = _CreateProblemDetailsCreator();
-        var descriptor = new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
+        var error = new ConflictError("user:duplicate_email", "Email already exists", ("email", "a@b.com"));
 
         // when
-        await _ExecuteAsync(new ConflictError(descriptor), creator);
+        await _ExecuteAsync(error, creator);
 
         // then
-        creator.Received(1).Conflict(error: descriptor);
+        creator.Received(1).Conflict(error: error);
     }
 
     [Fact]
@@ -234,7 +235,7 @@ public sealed class ResultExtensionsTests : TestBase
         creator
             .Received(1)
             .Conflict(
-                error: Arg.Is<ErrorDescriptor>(actual =>
+                error: Arg.Is<Error>(actual =>
                     actual.Code == "order:locked" && actual.Params != null && Equals(actual.Params["orderId"], 42)
                 )
             );
@@ -258,7 +259,7 @@ public sealed class ResultExtensionsTests : TestBase
         creator
             .Received(1)
             .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
+                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>(d =>
                     d.ContainsKey("email") && d["email"].Count == 2 && d.ContainsKey("name") && d["name"].Count == 1
                 )
             );
@@ -272,22 +273,17 @@ public sealed class ResultExtensionsTests : TestBase
     {
         return errorCase switch
         {
-            "not-found" => new NotFoundError { Entity = "User", Key = "123" },
+            "not-found" => new NotFoundError("user:not_found", "The user does not exist."),
             "validation" => ValidationError.FromFields(("Name", "Name is required")),
-            "forbidden" => new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
-            "unauthenticated" => UnauthenticatedError.Instance,
+            "forbidden" => new ForbiddenError(CommonErrorCodes.Forbidden, "Access denied"),
+            "unauthenticated" => Error.Unauthenticated(),
             "conflict" => new ConflictError("duplicate:email", "Email already exists"),
             "unknown" => new UnmappedError(),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
         };
     }
 
-    private sealed record UnmappedError : CustomError
-    {
-        public override string Code => "custom:error";
-
-        public override string Message => "Custom error message";
-    }
+    private sealed record UnmappedError() : CustomError("custom:error", "Custom error message");
 
     // Resolves the real creator through the public registration so the test also proves that a
     // localizer registered by the application replaces the framework's no-op default.
@@ -305,7 +301,7 @@ public sealed class ResultExtensionsTests : TestBase
 
     private sealed class OutOfStockLocalizer : IErrorDescriptionLocalizer
     {
-        public string? Localize(ErrorDescriptor error) =>
+        public string? Localize(Error error) =>
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
@@ -325,11 +321,11 @@ public sealed class ResultExtensionsTests : TestBase
         var creator = Substitute.For<IProblemDetailsCreator>();
 
         creator
-            .EntityNotFound()
+            .EntityNotFound(error: Arg.Any<Error?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status404NotFound, Title = "Entity Not Found" });
 
         creator
-            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>())
+            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status422UnprocessableEntity,
@@ -337,15 +333,15 @@ public sealed class ResultExtensionsTests : TestBase
             });
 
         creator
-            .Forbidden(error: Arg.Any<ErrorDescriptor>())
+            .Forbidden(error: Arg.Any<Error>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status403Forbidden, Title = "Forbidden" });
 
         creator
-            .Unauthorized(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Unauthorized(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(new ProblemDetails { Status = StatusCodes.Status401Unauthorized, Title = "Unauthorized" });
 
         creator
-            .Conflict(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(ci => new ProblemDetails { Status = StatusCodes.Status409Conflict, Title = "Conflict" });
 
         return creator;
@@ -368,13 +364,6 @@ public sealed class ResultExtensionsTests : TestBase
 
     #endregion
 
-    private sealed record OrderLockedError(int OrderId) : CustomError
-    {
-        public override string Code => "order:locked";
-
-        public override string Message => "The order is locked.";
-
-        public override IReadOnlyDictionary<string, object?> Metadata =>
-            new Dictionary<string, object?>(StringComparer.Ordinal) { ["orderId"] = OrderId };
-    }
+    private sealed record OrderLockedError(int OrderId)
+        : CustomError("order:locked", "The order is locked.", ("orderId", OrderId));
 }

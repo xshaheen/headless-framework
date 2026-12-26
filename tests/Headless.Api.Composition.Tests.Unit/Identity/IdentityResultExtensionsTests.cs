@@ -77,7 +77,6 @@ public sealed class IdentityResultExtensionsTests : TestBase
             [
                 describer.DefaultError(),
                 describer.ConcurrencyFailure(),
-                describer.PasswordMismatch(),
                 describer.InvalidToken(),
                 describer.RecoveryCodeRedemptionFailed(),
                 describer.LoginAlreadyAssociated(),
@@ -126,6 +125,89 @@ public sealed class IdentityResultExtensionsTests : TestBase
 
         // then
         error.Should().BeOfType<ValidationError>().Which.Errors.Keys.Should().Equal("newPassword");
+    }
+
+    // ChangePasswordAsync reports this one: the caller typed a wrong value into a field, which they can correct.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void should_report_a_wrong_current_password_under_its_own_field(bool headlessDescriber)
+    {
+        // given
+        var describer = headlessDescriber ? new HeadlessIdentityErrorDescriber() : new IdentityErrorDescriber();
+        var mismatch = describer.PasswordMismatch();
+        var failed = IdentityResult.Failed(mismatch);
+
+        // when
+        var byDefault = _ErrorOf(failed);
+        failed
+            .ToResult("newPassword", currentPasswordField: "oldPassword")
+            .TryGetError(out var named)
+            .Should()
+            .BeTrue();
+
+        // then
+        var fields = byDefault.Should().BeOfType<ValidationError>().Subject.Errors;
+        fields.Should().ContainSingle().Which.Key.Should().Be("currentPassword");
+        fields["currentPassword"].Should().ContainSingle().Which.Code.Should().Be(mismatch.Code);
+        named.Should().BeOfType<ValidationError>().Which.Errors.Keys.Should().Equal("oldPassword");
+    }
+
+    [Fact]
+    public void should_keep_the_kind_and_params_of_an_error_an_own_validator_reports()
+    {
+        // given
+        var rule = new ValidationError("app:password_has_name", "Leave your name out.", ("name", "sara"));
+        var refusal = new ForbiddenError("app:sign_up_closed", "Sign-up is closed.");
+
+        // when
+        var broken = _ErrorOf(IdentityResult.Failed(rule.ToIdentityError()));
+        var refused = _ErrorOf(IdentityResult.Failed(refusal.ToIdentityError()));
+
+        // then - no field is known for an application's own rule
+        var fields = broken.Should().BeOfType<ValidationError>().Subject.Errors;
+        fields.Keys.Should().Equal("");
+        fields[""].Should().ContainSingle().Which.Params.Should().ContainKey("name").WhoseValue.Should().Be("sara");
+        refused.Should().BeSameAs(refusal);
+    }
+
+    [Fact]
+    public void should_report_the_fields_an_own_validator_named()
+    {
+        // given
+        var rule = new ValidationError("app:password_has_name", "Leave your name out.");
+        var describer = new IdentityErrorDescriber();
+
+        // when
+        var error = _ErrorOf(
+            IdentityResult.Failed(
+                describer.PasswordTooShort(8),
+                Error.Validation("password", rule).ToIdentityError(),
+                Error.Validation("nickname", rule).ToIdentityError()
+            )
+        );
+
+        // then
+        var fields = error.Should().BeOfType<ValidationError>().Subject.Errors;
+        fields.Keys.Should().BeEquivalentTo("password", "nickname");
+        fields["password"]
+            .Select(broken => broken.Code)
+            .Should()
+            .Equal(nameof(describer.PasswordTooShort), "app:password_has_name");
+        fields["nickname"].Should().Equal(rule);
+    }
+
+    [Fact]
+    public void should_stay_a_conflict_when_an_own_validator_leaves_out_the_code_or_the_description()
+    {
+        // when
+        var withoutCode = _ErrorOf(IdentityResult.Failed(new IdentityError { Description = "Leave your name out." }));
+        var withoutText = _ErrorOf(IdentityResult.Failed(new IdentityError { Code = "HasName" }));
+
+        // then
+        var unknown = GeneralErrors.UnknownError();
+        withoutCode.Should().Be(new ConflictError(unknown.Code, "Leave your name out."));
+        withoutText.Should().Be(new ConflictError("HasName", unknown.Message));
     }
 
     [Fact]

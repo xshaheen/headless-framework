@@ -8,7 +8,7 @@ namespace Tests.Primitives;
 
 public sealed class PlainResultTests
 {
-    private static readonly NotFoundError _Missing = Error.NotFound("Order", 7);
+    private static readonly NotFoundError _Missing = Error.NotFound("order:not_found", "The order was not found.");
 
     [Fact]
     public void should_convert_a_returned_success_and_a_returned_error()
@@ -36,14 +36,13 @@ public sealed class PlainResultTests
     public void should_convert_both_arms_of_a_conditional_and_a_switch()
     {
         static Result cancel(bool allowed) => allowed ? Result.Success : Error.Forbidden("Not yours.");
-        static Result refuse(bool missing) =>
-            missing ? Error.NotFound("Order", 1) : Error.Conflict("order:closed", "Closed.");
+        static Result refuse(bool missing) => missing ? _Missing : Error.Conflict("order:closed", "Closed.");
         static Result pick(int kind) =>
             kind switch
             {
                 0 => Result.Success,
                 1 => Error.Forbidden("Not yours."),
-                _ => Error.NotFound("Order", 1),
+                _ => _Missing,
             };
 
         cancel(allowed: true).IsSuccess.Should().BeTrue();
@@ -130,7 +129,7 @@ public sealed class PlainResultTests
     public void should_compare_by_outcome_and_error()
     {
         Result.Success.Should().Be(Result.Success);
-        Result.Failure(Error.NotFound("Order", 7)).Should().Be(Result.Failure(_Missing));
+        Result.Failure(Error.NotFound(_Missing.Code, _Missing.Message)).Should().Be(Result.Failure(_Missing));
         Result.Failure(_Missing).Should().NotBe(Result.Success);
         Result.Success.Should().NotBe(default(Result));
     }

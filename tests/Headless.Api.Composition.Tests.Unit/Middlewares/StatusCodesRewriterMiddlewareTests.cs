@@ -306,7 +306,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -345,7 +345,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
             .Received(1)
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
         problemCreator.DidNotReceive().Forbidden();
     }
@@ -435,7 +435,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         // then
         context.Response.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
         problemCreator.Received(1).Unauthorized();
-        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>());
+        problemCreator.DidNotReceive().Forbidden(Arg.Any<string?>(), Arg.Any<Error?>());
         problemCreator.DidNotReceive().Forbidden();
     }
 
@@ -450,7 +450,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         problemCreator
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             )
             .Returns(
                 new ProblemDetails
@@ -478,7 +478,7 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
             .Received(1)
             .Forbidden(
                 detail: expectedDetail,
-                error: Arg.Is<ErrorDescriptor?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
+                error: Arg.Is<Error?>(e => e != null && e.Code == TenancyErrors.Codes.TenantRequired)
             );
     }
 

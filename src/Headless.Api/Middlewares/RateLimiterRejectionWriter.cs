@@ -42,12 +42,7 @@ internal static class RateLimiterRejectionWriter
 
         var problemDetails = httpContext
             .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-            .TooManyRequests(
-                retryAfterSeconds,
-                error: GeneralErrors.RateLimited(),
-                limit: limit,
-                windowSeconds: windowSeconds
-            );
+            .TooManyRequests(retryAfterSeconds, limit: limit, windowSeconds: windowSeconds);
 
         httpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
         // A shared cache must never replay a rejection to a caller whose budget is open.

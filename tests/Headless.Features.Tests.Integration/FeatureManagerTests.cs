@@ -542,9 +542,7 @@ public sealed class FeatureManagerTests(FeaturesTestFixture fixture) : FeaturesT
         read.Values.Should()
             .BeEquivalentTo([new FeatureValue("Feature1", Value: null), new FeatureValue("Feature2", Value: null)]);
         var exception = (await act.Should().ThrowExactlyAsync<VersionMismatchException>()).Which;
-        exception
-            .Error.Should()
-            .Be(Error.Conflict(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName)));
+        exception.Error.Should().Be(errorsDescriptor.VersionMismatch(EditionFeatureValueProvider.ProviderName));
         var current = await featureManager.GetVersionedAsync(
             features,
             EditionFeatureValueProvider.ProviderName,

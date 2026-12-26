@@ -78,7 +78,7 @@ internal sealed class ArgumentValidationActionFilter : IAsyncActionFilter
 
         var problemDetailsCreator = services.GetRequiredService<IProblemDetailsCreator>();
 
-        context.Result = new ObjectResult(problemDetailsCreator.UnprocessableEntity(failures.ToErrorDescriptors()))
+        context.Result = new ObjectResult(problemDetailsCreator.UnprocessableEntity(failures.ToValidationErrors()))
         {
             StatusCode = StatusCodes.Status422UnprocessableEntity,
         };

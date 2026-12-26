@@ -314,7 +314,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     {
         // given
         _definitionManager.FindAsync("Missing", AbortToken).Returns((PermissionDefinition?)null);
-        _errorsDescriptor.PermissionIsNotDefined("Missing").Returns(new ErrorDescriptor("g:missing", "missing"));
+        _errorsDescriptor.PermissionIsNotDefined("Missing").Returns(new ConflictError("g:missing", "missing"));
 
         // when
         var act = () =>
@@ -630,7 +630,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _definitionManager.FindAsync("Users.Retired", AbortToken).Returns((PermissionDefinition?)null);
         _errorsDescriptor
             .PermissionsProviderNotFound("Missing")
-            .Returns(new ErrorDescriptor("g:provider_missing", "missing"));
+            .Returns(new ConflictError("g:provider_missing", "missing"));
 
         // when
         var autonomous = () =>
@@ -653,7 +653,7 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         _definitionManager.FindAsync("Users.Create", AbortToken).Returns(disabled);
         _errorsDescriptor
             .PermissionDisabled("Users.Create")
-            .Returns(new ErrorDescriptor("g:permission_disabled", "disabled"));
+            .Returns(new ConflictError("g:permission_disabled", "disabled"));
 
         // when
         var act = () =>

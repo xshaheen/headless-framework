@@ -104,25 +104,37 @@ public abstract class IdempotencyMiddlewareTestBase : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .Conflict(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .Conflict(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status409Conflict,
-                Detail = ci.Arg<ErrorDescriptor?>()?.Code,
+                Detail = ci.Arg<Error?>()?.Code,
             });
         creator
-            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>())
+            .UnprocessableEntity(Arg.Any<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status422UnprocessableEntity,
-                Detail = ci.Arg<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>().Values.First()[0].Code,
+                Detail = ci.Arg<IReadOnlyDictionary<string, IReadOnlyList<ValidationError>>>().Values.First()[0].Code,
             });
         creator
-            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(ci => new ProblemDetails
             {
                 Status = StatusCodes.Status400BadRequest,
-                Detail = ci.ArgAt<ErrorDescriptor?>(1)?.Code,
+                Detail = ci.ArgAt<Error?>(1)?.Code,
+            });
+        // Like the real creator, writes the wire form of an error: an Error itself does not serialize.
+        creator
+            .When(x => x.Normalize(Arg.Any<ProblemDetails>()))
+            .Do(ci =>
+            {
+                var extensions = ci.Arg<ProblemDetails>().Extensions;
+
+                if (extensions.TryGetValue("error", out var value) && value is Error error)
+                {
+                    extensions["error"] = ProblemDetailsError.From(error);
+                }
             });
         return creator;
     }

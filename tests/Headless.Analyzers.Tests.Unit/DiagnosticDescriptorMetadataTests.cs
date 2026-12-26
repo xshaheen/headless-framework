@@ -55,6 +55,15 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_report_a_lone_validation_rule_as_an_error()
+    {
+        var descriptor = new LoneValidationRuleAnalyzer().SupportedDiagnostics.Should().ContainSingle().Subject;
+
+        descriptor.Id.Should().Be("HF3007");
+        descriptor.DefaultSeverity.Should().Be(DiagnosticSeverity.Error);
+    }
+
     [Theory]
     [MemberData(nameof(DiagnosticIds))]
     public void should_read_text_from_resources(string id)

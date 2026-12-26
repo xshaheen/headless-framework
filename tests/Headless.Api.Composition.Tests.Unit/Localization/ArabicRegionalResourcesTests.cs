@@ -95,8 +95,8 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_compiled_regional_variant_without_satellite_assemblies()
     {
         // when: compiled catalogs resolve ar-EG directly from each assembly with no satellite DLL lookup
-        var apiEg = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited).Message;
-        var apiAr = _InCulture(_Arabic, GeneralErrors.RateLimited).Message;
+        var apiEg = _InCulture(_EgyptianArabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var apiAr = _InCulture(_Arabic, () => ApiMessagesText.Problem.TooManyRequests());
         var identityEg = _InCulture(_EgyptianArabic, () => IdentityErrors.Auth.InvalidToken()).Message;
         var identityAr = _InCulture(_Arabic, () => IdentityErrors.Auth.InvalidToken()).Message;
         var validationEg = _InCulture(_EgyptianArabic, () => FluentValidatorErrors.InvalidSlug()).Message;
@@ -115,15 +115,14 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_resolve_each_register_under_its_own_culture()
     {
         // when
-        var egyptian = _InCulture(_EgyptianArabic, GeneralErrors.RateLimited);
-        var arabic = _InCulture(_Arabic, GeneralErrors.RateLimited);
-        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), GeneralErrors.RateLimited);
+        var egyptian = _InCulture(_EgyptianArabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var arabic = _InCulture(_Arabic, () => ApiMessagesText.Problem.TooManyRequests());
+        var saudi = _InCulture(CultureInfo.GetCultureInfo("ar-SA"), () => ApiMessagesText.Problem.TooManyRequests());
 
         // then
-        egyptian.Code.Should().Be(arabic.Code);
-        egyptian.Message.Should().Be("عدد الطلبات كتير. جرّب تاني بعد شوية.");
-        arabic.Message.Should().Be("عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.");
-        saudi.Message.Should().Be(arabic.Message, "an Arabic region without its own file falls back to ar");
+        egyptian.Should().Be("عدد الطلبات كتير. جرّب تاني بعد شوية.");
+        arabic.Should().Be("عدد الطلبات كبير جداً. حاول مرة أخرى بعد قليل.");
+        saudi.Should().Be(arabic, "an Arabic region without its own file falls back to ar");
     }
 
     [Theory]

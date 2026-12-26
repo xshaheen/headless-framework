@@ -26,7 +26,7 @@ public static class HeadlessSafeTextValidators
         public IRuleBuilderOptions<T, string> NoScripts()
         {
             return rule.Must(static value => value is null || !RegexPatterns.HtmlScripts.IsMatch(value))
-                .WithErrorDescriptor(() => FluentValidatorErrors.ContainsScripts());
+                .WithError(() => FluentValidatorErrors.ContainsScripts());
         }
     }
 }

@@ -85,14 +85,15 @@ public sealed class AttemptResult
 
     /// <summary>Throws when the attempt was refused; does nothing otherwise.</summary>
     /// <param name="error">
-    /// Optional descriptor naming the exhausted budget, carried into the 429 response by the API exception handler.
+    /// Creates the error that names the exhausted budget from the time until it reopens, such as
+    /// <c>wait => OtpErrors.TooManyCodes(wait)</c>. Without it the error has the standard <c>g:rate_limited</c> code.
     /// </param>
     /// <exception cref="RateLimitedException">The attempt exceeded the budget.</exception>
-    public void ThrowIfRejected(ErrorDescriptor? error = null)
+    public void ThrowIfRejected(Func<TimeSpan, RateLimitedError>? error = null)
     {
         if (!IsAllowed)
         {
-            throw Error.RateLimited(RetryAfter, error);
+            throw error?.Invoke(RetryAfter) ?? Error.RateLimited(RetryAfter);
         }
     }
 }

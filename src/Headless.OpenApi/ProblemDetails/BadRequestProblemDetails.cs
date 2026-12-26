@@ -9,6 +9,6 @@ namespace Headless.OpenApi;
 /// </summary>
 public sealed class BadRequestProblemDetails : HeadlessProblemDetails
 {
-    /// <summary>The stable error identifying why the request was rejected, when one was supplied.</summary>
-    public ProblemDetailsError? Error { get; init; }
+    /// <summary>Why the request was rejected, identified by a stable code and a human-readable message.</summary>
+    public required ProblemDetailsError Error { get; init; }
 }

@@ -146,6 +146,7 @@ internal static class AnalyzerHarness
                         new HiddenBlockFailureAnalyzer(),
                         new RawResultEndpointAnalyzer(),
                         new TypedKeyAnalyzer(),
+                        new LoneValidationRuleAnalyzer(),
                     ]
                     : [analyzer]
             )

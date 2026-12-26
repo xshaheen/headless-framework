@@ -957,6 +957,13 @@
           "OpenTelemetry.Api": "[1.22.0, )"
         }
       },
+      "headless.http.resilience": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Microsoft.Extensions.Http.Resilience": "[11.1.0, )"
+        }
+      },
       "headless.logging": {
         "type": "Project",
         "dependencies": {
@@ -994,7 +1001,8 @@
         "type": "Project",
         "dependencies": {
           "FluentValidation": "[12.2.0, )",
-          "Headless.Context.Abstractions": "[1.0.0, )"
+          "Headless.Context.Abstractions": "[1.0.0, )",
+          "Headless.FluentValidation": "[1.0.0, )"
         }
       },
       "headless.multitenancy": {
@@ -1019,6 +1027,31 @@
         "dependencies": {
           "Headless.Api": "[1.0.0, )",
           "Microsoft.AspNetCore.OpenApi": "[11.0.1, )"
+        }
+      },
+      "headless.payments.paymob": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Payments.Paymob.CashIn": "[1.0.0, )",
+          "Headless.Payments.Paymob.CashOut": "[1.0.0, )"
+        }
+      },
+      "headless.payments.paymob.cashin": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Http.Resilience": "[1.0.0, )",
+          "Headless.Urls": "[1.0.0, )",
+          "Microsoft.Extensions.Http.Resilience": "[11.1.0, )"
+        }
+      },
+      "headless.payments.paymob.cashout": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Http.Resilience": "[1.0.0, )",
+          "Headless.Urls": "[1.0.0, )",
+          "Microsoft.Extensions.Http.Resilience": "[11.1.0, )"
         }
       },
       "headless.permissions.abstractions": {
@@ -1081,6 +1114,13 @@
           "Npgsql": "[11.0.0, )"
         }
       },
+      "headless.tabular.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Extensions": "[1.0.0, )"
+        }
+      },
       "headless.testing": {
         "type": "Project",
         "dependencies": {
@@ -1119,6 +1159,12 @@
           "Headless.Checks": "[1.0.0, )",
           "Headless.UnitOfWork": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore.Relational": "[11.0.1, )"
+        }
+      },
+      "headless.urls": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )"
         }
       },
       "FileSignatures": {

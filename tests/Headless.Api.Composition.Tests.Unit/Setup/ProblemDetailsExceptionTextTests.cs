@@ -85,9 +85,9 @@ public sealed class ProblemDetailsExceptionTextTests : TestBase
     {
         // given
         using var provider = _Build(withRedaction: true);
-        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors = new Dictionary<
+        IReadOnlyDictionary<string, IReadOnlyList<ValidationError>> errors = new Dictionary<
             string,
-            IReadOnlyList<ErrorDescriptor>
+            IReadOnlyList<ValidationError>
         >(StringComparer.Ordinal)
         {
             ["nationalId"] =

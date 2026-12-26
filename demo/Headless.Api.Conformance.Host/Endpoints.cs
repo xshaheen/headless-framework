@@ -242,7 +242,7 @@ public sealed class ProblemEndpoints : IEndpointGroup
         problems
             .MapPost("/conflict", () =>
             {
-                throw Error.Conflict(GeneralErrors.ConcurrencyFailure());
+                throw GeneralErrors.ConcurrencyFailure();
             })
             .ProducesErrorCode(StatusCodes.Status409Conflict, GeneralErrors.Codes.ConcurrencyFailure);
 

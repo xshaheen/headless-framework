@@ -25,8 +25,8 @@ public static partial class OrderErrors
 
     public static partial class Payment
     {
-        /// <summary>Looks up localized descriptor for <c>order:payment:retry_limit_exceeded</c> (similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.").</summary>
-        private static global::Headless.Primitives.ErrorDescriptor _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
+        /// <summary>Gets <c>order:payment:retry_limit_exceeded</c> with a localized message similar to "Too many attempts ({@maxAttempts}). Try again in {wait}.".</summary>
+        private static global::Headless.Primitives.RateLimitedError _RetryLimitExceeded<TMaxAttempts, TWait>(TMaxAttempts maxAttempts, TWait wait, global::System.TimeSpan retryAfter, global::System.Globalization.CultureInfo? uiCulture = null, global::System.Globalization.CultureInfo? formatCulture = null)
         {
             var __ui = uiCulture ?? global::System.Globalization.CultureInfo.CurrentUICulture;
             var __fmt = formatCulture ?? global::System.Globalization.CultureInfo.CurrentCulture;
@@ -36,7 +36,7 @@ public static partial class OrderErrors
                 _ => string.Create(__fmt, $"Too many attempts ({maxAttempts}). Try again in {wait}."),
             };
 
-            return new global::Headless.Primitives.ErrorDescriptor(Codes.Payment.RetryLimitExceeded, __message, ("maxAttempts", (object?)maxAttempts));
+            return new global::Headless.Primitives.RateLimitedError(Codes.Payment.RetryLimitExceeded, __message, retryAfter, ("maxAttempts", (object?)maxAttempts));
         }
     }
 }

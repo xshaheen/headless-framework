@@ -267,7 +267,7 @@ app.MapPut(
 
 // In the service: expected failures are values, not exceptions.
 public async Task&lt;Result&lt;Invoice&gt;&gt; GetAsync(Guid id, CancellationToken ct) =&gt;
-    await db.Invoices.FindAsync([id], ct) is { } invoice ? invoice : Error.NotFound("Invoice", id);</code></pre></div><div class="gets"><ul><li><code>Result&lt;T&gt;</code> takes the value or the error as is; <code>NotFound</code>/Conflict/Forbidden are typed errors</li><li>Every error code uses one g:lower_snake_case namespace clients can branch on</li><li>Missing If-Match returns 428 g:if_match_required; stale writes return 409 g:concurrency_failure</li><li>The same flow exists for MVC via <code>ToActionResult</code> and [<code>RequireIfMatch</code>]</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api/minimal-api.md#headlessapiminimalapi">Read the guide: docs/llms/api.md</a></div></article><article class="sample" role="tabpanel" id="tour-api-idempotency" aria-labelledby="t-tour-api-idempotency" hidden><div class="window"><div class="win-bar"><span class="win-title">Exactly-once POSTs over HTTP</span><span class="win-meta">C# &middot; 18 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">builder.Services.AddHeadlessIdempotency(setup =&gt;
+    await db.Invoices.FindAsync([id], ct) is { } invoice ? invoice : InvoiceErrors.NotFound();</code></pre></div><div class="gets"><ul><li><code>Result&lt;T&gt;</code> takes the value or the error as is; <code>NotFound</code>/Conflict/Forbidden are typed errors</li><li>Every error code uses one g:lower_snake_case namespace clients can branch on</li><li>Missing If-Match returns 428 g:if_match_required; stale writes return 409 g:concurrency_failure</li><li>The same flow exists for MVC via <code>ToActionResult</code> and [<code>RequireIfMatch</code>]</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api/minimal-api.md#headlessapiminimalapi">Read the guide: docs/llms/api.md</a></div></article><article class="sample" role="tabpanel" id="tour-api-idempotency" aria-labelledby="t-tour-api-idempotency" hidden><div class="window"><div class="win-bar"><span class="win-title">Exactly-once POSTs over HTTP</span><span class="win-meta">C# &middot; 18 lines</span><button class="copy" type="button">Copy</button></div><pre><code class="cs">builder.Services.AddHeadlessIdempotency(setup =&gt;
     setup.UsePostgreSql(builder.Configuration.GetConnectionString("Payments")!)
 );
 
@@ -817,7 +817,7 @@ public sealed class SendLoginCodeHandler(IAttemptLimiter limiter, ISmsSender sms
         var attempt = await limiter.AcquireAsync("login-code-delivery", phoneNumber, _Quota, ct);
 
         // 429 with Retry-After through the API exception handler.
-        attempt.ThrowIfRejected(new ErrorDescriptor("login_code_attempts_exceeded", "Too many codes requested."));
+        attempt.ThrowIfRejected(retryAfter =&gt; LoginErrors.TooManyCodes(retryAfter)); // an entry under rate_limited
 
         // ... send the code
     }
@@ -1057,7 +1057,7 @@ public sealed class SignupHandler(ICaptchaVerifier captcha)
 
 var price = new Money(100m, "EGP") + new Money(20m, "EGP"); // throws on currency mismatch
 
-Result&lt;Invoice&gt; result = invoice is null ? Error.NotFound("Invoice", id) : invoice;
+Result&lt;Invoice&gt; result = invoice is null ? InvoiceErrors.NotFound() : invoice;
 var message = result.Match(success: i =&gt; $"Total {i.Total}", failure: e =&gt; e.Message);</code></pre></div><div class="gets"><ul><li>Guards capture the parameter name via <code>CallerArgumentExpression</code> and return the validated value</li><li>Ensure.* covers internal invariants separately from argument preconditions</li><li>Money, <code>GeoCoordinate</code>, <code>Range&lt;T&gt;</code> validate on construction, so invalid instances cannot exist</li><li><code>Result&lt;T&gt;</code> errors map straight to problem details at the HTTP edge</li></ul><a class="guide" href="https://github.com/xshaheen/headless-framework/blob/main/docs/llms/extensions.md#setup-and-use">Read the guide: docs/llms/extensions.md</a></div></article></div>
     </div>
   </div>

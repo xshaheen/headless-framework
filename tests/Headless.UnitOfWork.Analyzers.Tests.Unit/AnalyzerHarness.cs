@@ -58,7 +58,6 @@ internal static class AnalyzerHarness
             typeof(HeadlessDbContextUnitOfWorkExtensions).Assembly,
             typeof(HeadlessUnitOfWorkFactoryConflictExtensions).Assembly,
             typeof(ConstraintViolation).Assembly,
-            typeof(Headless.Primitives.ErrorDescriptor).Assembly,
             typeof(System.ComponentModel.IListSource).Assembly,
             typeof(IQueryable).Assembly,
             typeof(Queryable).Assembly,

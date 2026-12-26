@@ -915,7 +915,7 @@ public sealed class FeatureManagerTests : TestBase
         var error = (await act.Should().ThrowAsync<ConflictException>())
             .Which.Error.Should()
             .BeOfType<ConflictError>()
-            .Which.Descriptor;
+            .Which;
         error.Code.Should().Be(FeatureErrors.Codes.FeatureProviderNotFound);
         error.Params.Should().NotBeNull();
         error.Params!.Should().ContainKey("providerName").WhoseValue.Should().Be("Unregistered");

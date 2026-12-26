@@ -31,6 +31,6 @@ public static class HeadlessEnumValidators
         var names = EnumNameValidator.GetNames(enumType, ignoreCase);
 
         return rule.Must(value => value is null || names.Contains(value))
-            .WithErrorDescriptor(() => FluentValidatorErrors.InvalidEnumName());
+            .WithError(() => FluentValidatorErrors.InvalidEnumName());
     }
 }

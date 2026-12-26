@@ -11,3 +11,4 @@ HF3005  | Headless.Analyzers | Error | Key declaration that always throws
 HF3006  | Headless.Analyzers | Error | Typed key declared outside a static readonly field
 HE006   | Headless.Analyzers | Error | Endpoint group mapped by a direct call to its Map method
 HE007   | Headless.Analyzers | Error | Endpoint group mapped by name under a condition and mapped anyway without it
+HF3007  | Headless.Analyzers | Error | Validation rule answered without its field

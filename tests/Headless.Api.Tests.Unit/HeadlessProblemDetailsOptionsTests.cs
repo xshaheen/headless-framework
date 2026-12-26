@@ -177,12 +177,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
     private sealed class QuotaException : Exception;
 
-    private record QuotaError : CustomError
-    {
-        public override string Code => "app:quota";
-
-        public override string Message => "The quota is used up.";
-    }
+    private record QuotaError() : CustomError("app:quota", "The quota is used up.");
 
     private sealed record DailyQuotaError : QuotaError;
 }

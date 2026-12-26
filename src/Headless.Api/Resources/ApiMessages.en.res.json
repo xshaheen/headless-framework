@@ -4,9 +4,7 @@
   "visibility": "internal",
   "text": {
     "general": {
-      "precondition_failed": "The resource no longer matches the precondition the request sent. Read it again, then retry.",
-      "unauthenticated": "You must be authenticated to make this request.",
-      "rate_limited": "Too many requests. Try again later."
+      "precondition_failed": "The resource no longer matches the precondition the request sent. Read it again, then retry."
     },
     "problem": {
       "endpoint_not_found": "The requested endpoint '{path}' was not found.",

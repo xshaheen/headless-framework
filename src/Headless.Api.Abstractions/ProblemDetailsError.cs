@@ -12,7 +12,7 @@ namespace Headless.Api;
 /// </summary>
 /// <remarks>
 /// It is the only error shape on the wire, so a member an error type adds for the server never reaches a client.
-/// <see cref="IProblemDetailsCreator.Normalize"/> writes it for every <see cref="ErrorDescriptor"/> it finds. Create one
+/// <see cref="IProblemDetailsCreator.Normalize"/> writes it for every <see cref="Error"/> it finds. Create one
 /// yourself only for a problem that no <see cref="IProblemDetailsCreator"/> normalizes.
 /// </remarks>
 public sealed record ProblemDetailsError
@@ -31,7 +31,7 @@ public sealed record ProblemDetailsError
     /// <param name="error">The error to write.</param>
     /// <returns>The code and message of <paramref name="error"/>, with its params when it has any.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
-    public static ProblemDetailsError From(ErrorDescriptor error)
+    public static ProblemDetailsError From(Error error)
     {
         Argument.IsNotNull(error);
 

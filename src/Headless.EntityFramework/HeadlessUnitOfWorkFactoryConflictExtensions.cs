@@ -84,7 +84,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
             TContext db,
             Func<IUnitOfWork, CancellationToken, Task> operation,
             string constraintName,
-            Func<TContext, CancellationToken, Task<ErrorDescriptor?>> resolve,
+            Func<TContext, CancellationToken, Task<ConflictError?>> resolve,
             CancellationToken cancellationToken = default
         )
             where TContext : DbContext
@@ -158,7 +158,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
             TContext db,
             Func<IUnitOfWork, CancellationToken, Task<TResult>> operation,
             string constraintName,
-            Func<TContext, CancellationToken, Task<ErrorDescriptor?>> resolve,
+            Func<TContext, CancellationToken, Task<ConflictError?>> resolve,
             CancellationToken cancellationToken = default
         )
             where TContext : DbContext
@@ -172,9 +172,7 @@ public static class HeadlessUnitOfWorkFactoryConflictExtensions
                 operation,
                 violation => string.Equals(violation.ConstraintName, constraintName, StringComparison.Ordinal),
                 async (context, _, ct) =>
-                    await resolve(context, ct).ConfigureAwait(false) is { } conflict
-                        ? new(Error.Conflict(conflict))
-                        : null,
+                    await resolve(context, ct).ConfigureAwait(false) is { } conflict ? new(conflict) : null,
                 cancellationToken
             );
         }

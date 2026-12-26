@@ -39,7 +39,7 @@ public sealed class ProblemsController : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult GetEntityNotFound()
     {
-        throw Error.NotFound("Entity", "Key");
+        throw Error.NotFound("demo:entity_not_found", "The entity does not exist.");
     }
 
     [HttpPost("internal-error")]

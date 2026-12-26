@@ -452,13 +452,13 @@ internal sealed class FeatureManager(
         Argument.IsNotNull(name);
 
         var feature = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw errorsDescriptor.FeatureIsNotDefined(name);
 
         // A feature that names its providers (for example only "Edition") must not take a value from another one: a
         // tenant value would otherwise override what the plan grants.
         if (!_AllowsProvider(feature, providerName))
         {
-            throw Error.Conflict(errorsDescriptor.ProviderNotAllowed(name, providerName));
+            throw errorsDescriptor.ProviderNotAllowed(name, providerName);
         }
 
         return feature;
@@ -471,7 +471,7 @@ internal sealed class FeatureManager(
             .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
             .ToList();
 
-        return providers.Count == 0 ? throw Error.Conflict(errorsDescriptor.ProviderNotFound(providerName)) : providers;
+        return providers.Count == 0 ? throw errorsDescriptor.ProviderNotFound(providerName) : providers;
     }
 
     /// <summary>Returns every provider registered under <paramref name="providerName"/>, all of which must be writable.</summary>
@@ -486,8 +486,7 @@ internal sealed class FeatureManager(
             // Rejected before anything is written: a read-only provider found half-way through the write loop would
             // otherwise leave the providers ahead of it already written.
             writeProviders.Add(
-                provider as IFeatureValueProvider
-                    ?? throw Error.Conflict(errorsDescriptor.ProviderIsReadonly(providerName))
+                provider as IFeatureValueProvider ?? throw errorsDescriptor.ProviderIsReadonly(providerName)
             );
         }
 
@@ -621,7 +620,7 @@ internal sealed class FeatureManager(
                 catch (DBConcurrencyException exception)
                 {
                     throw new VersionMismatchException(
-                        Error.Conflict(errorsDescriptor.VersionMismatch(providerName)),
+                        errorsDescriptor.VersionMismatch(providerName),
                         innerException: exception
                     );
                 }
@@ -863,7 +862,7 @@ internal sealed class FeatureManager(
         }
 
         var definition = await definitionManager.FindAsync(name, cancellationToken).ConfigureAwait(false)
-            ?? throw Error.Conflict(errorsDescriptor.FeatureIsNotDefined(name));
+            ?? throw errorsDescriptor.FeatureIsNotDefined(name);
 
         return await _CoreGetOrDefaultAsync(definition, providerName, providerKey, fallback, cancellationToken)
             .ConfigureAwait(false);

@@ -16,7 +16,7 @@ Search this file for the ID in the build output. Each rule has one section heade
 | `HF001`–`HF024` | `Headless.Checks`, the module generator | `Headless.Jobs`, `Headless.Reliability` |
 | `HF1000`–`HF1016` | `Headless.Generator.Primitives` | `Headless.Generator.Primitives`, `Headless.Primitives` |
 | `HF2001`–`HF2010` | `Headless.Checks`, the unit-of-work analyzers | `Headless.UnitOfWork`, `Headless.Messaging`, `Headless.Jobs`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Fencing`, `Headless.Idempotency`, `Headless.Permissions`, `Headless.Settings`, `Headless.Features`, `Microsoft.EntityFrameworkCore` |
-| `HF3001`–`HF3006` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore` |
+| `HF3001`–`HF3007` | `Headless.Checks`, the analyzers | `Headless.Primitives`, `Headless.Api`, `Headless.Caching`, `Headless.DistributedLocks`, `Headless.Emails`, `Headless.Permissions`, `Headless.UnitOfWork`, `Microsoft.AspNetCore.Http`, `Microsoft.AspNetCore.Http.HttpResults`, `Microsoft.EntityFrameworkCore`, and the project's root namespace, where a catalog's classes are generated |
 | `HM001`–`HM015` | `Headless.Checks`, the module generator | `Headless.Messaging`, `Headless.Reliability` |
 | `HRESX001`–`HRESX100` | `Headless.Generator.Resources` | `Headless.Primitives`, and the project's root namespace, where a catalog's classes are generated |
 
@@ -2243,6 +2243,11 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
 
 Return the `Result` from the block, and call `ToHttpResult()` or `ToActionResult()` on it after `RunAsync`. See [Return an error from a block](unit-of-work.md#return-an-error-from-a-block).
 
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "not_found": { "missing": "The order does not exist." } } }
+```
+
 ```csharp
 public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
 {
@@ -2254,7 +2259,7 @@ public sealed class CancelOrder(IUnitOfWorkFactory factory, DbContext db)
             {
                 if (await db.SaveChangesAsync(token) == 0)
                 {
-                    return Error.NotFound("Order", id.ToString());
+                    return OrderErrors.Missing();
                 }
 
                 return Result.Success;
@@ -2369,6 +2374,60 @@ public static class OrderPermissions
 For a permission, setting, or feature name that exists only at run time, such as one an administrator picks, call `FromRuntimeName`. For a cache entry or lock, pass the part that varies as the key of `CacheEntry<TKey, TValue>` or `LockKey<TKey>`.
 
 **Suppress:** never. Use `FromRuntimeName` or a keyed type.
+
+## HF3007
+
+**Error.** One validation rule is returned as a `Result`, passed to `Result.Failure`, thrown, or converted with `ToHttpResult()` or `ToActionResult()`. A rule is a method that an error catalog files under `validation`, or `new ValidationError(code, message)`. It does not say which field broke it, so the 422 would list it under an empty field name. Each arm of a conditional, a `??`, or a switch expression counts on its own.
+
+**Wrong**
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "validation": { "quantity_too_small": "Order at least one item." } } }
+```
+
+```csharp
+public sealed class PlaceOrder
+{
+    public Result Handle(int quantity)
+    {
+        if (quantity < 1)
+        {
+            return OrderErrors.QuantityTooSmall();
+        }
+
+        return Result.Success;
+    }
+}
+```
+
+**Right**
+
+Name the field with `Error.Validation(field, rule)`. In a FluentValidation validator, pass the rule to `WithError`, which knows the field.
+
+```json
+// Orders.en.res.json
+{ "name": "Order", "prefix": "order", "errors": { "validation": { "quantity_too_small": "Order at least one item." } } }
+```
+
+```csharp
+public sealed class PlaceOrder
+{
+    public Result Handle(int quantity)
+    {
+        if (quantity < 1)
+        {
+            return Error.Validation("quantity", OrderErrors.QuantityTooSmall());
+        }
+
+        return Result.Success;
+    }
+}
+```
+
+The rule does not see a validation rule held in a variable or returned by your own helper method, so check those yourself.
+
+**Suppress:** never. The client gets a 422 that names no field.
 
 ## HM001
 
@@ -3146,7 +3205,7 @@ public sealed class OrderPlacedConsumer : IConsumeBatch<OrderPlaced>
 
 ## HRESX008
 
-**Error.** `{@name}` is used outside the `errors` section. It captures a value into `ErrorDescriptor.Params`, which only errors have.
+**Error.** `{@name}` is used outside the `errors` section. It captures a value into `Error.Params`, which only errors have.
 
 **Wrong**
 
@@ -3424,7 +3483,7 @@ The kind is not part of the wire code or the generated member, so adding it chan
 
 ## HRESX100
 
-**Warning.** An `ErrorDescriptor`, `ConflictError`, or `Error` factory gets its code from a string literal. A code typed by hand has no translation and can drift from the codes clients know.
+**Warning.** An error gets its code from a string literal: in an `Error` factory such as `Error.Conflict(code, message)`, in the constructor of an error type, in the base call of your own `CustomError`, or in a `Code` set by an initializer or `with`. A code typed by hand has no translation and can drift from the codes clients know.
 
 **Wrong**
 
@@ -3447,7 +3506,7 @@ Add the entry to a catalog and use the generated member.
 ```csharp
 public static class OrderFailures
 {
-    public static ConflictError Closed() => Error.Conflict(OrderErrors.Checkout.Closed());
+    public static ConflictError Closed() => OrderErrors.Checkout.Closed();
 }
 ```
 

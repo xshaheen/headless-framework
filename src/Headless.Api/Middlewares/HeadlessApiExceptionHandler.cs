@@ -60,7 +60,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         CancellationToken cancellationToken
     )
     {
-        // The exception has unwound past any request localization, so the descriptors and the default detail
+        // The exception has unwound past any request localization, so the errors and the default detail
         // below would otherwise resolve under the server culture.
         using var cultureScope = RequestCultureScope.Enter(httpContext);
 
@@ -128,7 +128,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     break;
 
                 case ValidationException validation:
-                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToErrorDescriptors());
+                    problemDetails = problemDetailsCreator.UnprocessableEntity(validation.Errors.ToValidationErrors());
                     statusCode = StatusCodes.Status422UnprocessableEntity;
                     break;
 

@@ -216,7 +216,7 @@ public sealed class SendLoginCodeHandler(IAttemptLimiter limiter, ISmsSender sms
         var attempt = await limiter.AcquireAsync("login-code-delivery", phoneNumber, _Quota, cancellationToken);
 
         // Throws RateLimitedException; the API exception handler turns it into 429 with Retry-After.
-        attempt.ThrowIfRejected(new ErrorDescriptor("login_code_attempts_exceeded", "Too many codes requested."));
+        attempt.ThrowIfRejected(retryAfter => LoginErrors.TooManyCodes(retryAfter)); // an entry under rate_limited
 
         // ... send the code
     }
@@ -361,7 +361,7 @@ public sealed class AttemptBudgetOperator(IAttemptLimiter limiter, IOptions<Atte
 ### Design and runtime behavior
 
 - `AttemptResult` reports `IsAllowed`, `Count` (attempts charged in the window, including refused ones), `Limit`, `Remaining`, and `RetryAfter`. `RetryAfter` is the time until the window or lockout ends. A caller needs it only once `Remaining` reaches zero.
-- `ThrowIfRejected(error)` throws `RateLimitedException` (`Headless.Primitives`). With `Headless.Api` problem details registered, that maps to 429, the `Retry-After` header in whole seconds rounded up, and `retryAfter` plus the optional `error` in the body. Outside HTTP, catch it or read `IsAllowed` instead.
+- `ThrowIfRejected()` throws `RateLimitedException` (`Headless.Primitives`) with `g:rate_limited`. Pass a function from the wait to your own `RateLimitedError` to name the budget. With `Headless.Api` problem details registered, that maps to 429, the `Retry-After` header in whole seconds rounded up, and `retryAfter` plus `error` in the body. Outside HTTP, catch it or read `IsAllowed` instead.
 - A changed limit applies on the next acquisition. An active lockout keeps its original limit and deadline. Switching window length or switching between fixed and rolling quotas selects a separate counter.
 - Fixed keys have the shape `{KeyPrefix}:v1:{purpose}:{windowSeconds}:{windowNumber}:{fingerprint}`. Rolling keys use `rolling` in place of the window number. The fingerprint is a base64url HMAC of the purpose and subject, so the same subject yields unrelated fingerprints under different purposes.
 - With `CacheName` `null` on a hybrid host (`AddRedisTier` plus `UseHybrid`), the counters go straight to the registered `IRemoteCache`, not through the hybrid, so an attempt adds no local-tier write or invalidation broadcast. A hybrid whose remote tier is only a named instance (`RemoteCacheName`) registers no `IRemoteCache`, so the start fails until `CacheName` names the remote instance.

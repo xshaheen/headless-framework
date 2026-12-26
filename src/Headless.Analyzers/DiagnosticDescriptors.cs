@@ -109,6 +109,18 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor LoneValidationRule = new(
+        "HF3007",
+        _Resource("LoneValidationRuleTitle"),
+        _Resource("LoneValidationRuleMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("LoneValidationRuleDescription"),
+        helpLinkUri: _HelpLinkBase + "hf3007",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor RawResultEndpoint = new(
         "HE004",
         _Resource("RawResultEndpointTitle"),

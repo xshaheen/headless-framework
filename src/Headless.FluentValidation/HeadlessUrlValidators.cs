@@ -19,7 +19,7 @@ public static class HeadlessUrlValidators
         public IRuleBuilderOptions<T, string> Url()
         {
             return rule.Must(maybeUrl => maybeUrl is null || Uri.TryCreate(maybeUrl, UriKind.Absolute, out _))
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
+                .WithError(() => FluentValidatorErrors.InvalidUrl());
         }
 
         /// <summary>
@@ -69,7 +69,7 @@ public static class HeadlessUrlValidators
                         )
                     )
                 )
-                .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
+                .WithError(() => FluentValidatorErrors.InvalidUrl());
         }
 
         /// <summary>
@@ -197,34 +197,29 @@ public static class HeadlessUrlValidators
                 maybeUrl is null
                 || (Uri.TryCreate(maybeUrl, UriKind.Absolute, out var uri) && schemeMatches(uri.Scheme))
             )
-            .WithErrorDescriptor(() => FluentValidatorErrors.InvalidUrl());
+            .WithError(() => FluentValidatorErrors.InvalidUrl());
     }
 
     private static void _BuildOriginFailure<TObj>(
         ValidationContext<TObj> context,
         string origin,
-        ErrorDescriptor descriptor,
+        ValidationError error,
         string? scheme = null
     )
     {
         // Custom failures bypass FluentValidation's MessageFormatter, so substitute the placeholders here
         // rather than leaving literal "{PropertyValue}"/"{Scheme}" tokens in the rendered message.
-        var message = descriptor.Message.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
+        var message = error.Message.Replace("{PropertyValue}", origin, StringComparison.Ordinal);
+
+        var failure = error with { Message = message };
 
         // The scheme goes to the 422 as a param. The origin stays out: a 422 never echoes the caller's submitted value.
-        var parameters = new Dictionary<string, object?>(
-            descriptor.Params ?? new Dictionary<string, object?>(),
-            StringComparer.OrdinalIgnoreCase
-        );
-
         if (scheme is not null)
         {
-            message = message.Replace("{Scheme}", scheme, StringComparison.Ordinal);
-            parameters["Scheme"] = scheme;
+            failure = failure with { Message = message.Replace("{Scheme}", scheme, StringComparison.Ordinal) };
+            failure = failure.WithParam("Scheme", scheme);
         }
 
-        context.AddFailure(
-            new ErrorDescriptor(descriptor.Code, message, parameters).ToValidationFailure(context.PropertyPath, origin)
-        );
+        context.AddFailure(failure.ToValidationFailure(context.PropertyPath, origin));
     }
 }

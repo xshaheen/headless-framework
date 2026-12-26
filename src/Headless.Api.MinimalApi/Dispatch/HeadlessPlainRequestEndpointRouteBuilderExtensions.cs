@@ -196,7 +196,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
             {
                 if (request is null)
                 {
-                    return new ApiCreatedHttpResult<TResponse>(MalformedRequestError.Instance);
+                    return new ApiCreatedHttpResult<TResponse>(Error.InvalidRequest());
                 }
 
                 var response = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -497,7 +497,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         if (request is null)
         {
-            return new ApiHttpResult<TResponse>(MalformedRequestError.Instance);
+            return new ApiHttpResult<TResponse>(Error.InvalidRequest());
         }
 
         var response = await sender.Send(request, cancellationToken).ConfigureAwait(false);
@@ -514,7 +514,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     {
         if (request is null)
         {
-            return new ApiHttpResult(MalformedRequestError.Instance);
+            return new ApiHttpResult(Error.InvalidRequest());
         }
 
         await sender.Send(request, cancellationToken).ConfigureAwait(false);

@@ -153,7 +153,9 @@ public sealed class TenantResolutionDocumentTests : TestBase
             .Be(
                 "Bad Request - The request could not be read: a parameter or the body is missing, malformed, or of the wrong type."
             );
-        _ExampleCodes(badRequest).Should().Equal("badRequest:", "tenantIdentifierInvalid:g:tenant_identifier_invalid");
+        _ExampleCodes(badRequest)
+            .Should()
+            .Equal("badRequest:g:invalid_request", "tenantIdentifierInvalid:g:tenant_identifier_invalid");
         ((string?)_Examples(badRequest)["badRequest"]!["value"]!["detail"])
             .Should()
             .Be("The request could not be read. Its body is empty or malformed.");

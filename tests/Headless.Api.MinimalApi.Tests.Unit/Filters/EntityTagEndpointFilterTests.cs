@@ -62,7 +62,7 @@ public sealed class EntityTagEndpointFilterTests : TestBase
             .Received(1)
             .BadRequest(
                 Arg.Any<string>(),
-                Arg.Is<ErrorDescriptor>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
+                Arg.Is<Error>(descriptor => descriptor.Code == GeneralErrors.Codes.IfMatchInvalid)
             );
     }
 
@@ -281,18 +281,18 @@ public sealed class EntityTagEndpointFilterTests : TestBase
     {
         var creator = Substitute.For<IProblemDetailsCreator>();
         creator
-            .BadRequest(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .BadRequest(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status400BadRequest,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         creator
-            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<ErrorDescriptor?>())
+            .PreconditionRequired(Arg.Any<string?>(), Arg.Any<Error?>())
             .Returns(call => new ProblemDetails
             {
                 Status = StatusCodes.Status428PreconditionRequired,
-                Extensions = { ["error"] = call.ArgAt<ErrorDescriptor?>(1) },
+                Extensions = { ["error"] = call.ArgAt<Error?>(1) },
             });
         return creator;
     }

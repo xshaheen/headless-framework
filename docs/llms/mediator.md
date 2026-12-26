@@ -43,7 +43,7 @@ This domain has one package and no provider choice.
 ### What one send does
 
 1. `ISender` finds the handler registered for the exact type of the request and the response type asked for. With none it throws `InvalidOperationException`, whose message names the request.
-2. Every registered `IValidator<TRequest>` runs, one at a time, in registration order. Any failure throws one `FluentValidation.ValidationException` with the failures of all of them. No behavior and no handler runs then.
+2. Every registered `IValidator<TRequest>` runs, one at a time, in registration order. Any failure throws one `ValidationFailedException` with the failures of all of them. Its `Error` is the `ValidationError` that an endpoint would return: each field in camelCase, with the code, message, and params of every rule it breaks. No behavior and no handler runs then.
 3. The behaviors run, the first one registered outermost.
 4. The handler runs. It is scoped, and so is everything it injects.
 
@@ -160,7 +160,7 @@ public sealed class Checkout(ISender sender)
 
 An HTTP endpoint needs no such service: map the request to a route with [the Minimal API mapping](api/minimal-api.md) or send it from [an MVC action](api/mvc.md).
 
-**Verify:** in a test, `sender.Send(new CreateOrder(""))` throws `FluentValidation.ValidationException`, and `sender.Send(new CreateOrder("sku-1"))` returns a response. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi`, `ConfigureHeadlessMvc`, or a logging behavior extension.
+**Verify:** in a test, `sender.Send(new CreateOrder(""))` throws `ValidationFailedException`, and `sender.Send(new CreateOrder("sku-1"))` returns a response. A send that throws "No handler is registered for the request" means that the module of the handler's project is not added. So does an error that `ISender` is not registered, or a Minimal API endpoint that infers its `ISender` parameter as the body: a host that adds no handler has an `ISender` only after `ConfigureHeadlessMinimalApi`, `ConfigureHeadlessMvc`, or a logging behavior extension.
 
 ### Requests that return nothing
 

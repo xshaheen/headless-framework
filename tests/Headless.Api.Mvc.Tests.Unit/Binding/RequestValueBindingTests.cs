@@ -127,7 +127,7 @@ public sealed class RequestValueBindingTests : TestBase
             .GetString()
             .Should()
             .Be(HeadlessProblemDetailsConstants.Titles.BadRequest);
-        body.RootElement.TryGetProperty("error", out _).Should().BeFalse();
+        body.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
     }
 
     [Fact]

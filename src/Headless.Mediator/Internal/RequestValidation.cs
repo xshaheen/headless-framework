@@ -2,6 +2,7 @@
 
 using FluentValidation;
 using FluentValidation.Results;
+using Headless.Primitives;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -27,7 +28,7 @@ internal sealed class RequestValidation
     private RequestValidation() { }
 
     /// <summary>Runs <paramref name="validators"/> and throws the failures of all of them together.</summary>
-    /// <exception cref="ValidationException">A validator returned a failure.</exception>
+    /// <exception cref="ValidationFailedException">A validator returned a failure.</exception>
     public static async ValueTask ThrowIfInvalidAsync<TRequest>(
         TRequest request,
         IValidator<TRequest>[] validators,
@@ -59,7 +60,7 @@ internal sealed class RequestValidation
 
         _LogRefusal(request, failures, services);
 
-        throw new ValidationException(failures);
+        throw Error.Validation(failures.ToValidationErrors());
     }
 
     private static void _LogRefusal<TRequest>(
@@ -75,7 +76,12 @@ internal sealed class RequestValidation
         }
 
         // ValidationFailure.ToString() is the message alone, so name the property explicitly.
-        string[] described = [.. failures.Select(static failure => $"{failure.PropertyName}: {failure.ErrorMessage}")];
+        string[] described =
+        [
+            .. failures.Select(static failure =>
+                $"{failure.PropertyName}: {failure.ErrorMessage ?? failure.ErrorCode}"
+            ),
+        ];
 
         if (services.GetRequiredService<MediatorPayloadLogging>().Enabled)
         {

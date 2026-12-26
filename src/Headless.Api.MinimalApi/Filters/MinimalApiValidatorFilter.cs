@@ -1,9 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Reflection;
 using FluentValidation;
-using Headless.Api.Resources;
 using Headless.Mediator;
-using Headless.Primitives;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,8 +22,9 @@ namespace Headless.Api;
 /// </para>
 /// <para>
 /// Validation failures are returned as a 422 Unprocessable Entity problem-details response —
-/// the endpoint handler is never invoked. When no argument of type <typeparamref name="TRequest"/>
-/// is found in the invocation context, a 400 Bad Request is returned instead.
+/// the endpoint handler is never invoked. A request that leaves out an optional <typeparamref name="TRequest"/> gets a
+/// 400 Bad Request. An endpoint whose handler takes no <typeparamref name="TRequest"/> is mapped wrong, so the filter
+/// throws instead of blaming the client.
 /// </para>
 /// <para>
 /// A request that ASP.NET Core could not bind passes through, so the client gets the binding failure's own response.
@@ -45,6 +45,9 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
     /// A problem-details <see cref="Microsoft.AspNetCore.Http.IResult"/> when validation fails,
     /// otherwise the result from <paramref name="next"/>.
     /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// The endpoint has validators for <typeparamref name="TRequest"/> and no argument of that type.
+    /// </exception>
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         if (EndpointValidation.BindingFailed(context.HttpContext))
@@ -91,12 +94,17 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
 
         if (request is null)
         {
-            var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
+            if (_IsLeftOut(context))
+            {
+                var creator = context.HttpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
 
-            var error = GeneralErrors.InvalidRequestType();
+                return TypedResults.Problem(creator.BadRequest());
+            }
 
-            // The body is not at fault here, so the generic bad-request detail would contradict the error.
-            return TypedResults.Problem(creator.BadRequest(detail: error.Message, error: error));
+            throw new InvalidOperationException(
+                $"The endpoint '{context.HttpContext.GetEndpoint()?.DisplayName}' validates '{requestType}', but its "
+                    + "handler has no argument of that type. Add the parameter to the handler, or remove the validation."
+            );
         }
 
         var failures = await ArgumentValidation
@@ -106,5 +114,24 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
         return failures is null
             ? await next(context).ConfigureAwait(false)
             : EndpointValidation.UnprocessableEntity(context.HttpContext, failures);
+    }
+
+    // A handler may declare the request nullable, and then a client that sends no body reaches the filter with null.
+    private static bool _IsLeftOut(EndpointFilterInvocationContext context)
+    {
+        var parameters = context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<MethodInfo>()?.GetParameters();
+
+        for (var i = 0; i < context.Arguments.Count; i++)
+        {
+            if (
+                context.Arguments[i] is null
+                && (parameters is null || i >= parameters.Length || parameters[i].ParameterType == typeof(TRequest))
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

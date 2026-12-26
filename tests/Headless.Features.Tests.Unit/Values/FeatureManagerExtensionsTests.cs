@@ -22,9 +22,9 @@ public sealed class FeatureManagerExtensionsTests : TestBase
 
     private readonly IFeatureManager _featureManager = Substitute.For<IFeatureManager>();
 
-    private static ErrorDescriptor _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
+    private static Error _DescriptorOf(ExceptionAssertions<ConflictException> assertions)
     {
-        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which.Descriptor;
+        return assertions.Which.Error.Should().BeOfType<ConflictError>().Which;
     }
 
     private void _SetupValues(params (string Name, string? Value)[] values)

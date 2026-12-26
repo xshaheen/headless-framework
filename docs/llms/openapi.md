@@ -384,7 +384,7 @@ Their error responses come from the transformers like any other operation's, so 
 
 **Problem-details schemas describe what the response carries.** Each known status gets its typed schema as a shared component, referenced from every operation, with a nested `ProblemDetailsError` component (`code`, `message`, and an optional `params`). The `4XX` and `5XX` ranges reference `HeadlessProblemDetails`, which carries only the members every problem shares.
 
-- `error` is required on 401, 403, 404, 409, 412, 428, 429, and 503, and optional and nullable on 400, 408, and 501. 413 and 500 publish no `error`, although the 413 of an idempotent endpoint whose body is too large to hash sends one (`g:idempotency_body_too_large`). 422 carries `errors` by field instead.
+- `error` is required on 400, 401, 403, 404, 409, 412, 428, 429, and 503, and optional and nullable on 408 and 501. 413 and 500 publish no `error`, although the 413 of an idempotent endpoint whose body is too large to hash sends one (`g:idempotency_body_too_large`). 422 carries `errors` by field instead.
 - `retryAfter` is required on 429 and optional on 503, matching the `Retry-After` header (required on 429, optional on 503).
 - `limit` and `windowSeconds` on 429 (`TooManyRequestsProblemDetails`) are optional and nullable. They appear only when the rejecting limiter publishes `HeadlessRateLimitMetadata.Limit` or `HeadlessRateLimitMetadata.Window` (such as `PartitionedAttemptRateLimiter`).
 - A 400 declared as `HttpValidationProblemDetails` (`ProducesValidationProblem()`, or the .NET `AddValidation()` filter) gets `BadRequestValidationProblemDetails` instead: the native title, no `detail`, and `errors` as member names mapped to plain message arrays, plus the Headless diagnostics members.

@@ -1,30 +1,30 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Identity;
 
 namespace Headless.Api.Identity;
 
 /// <summary>
-/// An <see cref="IdentityError"/> that carries structured parameters (e.g. <c>MinLength</c>, <c>UniqueChars</c>)
-/// alongside the code and description. Use <see cref="IdentityResultExtensions.ToErrorDescriptor(ParamsIdentityError)"/>
-/// to convert back to an <see cref="ErrorDescriptor"/>.
+/// An <see cref="IdentityError"/> that carries a framework <see cref="Primitives.Error"/>, so its kind and its params
+/// survive the trip through Identity. Create it with <see cref="IdentityResultExtensions.ToIdentityError"/>.
 /// </summary>
 public sealed class ParamsIdentityError : IdentityError
 {
-    /// <summary>Auxiliary error parameters; for example, <c>MinLength</c>, <c>UniqueChars</c>.</summary>
-    public IReadOnlyDictionary<string, object?>? Params { get; private init; }
-
-    /// <summary>Creates a <see cref="ParamsIdentityError"/> from the given <see cref="ErrorDescriptor"/>.</summary>
-    /// <param name="error">The source descriptor.</param>
-    /// <returns>A new <see cref="ParamsIdentityError"/> with code, description, and params from <paramref name="error"/>.</returns>
-    public static ParamsIdentityError FromErrorDescriptor(ErrorDescriptor error)
+    /// <summary>Wraps <paramref name="error"/>, with its code and message as the code and description.</summary>
+    /// <param name="error">The error to carry.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="error"/> is <see langword="null"/>.</exception>
+    public ParamsIdentityError(Error error)
     {
-        return new()
-        {
-            Code = error.Code,
-            Description = error.Message,
-            Params = error.Params,
-        };
+        Error = Argument.IsNotNull(error);
+        Code = error.Code;
+        Description = error.Message;
     }
+
+    /// <summary>The error this one carries.</summary>
+    public Error Error { get; }
+
+    /// <summary>The error's parameters, such as <c>minLength</c>, or <see langword="null"/> when it has none.</summary>
+    public IReadOnlyDictionary<string, object?>? Params => Error.Params;
 }

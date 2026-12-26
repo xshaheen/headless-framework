@@ -39,6 +39,16 @@ public sealed class FluentValidationExtensionsTests
     }
 
     [Fact]
+    public void should_convert_a_failure_built_without_a_message()
+    {
+        var errors = new[] { new ValidationFailure("Name", null) }.ToValidationErrors();
+
+        errors["name"]
+            .Should()
+            .Equal(new ValidationError(CommonErrorCodes.ValidationFailed, CommonErrorCodes.ValidationFailed));
+    }
+
+    [Fact]
     public void should_keep_descriptor_params_in_converted_errors_when_custom_rule_adds_descriptor_failure()
     {
         var validator = new InlineValidator<CountModel>();
@@ -49,7 +59,7 @@ public sealed class FluentValidationExtensionsTests
                 {
                     if (count > 5)
                     {
-                        var descriptor = new ErrorDescriptor("order:too_many_items", "Too many items.", ("max", 5));
+                        var descriptor = new ValidationError("order:too_many_items", "Too many items.", ("max", 5));
 
                         context.AddFailure(descriptor.ToValidationFailure(context.PropertyPath, count));
                     }
@@ -57,7 +67,7 @@ public sealed class FluentValidationExtensionsTests
             );
 
         var failure = validator.Validate(new CountModel(Count: 7)).Errors.Single();
-        var converted = new[] { failure }.ToErrorDescriptors();
+        var converted = new[] { failure }.ToValidationErrors();
 
         failure.AttemptedValue.Should().Be(7);
         converted.Should().ContainKey("count");
@@ -70,10 +80,10 @@ public sealed class FluentValidationExtensionsTests
     [Fact]
     public void should_convert_to_error_without_params_when_descriptor_has_no_params()
     {
-        var descriptor = new ErrorDescriptor("order:closed", "The order is closed.");
+        var descriptor = new ValidationError("order:closed", "The order is closed.");
 
         var failure = descriptor.ToValidationFailure("status");
-        var error = new[] { failure }.ToErrorDescriptors()["status"].Single();
+        var error = new[] { failure }.ToValidationErrors()["status"].Single();
 
         failure.FormattedMessagePlaceholderValues.Should().BeNull();
         failure.AttemptedValue.Should().BeNull();
@@ -87,12 +97,12 @@ public sealed class FluentValidationExtensionsTests
     {
         var failures = new[]
         {
-            new ErrorDescriptor("name:required", "Required.").ToValidationFailure("Name"),
-            new ErrorDescriptor("quantity:range", "Out of range.").ToValidationFailure("Lines[0].Quantity"),
-            new ErrorDescriptor("name:short", "Too short.").ToValidationFailure("name"),
+            new ValidationError("name:required", "Required.").ToValidationFailure("Name"),
+            new ValidationError("quantity:range", "Out of range.").ToValidationFailure("Lines[0].Quantity"),
+            new ValidationError("name:short", "Too short.").ToValidationFailure("name"),
         };
 
-        var converted = failures.ToErrorDescriptors();
+        var converted = failures.ToValidationErrors();
 
         converted.Should().HaveCount(2);
         converted["name"].Select(error => error.Code).Should().Equal("name:required", "name:short");
@@ -102,9 +112,9 @@ public sealed class FluentValidationExtensionsTests
     [Fact]
     public void should_keep_null_param_value_when_descriptor_param_is_null()
     {
-        var descriptor = new ErrorDescriptor("order:no_coupon", "No coupon applies.", ("couponCode", null));
+        var descriptor = new ValidationError("order:no_coupon", "No coupon applies.", ("couponCode", null));
 
-        var error = new[] { descriptor.ToValidationFailure("coupon") }.ToErrorDescriptors()["coupon"].Single();
+        var error = new[] { descriptor.ToValidationFailure("coupon") }.ToValidationErrors()["coupon"].Single();
 
         error.Params.Should().NotBeNull().And.ContainKey("couponCode").WhoseValue.Should().BeNull();
     }
@@ -115,7 +125,7 @@ public sealed class FluentValidationExtensionsTests
         var validator = ValidatorAssert.Rule<string>(r => r.Length(3, 5));
 
         var failure = validator.Validate(new Box<string>("submitted-secret")).Errors.Single();
-        var error = new[] { failure }.ToErrorDescriptors()["value"].Single();
+        var error = new[] { failure }.ToValidationErrors()["value"].Single();
 
         failure.FormattedMessagePlaceholderValues.Should().ContainKey("PropertyValue");
         error.Params.Should().NotBeNull().And.NotContainKey("propertyValue");
@@ -131,7 +141,7 @@ public sealed class FluentValidationExtensionsTests
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { RespectNullableAnnotations = true };
 
         var failure = validator.Validate(new Box<NameModel>(new NameModel())).Errors.Single();
-        var converted = new[] { failure }.ToErrorDescriptors();
+        var converted = new[] { failure }.ToValidationErrors();
         var serialize = () => JsonSerializer.Serialize(converted, options);
 
         var error = converted["value"].Single();
@@ -142,7 +152,7 @@ public sealed class FluentValidationExtensionsTests
     [Fact]
     public void should_drop_non_scalar_param_when_descriptor_param_is_an_object()
     {
-        var descriptor = new ErrorDescriptor(
+        var descriptor = new ValidationError(
             "order:invalid_items",
             "The items are invalid.",
             ("max", 5),
@@ -150,7 +160,7 @@ public sealed class FluentValidationExtensionsTests
             ("owner", new NameModel())
         );
 
-        var error = new[] { descriptor.ToValidationFailure("items") }.ToErrorDescriptors()["items"].Single();
+        var error = new[] { descriptor.ToValidationFailure("items") }.ToValidationErrors()["items"].Single();
 
         error.Params.Should().NotBeNull();
         error.Params.Should().ContainKey("max").And.NotContainKey("items").And.NotContainKey("owner");

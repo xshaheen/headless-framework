@@ -10,7 +10,7 @@ namespace Headless.Primitives;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Throw the error itself: <c>throw Error.Conflict("order:closed", "...")</c> raises a <see cref="ConflictException"/>.
+/// Throw the error itself: <c>throw OrderErrors.Closed();</c> raises a <see cref="ConflictException"/>.
 /// Add a cause or a message for the logs with <see cref="Error.ToException"/>. The constructor is for derived types.
 /// </para>
 /// <para>
@@ -51,9 +51,9 @@ public class ErrorException(Error error, string? message = null, Exception? inne
 
         return error switch
         {
-            ValidationError validation => _Join(
+            ValidationError { Errors: { Count: > 0 } fields } => _Join(
                 summary,
-                validation.Errors.SelectMany(field => field.Value.Select(x => $"{field.Key}: {x}"))
+                fields.SelectMany(field => field.Value.Select(x => $"{field.Key}: {x.Code}: {x.Message}"))
             ),
             _ => summary,
         };

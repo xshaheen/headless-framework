@@ -36,6 +36,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
                   "status": 400,
                   "detail": "The request could not be read. Its body is empty or malformed.",
                   "instance": "/public/some-endpoint",
+                  "error": { "code": "g:invalid_request", "message": "The request could not be read. Its body is empty or malformed." },
                   {{_Diagnostics}}
                 }
                 """

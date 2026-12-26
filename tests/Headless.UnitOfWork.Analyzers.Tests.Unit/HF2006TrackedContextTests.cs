@@ -156,7 +156,7 @@ public sealed class HF2006TrackedContextTests : TestBase
 
     [Theory]
     [InlineData(
-        "await factory.RunOrConflictAsync(db, (unit, token) => Task.CompletedTask, \"ix\", (context, token) => Task.FromResult<Headless.Primitives.ErrorDescriptor?>(null), ct);"
+        "await factory.RunOrConflictAsync(db, (unit, token) => Task.CompletedTask, \"ix\", (context, token) => Task.FromResult<Headless.Primitives.ConflictError?>(null), ct);"
     )]
     [InlineData(
         "await factory.RunOrResolveAsync(db, (unit, token) => Task.FromResult(1), (context, violation, token) => Task.FromResult<Headless.EntityFramework.ConstraintResolution<int>?>(null), ct);"

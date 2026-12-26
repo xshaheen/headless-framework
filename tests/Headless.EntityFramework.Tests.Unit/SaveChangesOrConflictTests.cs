@@ -25,7 +25,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
         var nullContext = async () =>
             await HeadlessDbContextExtensions.SaveChangesOrConflictAsync(null!, static _ => null, AbortToken);
         var nullDescribe = async () =>
-            await db.SaveChangesOrConflictAsync((Func<ConstraintViolation, ErrorDescriptor?>)null!, AbortToken);
+            await db.SaveChangesOrConflictAsync((Func<ConstraintViolation, ConflictError?>)null!, AbortToken);
 
         await nullContext.Should().ThrowAsync<ArgumentNullException>().WithParameterName("context");
         await nullDescribe.Should().ThrowAsync<ArgumentNullException>().WithParameterName("describe");
@@ -44,7 +44,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
         db.Items.Add(new Item { Name = "ok" });
 
         var written = await db.SaveChangesOrConflictAsync(
-            static _ => new ErrorDescriptor("items:conflict", "Conflict."),
+            static _ => new ConflictError("items:conflict", "Conflict."),
             AbortToken
         );
 
@@ -72,7 +72,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
                 violation =>
                 {
                     captured = violation;
-                    return new ErrorDescriptor(
+                    return new ConflictError(
                         "items:duplicate",
                         $"Duplicate '{((Item)violation.Entries[0].Entity).Name}'."
                     );
@@ -90,7 +90,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
         // Dictionary overload safely skips unnamed violations and lets DbUpdateException propagate.
         var dictAct = async () =>
             await db.SaveChangesOrConflictAsync(
-                new Dictionary<string, ErrorDescriptor>(StringComparer.Ordinal)
+                new Dictionary<string, ConflictError>(StringComparer.Ordinal)
                 {
                     ["IX_Items_Name"] = new("items:duplicate", "Duplicate."),
                 },
@@ -119,7 +119,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
                 {
                     captured = violation;
                     return violation.Kind == ConstraintViolationKind.Check
-                        ? new ErrorDescriptor("items:invalid_quantity", "Quantity must be non-negative.")
+                        ? new ConflictError("items:invalid_quantity", "Quantity must be non-negative.")
                         : null;
                 },
                 AbortToken
@@ -151,7 +151,7 @@ public sealed class SaveChangesOrConflictTests : TestBase
         var named = async () =>
             await db.SaveChangesOrConflictAsync(
                 "EX_Items_Window",
-                new ErrorDescriptor("items:window_taken", "The window is taken."),
+                new ConflictError("items:window_taken", "The window is taken."),
                 AbortToken
             );
         var dynamic = async () =>

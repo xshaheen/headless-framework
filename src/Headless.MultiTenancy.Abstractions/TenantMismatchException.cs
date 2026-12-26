@@ -17,7 +17,7 @@ namespace Headless.MultiTenancy;
 /// <param name="currentTenantId">The ambient tenant.</param>
 public sealed class TenantMismatchException(string requestedTenantId, string currentTenantId)
     : ForbiddenException(
-        Error.Forbidden(TenancyErrors.TenantMismatch()),
+        TenancyErrors.TenantMismatch(),
         $"The operation is for tenant '{requestedTenantId}', but the current tenant is '{currentTenantId}'."
     )
 {

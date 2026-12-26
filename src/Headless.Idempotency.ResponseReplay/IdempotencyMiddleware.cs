@@ -137,12 +137,12 @@ internal sealed partial class IdempotencyMiddleware(
             if (options.OversizeBehavior == OversizeBehavior.Reject)
             {
                 LogBodyTooLarge(options.MaxBodySizeForHashing);
-                var descriptor = HttpIdempotencyErrors.IdempotencyBodyTooLarge();
+                var tooLarge = HttpIdempotencyErrors.IdempotencyBodyTooLarge();
                 var pd = new ProblemDetails
                 {
                     Status = StatusCodes.Status413PayloadTooLarge,
-                    Detail = descriptor.Message,
-                    Extensions = { ["error"] = descriptor },
+                    Detail = tooLarge.Message,
+                    Extensions = { ["error"] = tooLarge },
                 };
                 problemDetailsCreator.Normalize(pd);
                 await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
@@ -758,24 +758,24 @@ internal sealed partial class IdempotencyMiddleware(
 
     private async Task _WriteMismatchAsync(HttpContext context, HttpIdempotencyOptions options)
     {
-        var descriptor = HttpIdempotencyErrors.IdempotencyKeyReused();
+        var reused = HttpIdempotencyErrors.IdempotencyKeyReused();
 
         var pd =
             options.MismatchStatusCode == StatusCodes.Status409Conflict
-                ? problemDetailsCreator.Conflict(error: descriptor)
+                ? problemDetailsCreator.Conflict(error: reused)
                 : problemDetailsCreator.UnprocessableEntity(
-                    new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+                    new Dictionary<string, IReadOnlyList<ValidationError>>(StringComparer.Ordinal)
                     {
-                        ["idempotency_key"] = [descriptor],
+                        ["idempotency_key"] = [new ValidationError(reused.Code, reused.Message)],
                     }
                 );
 
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
 
-    private async Task _WriteBadRequestAsync(HttpContext context, ErrorDescriptor descriptor)
+    private async Task _WriteBadRequestAsync(HttpContext context, InvalidRequestError error)
     {
-        var pd = problemDetailsCreator.BadRequest(detail: descriptor.Message, error: descriptor);
+        var pd = problemDetailsCreator.BadRequest(detail: error.Message, error: error);
         await Results.Problem(pd).ExecuteAsync(context).ConfigureAwait(false);
     }
 

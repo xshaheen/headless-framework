@@ -37,7 +37,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var request = new GetItem("a1");
         sender
             .Send(request, AbortToken)
-            .Returns(Result<ItemView>.Failure(new NotFoundError { Entity = "Item", Key = "a1" }));
+            .Returns(Result<ItemView>.Failure(new NotFoundError("item:not_found", "The item does not exist.")));
 
         // when
         var result = await sender.DispatchAsync(request, AbortToken);
@@ -177,6 +177,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status400BadRequest);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be("g:invalid_request");
     }
 
     [Fact]
@@ -198,14 +199,6 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         unitContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         createdContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         createdContext.Response.Headers.Location.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void should_describe_the_malformed_request_sentinel_with_the_bad_request_code()
-    {
-        // then
-        MalformedRequestError.Instance.Code.Should().Be("g:bad_request");
-        MalformedRequestError.Instance.Message.Should().NotBeNullOrWhiteSpace();
     }
 
     [Fact]
